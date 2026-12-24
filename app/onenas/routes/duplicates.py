@@ -74,10 +74,13 @@ def resolve_duplicates(body: dict = Body(...)):
     moved, failed = [], []
     with conn() as c:
         k = c.execute("SELECT path, hash, size, mtime FROM items WHERE id=%s", (keep,)).fetchone()
-        if not k or not k["hash"]:
+        seen = accounts.seen(c, [keep, *remove])
+        if not k or not k["hash"] or keep not in seen:
             raise HTTPException(404, "keeper not found")
         if not on_disk(k):          # or its "extra" copies are all there is
             raise HTTPException(409, "The copy you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
+        failed += [{"id": i, "error": "not a copy of the kept file"} for i in remove if i not in seen]
+        remove = [i for i in remove if i in seen]
         for rid in remove:
             r = c.execute("SELECT hash FROM items WHERE id=%s", (rid,)).fetchone()
             if not r or r["hash"] != k["hash"]:
@@ -128,7 +131,7 @@ def resolve_folder(body: dict = Body(...)):
     if keep is None or rem is None or keep == rem:
         raise HTTPException(400, "Pick two different folders")
     for f in (keep, rem):
-        if f and not accounts.in_scope(f):
+        if f and not accounts.in_scope(f + "/x"):          # the files right in it are what moves
             raise HTTPException(404, "not found")
     moved, failed = [], []
     with conn() as c:

@@ -52,6 +52,8 @@ def make(request: Request, body: dict = Body(...)):
                 raise HTTPException(400, "Pick a folder inside OneNAS")
             is_dir = True
         accounts.check_path(path)
+        if is_dir:
+            accounts.check_whole(path)
         from . import locked
         if locked.is_locked(c, path):
             raise HTTPException(400, "Locked folders can't be shared")

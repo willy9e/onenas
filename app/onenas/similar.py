@@ -182,6 +182,7 @@ def keep(request: Request, body: dict = Body(...)):
             raise HTTPException(404, "The photo to keep isn't there any more")
         if not on_disk(k):
             raise HTTPException(409, "The photo you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
+        remove = accounts.seen(c, remove)
         for i in remove:
             row = c.execute("SELECT path FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
             if not row or config.in_library(row["path"]):

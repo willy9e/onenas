@@ -10,7 +10,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import config, db, organize
+from . import accounts, config, db, organize
 
 router = APIRouter()
 MAX_FILES = 2000
@@ -57,6 +57,7 @@ def plan(c, ids, pattern, start=1):
     for k, _ in TOKEN.findall(pattern):
         if k not in TOKENS:
             raise HTTPException(400, f"unknown {{{k}}}; use " + ", ".join("{" + t + "}" for t in TOKENS))
+    ids = accounts.seen(c, ids)
     rows = c.execute("""SELECT id, path, name, ext, title, correspondent, doc_type, amount, doc_date, mtime FROM items
                         WHERE id = ANY(%s)""", (ids,)).fetchall()
     order = {i: k for k, i in enumerate(ids)}
@@ -122,7 +123,8 @@ def undo_batch(batch: str):
         raise HTTPException(400, "bad batch")
     done, skipped = 0, []
     with db.connect() as c:
-        for m in c.execute("SELECT id FROM moves WHERE batch=%s AND undone_at IS NULL ORDER BY id DESC", (batch,)).fetchall():
+        sc, sp = accounts.view_sql(c, "from_path", "to_path")
+        for m in c.execute(f"SELECT id FROM moves WHERE batch=%s AND undone_at IS NULL{sc} ORDER BY id DESC", (batch, *sp)).fetchall():
             try:
                 organize.undo(c, m["id"])
                 done += 1

@@ -24,6 +24,7 @@ from .. import (
     movein,
 )
 from ..connectors import immich
+from . import review
 from .common import conn
 
 router = APIRouter()
@@ -188,7 +189,7 @@ def stats():
     sc += sensitive.sql()
     with conn() as c:
         status, cats, kinds, totals = _counts(c)
-        pending = c.execute("SELECT count(*) AS n FROM suggestions WHERE status='pending'").fetchone()["n"]
+        pending = review.waiting(c)
         errors = c.execute(f"SELECT path, error FROM items WHERE status='error'{sc} "
                            "ORDER BY updated_at DESC LIMIT 20", sp).fetchall()
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}

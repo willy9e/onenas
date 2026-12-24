@@ -203,6 +203,7 @@ def rename(request: Request, body: dict = Body(...)):
             if not rel or not os.path.isdir(full):
                 raise HTTPException(400, "Pick a folder")
             _guard(c, rel)
+            accounts.check_whole(rel)
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
             if os.path.exists(os.path.join(_root(), final)):
@@ -248,6 +249,7 @@ def move(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
+                accounts.check_whole(rel)
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
@@ -289,6 +291,7 @@ def to_trash(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
+                accounts.check_whole(rel)
                 dst = organize._unique(os.path.join(_root(), organize.trash_place(c, rel)), folder=True)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _not_drive(c, rel)

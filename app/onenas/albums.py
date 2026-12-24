@@ -333,8 +333,7 @@ def share_folder(body: dict = Body(...)):
     path = organize.safe_rel(body.get("path") or "", exact=True)
     if not path:
         raise HTTPException(400, "Pick a folder")
-    if not accounts.in_scope(path):
-        raise HTTPException(404, "not found")
+    accounts.check_whole(path)
     users = {int(u) for u in body.get("users") or []}
     uid = my_id()
     with db.connect() as c:

@@ -213,6 +213,24 @@ def check_path(path):
         raise HTTPException(404, "not found")
 
 
+def seen(conn, ids) -> list[int]:
+    """Of these files, by number, those this account may see: not one in someone else's private folder, nor a
+    sensitive picture when it hides those. For what's done to files by their numbers, which are easily guessed."""
+    from . import sensitive
+    rows = conn.execute(f"SELECT id, path FROM items WHERE id = ANY(%s){sensitive.sql()}", (list(ids),)).fetchall()
+    ok = {r["id"] for r in visible(rows)}
+    return [i for i in dict.fromkeys(ids) if i in ok]
+
+
+def check_whole(path):
+    """For what's done to a folder with all that's in it: sharing, renaming, moving, deleting it. Every account
+    may open the folder all private folders are in, to get to its own, but the others in there aren't its to
+    take along: renamed or moved they'd be private no more."""
+    check_path(path)
+    if not is_owner() and (config.HOMES_FOLDER + "/").startswith(path + "/"):
+        raise HTTPException(400, f"Everybody's private folders are in {path}, so only the owner can do that")
+
+
 # A suggestion or a move names two places: where a file was and where it goes. An account may know of it only
 # when it may see both, and to all but the owner a locked folder isn't there (locked.py).
 def view_sql(conn, *cols):
@@ -425,10 +443,22 @@ def has_accounts(conn):
     return bool(conn.execute("SELECT 1 FROM users WHERE NOT disabled LIMIT 1").fetchone())
 
 
+def _unshare_homes(conn) -> None:
+    """End what accounts shared of the folder all private folders are in before that was refused (check_whole):
+    a link to it, or sharing it with another account, opened everybody's. What the owner shared stays."""
+    holds = "left(%s::text, length(path) + 1) = path || '/'"         # the folder itself, or one around it
+    homes = (config.HOMES_FOLDER + "/",)
+    n = conn.execute(f"UPDATE shares SET revoked_at = now() WHERE revoked_at IS NULL AND created_by <> '' AND {holds}", homes).rowcount
+    n += conn.execute(f"DELETE FROM folder_shares WHERE from_who <> 'owner' AND {holds}", homes).rowcount
+    if n:
+        activity.log("security", f"Ended {n} share{'s' if n != 1 else ''} of the folder everybody's private folders are in", conn=conn, who="")
+
+
 def ensure_homes() -> None:
     """Every account's home folder (at start, for accounts made before home folders existed)."""
     try:
         with db.connect() as c:
+            _unshare_homes(c)
             for r in c.execute("SELECT name FROM users WHERE NOT disabled"):
                 ensure_home(r["name"])
     except Exception as e:

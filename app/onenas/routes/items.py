@@ -96,9 +96,7 @@ def bulk_edit(body: dict = Body(...)):
     if cat and cat not in config.CATEGORIES:
         raise HTTPException(400, "unknown category")          # before the tags are saved, not after
     with conn() as c:
-        # only the files this account can see: a number is easily guessed
-        rows = c.execute(f"SELECT id, path FROM items WHERE id = ANY(%s){sensitive.sql()}", (ids,)).fetchall()
-        ids = [r["id"] for r in accounts.visible(rows)]
+        ids = accounts.seen(c, ids)
         if add or remove:
             c.execute("UPDATE items SET tags = (SELECT coalesce(array_agg(DISTINCT t ORDER BY t), '{}') "
                       "FROM unnest(tags || %s::text[]) t WHERE NOT t = ANY(%s::text[])), "

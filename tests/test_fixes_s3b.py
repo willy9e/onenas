@@ -348,3 +348,143 @@ def test_a_files_page_names_no_private_folder_it_might_go_to(cl):
     for name in ("to him", "vault"):
         assert mom.get(f"/api/items/{ids[sids[name]]}").json()["suggestion"] is None
         assert cl.get(f"/api/items/{ids[sids[name]]}").json()["suggestion"]["id"] == sids[name]
+
+
+# ---------------------------------------------------------------- the tools that tidy up, and the folder all private folders are in
+def test_tidying_up_leaves_other_peoples_private_files_alone(cl):
+    _account(cl, "Mom"); _account(cl, "Dad")
+    his = _file("Users/Dad/scan.pdf", b"same", hash="h1", title="His lease", correspondent="Dr. Secret")
+    hers = _file("S3b/scan.pdf", b"same", hash="h1", title="Lease")
+    mom = _signin("Mom")
+    # Tidy names: the preview told where a file is and, with the right pattern, all that OneNAS had read in it
+    r = mom.post("/api/rename/preview", json={"ids": [his, hers], "pattern": "{title} {from}"}).json()
+    assert [(x["id"], x["from"], x["to"]) for x in r["rows"]] == [(hers, "S3b/scan.pdf", "S3b/Lease.pdf")] and r["changes"] == 1
+    r = mom.post("/api/rename/apply", json={"ids": [his, hers], "pattern": "{title}"}).json()
+    assert r["done"] == 1 and r["skipped"] == [] and _there("Users/Dad/scan.pdf") and _there("S3b/Lease.pdf")
+    # the owner renames both: she can take back the one she sees
+    batch = cl.post("/api/rename/apply", json={"ids": [his, hers], "pattern": "{title} 2"}).json()["batch"]
+    assert _there("Users/Dad/His lease 2.pdf") and _there("S3b/Lease 2.pdf")
+    assert mom.post(f"/api/moves/batch/{batch}/undo").json() == {"done": 1, "skipped": []}
+    assert _there("Users/Dad/His lease 2.pdf") and _there("S3b/Lease.pdf")
+    assert mom.post(f"/api/moves/batch/{batch}/undo").json() == {"done": 0, "skipped": []}
+    assert cl.post(f"/api/moves/batch/{batch}/undo").json() == {"done": 1, "skipped": []} and _there("Users/Dad/scan.pdf")
+
+    # Duplicates: the same answers as for a file that's no copy, and for one that isn't there
+    r = mom.post("/api/duplicates/resolve", json={"keep_id": hers, "remove_ids": [his]})
+    assert r.json() == {"moved": [], "failed": [{"id": his, "error": "not a copy of the kept file"}]} and _there("Users/Dad/scan.pdf")
+    r, never = (mom.post("/api/duplicates/resolve", json={"keep_id": k, "remove_ids": [hers]}) for k in (his, 987654321))
+    assert r.status_code == never.status_code == 404 and r.json() == never.json() and _there("S3b/Lease.pdf")
+    # Similar photos
+    pic, his_pic = _file("S3b/a.jpg", b"jpg"), _file("Users/Dad/b.jpg", b"jpg")
+    assert mom.post("/api/similar/keep", json={"keep": pic, "remove": [his_pic]}).json() == {"trashed": 0, "failed": []}
+    assert _there("Users/Dad/b.jpg")
+
+    # the number beside Review in the menu is of what she'll find there
+    _suggest(hers, "S3b/Bills/lease.pdf"); _suggest(his, "S3b/Bills/his lease.pdf"); _suggest(pic, "Users/Dad/a.jpg")
+    assert mom.get("/api/stats").json()["pending"] == len(mom.get("/api/suggestions").json()) == 1
+    assert cl.get("/api/stats").json()["pending"] == 3
+    # the owner goes on doing all of it
+    assert cl.post("/api/duplicates/resolve", json={"keep_id": hers, "remove_ids": [his]}).json()["failed"] == []
+    assert cl.post("/api/similar/keep", json={"keep": pic, "remove": [his_pic]}).json()["trashed"] == 1
+
+
+def test_an_account_that_hides_sensitive_pictures_cant_tidy_them_by_their_numbers(cl):
+    kid_id = _account(cl, "Kid")
+    assert cl.put(f"/api/accounts/{kid_id}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    beach = _file("S3b/beach.jpg", b"same", hash="h1", sensitive=True)
+    copy = _file("S3b/copy.jpg", b"same", hash="h1")
+    kid = _signin("Kid")
+    assert kid.post("/api/rename/preview", json={"ids": [beach], "pattern": "{name} x"}).json()["rows"] == []
+    assert kid.post("/api/rename/apply", json={"ids": [beach], "pattern": "{name} x"}).json()["done"] == 0
+    r = kid.post("/api/duplicates/resolve", json={"keep_id": copy, "remove_ids": [beach]}).json()
+    assert r["moved"] == [] and [f["id"] for f in r["failed"]] == [beach]
+    assert kid.post("/api/similar/keep", json={"keep": copy, "remove": [beach]}).json()["trashed"] == 0
+    assert _there("S3b/beach.jpg")
+
+
+def test_undoing_an_ask_change_leaves_other_peoples_private_files_as_they_are(cl):
+    _account(cl, "Mom"); _account(cl, "Dad")
+    his, hers = _file("Users/Dad/lease.pdf", title="Zebra lease"), _file("S3b/lease.pdf", title="Zebra lease")
+    mom = _signin("Mom")
+    tagged = cl.post("/api/ask/apply", json={"text": "tag zebra lease as paid", "ids": [his, hers]}).json()
+    assert tagged["done"] == 2, tagged
+    assert mom.post(f"/api/ask/actions/{tagged['action_id']}/undo").json() == {"undone": 1, "skipped": []}
+    assert _details(his)["tags"] == ["paid"] and _details(hers)["tags"] == []
+    # the rest of it can still be taken back, by who may see it
+    assert cl.post(f"/api/ask/actions/{tagged['action_id']}/undo").json() == {"undone": 1, "skipped": []} and _details(his)["tags"] == []
+    assert cl.post(f"/api/ask/actions/{tagged['action_id']}/undo").status_code == 404
+
+    _folder("S3b/Leases")
+    moved = cl.post("/api/ask/apply", json={"text": "move zebra lease to S3b/Leases", "ids": [his, hers]}).json()
+    assert moved["done"] == 2, moved
+    was = _rows("SELECT id, path FROM items ORDER BY id")
+    r = mom.post(f"/api/ask/actions/{moved['action_id']}/undo").json()
+    assert r == {"undone": 1, "skipped": []} and _there("S3b/lease.pdf") and not _there("Users/Dad/lease.pdf"), (r, was)
+    assert cl.post(f"/api/ask/actions/{moved['action_id']}/undo").json() == {"undone": 1, "skipped": []} and _there("Users/Dad/lease.pdf")
+
+
+def test_only_the_owner_shares_or_moves_the_folder_all_private_folders_are_in(cl):
+    """Every account may open Users, to get to its own folder, and could rename, move, delete and share it with
+    everybody's folders in it: renamed or moved, nothing in them was private any more."""
+    mom_id = _account(cl, "Mom"); _account(cl, "Dad"); _account(cl, "Kid", "viewer")
+    diary = _file("Users/Dad/diary.txt")
+    _folder("S3b/In")
+    mom, kid = _signin("Mom"), _signin("Kid")
+    why = "Everybody's private folders are in Users, so only the owner can do that"
+    r = mom.post("/api/fs/rename", json={"path": "Users", "name": "S3b people"})
+    assert r.status_code == 400 and r.json()["detail"] == why, r.text
+    assert mom.post("/api/fs/move", json={"folders": ["Users"], "to": "S3b/In"}).json() == {"moved": 0, "errors": [f"Users: {why}"]}
+    assert mom.post("/api/fs/trash", json={"folders": ["Users/"]}).json() == {"trashed": 0, "errors": [f"Users/: {why}"]}
+    assert _there("Users/Dad/diary.txt")
+    # a link opens it for anybody who has the link, and even an account that may only look could share it with others
+    r = mom.post("/api/shares", json={"path": "Users"})
+    assert r.status_code == 400 and r.json()["detail"] == why
+    r = kid.post("/api/shared/folders", json={"path": "Users", "users": [mom_id]})
+    assert r.status_code == 400 and r.json()["detail"] == why
+    assert mom.get(f"/api/items/{diary}").status_code == 404
+    # the files right in it aren't theirs to see either
+    assert mom.post("/api/duplicates/folders/resolve", json={"keep": "S3b", "remove": "Users"}).status_code == 404
+    # someone else's folder stays one that isn't there, and what's in her own is hers as before
+    assert mom.post("/api/shares", json={"path": "Users/Dad"}).status_code == 404
+    _file("Users/Mom/Recipes/soup.txt")
+    assert mom.post("/api/shares", json={"path": "Users/Mom/Recipes"}).status_code == 200
+    assert mom.post("/api/shared/folders", json={"path": "Users/Mom/Recipes", "users": [mom_id]}).status_code == 200
+    assert mom.post("/api/fs/rename", json={"path": "Users/Mom/Recipes", "name": "Cooking"}).json() == {"path": "Users/Mom/Cooking"}
+    assert mom.post("/api/fs/trash", json={"folders": ["Users/Mom/Cooking"]}).json()["trashed"] == 1
+    # the owner may
+    assert cl.post("/api/shares", json={"path": "Users"}).status_code == 200
+    assert cl.post("/api/shared/folders", json={"path": "Users", "users": [mom_id]}).json()["shared_with"] == [mom_id]
+    assert _signin("Mom").get(f"/api/items/{diary}").status_code == 200
+
+
+def test_the_private_folders_may_be_in_a_folder_of_a_folder(cl, monkeypatch):
+    from onenas import config
+    monkeypatch.setattr(config, "HOMES_FOLDER", "S3b/Private")
+    _account(cl, "Mom"); _account(cl, "Dad")
+    _file("S3b/Private/Dad/diary.txt")
+    i = _file("S3b other/a.pdf")
+    mom = _signin("Mom")
+    for path in ("S3b/Private", "S3b"):
+        r = mom.post("/api/fs/rename", json={"path": path, "name": "S3b people"})
+        assert r.status_code == 400 and r.json()["detail"] == f"Everybody's private folders are in {path}, so only the owner can do that"
+    assert mom.post("/api/fs/move", json={"item_ids": [i], "to": "S3b"}).json() == {"moved": 1, "errors": []}      # into it is another matter
+    assert mom.post("/api/fs/rename", json={"path": "S3b other", "name": "S3b more"}).status_code == 200
+    assert _there("S3b/a.pdf") and _there("S3b/Private/Dad/diary.txt")
+
+
+def test_what_was_shared_of_everybodys_private_folders_ends_with_the_update(cl):
+    from onenas import accounts, db
+    mom_id = _account(cl, "Mom"); dad_id = _account(cl, "Dad"); kid_id = _account(cl, "Kid")
+    diary = _file("Users/Dad/diary.txt")
+    _folder("Users/Dad/Recipes")
+    with db.connect() as c:                                             # as they were made before
+        for path, who, by in (("Users", kid_id, f"user:{mom_id}"), ("Users/Dad/Recipes", kid_id, f"user:{dad_id}"), ("Users", mom_id, "owner")):
+            c.execute("INSERT INTO folder_shares (path, user_id, from_who) VALUES (%s, %s, %s)", (path, who, by))
+        for token, path, is_dir, by in (("m" * 43, "Users", True, "Mom"), ("d" * 43, "Users/Dad/Recipes", True, "Dad"), ("o" * 43, "Users", True, "")):
+            c.execute("INSERT INTO shares (token, path, is_dir, created_by) VALUES (%s, %s, %s, %s)", (token, path, is_dir, by))
+    assert _signin("Kid").get(f"/api/items/{diary}").status_code == 200
+    accounts.ensure_homes()                                             # at every start
+    assert _signin("Kid").get(f"/api/items/{diary}").status_code == 404
+    assert {(r["path"], r["user_id"]) for r in _rows("SELECT path, user_id FROM folder_shares")} == {("Users/Dad/Recipes", kid_id), ("Users", mom_id)}
+    assert [r["created_by"] for r in _rows("SELECT created_by FROM shares WHERE revoked_at IS NULL ORDER BY created_by")] == ["", "Dad"]
+    assert cl.get("/s/" + "m" * 43).status_code == 404 and cl.get("/s/" + "o" * 43).status_code == 200

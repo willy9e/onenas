@@ -259,10 +259,12 @@ def undo(aid: int, request: Request):
             raise HTTPException(404, "Nothing to undo")
         n = 0
         skipped: list[dict[str, Any]] = []
+        # What of it is out of this account's sight stays as it is, and can be taken back by who may see it
         if a["kind"] == "move":
             from . import rename
             back = rename.undo_batch(a["batch"])       # only the moves not yet undone, so a second try does just the rest
             n, skipped = back["done"], back["skipped"]
+            left = bool(c.execute("SELECT 1 FROM moves WHERE batch = %s AND undone_at IS NULL LIMIT 1", (a["batch"],)).fetchone())
         else:
             # Only what the change did goes back: the one tag it added (the rest of the list may have been
             # changed by hand since), the category it replaced. The mark that keeps the AI from overwriting
@@ -272,6 +274,10 @@ def undo(aid: int, request: Request):
             mark = ("locked = CASE WHEN updated_at <= %s THEN %s ELSE locked END, "
                     "updated_at = CASE WHEN updated_at <= %s THEN coalesce(%s::timestamptz, updated_at) ELSE updated_at END")
             items = a["items"] if isinstance(a["items"], list) else json.loads(a["items"])
+            there = c.execute("SELECT id, path FROM items WHERE id = ANY(%s)", ([x["id"] for x in items],)).fetchall()
+            hidden = {r["id"] for r in there} - {r["id"] for r in accounts.visible(there)}
+            left = bool(hidden)
+            rest, items = [x for x in items if x["id"] in hidden], [x for x in items if x["id"] not in hidden]
             for x in items:
                 was = (a["created_at"], bool(x.get("locked")), a["created_at"], x.get("stamp"))
                 if a["kind"] == "tag":
@@ -282,7 +288,9 @@ def undo(aid: int, request: Request):
                                     (x.get("category"), *was, x["id"], a["target"]))
                 n += cur.rowcount
             _pass_on(c, a, items)
-        if not skipped:
+            if left:                # what's still to be taken back, so that a second go leaves these alone
+                c.execute("UPDATE ask_actions SET items = %s WHERE id = %s", (Jsonb(rest), aid))
+        if not left:
             c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
     activity.log("move" if a["kind"] == "move" else "settings",
                  f"Undid an Ask change ({n} of {n + len(skipped)} file(s))" if skipped else f"Undid an Ask change ({n} file(s))", request)
