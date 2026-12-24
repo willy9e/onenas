@@ -287,6 +287,7 @@ export interface SuggestionGroup {
 
 export interface SuggestionGroups {
   total: number;
+  matching: number;
   groups: SuggestionGroup[];
 }
 
@@ -389,6 +390,7 @@ export interface Duplicates {
   groups: DupeGroup[];
   total_groups: number;
   total_wasted: number;
+  trash_days: number;
 }
 
 /** A filing rule. */
@@ -1363,6 +1365,7 @@ export interface AskPlan {
 export interface AskApplied {
   done: number;
   errors: string[];
+  failed: number;
   action_id: number | null;
   batch: string | null;
   message: string;
