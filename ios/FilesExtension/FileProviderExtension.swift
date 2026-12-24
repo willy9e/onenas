@@ -83,7 +83,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             case .failure(let e): completionHandler(nil, e)
             }
         }) { nas, _ in
-            try await FilesItem.find(identifier, with: nas)
+            let item = try await FilesItem.find(identifier, with: nas)
+            // The folder of something that iOS was told of can be new to it. Once that's gone, iOS has to be told, too
+            if identifier != .rootContainer { FilesSeen().add(item.key, in: item.place) }
+            return item
         }
     }
 
@@ -150,15 +153,19 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
 
     private static let atTheTop = APIError.notAllowed("Nothing can be added at the very top of your OneNAS. Choose a folder.")
 
+    /// Where something is to be added. Told that this folder is gone, iOS makes it again first.
+    private static func path(of parent: NSFileProviderItemIdentifier) throws -> String {
+        switch Ref(parent) {
+        case .root: return ""
+        case .folder(let path): return path
+        case .file, .other: throw NSFileProviderError(.noSuchItem)
+        }
+    }
+
     /// Nil when iOS can let go of its own: the NAS has it, though not here any more, or there's nothing
     /// to it.
     private static func add(_ new: New, to nas: NAS, _ progress: Progress) async throws -> FilesItem? {
-        let into: String
-        switch Ref(new.parent) {
-        case .root: into = ""
-        case .folder(let path): into = path
-        case .file, .other: throw NSFileProviderError(.noSuchItem)
-        }
+        let into = try path(of: new.parent)
         if new.type == .folder { return try await Turns.shared.alone { try await makeFolder(new, on: nas) } }
         guard new.type.map({ !$0.conforms(to: .directory) && !$0.conforms(to: .symbolicLink) }) ?? true else {
             throw turnedDown("OneNAS can't keep this kind of file.")
@@ -203,12 +210,13 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     }
 
     private static func makeFolder(_ new: New, on nas: NAS) async throws -> FilesItem {
-        let into: String
-        if case .folder(let path) = Ref(new.parent) { into = path } else { into = "" }
-        let made: FilesItem
+        let into = try path(of: new.parent), made: FilesItem
         do {
             guard !into.isEmpty else { throw atTheTop }
-            made = FilesItem(folder: try await nas.client.newFolder(in: into, name: new.name).path, files: 0, mtime: .now, canEdit: nas.canEdit)
+            let path = try await nas.client.newFolder(in: into, name: new.name).path
+            // One that iOS knew by this name is gone, or the NAS wouldn't have made another
+            if FilesSeen().ids(in: Ref.mark(new.parent)).contains(Ref.id(folder: path).rawValue) { FolderMarks.shared.made(path) }
+            made = FilesItem(folder: path, files: 0, mtime: .now, canEdit: nas.canEdit)
         } catch let refusal as APIError where refusal.isRefusal {
             guard let there = try await FilesItem.folder(at: into.isEmpty ? new.name : "\(into)/\(new.name)", on: nas) else { throw refusal }
             // One that Files has besides: iOS gives one of the two another name then, and asks again
@@ -323,14 +331,24 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             // Files says that it didn't go. iOS also takes files for changed that aren't: those are compared,
             // since one that's fetched again each time would never come to rest
             if case .file(let id) = ref, let newContents {
-                guard try await Self.isSame(nas.client.item(id), as: newContents, on: nas, progress) else {
-                    throw Self.turnedDown("OneNAS can't replace a file from here. Save it under another name.")
+                var isSame = false
+                do {
+                    isSame = try await Self.isSame(nas.client.item(id), as: newContents, on: nas, progress)
+                } catch APIError.notFound {
+                    // Told that it's gone from the NAS, iOS would delete what was written too, and nobody else has that
                 }
+                guard isSame else { throw Self.turnedDown("OneNAS can't replace a file from here. Save it under another name.") }
             }
             do {
                 if case .file(let id) = ref {
                     if changedFields.contains(.parentItemIdentifier), case .folder(let to) = Ref(parent) {
-                        try await nas.client.move(items: [id], to: to).checked()
+                        do {
+                            try await nas.client.move(items: [id], to: to).checked()
+                        } catch let refusal as APIError where refusal.isRefusal {
+                            // "New Folder with 6 Items" gets its name while they're still on their way into it
+                            guard let now = try await Turns.shared.between({ FolderMarks.shared.path(of: Ref.mark(parent), after: to) }) else { throw refusal }
+                            try await nas.client.move(items: [id], to: now).checked()
+                        }
                         FilesSeen().add(identifier.rawValue, in: Ref.mark(parent))
                         await Turns.shared.passed()
                     }
@@ -345,7 +363,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 // Told so, iOS would leave it changed here and go on asking. Told what the NAS has, it
                 // puts that back
                 log.notice("refused: \(refusal.localizedDescription, privacy: .private)")
+            } catch APIError.notFound {
+                // The file is gone, or only the folder it was to go to: looking for it tells
             }
+            if !changedFields.isDisjoint(with: [.filename, .parentItemIdentifier]) { FilesSeen().touched(identifier.rawValue) }
             return try await FilesItem.find(identifier, with: nas)
         }
     }
@@ -359,13 +380,19 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             do {
                 switch Ref(identifier) {
                 case .file(let id): try await nas.client.trash(items: [id]).checked()
-                case .folder(let path):
-                    if !options.contains(.recursive) {
-                        let there = try await nas.client.browse(path)
-                        guard there.folders.isEmpty, there.files.isEmpty else { throw NSFileProviderError(.directoryNotEmpty) }
+                case .folder(let first):
+                    var now: String? = first
+                    while let path = now {
+                        if !options.contains(.recursive) {
+                            let there = try await nas.client.browse(path)
+                            guard there.folders.isEmpty, there.files.isEmpty else { throw NSFileProviderError(.directoryNotEmpty) }
+                        }
+                        // Nothing was there, if a folder above it has got another name meanwhile
+                        let isDone = try await nas.client.trash(folders: [path]).checked().trashed > 0
+                        now = isDone ? nil : try await Turns.shared.between { FolderMarks.shared.path(of: Ref.mark(identifier), after: path) }
                     }
-                    try await nas.client.trash(folders: [path]).checked()
-                    FilesSeen().forget(Ref.mark(identifier))
+                    // `FilesSeen` keeps what was in it: iOS wants to be told that all of that is gone, too
+                    FilesSeen().touched(identifier.rawValue)
                     FolderMarks.shared.forget(Ref.mark(identifier))
                 case .root: throw APIError.notAllowed("OneNAS itself can't be deleted.")
                 case .other: break              // nothing the NAS ever had
@@ -385,6 +412,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
         switch Ref(containerItemIdentifier) {
         case .root, .folder: return FolderEnumerator(mark: Ref.mark(containerItemIdentifier), of: place)
+        case .file: return FileEnumerator(containerItemIdentifier)
         case .other where containerItemIdentifier == .workingSet: return FolderEnumerator(mark: nil, of: place)
         case .other where containerItemIdentifier == .trashContainer: throw CocoaError(.featureUnsupported)
         default: throw NSFileProviderError(.noSuchItem)
@@ -403,7 +431,7 @@ enum Ref: Sendable {
     init(_ id: NSFileProviderItemIdentifier) {
         let raw = id.rawValue
         if id == .rootContainer { self = .root }
-        else if raw.hasPrefix("d/") { self = .folder(FolderMarks.shared.path(of: Self.mark(id))) }
+        else if raw.hasPrefix("d/"), let path = FolderMarks.shared.path(of: Self.mark(id)) { self = .folder(path) }
         else if raw.hasPrefix("f/"), let n = Int(raw.dropFirst(2)) { self = .file(n) }
         else { self = .other }
     }
@@ -509,12 +537,14 @@ final class FilesItem: NSObject, NSFileProviderItem, @unchecked Sendable {
     }
 
     /// Everything directly inside a folder, unless there's more than the NAS lists (`isCut`). Files that iOS is
-    /// still adding are left out (`hasWaiting`): it gets to know of them as it's told that they've come.
+    /// still adding are left out (`hasWaiting`): it gets to know of them as it's told that they've come. One that it
+    /// knows stays in: where a file was being added that has gone again since, there can be another by now.
     static func children(of mark: String, with nas: FileProviderExtension.NAS) async throws -> (items: [FilesItem], isCut: Bool, hasWaiting: Bool) {
         try await Turns.shared.between {
-            let path = FolderMarks.shared.path(of: mark), here = Ref.id(folder: path)
-            let there = try await nas.client.browse(path), waiting = FilesSent().waiting()
-            let files = there.files.filter { !waiting.contains($0.path) }
+            guard let path = FolderMarks.shared.path(of: mark) else { throw APIError.notFound("") }
+            let here = Ref.id(folder: path), there = try await nas.client.browse(path), waiting = FilesSent().waiting()
+            let known = waiting.isEmpty ? [] : FilesSeen().ids(in: mark)
+            let files = there.files.filter { !waiting.contains($0.path) || known.contains(Ref.id(file: $0.id).rawValue) }
             let folders = there.folders.map {
                 FilesItem(folder: path.isEmpty ? $0.name : "\(path)/\($0.name)", files: $0.files, mtime: $0.mtime, locked: $0.locked == true, canEdit: nas.canEdit)
             }
@@ -536,6 +566,8 @@ extension FilesItem: FilesEntry {
 final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
     let mark: String?
     private let watch: Task<Void, Never>?
+    /// The asking that's under way. What it finds is written down as told or called off, one or the other.
+    private let look = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
     /// iOS has one of a folder for as long as that's open in Files.
     init(mark: String?, of place: NSFileProviderDomain) {
@@ -546,9 +578,12 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
 
     deinit { watch?.cancel() }
 
-    func invalidate() { watch?.cancel() }
+    func invalidate() {
+        watch?.cancel()
+        look.withLock { $0?.cancel() }
+    }
 
-    private static func anchor() -> NSFileProviderSyncAnchor {
+    static func anchor() -> NSFileProviderSyncAnchor {
         NSFileProviderSyncAnchor(Data(String(Date().timeIntervalSince1970).utf8))
     }
 
@@ -569,8 +604,9 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
 
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from syncAnchor: NSFileProviderSyncAnchor) {
         nonisolated(unsafe) let observer = observer
-        let seen = FilesSeen(), some = mark.map { [$0] } ?? FoldersOpen.shared.take()
-        Task {
+        let seen = FilesSeen(), point = syncAnchor.rawValue
+        let some = mark.map { [$0] } ?? (FilesTold().isAskedAgain(from: point, seen) ? nil : FoldersOpen.shared.take())
+        let task = Task {
             do {
                 let nas = try await FileProviderExtension.nas(), most = 40
                 let folders = some ?? seen.folders(atMost: most)
@@ -586,14 +622,19 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
                         }
                     }
                 }
+                // Before it's told: if that doesn't get there, iOS asks from the same point again
+                try look.withLock { _ in
+                    try Task.checkCancellation()
+                    round.writeDown(in: seen, .shared, from: mark == nil ? point : nil)
+                }
                 if !round.changed.isEmpty { observer.didUpdate(round.changed) }
                 if !round.gone.isEmpty { observer.didDeleteItems(withIdentifiers: round.gone.map { NSFileProviderItemIdentifier($0) }) }
-                round.writeDown(in: seen, .shared)
                 observer.finishEnumeratingChanges(upTo: Self.anchor(), moreComing: round.isMore)
             } catch {
                 observer.finishEnumeratingWithError(FileProviderExtension.filesError(error))
             }
         }
+        look.withLock { $0 = task }
     }
 
     func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
@@ -613,7 +654,7 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
                 // What had to wait can go on: iOS waits longer each time before it tries again by itself
                 if wasAway || now.hasWaiting { try? await manager.signalErrorResolved(NSFileProviderError(.serverUnreachable)) }
                 (wasAway, hasSaidSo) = (false, false)
-                if FilesRound.stamp(now.items) != FilesSeen().stamp(of: mark) {
+                if FilesSeen().isNews(now.items, in: mark) {
                     FoldersOpen.shared.hasChanged(mark)
                     try? await manager.signalEnumerator(for: .workingSet)
                 }
@@ -627,5 +668,43 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
             }
             try? await Task.sleep(for: .seconds(20))
         }
+    }
+}
+
+/// For a file that's open in an app. iOS wants to hear of that one alone, and takes a refusal for the news that
+/// it's gone.
+final class FileEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
+    private let id: NSFileProviderItemIdentifier
+
+    init(_ id: NSFileProviderItemIdentifier) { self.id = id }
+
+    func invalidate() {}
+
+    func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
+        nonisolated(unsafe) let observer = observer
+        Task {
+            do {
+                observer.didEnumerate([try await FilesItem.find(id, with: FileProviderExtension.nas())])
+                observer.finishEnumerating(upTo: nil)
+            } catch {
+                observer.finishEnumeratingWithError(FileProviderExtension.filesError(error))
+            }
+        }
+    }
+
+    func enumerateChanges(for observer: NSFileProviderChangeObserver, from syncAnchor: NSFileProviderSyncAnchor) {
+        nonisolated(unsafe) let observer = observer
+        Task {
+            do {
+                observer.didUpdate([try await FilesItem.find(id, with: FileProviderExtension.nas())])
+                observer.finishEnumeratingChanges(upTo: FolderEnumerator.anchor(), moreComing: false)
+            } catch {
+                observer.finishEnumeratingWithError(FileProviderExtension.filesError(error))
+            }
+        }
+    }
+
+    func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
+        completionHandler(FolderEnumerator.anchor())
     }
 }

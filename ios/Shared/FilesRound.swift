@@ -19,14 +19,20 @@ struct FilesRound<Entry: FilesEntry>: Sendable {
 
     private(set) var changed: [Entry] = []
     private(set) var gone: Set<String> = []
+    /// The marks of the folders among them.
+    private var lost: [String] { gone.filter { $0.hasPrefix("d/") }.map { String($0.dropFirst(2)) } }
     /// There was more to tell than goes in one telling: iOS is to ask again.
     private(set) var isMore = false
     private var notes: [Note] = []
+    /// The folders it tells all of.
+    private var told: [String] = []
     /// Files that were found in another folder than the one they were in.
     private var moved: [Entry] = []
 
     private struct Note: Sendable {
         var mark: String
+        /// What was known to be in it before the NAS was asked.
+        var known: Set<String>
         var ids: [String]
         var beyond: [String]
         var stamp: String?
@@ -47,10 +53,10 @@ struct FilesRound<Entry: FilesEntry>: Sendable {
     ///   - most: how many things are enough for one telling. iOS has a limit, and an extension little memory.
     ///   - asks: how many files that are missing are asked for by themselves.
     ///   - find: a file or folder as it is now, or nil when the NAS doesn't have it.
-    static func look(at marks: [String], isAll: Bool, seen: FilesSeen, most: Int = 4000, asks: Int = 100,
+    static func look(at marks: [String], isAll: Bool, seen: FilesSeen, places: FolderMarks = .shared, most: Int = 4000, asks: Int = 100,
                      list: @Sendable (String) async throws -> List, find: @escaping @Sendable (String) async throws -> Entry?) async throws -> Self {
         var round = Self(), isAll = isAll, troubles = 0
-        var looks: [(mark: String, ids: [String], isCut: Bool, stamp: String)] = []
+        var looks: [(mark: String, known: Set<String>, ids: [String], isCut: Bool, stamp: String)] = []
         for mark in marks {
             guard round.changed.count < most else {
                 round.isMore = true
@@ -58,9 +64,13 @@ struct FilesRound<Entry: FilesEntry>: Sendable {
                 break
             }
             do {
-                let now = try await list(mark), stamp = Self.stamp(now.items)
-                if stamp != seen.stamp(of: mark) { round.changed += now.items }
-                looks.append((mark, now.items.map(\.key), now.isCut, stamp))
+                // First what's known: a file that's added in Files meanwhile may not be on the list yet, and isn't missing
+                let known = seen.ids(in: mark), now = try await list(mark), stamp = Self.stamp(now.items)
+                if stamp != seen.stamp(of: mark) {
+                    round.changed += now.items
+                    round.told.append(mark)
+                }
+                looks.append((mark, known, now.items.map(\.key), now.isCut, stamp))
             } catch APIError.notFound where !mark.isEmpty {
                 round.gone.insert("d/" + mark)          // not one of this account's any more
             } catch let trouble as APIError where trouble.isAboutOneFolder && troubles < 2 {
@@ -69,14 +79,29 @@ struct FilesRound<Entry: FilesEntry>: Sendable {
             }
         }
 
-        // The folders in a folder are always all listed. A file that isn't there may be in another folder by
-        // now, and a list that was cut short leaves some out: a new name pushes another off its end
-        let here = Set(looks.flatMap(\.ids))
+        // The folders in a folder are always all listed: one that isn't there is gone. The NAS lists one it doesn't
+        // have as empty, so where no other list tells, it's asked for by itself
+        let folders = Set(looks.flatMap { $0.known.filter { $0.hasPrefix("d/") } })
+        var here = Set(looks.flatMap(\.ids))
+        let empty = looks.filter { $0.ids.isEmpty && !$0.mark.isEmpty }.map { "d/" + $0.mark }.filter { !here.contains($0) && !folders.contains($0) }
+        for (folder, entry) in zip(empty, try await Self.find(empty, with: find)) where entry == nil { round.gone.insert(folder) }
+        round.gone.formUnion(folders.subtracting(here))
+        // It can have gone just after it was listed itself, or after a folder deep in it was: what those lists say
+        // isn't so any more
+        while let n = looks.firstIndex(where: { !$0.ids.isEmpty && places.isWithin($0.mark, round.lost) }) {
+            round.changed.removeAll { $0.place == looks[n].mark }
+            looks[n].ids = []
+            here = Set(looks.flatMap(\.ids))
+            round.gone.formUnion(folders.subtracting(here))
+        }
+
+        // A file that isn't there may be in another folder by now, and a list that was cut short leaves some
+        // out: a new name pushes another off its end
         var missing: [(look: Int, id: String)] = [], beyond: [(look: Int, id: String)] = []
         for (n, look) in looks.enumerated() {
             let known = look.isCut ? seen.beyond(in: look.mark) : []
-            for id in seen.ids(in: look.mark).subtracting(here).sorted() {
-                if id.hasPrefix("d/") { round.gone.insert(id) } else if known.contains(id) { beyond.append((n, id)) } else { missing.append((n, id)) }
+            for id in look.known.subtracting(here).sorted() where !id.hasPrefix("d/") {
+                if known.contains(id) { beyond.append((n, id)) } else { missing.append((n, id)) }
             }
         }
         // Those that were found beyond the end before come last, and others of them each time
@@ -102,26 +127,23 @@ struct FilesRound<Entry: FilesEntry>: Sendable {
                 unsure.insert(one.look)
             }
         }
-        // The NAS lists a folder it doesn't have as an empty one
-        let empty = looks.filter { $0.ids.isEmpty && !$0.mark.isEmpty }.map { "d/" + $0.mark }.filter { !here.contains($0) && !round.gone.contains($0) }
-        for (folder, entry) in zip(empty, try await Self.find(empty, with: find)) where entry == nil { round.gone.insert(folder) }
+        // With a folder goes all that was in it. iOS wants to hear of each, and keeps the folder until it has
+        round.gone.formUnion(seen.inside(round.lost, places).subtracting(here).subtracting(round.changed.map(\.key)))
 
         // The folder shown last is written down last, and so stays the first to be looked at
         round.notes = looks.indices.reversed().map {
-            Note(mark: looks[$0].mark, ids: looks[$0].ids + left[$0], beyond: still[$0], stamp: unsure.contains($0) ? nil : looks[$0].stamp)
+            Note(mark: looks[$0].mark, known: looks[$0].known, ids: looks[$0].ids + left[$0], beyond: still[$0], stamp: unsure.contains($0) ? nil : looks[$0].stamp)
         }
         return round
     }
 
-    /// Once iOS has been told all of it.
-    func writeDown(in seen: FilesSeen, _ marks: FolderMarks) {
-        let lost = gone.filter { $0.hasPrefix("d/") }.map { String($0.dropFirst(2)) }
-        let notes = notes.filter { note in !lost.contains { marks.isWithin(note.mark, $0) } }
-        for mark in lost {
-            seen.forget(mark, marks)
-            marks.forget(mark)
-        }
-        for note in notes { seen.remember(note.ids, beyond: note.beyond, in: note.mark, stamp: note.stamp) }
+    /// Once iOS has been told all of it. `point` is where it asked from.
+    func writeDown(in seen: FilesSeen, _ marks: FolderMarks, _ last: FilesTold = FilesTold(), from point: Data? = nil) {
+        if let point, !changed.isEmpty || !gone.isEmpty { last.keep(told, gone: gone, from: point) }
+        let lost = lost, notes = notes.filter { !marks.isWithin($0.mark, lost) }
+        if !lost.isEmpty { seen.forget(lost, marks) }
+        lost.forEach(marks.forget)
+        for note in notes { seen.remember(note.ids, beyond: note.beyond, in: note.mark, stamp: note.stamp, known: note.known) }
         // iOS has something in that folder now, whether it has been opened in Files or not
         for file in moved { seen.add(file.key, in: file.place) }
     }
@@ -148,8 +170,14 @@ extension FilesSeen {
     /// Files opens a folder and lists it. What it knew of in there before and isn't on the list is looked for at
     /// the next look round: nobody has told iOS yet that it's gone.
     func opened<Entry: FilesEntry>(_ mark: String, _ items: [Entry], isCut: Bool) {
-        let here = items.map(\.key), others = ids(in: mark).subtracting(here).sorted()
-        remember(here + others, in: mark, stamp: others.isEmpty || isCut ? FilesRound.stamp(items) : nil)
+        let here = items.map(\.key), known = ids(in: mark), others = known.subtracting(here).sorted()
+        remember(here + others, in: mark, stamp: others.isEmpty || isCut ? FilesRound.stamp(items) : nil, known: known)
+    }
+
+    /// Whether iOS is to ask what has changed, for a folder that's open. The NAS lists one that's gone as empty, too:
+    /// once iOS knows, there's nothing more to tell of it.
+    func isNews<Entry: FilesEntry>(_ items: [Entry], in mark: String) -> Bool {
+        FilesRound.stamp(items) != stamp(of: mark) && !(items.isEmpty && ids(in: mark).isEmpty)
     }
 }
 

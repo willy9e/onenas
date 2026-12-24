@@ -238,13 +238,54 @@ final class FilesFixTests: XCTestCase {
     func testTwoFoldersWhoseNamesReadTheSame() throws {
         let marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
         let one = "Docs/Mu\u{308}ller", other = "Docs/M\u{fc}ller"
+        // Renamed from the one to the other
+        marks.moved(one, to: other)
+        XCTAssertEqual(marks.path(of: one).map { Array($0.utf8) }, Array(other.utf8))
+        XCTAssertEqual(Array(marks.mark(of: other).utf8), Array(one.utf8))
         marks.moved(one, to: "Docs/Paul")
-        XCTAssertEqual(Array(marks.path(of: one).utf8), Array("Docs/Paul".utf8))
-        XCTAssertEqual(Array(marks.path(of: other).utf8), Array(other.utf8))
+        XCTAssertEqual(marks.path(of: one).map { Array($0.utf8) }, Array("Docs/Paul".utf8))
+        XCTAssertEqual(marks.path(of: other).map { Array($0.utf8) }, Array(other.utf8))
         XCTAssertEqual(Array(marks.mark(of: other).utf8), Array(other.utf8))
     }
 
+    /// What's to be done to a folder that isn't where it was is done where it is by now, but never to another one that
+    /// has got the first name of one that's gone.
+    func testWhereAFolderIsByNow() throws {
+        let marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
+        XCTAssertNil(marks.path(of: "2025/May", after: "2025/May"))
+        marks.moved("2025", to: "2025 old")
+        XCTAssertEqual(marks.path(of: "2025/May", after: "2025/May"), "2025 old/May")
+        XCTAssertNil(marks.path(of: "2025/May", after: "2025 old/May"))
+        marks.moved("2025/May", to: "2025 old/Spring")
+        XCTAssertEqual(marks.path(of: "2025/May", after: "2025 old/May"), "2025 old/Spring")
+        marks.forget("2025/May")
+        XCTAssertNil(marks.path(of: "2025/May", after: "2025 old/Spring"))
+        marks.moved("2025", to: "2025")
+        XCTAssertEqual(marks.path(of: "2025/June", after: "2025 old/June"), "2025/June")
+        marks.moved("2025", to: "2024")
+        marks.forget("2025")
+        XCTAssertNil(marks.path(of: "2025", after: "2024"))
+    }
+
+    /// A folder is deleted in Files, and another put in its place. iOS can ask for the first to be deleted once more.
+    func testAFolderMadeWhereOneWas() throws {
+        let marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
+        marks.moved("Docs/untitled folder", to: "Docs/A")
+        for old in ["Docs/untitled folder", "Docs/B"] {
+            let path = try XCTUnwrap(marks.path(of: old))
+            marks.made(path)
+            let new = marks.mark(of: path)
+            XCTAssertNotEqual(new, old)
+            XCTAssertNotEqual(marks.path(of: old), path)
+            XCTAssertNotEqual(marks.path(of: old + "/c"), path + "/c")
+            marks.forget(old)
+            XCTAssertEqual(marks.path(of: new), path)
+            XCTAssertEqual(marks.path(of: new + "/c"), path + "/c")
+        }
+    }
+
     /// Folders made, renamed and deleted as it comes: each keeps the mark it got first, and no two have the same.
+    /// Some go on the web, and Files hears of it later. The mark of one that's gone never stands for another.
     func testFoldersKeepTheirMarksWhateverHappens() throws {
         let marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
         var seed: UInt64 = 7
@@ -253,14 +294,18 @@ final class FilesFixTests: XCTestCase {
             return Int(seed >> 33) % n
         }
         var folders: [(path: String, mark: String)] = []           // as the NAS has them, and as Files knows them
-        for step in 0..<600 {
+        var gone: Set<String> = []                                 // the marks of those that Files still has
+        for step in 0..<1200 {
             let names = ["a", "b", "c", "untitled folder"], above = folders.isEmpty || roll(3) == 0 ? "" : folders[roll(folders.count)].path + "/"
-            switch roll(5) {
-            case 0, 1:
+            switch roll(7) {
+            case 0, 1, 2:
                 let path = above + names[roll(names.count)]
                 guard above.split(separator: "/").count < 4, !folders.contains(where: { $0.path == path }) else { continue }
+                // Made in Files, or on the web, where nobody notices that it's another one
+                if gone.contains(marks.mark(of: path)), roll(2) == 0 { marks.made(path) }
                 folders.append((path, marks.mark(of: path)))
-            case 2, 3:
+                gone.remove(marks.mark(of: path))
+            case 3, 4:
                 guard !folders.isEmpty else { continue }
                 let it = folders[roll(folders.count)], up = (it.path as NSString).deletingLastPathComponent
                 let path = (up.isEmpty ? "" : up + "/") + names[roll(names.count)]
@@ -269,16 +314,26 @@ final class FilesFixTests: XCTestCase {
                 for i in folders.indices where folders[i].path == it.path || folders[i].path.hasPrefix(it.path + "/") {
                     folders[i].path = path + folders[i].path.dropFirst(it.path.count)
                 }
-            default:
+            case 5:
                 guard !folders.isEmpty, roll(3) == 0 else { continue }
-                let it = folders[roll(folders.count)]
-                marks.forget(it.mark)
+                let it = folders[roll(folders.count)], those = folders.filter { $0.path == it.path || $0.path.hasPrefix(it.path + "/") }
                 folders.removeAll { $0.path == it.path || $0.path.hasPrefix(it.path + "/") }
+                if roll(2) == 0 { marks.forget(it.mark) } else { gone.formUnion(those.map(\.mark)) }
+            default:
+                guard !gone.isEmpty else { continue }
+                let one = gone.sorted()[roll(gone.count)]
+                marks.forget(one)
+                gone = gone.filter { $0 != one && !$0.hasPrefix(one + "/") }
             }
             XCTAssertEqual(Set(folders.map(\.mark)).count, folders.count, "step \(step)")
+            XCTAssertTrue(gone.isDisjoint(with: folders.map(\.mark)), "step \(step)")
             for one in folders {
                 XCTAssertEqual(marks.path(of: one.mark), one.path, "step \(step)")
                 XCTAssertEqual(marks.mark(of: one.path), one.mark, "step \(step)")
+            }
+            for one in gone {
+                guard let path = marks.path(of: one) else { continue }
+                XCTAssertFalse(folders.contains { $0.path == path }, "\(one) stands for \(path), step \(step)")
             }
         }
         XCTAssertGreaterThan(folders.count, 5)
@@ -369,7 +424,7 @@ final class FilesFixTests: XCTestCase {
         XCTAssertEqual(seen.ids(in: "2025" + end), ["f/2"])
         XCTAssertEqual(seen.ids(in: "2026" + end), [])
         XCTAssertEqual(Set(seen.folders()), ["2024" + end, "2025" + end])
-        seen.forget("2024" + end)
+        seen.forget(["2024" + end])
         XCTAssertEqual(seen.folders(), ["2025" + end])
     }
 
@@ -401,7 +456,7 @@ final class FilesFixTests: XCTestCase {
         XCTAssertEqual(seen.stamp(of: "Bills"), "abc")
         // Known by its first name, wherever it is by now
         marks.moved("Bills/New", to: "Bills/Old")
-        seen.forget("Bills/New", marks)
+        seen.forget(["Bills/New"], marks)
         XCTAssertEqual(Set(seen.folders()), ["Bills", "Bills/Newer"])
     }
 
@@ -472,34 +527,38 @@ final class FilesFixTests: XCTestCase {
         }
     }
 
-    /// Whatever happens on the NAS and in Files, and in whatever order it's looked at: iOS ends up with what's on
-    /// the NAS, and is never told that a file is gone which is still in a folder it knows.
+    /// Whatever happens on the NAS and in Files, in whatever order it's looked at, and though some answers never get
+    /// to iOS: it ends up with what's on the NAS, and is never told that a file is gone which is still in a folder
+    /// it knows, unless the one it was shown in is gone. It takes nothing away by itself, not even with a folder.
     func testFilesEndsUpWithWhatTheNASHas() async throws {
         for seed in [2, 5, 31] as [UInt64] {
             var dice = Dice(state: seed), number = 0
             let marks = FolderMarks(file: try folder().appendingPathComponent("marks.json")), seen = FilesSeen(shelf: try folder())
-            let drive = Locked(Drive()), trouble = Locked<String?>(nil)
-            var phone: [String: Thing] = [:]
+            let told = FilesTold(file: try folder().appendingPathComponent("told.json"))
+            let drive = Locked(Drive()), trouble = Locked<String?>(nil), sudden = Locked<String?>(nil)
+            var phone: [String: Thing] = [:], point = 0
 
             func tell(_ round: FilesRound<Thing>) {
                 for one in round.changed { phone[one.key] = one }
                 for key in round.gone {
-                    if let n = Int(key.dropFirst(2)), key.hasPrefix("f/"), let there = drive.value.files[n] {
+                    if let n = Int(key.dropFirst(2)), key.hasPrefix("f/"), let there = drive.value.files[n], !round.gone.contains("d/" + (phone[key]?.place ?? "")) {
                         XCTAssertFalse(seen.folders(atMost: .max).contains(there.folder), "\(key) is in \(there.folder), seed \(seed)")
                     }
                     phone[key] = nil
-                    guard key.hasPrefix("d/") else { continue }
-                    let gone = String(key.dropFirst(2))
-                    phone = phone.filter { $0.value.place != gone && !$0.value.place.hasPrefix(gone + "/") }
                 }
-                round.writeDown(in: seen, marks)
             }
             func look(at some: [String]? = nil) async throws {
                 for turn in 0... {
-                    let round = try await FilesRound<Thing>.look(at: some ?? seen.folders(atMost: .max), isAll: some == nil, seen: seen, most: 12, asks: 3) { mark in
+                    let from = Data("\(point)".utf8), some = told.isAskedAgain(from: from, seen) ? nil : some
+                    let round = try await FilesRound<Thing>.look(at: some ?? seen.folders(atMost: .max), isAll: some == nil, seen: seen, places: marks, most: 12, asks: 3) { mark in
                         if trouble.value == mark { throw APIError.server(status: 500, message: "") }
+                        // On the web, one can go right after it was listed
+                        defer { if sudden.value == mark, !mark.isEmpty { drive.value.remove(mark) } }
                         return drive.value.list(mark)
                     } find: { drive.value.find($0) }
+                    round.writeDown(in: seen, marks, told, from: from)
+                    if Int.random(in: 0..<8, using: &dice) == 0 { continue }          // it never gets there
+                    point += 1
                     tell(round)
                     guard round.isMore else { return }
                     XCTAssertLessThan(turn, 200, "It never comes to an end")
@@ -535,6 +594,7 @@ final class FilesFixTests: XCTestCase {
                         drive.value.files[file]!.folder = to
                         phone[there.key]!.place = to
                         seen.add(there.key, in: to)
+                        seen.touched(there.key)
                     }
                 case 16:
                     // Made in Files
@@ -548,14 +608,16 @@ final class FilesFixTests: XCTestCase {
                 case 17, 18: try await look(at: Array(known.shuffled(using: &dice).prefix(2)))
                 default:
                     trouble.value = known.randomElement(using: &dice)
+                    sudden.value = step % 3 == 0 ? known.randomElement(using: &dice) : nil
                     try await look()
-                    trouble.value = nil
+                    (trouble.value, sudden.value) = (nil, nil)
                 }
             }
 
             for _ in 0..<40 { try await look() }            // three files at a time are asked for
             let known = seen.folders(atMost: .max)
             XCTAssertGreaterThan(known.count, 5)
+            for one in phone.values { XCTAssertTrue(drive.value.folders.contains(one.place), "\(one.key) is left of \(one.place), seed \(seed)") }
             for mark in known {
                 XCTAssertTrue(drive.value.folders.contains(mark), "\(mark) isn't there any more, seed \(seed)")
                 let there = drive.value.list(mark), here = phone.values.filter { $0.place == mark }
@@ -564,7 +626,7 @@ final class FilesFixTests: XCTestCase {
                 for one in here where one.key.hasPrefix("f/") { XCTAssertEqual(drive.value.files[Int(one.key.dropFirst(2))!]?.folder, mark, "\(one.key), seed \(seed)") }
             }
             // Nothing has changed since: there's nothing to tell
-            let quiet = try await FilesRound<Thing>.look(at: known.filter { !drive.value.list($0).isCut }, isAll: true, seen: seen) { drive.value.list($0) } find: { drive.value.find($0) }
+            let quiet = try await FilesRound<Thing>.look(at: known.filter { !drive.value.list($0).isCut }, isAll: true, seen: seen, places: marks) { drive.value.list($0) } find: { drive.value.find($0) }
             XCTAssertEqual(quiet.changed, [])
             XCTAssertEqual(quiet.gone, [])
         }
@@ -575,13 +637,13 @@ final class FilesFixTests: XCTestCase {
         seen.remember(["f/1"], in: "a")
         seen.remember(["f/2"], in: "b")
         seen.remember(["f/3"], in: "c")
-        let round = try await FilesRound<Thing>.look(at: ["a", "b", "c"], isAll: true, seen: seen) { mark in
+        let round = try await FilesRound<Thing>.look(at: ["a", "b", "c"], isAll: true, seen: seen, places: marks) { mark in
             if mark == "a" { throw APIError.server(status: 500, message: "") }
             if mark == "b" { throw APIError.notFound("") }          // another account's
             return ([Thing(key: "f/4", place: "c", looks: "")], false)
         } find: { $0 == "f/3" ? Thing(key: "f/3", place: "e", looks: "") : nil }
         XCTAssertEqual(round.changed.map(\.key), ["f/4", "f/3"])
-        XCTAssertEqual(round.gone, ["d/b"])
+        XCTAssertEqual(round.gone, ["d/b", "f/2"], "With a folder goes what was in it")
         round.writeDown(in: seen, marks)
         XCTAssertEqual(seen.ids(in: "a"), ["f/1"], "Nothing is known of it, so nothing is said")
         XCTAssertEqual(seen.ids(in: "c"), ["f/4"])
@@ -594,6 +656,146 @@ final class FilesFixTests: XCTestCase {
                 XCTFail("\(error)")
             } catch { XCTAssertNotNil(error as? APIError) }
         }
+    }
+
+    /// iOS adds several files at once, and a look round can be under way meanwhile.
+    func testFilesAddedSideBySide() async throws {
+        let seen = FilesSeen(shelf: try folder())
+        await withTaskGroup(of: Void.self) { group in
+            for n in 1...100 {
+                group.addTask { seen.add("f/\(n)", in: "Bills") }
+                group.addTask { n % 2 == 0 ? seen.remember([], in: "Bills", stamp: "abc", known: []) : seen.untold("Bills") }
+            }
+        }
+        XCTAssertEqual(seen.ids(in: "Bills").count, 100)
+    }
+
+    /// The NAS lists a folder that's gone as an empty one. For as long as it stays open in Files, iOS isn't to be told so
+    /// again every time it's looked at.
+    func testAFolderThatIsGoneIsNoNewsForLong() async throws {
+        let seen = FilesSeen(shelf: try folder()), marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
+        let one = Thing(key: "f/1", place: "Bills", looks: "")
+        seen.opened("Bills", [one], isCut: false)
+        XCTAssertFalse(seen.isNews([one], in: "Bills"))
+        XCTAssertTrue(seen.isNews([Thing](), in: "Bills"))
+        let round = try await FilesRound<Thing>.look(at: ["Bills"], isAll: false, seen: seen, places: marks) { _ in ([], false) } find: { _ in nil }
+        XCTAssertEqual(round.gone, ["d/Bills", "f/1"])
+        round.writeDown(in: seen, marks)
+        XCTAssertFalse(seen.isNews([Thing](), in: "Bills"))
+        XCTAssertTrue(seen.isNews([one], in: "Bills"), "It's back")
+    }
+
+    /// A file that's added in Files while its folder is being listed isn't on that list yet, and isn't gone either.
+    func testAFileAddedWhileItsFolderIsListed() async throws {
+        let seen = FilesSeen(shelf: try folder()), marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
+        seen.remember(["f/1"], in: "Bills")
+        let one = Thing(key: "f/1", place: "Bills", looks: ""), two = Thing(key: "f/2", place: "Bills", looks: "")
+        let round = try await FilesRound<Thing>.look(at: ["Bills"], isAll: true, seen: seen, places: marks) { _ in
+            seen.add("f/2", in: "Bills")
+            return ([one], false)
+        } find: { $0 == "f/2" ? two : nil }
+        XCTAssertEqual(round.gone, [])
+        round.writeDown(in: seen, marks)
+        XCTAssertEqual(seen.ids(in: "Bills"), ["f/1", "f/2"])
+    }
+
+    /// iOS keeps a folder that's gone until it has been told the same of all that was in it.
+    func testWithAFolderGoesAllThatWasInIt() async throws {
+        let seen = FilesSeen(shelf: try folder()), marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
+        seen.remember(["d/Old", "d/New"], in: "")
+        seen.remember(["f/1", "f/2", "d/Old/a"], in: "Old")
+        seen.remember(["f/3"], in: "Old/a")
+        seen.add("f/4", in: "Old/b/c")                             // found there, and never opened in Files
+        seen.remember(["f/2"], in: "New")                          // moved there in Files
+        var drive = Drive(folders: ["", "New"], files: [2: ("New", "two")])
+        let round = try await FilesRound<Thing>.look(at: [""], isAll: false, seen: seen, places: marks) { [drive] in drive.list($0) } find: { [drive] in drive.find($0) }
+        XCTAssertEqual(round.gone, ["d/Old", "d/Old/a", "d/Old/b", "d/Old/b/c", "f/1", "f/3", "f/4"])
+        round.writeDown(in: seen, marks)
+        XCTAssertEqual(Set(seen.folders()), ["", "New"])
+
+        // One that goes on the web just after it was listed, and one deep in it, and before the one it's in is
+        seen.add("f/5", in: "New/a/b")
+        let old = Drive(folders: ["", "New", "New/a", "New/a/b"], files: [2: ("New", "two"), 5: ("New/a/b", "five")])
+        drive = Drive()
+        let next = try await FilesRound<Thing>.look(at: ["New/a/b", "New", ""], isAll: true, seen: seen, places: marks) { [drive] in ($0.isEmpty ? drive : old).list($0) } find: { [drive] in drive.find($0) }
+        XCTAssertEqual(next.changed, [])
+        XCTAssertEqual(next.gone, ["d/New", "d/New/a", "d/New/a/b", "f/2", "f/5"])
+    }
+
+    /// On the web a folder was deleted, and in Files another one got its name. Only the first is gone.
+    func testAFolderWithTheNameOfOneThatIsGone() async throws {
+        let seen = FilesSeen(shelf: try folder()), marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
+        seen.remember(["d/Bills", "d/Bills new"], in: "")
+        seen.remember(["f/1"], in: "Bills")
+        seen.remember(["f/2"], in: "Bills new")
+        marks.moved("Bills new", to: "Bills")
+        XCTAssertNil(marks.path(of: "Bills"), "What's done to it mustn't be done to the other")
+        let new = Thing(key: "d/Bills new", place: "", looks: "Bills"), two = Thing(key: "f/2", place: "Bills new", looks: "")
+        let round = try await FilesRound<Thing>.look(at: ["", "Bills", "Bills new"], isAll: true, seen: seen, places: marks) { mark in
+            guard marks.path(of: mark) != nil else { throw APIError.notFound("") }
+            return ([mark.isEmpty ? new : two], false)
+        } find: { _ in nil }
+        XCTAssertEqual(round.gone, ["d/Bills", "f/1"])
+        round.writeDown(in: seen, marks)
+        // iOS can ask for it to be deleted, or hear that it's gone, once more
+        marks.forget("Bills")
+        XCTAssertEqual(Set(seen.folders()), ["", "Bills new"])
+        XCTAssertEqual(marks.path(of: "Bills new"), "Bills")
+        XCTAssertEqual(marks.mark(of: "Bills"), "Bills new")
+    }
+
+    /// iOS may end the extension before it has the answer. It asks from the same point again then.
+    func testAnAnswerThatGotLostIsGivenAgain() async throws {
+        let seen = FilesSeen(shelf: try folder()), marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
+        let told = FilesTold(file: try folder().appendingPathComponent("told.json")), point = Data("1".utf8)
+        seen.remember(["d/Bills", "d/Old"], in: "")
+        seen.remember(["f/1", "f/2"], in: "Bills")
+        seen.remember(["f/3"], in: "Old")
+        let drive = Drive(folders: ["", "Bills"], files: [2: ("Bills", "two"), 4: ("Bills", "four")])
+        func look() async throws -> FilesRound<Thing> {
+            try await FilesRound.look(at: seen.folders(), isAll: true, seen: seen, places: marks) { drive.list($0) } find: { drive.find($0) }
+        }
+        XCTAssertFalse(told.isAskedAgain(from: point, seen))
+        let first = try await look()
+        XCTAssertEqual(first.gone, ["d/Old", "f/1", "f/3"])
+        XCTAssertEqual(Set(first.changed.map(\.key)), ["d/Bills", "f/2", "f/4"])
+        first.writeDown(in: seen, marks, told, from: point)
+
+        XCTAssertTrue(told.isAskedAgain(from: point, seen))
+        let again = try await look()
+        XCTAssertEqual(again.gone, first.gone)
+        XCTAssertEqual(Set(again.changed.map(\.key)), Set(first.changed.map(\.key)))
+        again.writeDown(in: seen, marks, told, from: point)
+
+        XCTAssertFalse(told.isAskedAgain(from: Data("2".utf8), seen), "It has got there")
+        let quiet = try await look()
+        XCTAssertEqual(quiet.changed, [])
+        XCTAssertEqual(quiet.gone, [])
+    }
+
+    /// What's done in Files can be undone on the web before anybody looks. The folder is then as iOS was last told,
+    /// and only iOS has it otherwise.
+    func testWhatWasDoneInFilesAndUndoneOnTheWeb() async throws {
+        let seen = FilesSeen(shelf: try folder()), marks = FolderMarks(file: try folder().appendingPathComponent("marks.json"))
+        let drive = Drive(folders: ["", "Bills", "Bills/Old", "Books"], files: [1: ("Bills", "one"), 2: ("Books", "two")])
+        for mark in ["", "Bills", "Books"] { seen.opened(mark, drive.list(mark).items, isCut: false) }
+        func look() async throws -> Set<String> {
+            let round = try await FilesRound<Thing>.look(at: seen.folders(), isAll: true, seen: seen, places: marks) { drive.list($0) } find: { drive.find($0) }
+            round.writeDown(in: seen, marks)
+            return Set(round.changed.map(\.key))
+        }
+        let before = try await look()
+        XCTAssertEqual(before, [])
+        seen.touched("d/Bills/Old")             // deleted, and put back from the Trash
+        let folder = try await look()
+        XCTAssertEqual(folder, ["d/Bills/Old", "f/1"])
+        seen.add("f/1", in: "Books")            // moved there, and back again
+        seen.touched("f/1")
+        let file = try await look()
+        XCTAssertEqual(file, ["d/Bills/Old", "f/1", "f/2"])
+        let after = try await look()
+        XCTAssertEqual(after, [])
+        XCTAssertEqual(seen.ids(in: "Books"), ["f/2"])
     }
 
     func testAFolderIsListedAgainWhenAFileWasMovedMeanwhile() async throws {

@@ -6,7 +6,7 @@ import Foundation
 enum FilesMemory {
     /// For when the place goes from the Files app: what was known of it was the last account's.
     static func forget() {
-        for shelf in [FilesSeen().shelf, FilesSent().shelf, FolderMarks.shared.file] { try? FileManager.default.removeItem(at: shelf) }
+        for shelf in [FilesSeen().shelf, FilesSent().shelf, FilesTold().file, FolderMarks.shared.file] { try? FileManager.default.removeItem(at: shelf) }
     }
 
     /// The name of the file about something whose own name can be long, or have a slash in it.
@@ -30,15 +30,26 @@ struct FolderMarks: Sendable {
     var file = SharedStore.container.appendingPathComponent("files-marks.json")
     private static let lock = NSLock()
 
-    func path(of mark: String) -> String {
+    /// Nil when it's gone and another folder is in its place. iOS can still ask for things to be done to it, and
+    /// they mustn't be done to that one.
+    func path(of mark: String) -> String? {
         Self.lock.withLock { Self.path(of: mark, in: read()) }
+    }
+
+    /// Where it is by now, if it or a folder it's in has got another name since it was at `old`. Nil for one that's
+    /// known to be gone: its first name says nothing any more, and can be another's.
+    func path(of mark: String, after old: String) -> String? {
+        Self.lock.withLock {
+            let all = read()
+            guard let (its, _) = Self.closest(\.mark, to: mark, in: all), Self.rest(of: old, below: its.path) == nil else { return nil }
+            return Self.path(of: mark, in: all)
+        }
     }
 
     func mark(of path: String) -> String {
         Self.lock.withLock {
-            let all = read()
-            let mark = Self.closest(\.path, to: path, in: all).map { $0.mark + $1 } ?? path
-            guard let (other, rest) = Self.closest(\.mark, to: mark, in: all), other.path + rest != path else { return mark }
+            let all = read(), mark = Self.mark(of: path, in: all)
+            guard let (other, rest) = Self.closest(\.mark, to: mark, in: all), !Self.isSame(other.path + rest, path) else { return mark }
             // iOS knows another one by that, which had this place before it got its own name. No path begins
             // with a slash, so this is nobody's
             let new = Now(mark: "//" + UUID().uuidString, path: String(decoding: path.utf8.dropLast(rest.utf8.count), as: UTF8.self))
@@ -47,44 +58,59 @@ struct FolderMarks: Sendable {
         }
     }
 
+    /// Made in Files just now, where there was one before. iOS can ask for that one to be deleted once more, so this
+    /// one gets a mark that was never another's.
+    func made(_ path: String) {
+        Self.lock.withLock {
+            write(read().filter { Self.rest(of: $0.path, below: path) == nil } + [Now(mark: "//" + UUID().uuidString, path: path)])
+        }
+    }
+
     /// The NAS has given it another name.
     func moved(_ mark: String, to path: String) {
         Self.lock.withLock {
             var all = read()
-            let old = Self.path(of: mark, in: all)
-            guard old != path else { return }
+            guard let old = Self.path(of: mark, in: all), !Self.isSame(old, path) else { return }
             // Nothing was there, or the NAS wouldn't have put it there: what's still said of that place is old
             all.removeAll { Self.rest(of: $0.path, below: path) != nil }
             for i in all.indices {
                 if let rest = Self.rest(of: all[i].path, below: old) { all[i].path = path + rest }
             }
-            if !all.contains(where: { $0.mark == mark }) { all.append(Now(mark: mark, path: path)) }
+            if !all.contains(where: { Self.isSame($0.mark, mark) }) { all.append(Now(mark: mark, path: path)) }
             write(all)
         }
     }
 
-    /// iOS knows that it's gone, with all that was in it.
+    /// iOS knows that it's gone, with all that was in it. It can be told so more than once.
     func forget(_ mark: String) {
         Self.lock.withLock {
             let all = read(), path = Self.path(of: mark, in: all)
-            let left = all.filter { Self.rest(of: $0.mark, below: mark) == nil && Self.rest(of: $0.path, below: path) == nil }
+            let left = all.filter { one in Self.rest(of: one.mark, below: mark) == nil && path.flatMap { Self.rest(of: one.path, below: $0) } == nil }
             if left != all { write(left) }
         }
     }
 
-    /// Whether it's that folder itself, or anywhere inside it.
-    func isWithin(_ mark: String, _ top: String) -> Bool {
-        Self.lock.withLock {
+    /// Whether it's one of these folders itself, or anywhere inside one. Of those that are gone only the marks still
+    /// say so.
+    func isWithin(_ mark: String, _ tops: [String]) -> Bool {
+        if tops.contains(where: { Self.rest(of: mark, below: $0) != nil }) { return true }
+        return Self.lock.withLock {
             let all = read()
-            return Self.rest(of: Self.path(of: mark, in: all), below: Self.path(of: top, in: all)) != nil
+            guard let path = Self.path(of: mark, in: all) else { return false }
+            return tops.contains { Self.path(of: $0, in: all).flatMap { Self.rest(of: path, below: $0) } != nil }
         }
     }
 
     private func read() -> [Now] { (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([Now].self, from: $0) } ?? [] }
     private func write(_ all: [Now]) { try? JSONEncoder().encode(all).write(to: file, options: .atomic) }
 
-    private static func path(of mark: String, in all: [Now]) -> String {
-        closest(\.mark, to: mark, in: all).map { $0.path + $1 } ?? mark
+    private static func path(of mark: String, in all: [Now]) -> String? {
+        let path = closest(\.mark, to: mark, in: all).map { $0.path + $1 } ?? mark
+        return path.hasPrefix("/") || !isSame(self.mark(of: path, in: all), mark) ? nil : path
+    }
+
+    private static func mark(of path: String, in all: [Now]) -> String {
+        closest(\.path, to: path, in: all).map { $0.mark + $1 } ?? path
     }
 
     /// What's written down of a folder itself, or else of the closest one it's in, and the way on from there.
@@ -92,8 +118,10 @@ struct FolderMarks: Sendable {
         all.compactMap { one in rest(of: whole, below: one[keyPath: what]).map { (one, $0) } }.min { $0.1.utf8.count < $1.1.utf8.count }
     }
 
-    /// Empty for the folder itself, "/a/b" for what's in it, nil for any other. Byte for byte: two names that
-    /// read the same can be two folders to the NAS.
+    /// Byte for byte: two names that read the same can be two folders to the NAS.
+    private static func isSame(_ one: String, _ other: String) -> Bool { one.utf8.elementsEqual(other.utf8) }
+
+    /// Empty for the folder itself, "/a/b" for what's in it, nil for any other. Byte for byte, too.
     private static func rest(of whole: String, below top: String) -> String? {
         guard whole.utf8.starts(with: top.utf8) else { return nil }
         let rest = whole.utf8.dropFirst(top.utf8.count)
@@ -145,6 +173,9 @@ struct FilesSeen: Sendable {
     /// A file for each folder: its mark on the first line, its stamp (`FilesRound.stamp`) on the second if there's
     /// one ("=…"), then what was in it ("~f/…" for what's `beyond` its list).
     var shelf = SharedStore.container.appendingPathComponent("files-seen", isDirectory: true)
+    /// iOS adds several files at once, and asks what has changed meanwhile: one mustn't be written down without
+    /// the other.
+    private static let lock = NSLock()
 
     private func file(_ mark: String) -> URL { shelf.appendingPathComponent(FilesMemory.name(mark)) }
 
@@ -155,6 +186,22 @@ struct FilesSeen: Sendable {
     func ids(in mark: String) -> Set<String> {
         let lines = Self.lines(file(mark))
         return lines.first == mark ? Set(lines.dropFirst().filter { !$0.hasPrefix("=") }.map { $0.hasPrefix("~") ? String($0.dropFirst()) : $0 }) : []
+    }
+
+    /// All that goes with folders that are gone: the folders in them, and what was in each. What was moved out of
+    /// them in Files is known in another folder by now, and stays.
+    func inside(_ gone: [String], _ marks: FolderMarks) -> Set<String> {
+        guard !gone.isEmpty else { return [] }
+        let all = folders(atMost: .max), those = all.filter { marks.isWithin($0, gone) }
+        var inside = Set(those.flatMap(ids))
+        for var mark in those {
+            // iOS has the folders on the way there too, though they may never have been opened in Files
+            while marks.isWithin(mark, gone), inside.insert("d/" + mark).inserted {
+                mark = mark.lastIndex(of: "/").map { String(mark[..<$0]) } ?? ""
+            }
+        }
+        for mark in all where !those.contains(mark) { inside.subtract(ids(in: mark)) }
+        return inside
     }
 
     /// Files that were found in the folder, though its list was cut short before it came to them.
@@ -170,8 +217,12 @@ struct FilesSeen: Sendable {
         return String(lines[1].dropFirst())
     }
 
-    func remember(_ ids: [String], beyond: [String] = [], in mark: String, stamp: String? = nil) {
-        write([mark] + (stamp.map { ["=" + $0] } ?? []) + ids + beyond.map { "~" + $0 })
+    /// `known` is what was known to be in it before the NAS was asked: what has been added in Files since stays.
+    func remember(_ ids: [String], beyond: [String] = [], in mark: String, stamp: String? = nil, known: Set<String>? = nil) {
+        Self.lock.withLock {
+            let since = known.map { self.ids(in: mark).subtracting($0).subtracting(ids) } ?? []
+            write([mark] + (stamp.map { ["=" + $0] } ?? []) + ids + since + beyond.map { "~" + $0 })
+        }
     }
 
     private func write(_ lines: [String]) {
@@ -181,9 +232,11 @@ struct FilesSeen: Sendable {
 
     /// Put there in Files just now.
     func add(_ id: String, in mark: String) {
-        guard !ids(in: mark).contains(id) else { return }
-        let lines = Self.lines(file(mark))
-        write((lines.first == mark ? lines : [mark]) + [id])
+        Self.lock.withLock {
+            guard !ids(in: mark).contains(id) else { return }
+            let lines = Self.lines(file(mark))
+            write((lines.first == mark ? lines : [mark]) + [id])
+        }
     }
 
     /// A folder made in Files. iOS never asks what's in one it made itself, so from now on it's looked at.
@@ -191,9 +244,25 @@ struct FilesSeen: Sendable {
         if Self.lines(file(mark)).first != mark { remember([], in: mark) }
     }
 
-    /// Of a folder that's gone, and of all that were in it.
-    func forget(_ mark: String, _ marks: FolderMarks = .shared) {
-        for one in folders(atMost: .max) where marks.isWithin(one, mark) { try? FileManager.default.removeItem(at: file(one)) }
+    /// iOS wasn't told all of it after all.
+    func untold(_ mark: String) {
+        Self.lock.withLock {
+            if stamp(of: mark) != nil { write([mark] + Self.lines(file(mark)).dropFirst(2)) }
+        }
+    }
+
+    /// Something was done to it in Files, so iOS has it otherwise than it was last told. That can be undone on the web
+    /// before anybody looks, and the folder it was in looks then as if there were nothing to tell.
+    func touched(_ id: String) {
+        for file in (try? FileManager.default.contentsOfDirectory(at: shelf, includingPropertiesForKeys: nil)) ?? [] {
+            let lines = Self.lines(file)
+            if lines.contains(id), let mark = lines.first { untold(mark) }
+        }
+    }
+
+    /// Of folders that are gone, and of all that were in them.
+    func forget(_ gone: [String], _ marks: FolderMarks = .shared) {
+        for one in folders(atMost: .max) where marks.isWithin(one, gone) { try? FileManager.default.removeItem(at: file(one)) }
     }
 
     /// The folders Files has been shown, the last one listed first.
@@ -211,6 +280,34 @@ struct FilesSeen: Sendable {
             }
             return mark
         }
+    }
+}
+
+/// What iOS was told the last time it asked what had changed. That may never have got there: iOS can end the
+/// extension at any moment, and itself with the iPhone. It asks from the same point then as it did before, and
+/// has to be told all of it once more, since `FilesSeen` has it as told.
+struct FilesTold: Sendable {
+    private struct Answer: Codable {
+        /// Where iOS asked from.
+        var point: Data
+        /// The folders it was told all of.
+        var folders: [String]
+        var gone: [String]
+    }
+
+    var file = SharedStore.container.appendingPathComponent("files-told.json")
+
+    func keep(_ folders: [String], gone: Set<String>, from point: Data) {
+        try? JSONEncoder().encode(Answer(point: point, folders: folders, gone: gone.sorted())).write(to: file, options: .atomic)
+    }
+
+    /// Whether iOS asks for the last answer again. The next look at all the folders gives it, then.
+    func isAskedAgain(from point: Data, _ seen: FilesSeen) -> Bool {
+        guard let last = (try? Data(contentsOf: file)).flatMap({ try? JSONDecoder().decode(Answer.self, from: $0) }), last.point == point else { return false }
+        last.folders.forEach(seen.untold)
+        // In whatever folder it was: anything that isn't where it's looked for is asked for by itself
+        if !last.gone.isEmpty { seen.remember(seen.ids(in: "").union(last.gone).sorted(), in: "") }
+        return true
     }
 }
 
