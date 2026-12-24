@@ -113,6 +113,8 @@ enum Route: Hashable {
     case settings
     case offline
     case page(Page)
+    /// What's waiting in Review for one folder ("" is the top folder).
+    case reviewGroup(String)
 }
 
 extension View {
@@ -138,6 +140,7 @@ extension View {
                 case .settings: SettingsView()
                 case .offline: OfflineView()
                 case .page(let page): PageView(page: page)
+                case .reviewGroup(let folder): ReviewScreen(group: folder)
                 }
             }
             .background(Theme.bg.ignoresSafeArea())

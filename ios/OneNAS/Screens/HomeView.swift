@@ -173,7 +173,8 @@ struct HomeView: View {
                     VStack(spacing: 0) {
                         ForEach(groups, id: \.self) { group in
                             CardDivider()
-                            NavigationLink(value: Page.review.route) {
+                            // A folder's row opens what's waiting for that folder, as on the web
+                            NavigationLink(value: Route.reviewGroup(group.key ?? "")) {
                                 HStack(spacing: 10) {
                                     Text(group.key?.isEmpty == false ? group.key! : "(top folder)")
                                         .font(.subheadline).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)

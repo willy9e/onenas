@@ -208,7 +208,7 @@ struct StatusView: View {
                 }
             } else {
                 Upkeep.Fact(label: "Re-reading files", value: "Off")
-                quiet("Turn it on in Settings, NAS settings, Safety.")
+                quiet("Turn it on in Settings, NAS settings, Backups, Bit-rot check and versions.")
             }
         }
     }

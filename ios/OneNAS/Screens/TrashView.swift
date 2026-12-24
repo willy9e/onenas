@@ -139,7 +139,7 @@ struct TrashView: View {
     /// that is the owner's to know: the setting is theirs.
     nonisolated static func rule(days: Int, owner: Bool) -> String {
         let what = "Things you deleted, duplicates set aside, and originals OneNAS replaced."
-        let place = "Settings, NAS settings, Reading and filing"
+        let place = "Settings, NAS settings, Rules, Organizing"
         return days > 0 ? "\(what) Each is deleted for good \(days) days after it came in\(owner ? " (change it in \(place))" : "")."
                         : "\(what) Nothing is deleted automatically\(owner ? " (\(place))" : "")."
     }
