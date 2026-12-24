@@ -145,10 +145,12 @@ read-only access to your files), `intake` (inbox, email, searchable PDFs, cloud 
 
 - **The first run is slow** on a big NAS: every file is read once, newest first. Progress is on
   the Status page. If the AI's computer is asleep, text is still read and the AI's part waits for it.
-- **Nothing is ever deleted.** The only things that move files are suggestions you approve, inbox
-  auto-filing (off unless you turn it on), duplicates you choose to set aside (they go to
-  `_to_delete`), and searchable-PDF conversion (the original goes to `_originals`). All moves can
-  be undone from History.
+- **Nothing is deleted without a stop in the Trash.** The only things that move files are suggestions
+  you approve, inbox auto-filing (off unless you turn it on), what you move, rename or delete yourself,
+  duplicates you choose to set aside, and searchable-PDF conversion (the original goes to `_originals`).
+  All moves can be undone from History. What you delete or set aside goes to the Trash (the folder
+  `_to_delete`), and each thing there is deleted for good 30 days after it came in. Settings → Rules
+  changes the days; 0 keeps everything until you empty the Trash yourself.
 - **Photos** in your photo folders (Settings → General) are left to Immich and never sent to the AI.
 
 ## Updates
