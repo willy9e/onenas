@@ -1247,13 +1247,21 @@ export interface FilesOffsiteRestored {
   folder: string;
   night: string;
   ok: boolean;
+  at: string;
   to?: string;
   error?: string;
 }
 
+export interface FilesOffsitePuttingBack {
+  folder: string;
+  night: string;
+  to: string;
+  at: string;
+}
+
 export interface FilesOffsiteStatus {
-  state: "running" | "done" | "failed" | "held";
-  message: string;
+  state?: "running" | "done" | "failed" | "held";
+  message?: string;
   at: string;
   folders?: string[];
   versions_removed?: number;
@@ -1269,6 +1277,7 @@ export interface FilesOffsite {
   missing: string[];
   days: number;
   status: FilesOffsiteStatus | null;
+  putting_back: FilesOffsitePuttingBack[];
 }
 
 export interface CleanupFile {

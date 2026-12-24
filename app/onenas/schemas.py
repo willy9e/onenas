@@ -1228,13 +1228,22 @@ class FilesOffsiteRestored(TypedDict):
     folder: str
     night: str
     ok: bool
-    to: NotRequired[str]
+    at: ISOTime                     # when it ended
+    to: NotRequired[str]            # none for one that failed on an older OneNAS
     error: NotRequired[str]
 
 
+class FilesOffsitePuttingBack(TypedDict):
+    folder: str
+    night: str
+    to: str
+    at: ISOTime                     # since when
+
+
 class FilesOffsiteStatus(TypedDict):
-    state: Literal["running", "done", "failed", "held"]     # held: off-site copies are on hold (changes.py)
-    message: str
+    # state and message: how the copy stands. None when a folder was put back before anything was copied
+    state: NotRequired[Literal["running", "done", "failed", "held"]]     # held: off-site copies are on hold (changes.py)
+    message: NotRequired[str]
     at: ISOTime
     folders: NotRequired[list[str]]
     versions_removed: NotRequired[int]
@@ -1250,6 +1259,7 @@ class FilesOffsite(TypedDict):
     missing: list[str]              # chosen folders that aren't on the NAS
     days: int
     status: FilesOffsiteStatus | None
+    putting_back: list[FilesOffsitePuttingBack]
 
 
 # ---------------------------------------------------------------- clean-up

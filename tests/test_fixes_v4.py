@@ -1,9 +1,11 @@
 """Fixes to the off-site copies and the settings file: what's said when the storage doesn't answer, when a
 copy can't start, was cut short or found nothing to copy, and how putting a folder back went. Nothing here
 runs rclone or reaches a network: a stand-in answers in its place."""
+import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from types import SimpleNamespace
 
@@ -183,3 +185,179 @@ def test_a_copy_whose_database_went_away_isnt_shown_as_under_way(cl, monkeypatch
     with pytest.raises(Enough):
         loops[0]()
     assert cl.get("/api/offsite/files").json()["status"]["state"] == "failed"
+
+
+# ---------------------------------------------------------------- putting a folder back
+class Storage:
+    """Stands in for rclone. Copying a folder back puts a file there, waits for end(), and then works or fails with
+    what end() was given. Everything else is done at once."""
+    def __init__(self):
+        self.let_go, self.error, self.copies = threading.Event(), "", 0
+
+    def __call__(self, args, timeout=0):
+        if args[0] == "copy":
+            self.copies += 1
+            os.makedirs(args[2], exist_ok=True)
+            with open(os.path.join(args[2], "a.txt"), "w") as f:
+                f.write("a")
+            assert self.let_go.wait(20), "nobody ended it"
+            self.let_go.clear()
+            if self.error:
+                raise RuntimeError(self.error)
+        return ""
+
+    def end(self, error=""):
+        """The copy ends, and so does the thread that was waiting for it."""
+        self.error = error
+        self.let_go.set()
+        assert _until(lambda: not any(t.name.endswith("(go)") for t in threading.enumerate()))
+        self.let_go.clear()
+
+
+@pytest.fixture()
+def storage(cl, monkeypatch):
+    from onenas import offsite, offsite_files
+    s = Storage()
+    monkeypatch.setattr(offsite, "_rclone", s)
+    monkeypatch.setattr(offsite_files, "restore_check", lambda fs: {"ok": True, "checked": 0, "bad": []})
+    yield s
+    s.end()                                     # one that a failed test left waiting
+
+
+def _status(cl):
+    return cl.get("/api/offsite/files").json()["status"]
+
+
+def _put_back(cl, night="current"):
+    r = cl.post("/api/offsite/files/restore", json={"folder": "V4/Docs", "night": night})
+    assert r.status_code == 200, r.text
+    return r.json()["to"]
+
+
+def _iphone(status, before, to):
+    """How putting V4/Docs back into `to` went, or None while it hasn't ended, as the iPhone app tells it from the status:
+    `before` is the one from right before it asked (ios/OneNAS/Screens/OffsiteFilesView.swift, PutBack.outcome). The app
+    people have goes on doing it this way."""
+    def known(st):
+        r = (st or {}).get("restored")
+        return r and {k: r.get(k) for k in ("folder", "night", "ok", "to", "error")}
+    r = known(status)
+    if not r or r["folder"] != "V4/Docs" or r["night"] != "current" or (r == known(before) and status["at"] == (before or {}).get("at")):
+        return None
+    return r if r["ok"] is not True or r["to"] == to else None
+
+
+def _copy_now():
+    from onenas import db, offsite_files
+    with db.connect() as c:
+        assert offsite_files.run(c, force=True) is True
+
+
+def test_how_a_put_back_went_outlives_the_next_copy(cl, storage):
+    _copy_now()
+    before = _status(cl)
+    time.sleep(1.1)                             # times are written to the second
+    to = _put_back(cl)
+    assert _iphone(_status(cl), before, to) is None
+    storage.end()
+    st = _status(cl)
+    assert _iphone(st, before, to) == {"folder": "V4/Docs", "night": "current", "ok": True, "to": to, "error": None}
+    _copy_now()                                 # the night's copy says how it went in words of its own
+    later = _status(cl)
+    assert later.get("restored") == st["restored"] and later["at"] > before["at"]
+    # nor does putting a folder back touch the word of the copy, its time included
+    assert {k: v for k, v in st.items() if k != "restored"} == before and st["restored"]["at"] > st["at"]
+    assert _history(cl, "Put") == [f"Put back V4/Docs into {to}"]
+
+
+def test_a_put_back_before_anything_was_copied(cl, storage):
+    """A rebuilt NAS that fetches its files back: the page has no copy to speak of, and none is said to be under way."""
+    to = _put_back(cl)
+    storage.end()
+    st = _status(cl)
+    assert _iphone(st, None, to) and sorted(st) == ["at", "restored"] and st["at"] == st["restored"]["at"]
+
+
+def test_a_second_try_is_told_from_the_first(cl, storage):
+    """Both fail the same way, and a copy ends while the second one is under way."""
+    tries = []
+    for _ in range(2):
+        before = _status(cl)
+        time.sleep(1.1)
+        to = _put_back(cl)
+        _copy_now()
+        assert _iphone(_status(cl), before, to) is None
+        storage.end("Couldn't reach the storage")
+        tries.append(_iphone(_status(cl), before, to))
+        assert tries[-1] and tries[-1]["to"] == to and tries[-1]["ok"] is False
+        # it looks like the whole folder, and isn't
+        assert tries[-1]["error"] == f"Couldn't reach the storage. What had come by then is in {to}: put it back again to get all of it."
+    assert tries[0]["to"] != tries[1]["to"] and len(_history(cl, "Putting back V4/Docs failed: Couldn't reach the storage")) == 2
+
+
+def test_a_put_back_doesnt_bring_an_older_word_of_the_copy_back(cl, storage, monkeypatch):
+    """It read the copy's word and wrote it back with its own beside it: a copy that ended in between was under way again, for good."""
+    from onenas import db, offsite_files
+    with db.connect() as c:
+        offsite_files._status(c, state="running", message="Copying V4/Docs (1 of 1)", folders=["V4/Docs"])
+    _put_back(cl)
+    read, ended = offsite_files.status, []
+
+    def and_then_it_ends(conn):
+        was = read(conn)
+        ended.append(offsite_files._status(conn, state="done", message="Copied 1 folder in 9 s", folders=["V4/Docs"]))
+        return was
+    with monkeypatch.context() as m:
+        m.setattr(offsite_files, "status", and_then_it_ends)
+        storage.end()
+        if not ended:                           # it never looked at the copy's word, which is as good
+            with db.connect() as c:
+                and_then_it_ends(c)
+    st = _status(cl)
+    assert st["state"] == "done" and st["restored"]["ok"]
+
+
+def test_a_put_back_cut_short_by_a_restart_is_said_to_be(cl, storage, monkeypatch):
+    from onenas import offsite, offsite_files
+    monkeypatch.setattr(offsite, "threading", SimpleNamespace(Thread=lambda **kw: SimpleNamespace(start=lambda: None)))
+    to = _put_back(cl)
+    assert _until(lambda: storage.copies == 1)
+    offsite.start()                                     # one that's under way is left alone
+    assert _status(cl) is None
+    monkeypatch.setattr(offsite_files, "_at_it", set(), raising=False)      # OneNAS restarts: nobody is at it any more
+    offsite.start()
+    went = _iphone(_status(cl), None, to)
+    assert went and went["ok"] is False
+    assert went["error"] == f"it was cut short when OneNAS restarted. What had come by then is in {to}: put it back again to get all of it."
+    assert _history(cl, "Putting back V4/Docs failed: it was cut short")
+    _put_back(cl)                                       # and that starts anew
+    assert _until(lambda: storage.copies == 2)
+
+
+def test_a_put_back_under_way_is_on_the_page_and_keeps_no_connection(cl, storage):
+    from onenas import db
+    to = _put_back(cl)
+    assert _until(lambda: storage.copies == 1)
+    # it can go on for hours, and the pages need the connections to the database
+    assert _until(lambda: (s := db._pool.get_stats())["pool_available"] == s["pool_size"])
+    assert _put_back(cl) == to and storage.copies == 1 and len(_history(cl, "Started putting back")) == 1      # pressed twice
+    o = cl.get("/api/offsite/files").json()
+    assert [(p["folder"], p["night"], p["to"]) for p in o["putting_back"]] == [("V4/Docs", "current", to)] and o["status"] is None
+    storage.end()
+    o = cl.get("/api/offsite/files").json()
+    assert o["putting_back"] == [] and o["status"]["restored"]["to"] == to
+
+
+def test_what_an_older_onenas_wrote_of_a_put_back_is_still_shown(cl, storage):
+    """It kept it inside the copy's status, with the status's time as its own, and said of one that failed only why."""
+    from onenas import db
+    old = {"folder": "V4/Docs", "night": "current", "ok": False, "error": "Couldn't reach the storage"}
+    for copy in ({}, {"state": "done", "message": "Copied 1 folder in 9 s", "folders": ["V4/Docs"]}):
+        with db.connect() as c:
+            db.set_state(c, "files_offsite_status", json.dumps({**copy, "restored": old, "at": "2026-12-20T03:00:00+00:00"}))
+        assert _status(cl) == {**copy, "restored": {**old, "at": "2026-12-20T03:00:00+00:00"}, "at": "2026-12-20T03:00:00+00:00"}
+    before = _status(cl)
+    to = _put_back(cl)                                  # the same one again: what the first came to is no word of this one
+    assert "restored" not in _status(cl) and _iphone(_status(cl), before, to) is None
+    storage.end()
+    assert _iphone(_status(cl), before, to)["to"] == to

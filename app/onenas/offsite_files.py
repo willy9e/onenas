@@ -27,6 +27,8 @@ from . import accounts, activity, config, db, offsite
 log = logging.getLogger("onenas.offsite_files")
 router = APIRouter()
 _lock = threading.Lock()
+_put_lock = threading.Lock()                # around what's written down of folders being put back
+_at_it: set[str] = set()                    # where this process is putting folders back to
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECK_FILES = 3
 CHECK_MAX = 20 * 1024 * 1024
@@ -54,8 +56,12 @@ def status(conn):
         return None
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 def _status(conn, **kw):
-    kw["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    kw["at"] = _now()
     db.set_state(conn, "files_offsite_status", json.dumps(kw))
 
 
@@ -144,7 +150,12 @@ def run(conn, force=False) -> bool | None:
 
 
 def settle(conn):
-    """A "running" that nobody is at any more, left by a restart: say so (as offsite.settle does for backups)."""
+    """What a restart cut short is said to be: folders that were being put back, and a copy that still says
+    "running" with nobody at it (as offsite.settle does for backups)."""
+    with _put_lock:
+        lost = [p for p in _put_backs(conn)["going"] if p["to"] not in _at_it]
+    for p in lost:
+        _ended(conn, p, "it was cut short when OneNAS restarted")
     if (status(conn) or {}).get("state") != "running" or not _lock.acquire(blocking=False):
         return
     try:
@@ -186,13 +197,61 @@ def prune() -> int:
     return n
 
 
+# ---------------------------------------------------------------- putting a folder back
+# What's written down of it is kept apart from the copy's status: the two go on side by side, and neither
+# may write over what the other said.
+def _put_backs(conn) -> dict:
+    """The folders being put back now ("going"), and how the one that ended last went ("last")."""
+    try:
+        return json.loads(db.get_state(conn, "files_offsite_put_backs") or "null") or {"going": [], "last": None}
+    except ValueError:
+        return {"going": [], "last": None}
+
+
+def _begun(conn, one: dict) -> dict:
+    """Write down that a folder is being put back. Gives back the one that's at it when it is already: it was
+    pressed twice."""
+    with _put_lock:
+        put = _put_backs(conn)
+        for p in put["going"]:
+            if p["to"] in _at_it and (p["folder"], p["night"]) == (one["folder"], one["night"]):
+                return p
+        db.set_state(conn, "files_offsite_put_backs", json.dumps({**put, "going": [*put["going"], one]}))
+        _at_it.add(one["to"])
+    return one
+
+
+def _ended(conn, one: dict, error="") -> None:
+    """Write down how it went: on the page until the next one ends, and in History."""
+    if error and os.path.isdir(os.path.join(config.DATA_ROOT, one["to"])):        # it looks like the whole folder, and isn't
+        error = f"{error.rstrip('. ')}. What had come by then is in {one['to']}: put it back again to get all of it."
+    went = {**one, "at": _now(), "ok": not error, **({"error": error} if error else {})}
+    with _put_lock:
+        going = [p for p in _put_backs(conn)["going"] if p["to"] != one["to"]]
+        db.set_state(conn, "files_offsite_put_backs", json.dumps({"going": going, "last": went}))
+    activity.log("system", f"Putting back {one['folder']} failed: {error}" if error else f"Put back {one['folder']} into {one['to']}", who="", conn=conn)
+
+
+def _shown(conn) -> tuple[dict | None, list[dict]]:
+    """The status as the apps read it, with how the folder put back last went as "restored", and the ones being put
+    back. The iPhone app takes one that failed for the end of the one it asked for when the folder and night are the
+    same, so what the last try came to isn't shown while that same one is tried again."""
+    st, put = status(conn) or {}, _put_backs(conn)
+    old = st.pop("restored", None)                # an older OneNAS kept it in the status, whose time was then its own
+    last = put["last"] or (old and {**old, "at": st["at"]})
+    if last and not any((p["folder"], p["night"]) == (last["folder"], last["night"]) for p in put["going"]):
+        st = {**(st if "state" in st else {"at": last["at"]}), "restored": last}
+    return (st if "state" in st or "restored" in st else None), put["going"]
+
+
 # ---------------------------------------------------------------- Settings → Backups
 @router.get("/api/offsite/files")
 def get_files():
     with db.connect() as c:
-        st = status(c)
+        st, putting = _shown(c)
     return {"configured": configured(), "destination_ready": offsite.configured(), "folders": config.FILES_OFFSITE,
-            "missing": [f for f in config.FILES_OFFSITE if f not in folders()], "days": config.FILES_OFFSITE_DAYS, "status": st}
+            "missing": [f for f in config.FILES_OFFSITE if f not in folders()], "days": config.FILES_OFFSITE_DAYS,
+            "status": st, "putting_back": putting}
 
 
 @router.get("/api/offsite/files/versions")
@@ -237,16 +296,26 @@ def restore(request: Request, body: dict = Body(...)):
     if folder not in config.FILES_OFFSITE or (night != "current" and not DAY.match(night)):
         raise HTTPException(400, "Choose one of the folders copied off-site")
     src = f"files:current/{folder}" if night == "current" else f"files:versions/{night}/{folder}"
-    stamp = datetime.now().strftime("%Y-%m-%d %H%M")
+    stamp = datetime.now().strftime("%Y-%m-%d %H%M%S")         # to the second: each try has a place of its own
     dest = os.path.join(config.DATA_ROOT, "_restored", f"{stamp} {night}", folder)
+    one = {"folder": folder, "night": night, "to": os.path.relpath(dest, config.DATA_ROOT), "at": _now()}
+    with db.connect() as c:
+        at_it = _begun(c, one)
+    if at_it is not one:
+        return {"ok": True, "to": at_it["to"]}
 
     def go():
-        with db.connect() as c:
-            try:
-                offsite._rclone(["copy", src, dest], timeout=24 * 3600)
-                _status(c, **{**(status(c) or {}), "restored": {"folder": folder, "night": night, "to": os.path.relpath(dest, config.DATA_ROOT), "ok": True}})
-            except Exception as e:
-                _status(c, **{**(status(c) or {}), "restored": {"folder": folder, "night": night, "ok": False, "error": str(e)[:300]}})
+        error = ""
+        try:
+            offsite._rclone(["copy", src, dest], timeout=24 * 3600)
+        except Exception as e:
+            error = str(e)[:300] or "the copy stopped"
+            log.warning("putting back %s failed: %s", folder, error)
+        try:
+            with db.connect() as c:                # not before: it takes hours, and the pages need the connections
+                _ended(c, one, error)
+        finally:
+            _at_it.discard(one["to"])
     threading.Thread(target=go, daemon=True).start()
     activity.log("system", f"Started putting back {folder} ({night}) from off-site", request)
-    return {"ok": True, "to": os.path.relpath(dest, config.DATA_ROOT)}
+    return {"ok": True, "to": one["to"]}

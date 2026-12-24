@@ -1,15 +1,25 @@
 // Settings → Backups → Your files off-site: which folders, how long to keep earlier versions, and putting a folder back
-import type { Actions } from "./types";
-import { api, esc, fmtDate, fmtDateTime, guard, toast } from "./dom";
+import type { Actions, FilesOffsite } from "./types";
+import { $maybe, api, esc, fmtDate, fmtDateTime, guard, toast } from "./dom";
 import { V } from "./settings";
 import { S } from "./state";
 
+/** How the copy stands, what's being put back, and how the folder put back last went: each with a time of its own */
+function standing() {
+  const o = S.offf, st = o?.status, back = st?.restored;
+  const lines = [
+    st?.state ? `${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${fmtDateTime(st.at)}${st.check ? ` · ${st.check.checked} file${st.check.checked === 1 ? "" : "s"} read back ${st.check.ok ? "and matched" : "and didn't match"}` : ""}` : "",
+    ...(o?.putting_back ?? []).map(p => `… Putting back ${esc(p.folder)} into <code>${esc(p.to)}</code> · since ${fmtDateTime(p.at)}`),
+    back ? `${back.ok ? `✓ Put back ${esc(back.folder)} into <code>${esc(back.to)}</code>` : `✕ Putting back ${esc(back.folder)} failed: ${esc(back.error)}`} · ${fmtDateTime(back.at)}` : "",
+  ].filter(Boolean);
+  return `<div id="offfst">${lines.length ? `<div class="card note small ${st?.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${lines.map(l => `<div>${l}</div>`).join("")}</div>` : ""}</div>`;
+}
+
 export function offFilesHTML() {
-  const o = S.offf, st = o?.status, nights = S.offNights;
+  const o = S.offf, nights = S.offNights;
   if (o && !o.destination_ready) return `<p class="small muted">Set up <b>Off-site copy</b> above first (where copies go, and a passphrase). Then choose folders here to send there too.</p>`;
   return `<div id="offfbox"><p class="small muted">Send the folders you choose there too, every night, encrypted with the same passphrase. File and folder names are encrypted as well. Changed and deleted files are kept as they were for the days you set, so one you changed by mistake, or ransomware got to, can be put back.</p>
-    ${st ? `<div class="card note small ${st.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${fmtDateTime(st.at)}${st.check ? ` · ${st.check.checked} file${st.check.checked === 1 ? "" : "s"} read back ${st.check.ok ? "and matched" : "and didn't match"}` : ""}
-      ${st.restored ? `<div>${st.restored.ok ? `Put back ${esc(st.restored.folder)} into <code>${esc(st.restored.to ?? "")}</code>` : `Putting back ${esc(st.restored.folder)} failed: ${esc(st.restored.error ?? "")}`}</div>` : ""}</div>` : ""}
+    ${standing()}
     <div class="field"><label>Folders to copy (one per line)</label><textarea data-k="files_offsite" data-list="lines" rows="4" placeholder="Documents&#10;Photos/Family">${esc((V("files_offsite") || []).join("\n"))}</textarea>
       ${o?.missing.length ? `<div class="small warnt">Not on the NAS: ${o.missing.map(esc).join(", ")}</div>` : ""}</div>
     <div class="field"><label>Keep earlier versions and deleted files for (days)</label><input type="number" min="1" max="3650" data-k="files_offsite_days" data-num="1" value="${V("files_offsite_days") ?? 30}" style="max-width:140px"></div>
@@ -22,6 +32,16 @@ export function offFilesHTML() {
 
 const redraw = () => { const b = document.getElementById("offfbox"); if (b) b.outerHTML = offFilesHTML(); };
 
+let timer: ReturnType<typeof setTimeout> | undefined;
+/** Asks how it goes for as long as a folder is being put back and the page is open. Only that is drawn: something may be typed below */
+async function follow() {
+  clearTimeout(timer);
+  S.offf = await api<FilesOffsite>("/api/offsite/files").catch(() => S.offf);
+  const st = $maybe("#offfst"); if (!st) return;
+  st.outerHTML = standing();
+  if (S.offf?.putting_back.length) timer = setTimeout(follow, 5000);
+}
+
 export const actions = {
   offfRun: () => guard(async () => { await api("/api/offsite/files/run", { method: "POST" }); toast("Copying in the background. It's on this page when it's done.", 4000); }),
   offfNights: () => guard(async () => { S.offNights = (await api<{ nights: string[] }>("/api/offsite/files/versions")).nights; redraw(); }),
@@ -29,5 +49,6 @@ export const actions = {
     const folder = (document.getElementById("offfFolder") as HTMLSelectElement).value, night = (document.getElementById("offfNight") as HTMLSelectElement).value;
     const r = await api<{ to: string }>("/api/offsite/files/restore", { method: "POST", body: { folder, night } });
     toast(`Putting it back into ${r.to}. Big folders take a while.`, 5000);
+    await follow();
   }),
 } satisfies Actions;
