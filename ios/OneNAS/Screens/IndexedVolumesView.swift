@@ -158,8 +158,7 @@ struct IndexedVolumesView: View {
             Upkeep.Notice(icon: "externaldrive.badge.xmark", title: "Not connected",
                           text: "Added to OneNAS, but not there right now: \(away.joined(separator: ", ")). The files on \(away.count == 1 ? "it" : "them") stay in search instead of counting as deleted.",
                           warn: true) {
-                // The web app has no row for a drive that's unplugged, and so no way to take one off the list
-                // but to change something else
+                // The rows below are the drives that are there: this is the way to take one off that isn't
                 AskingButton("Stop indexing \(Self.listed(away))", question: "Stop indexing \(Self.listed(away))?",
                              detail: "\(Self.forgetting(away.count)) OneNAS restarts for a moment.", yes: "Stop indexing", role: .destructive) {
                     send(Change(want: Self.connected(s)), from: s, keepsEdits: true)

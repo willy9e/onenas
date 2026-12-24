@@ -90,9 +90,10 @@ enum Volumes {
     }
 
     /// The folders to leave out with one more among them, as the web app adds one to its list. Nil
-    /// when it's there already.
+    /// when it's there already. The others go back as the NAS has them: a folder's name can end with a space,
+    /// and without it the NAS would leave out another one, and forget the files in that.
     static func leavingOut(_ folder: String, from now: [String]) -> [String]? {
-        let list = now.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let list = now.filter { !$0.allSatisfy(\.isWhitespace) }
         return isLeftOut(folder, in: list) ? nil : list + [folder]
     }
 

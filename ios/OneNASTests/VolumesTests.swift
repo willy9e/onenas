@@ -256,7 +256,8 @@ final class VolumesTests: XCTestCase {
         var went = try await client.leaveOut(folder: "Media")
         XCTAssertTrue(went)
         XCTAssertEqual(asked, ["GET /api/settings", "PUT /api/settings"])
-        XCTAssertEqual(try sent("PUT /api/settings"), ["exclude_folders": ["Backups/Old laptop", "Scans", "Media"]])
+        XCTAssertEqual(try sent("PUT /api/settings"), ["exclude_folders": ["Backups/Old laptop", "Scans ", "Media"]],
+                       "The ones it had go back as it has them")
 
         // Left out already, on the web meanwhile: nothing to save
         client = nas(["GET /api/settings": [settings], "PUT /api/settings": [settings]])
@@ -265,8 +266,9 @@ final class VolumesTests: XCTestCase {
         XCTAssertEqual(asked, ["GET /api/settings"])
 
         XCTAssertEqual(Volumes.leavingOut("Media", from: []), ["Media"])
-        XCTAssertEqual(Volumes.leavingOut("Media", from: ["A", "", "  ", " B "]), ["A", "B", "Media"])
-        XCTAssertNil(Volumes.leavingOut("Media", from: ["A", " Media "]))
+        XCTAssertEqual(Volumes.leavingOut("Media", from: ["A", "", "  ", "Old "]), ["A", "Old ", "Media"])
+        XCTAssertNil(Volumes.leavingOut("Media", from: ["A", "Media"]))
+        XCTAssertEqual(Volumes.leavingOut("Media", from: ["A", "Media "]), ["A", "Media ", "Media"], "two folders")
     }
 
     /// An "é" that's one letter and one that's an e with its accent after it read alike, and are two
@@ -281,7 +283,7 @@ final class VolumesTests: XCTestCase {
         XCTAssertFalse(Volumes.isLeftOut(two, in: ["Backups", one]))
         XCTAssertFalse(Volumes.isLeftOut(one, in: []))
         XCTAssertEqual(letters(Volumes.leavingOut(two, from: [one])), letters([one, two]))
-        XCTAssertNil(Volumes.leavingOut(two, from: [one, " \(two) "]))
+        XCTAssertNil(Volumes.leavingOut(two, from: [one, two]))
 
         // It goes to the NAS as it's written, beside the other one
         let settings = Reply(#"{"values": {"exclude_folders": ["\#(one)"]}}"#)

@@ -951,16 +951,16 @@ struct UnsavedSettings {
     /// What there is to send. Lists go without their empty lines, which are kept only while typing.
     mutating func send() -> [String: J] {
         sent = edits
-        return edits.mapValues(Self.tidied)
+        return Dictionary(uniqueKeysWithValues: edits.map { ($0.key, Self.tidied($0.value, $0.key)) })
     }
 
     /// The NAS has said that it has `now`. What it took is no longer a change, nor is what turns out to
     /// be as it has it. What was changed after it was sent still is. True when all that was sent is in.
     @discardableResult
     mutating func settle(with now: [String: J], saved: Bool) -> Bool {
-        let isIn = saved || sent.allSatisfy { Self.tidied($0.value) == now[$0.key] }
+        let isIn = saved || sent.allSatisfy { Self.isThere($0.value, $0.key, now) }
         for (key, new) in edits {
-            let arrived = sent[key] == new && (saved || Self.tidied(new) == now[key])
+            let arrived = sent[key] == new && (saved || Self.isThere(new, key, now))
             if arrived || new == now[key] { edits[key] = nil }
         }
         (sent, inDoubt) = ([:], [])
@@ -995,9 +995,20 @@ struct UnsavedSettings {
         return range.contains(number) ? number : nil
     }
 
-    private static func tidied(_ value: J) -> J {
+    /// The lists of folders. A folder's name can end with a space, and the one beside it can be called the same
+    /// without: the NAS knows which of the two is there, so it's sent each line as it was typed.
+    private static let folders: Set = ["exclude_folders", "photo_folders", "files_offsite"]
+
+    private static func tidied(_ value: J, _ key: String) -> J {
         guard case .a = value else { return value }
-        return .strings(value.list.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        let lines = value.list.filter { !$0.allSatisfy(\.isWhitespace) }
+        return .strings(folders.contains(key) ? lines : lines.map { $0.trimmingCharacters(in: .whitespaces) })
+    }
+
+    /// Whether the NAS has what was typed: as it was sent, or with the spaces around each line taken off, as an
+    /// older one does with every list.
+    private static func isThere(_ value: J, _ key: String, _ now: [String: J]) -> Bool {
+        [tidied(value, key), tidied(value, "")].contains { $0 == now[key] }
     }
 }
 

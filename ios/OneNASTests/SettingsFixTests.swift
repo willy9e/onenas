@@ -294,9 +294,9 @@ final class SettingsFixTests: XCTestCase {
         page.set("notify_email", "ann@example.com", from: "")
         page.set("ntfy_url", "ntfy.sh/my-nas", from: "")
         page.set("ntfy_token", "secret", from: ["set": false])
-        page.set("photo_folders", ["Photos", " Camera ", ""], from: ["Photos"])
-        XCTAssertEqual(page.send()["photo_folders"], ["Photos", "Camera"], "Lists go without their empty lines")
-        page.settle(with: ["notify_email": "ann@example.com", "ntfy_url": "", "ntfy_token": ["set": true], "photo_folders": ["Photos", "Camera"]], saved: false)
+        page.set("categories", ["Bills", " Tax ", ""], from: ["Bills"])
+        XCTAssertEqual(page.send()["categories"], ["Bills", "Tax"], "Lists go without their empty lines")
+        page.settle(with: ["notify_email": "ann@example.com", "ntfy_url": "", "ntfy_token": ["set": true], "categories": ["Bills", "Tax"]], saved: false)
         // Whether a secret was stored the NAS doesn't say, so it's sent once more
         XCTAssertEqual(page.edits, ["ntfy_url": "ntfy.sh/my-nas", "ntfy_token": "secret"])
     }
@@ -308,6 +308,28 @@ final class SettingsFixTests: XCTestCase {
         page.set("categories", ["Bills", "Tax", ""], from: ["Bills"])
         page.settle(with: ["categories": ["Bills", "Tax"]], saved: true)
         XCTAssertEqual(page.edits, ["categories": ["Bills", "Tax", ""]])
+    }
+
+    /// "Old " and "Old" can be two folders beside each other. The NAS knows which of them is there; with the
+    /// space taken off here it would leave out the other one, and forget the files in it.
+    func testAFolderIsSentTheWayItWasTyped() {
+        for key in ["exclude_folders", "photo_folders", "files_offsite"] {
+            var page = UnsavedSettings()
+            page.set(key, ["Old ", "", "  ", "Media"], from: [])
+            XCTAssertEqual(page.send()[key], ["Old ", "Media"], "\(key) goes without its empty lines, and with the space")
+            XCTAssertTrue(page.settle(with: [key: ["Old ", "Media"]], saved: false))
+            XCTAssertEqual(page.edits, [:])
+
+            // One that takes the spaces off has it as well
+            page.set(key, ["Old ", "Media", "Camera "], from: ["Old", "Media"])
+            _ = page.send()
+            XCTAssertTrue(page.settle(with: [key: ["Old", "Media", "Camera"]], saved: false))
+            XCTAssertEqual(page.edits, [:])
+
+            page.set(key, ["Old ", "Media"], from: ["Old", "Media"])
+            _ = page.send()
+            XCTAssertFalse(page.settle(with: [key: ["Backups"]], saved: false), "and one that has something else doesn't")
+        }
     }
 
     func testASettingTheNASRefusesGoesByTheNameItHasOnThePage() {
