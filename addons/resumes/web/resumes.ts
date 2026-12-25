@@ -19,7 +19,7 @@ export async function viewResumes(params: Params) {
   if (params.tab === "apps") return viewApps();
   const r = R.d = await api<Resumes>("/api/resumes"); R.pick = [];
   const doc = (x: ResumeDoc, person: string) => `<div class="it"><label class="rspick" title="Pick two to compare"><input type="checkbox" data-rspick="${x.item_id}"></label>
-      <div class="tn" data-act="open" data-id="${x.item_id}">${thumbHTML({ id: x.item_id, kind: x.kind, ext: x.ext })}</div>
+      <div class="tn" data-act="open" data-id="${x.item_id}">${thumbHTML({ id: x.item_id, kind: x.kind, ext: x.ext, sensitive: x.sensitive })}</div>
       <div class="grow" data-act="open" data-id="${x.item_id}"><div class="name">${esc(x.title)} ${x.current ? '<span class="chip">current</span>' : ""}</div><div class="path">${esc(x.path)}${x.dated ? ` · ${d(x.dated)}` : ""}</div></div>
       <button class="x fmenu" data-act="rsMenu" data-id="${x.item_id}" data-person="${esc(person)}" aria-label="More">⋯</button></div>`;
   view().innerHTML = `${tabs("docs")}<div class="toolbar"><h2 style="margin:0">Resumes</h2><span class="muted small">${r.people.reduce((n, p) => n + p.resumes.length, 0)} resumes, ${r.people.reduce((n, p) => n + p.covers.length, 0)} cover letters</span>
