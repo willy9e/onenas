@@ -52,7 +52,7 @@ def other_drive(put):
 
 
 def crash(at, do):
-    r = subprocess.run([sys.executable, "-c", CHILD, os.path.join(REPO, "app"), os.path.join(REPO, "tests"), at, do],
+    r = subprocess.run([sys.executable, "-c", CHILD, os.path.join(REPO, "app"), os.path.dirname(os.path.abspath(__file__)), at, do],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 9, r.stderr
 
