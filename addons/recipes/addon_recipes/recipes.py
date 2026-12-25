@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from onenas import db
+from onenas import accounts, db
 from onenas.addon_kit import number, seen_sql, text, words
 
 router = APIRouter()
@@ -93,7 +93,8 @@ def list_recipes(q: str = Query("", max_length=100), tag: str = Query("", max_le
     with db.connect() as c:
         rows = c.execute(sql + " ORDER BY lower(title) LIMIT 1000", args).fetchall()
         tags = c.execute(f"SELECT t AS tag, count(*) AS n FROM recipes, unnest(tags) t WHERE NOT hidden{known} GROUP BY t ORDER BY 2 DESC, 1 LIMIT 30", kp).fetchall()
-        left = c.execute("SELECT count(*) AS n FROM items WHERE NOT recipe_checked AND status = 'done' AND kind = ANY(%s)", (list(KINDS),)).fetchone()["n"]
+        own, op = accounts.scope_items()
+        left = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE NOT recipe_checked AND status = 'done' AND kind = ANY(%s)", (*op, list(KINDS))).fetchone()["n"]
     return {"recipes": rows, "tags": tags, "still_looking": left}
 
 

@@ -487,3 +487,27 @@ def test_a_file_beside_the_private_folders_isnt_listed_for_those_who_cant_open_i
         return sorted(r["id"] for r in found["results"]), found["total"], [x["n"] for x in facets], [f["id"] for f in who.get("/api/browse", params={"path": "Users"}).json()["files"]]
     assert bob.get(f"/api/items/{note}").status_code == 404 and bob.get(f"/api/items/{own}").status_code == 200
     assert listed(bob) == ([own], 1, [1], []) and listed(cl) == ([note, own], 2, [2], [note])
+
+
+def test_whats_left_to_look_through_is_counted_of_what_the_account_may_see(cl, monkeypatch):
+    """Status, People, Similar photos, the search in pictures and Recipes say how much there is still to look through, or
+    how much was found. That was of everybody's files, for an account that can't see those too."""
+    from onenas import config, db, pictures
+    client(addons=("household", "recipes"))
+    monkeypatch.setattr(config, "PICTURE_SEARCH", True), monkeypatch.setattr(pictures, "ready", lambda: True)
+    _account(cl, "Ann"), _account(cl, "Bob")
+    for who, n in (("Users/Ann", 1), ("Apart", 2)):
+        for i in range(n):
+            pic = _photo(f"{who}/{i}.jpg")
+            _file(f"{who}/{i}.pdf"), _file(f"{who}/scan {i}.pdf", ocr_state="queued")
+            with db.connect() as c:
+                c.execute("INSERT INTO faces (item_id, box, embedding) VALUES (%s, '{0,0,1,1}', %s::vector)", (pic, str([0.1] * 128)))
+
+    def told(who):
+        st, faces = who.get("/api/intake").json(), who.get("/api/people").json()
+        return {"queued": st["ocr"]["queued"], "unchecked": st["pdf_unchecked"], "faces": faces["faces"], "left": faces["left"],
+                "similar": who.get("/api/similar").json()["still_checking"], "pictures": who.get("/api/pictures").json()["left"],
+                "recipes": who.get("/api/recipes").json()["still_looking"]}
+    everybodys = {"queued": 3, "unchecked": 3, "faces": 3, "left": 3, "similar": 3, "pictures": 3, "recipes": 9}
+    assert told(cl) == told(_signin("Ann")) == everybodys
+    assert told(_signin("Bob")) == {**dict.fromkeys(everybodys, 2), "recipes": 6}

@@ -188,8 +188,9 @@ def people(hidden: int = 0, all: int = 0):
         ORDER BY (p.name IS NULL), count(DISTINCT f.item_id) DESC LIMIT 500""", [*sp, 1 if all else SHOW_AT])
     with db.connect() as c:
         state = {"available": available(), "on": config.FACES,
-                 "left": c.execute("SELECT count(*) AS n FROM items WHERE kind = 'image' AND NOT faces_checked").fetchone()["n"],
-                 "faces": c.execute("SELECT count(*) AS n FROM faces").fetchone()["n"]}
+                 "left": c.execute(f"SELECT count(*) AS n FROM items i WHERE i.kind = 'image' AND NOT i.faces_checked{sc}", sp).fetchone()["n"],
+                 "faces": c.execute(f"SELECT count(*) AS n FROM faces f JOIN items i ON i.id = f.item_id WHERE true{sc}" if sc
+                                    else "SELECT count(*) AS n FROM faces", sp).fetchone()["n"]}
     return {"people": rows, **state}
 
 

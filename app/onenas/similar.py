@@ -175,7 +175,8 @@ def similar(limit: int = Query(60, ge=1, le=500)):
     with db.connect() as c:
         p = prefs.effective(c)
         g, total = groups(c, limit, p["dupes.strict"], p["dupes.exclude"])
-        left = c.execute("SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL").fetchone()["n"]
+        own, op = accounts.scope_items()
+        left = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL", op).fetchone()["n"]
     return {"groups": g, "total": total, "still_checking": left}
 
 

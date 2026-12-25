@@ -159,23 +159,23 @@ def restore_conversion(cid: int):
 def intake_status():
     with conn() as c:
         st = {k: db.get_state(c, k) for k in ("intake_alive", "mail_last", "mail_error")}
+        own, op = accounts.scope_items()
         q = {r["ocr_state"]: r["n"] for r in c.execute(
-            "SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1")}
-        unchecked = c.execute("SELECT count(*) AS n FROM items WHERE ext='.pdf' "
-                              "AND ocr_state IS NULL").fetchone()["n"]
+            f"{own}SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1", op)}
+        unchecked = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE ext='.pdf' "
+                              "AND ocr_state IS NULL", op).fetchone()["n"]
         # who wrote to the owner and what about is the owner's alone, as the connection to the mailbox is
         recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall() if accounts.is_owner() else []
         mail_total = c.execute("SELECT count(*) AS n, coalesce(sum(jsonb_array_length(files)),0) AS files "
                                "FROM mail_imports").fetchone()
         # Why the ones that couldn't be made searchable couldn't. A locked PDF you've since typed the password of
         # has its words in the index, so it's no longer something that went wrong.
-        sc, sp = accounts.scope_sql()
-        failed = c.execute(f"""SELECT id, name, path, pdf_lock AS lock, coalesce(ocr_error, '') AS why FROM items
-                               WHERE ocr_state = 'failed' AND pdf_lock IS DISTINCT FROM 'open' {sc}
-                               ORDER BY pdf_lock IS NULL, name, id LIMIT 200""", sp).fetchall()
+        failed = c.execute(f"""{own}SELECT id, name, path, pdf_lock AS lock, coalesce(ocr_error, '') AS why FROM items
+                               WHERE ocr_state = 'failed' AND pdf_lock IS DISTINCT FROM 'open'
+                               ORDER BY pdf_lock IS NULL, name, id LIMIT 200""", op).fetchall()
         inbox = intake.inbox_rel()
-        waiting = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s",
-                            ((inbox or "\0") + "/%",)).fetchone()["n"] if inbox else 0
+        waiting = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE path LIKE %s",
+                            (*op, (inbox or "\0") + "/%")).fetchone()["n"] if inbox else 0
     alive = st["intake_alive"] and time.time() - int(st["intake_alive"]) < 120
     return {"online": bool(alive), "inbox": inbox, "in_inbox": waiting, "auto_file": config.AUTO_FILE,
             "mail_enabled": config.MAIL_ENABLED, "mail_last": st["mail_last"], "mail_error": st["mail_error"],

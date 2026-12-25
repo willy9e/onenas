@@ -7,7 +7,7 @@
   "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
   "files": {
     "addon_recipes/__init__.py": "7436d16f2c7c6249e2d2f5d9853ca19e7cb5d15b00d2b137fe12421154b33c76",
-    "addon_recipes/recipes.py": "66cabc32305e000d1e5defed41ab41fcf23d7d01e73a2741c582b274d9e0233b",
+    "addon_recipes/recipes.py": "d69540643cd21e4c63bf5750a9f8fc79b42ace1e03dbfe24ea574ffe350ba403",
     "addon_recipes/schema.sql": "0ebc5ede3472e43d2a1ee2470d67362c18fd535b579a553a3c1810fcddfa8218",
     "web.js": "5d90257cae72bcfcb7d6299bd76a70992a402d51ba13071cbab3d03bc201eb5d"
   }
