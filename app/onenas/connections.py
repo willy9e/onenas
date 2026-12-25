@@ -28,7 +28,8 @@ def _token(c, key):
 
 def _check(c, key, given):
     want = _token(c, key)
-    if not want or not given or not hmac.compare_digest(want, given):
+    # as bytes: a letter like ö in text is an error to compare_digest, not a difference
+    if not want or not given or not hmac.compare_digest(want.encode(), given.encode()):
         raise HTTPException(404)
 
 

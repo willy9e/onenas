@@ -112,7 +112,8 @@ def link_sig(item_id: int, key: str, until: int, what: str) -> str:
 
 
 def _check_link(item_id: int, key: str, until: int, sig: str, what: str) -> None:
-    if until < time.time() or not hmac.compare_digest(link_sig(item_id, key, until, what), sig or ""):
+    # as bytes: a letter like ö in text is an error to compare_digest, not a difference
+    if until < time.time() or not hmac.compare_digest(link_sig(item_id, key, until, what).encode(), (sig or "").encode()):
         raise HTTPException(403, "link expired")
 
 

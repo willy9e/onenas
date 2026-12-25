@@ -751,3 +751,16 @@ def test_a_pdf_request_that_makes_no_sense_is_refused_and_changes_nothing(pdfs):
     # and what does make sense still works
     assert pdfs.post("/api/pdf/split", json={"item": a, "parts": [[0], [1, 2]]}).status_code == 200
     assert pdfs.post("/api/pdf/save", json={"pages": [page], "replace": str(a)}).status_code == 200 and _texts("X12/a.pdf") == ["one"]
+
+
+# ---------------------------------------------------------------- links, keys and tests in Connections
+@pytest.mark.parametrize("path", ["/calendar/{}.ics", "/api/ha/{}", "/docedit/file/1?k=a&u=99999999999&s={}"])
+def test_a_wrong_link_with_an_odd_letter_in_it_is_refused_like_any_other(path, tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIR", str(tmp_path))
+    reset_db()
+    cl = client(addons=("docedit",))
+    cl.cookies.clear()                                                  # calendar apps, Home Assistant and ONLYOFFICE don't sign in
+    plain = cl.get(path.format("wrong"))
+    assert plain.status_code in (403, 404)
+    odd = cl.get(path.format("w%C3%B6rong"))
+    assert (odd.status_code, odd.json()) == (plain.status_code, plain.json())
