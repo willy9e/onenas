@@ -169,11 +169,24 @@ final class DoorMoreTests: XCTestCase {
         XCTAssertNil(MoveInView.wayBack(try move("failed", "The backup can't be read")))
         let quiet: MoveState = try decode(#"{"online": true, "backups": [], "status": null, "waiting": false, "folders": [], "found": 0, "here": [], "uploaded": false, "data_root": "/data", "kept": true}"#)
         XCTAssertEqual(MoveInView.wayBack(quiet), "What was here before an earlier restore is still kept.")
+        // Gone back to since: then the backup that was restored is what's kept, and that can be gone to again
+        XCTAssertEqual(MoveInView.wayBack(try move("done", "Went back", kept: #", "kept": true, "went_back": true"#)), "Went back. The backup you restored is kept.")
+        XCTAssertEqual(MoveInView.wayBack(try move("failed", "The backup can't be read", kept: #", "kept": true, "went_back": true"#)), "The backup from an earlier restore is still kept.")
+        // In place, and OneNAS can't bring it up to its version: a NAS that says all this lets one go back from there
+        XCTAssertEqual(MoveInView.wayBack(try move("swapped", "Restored", kept: #", "kept": true, "went_back": false"#)), "Restored. What was here before is kept.")
+        XCTAssertNil(MoveInView.wayBack(try move("running", "Restoring", kept: #", "kept": true, "went_back": false"#)))
         // Gone back to already, or never restored: nothing to go back to
         XCTAssertNil(MoveInView.wayBack(try move("done", "Went back", kept: #", "kept": false"#)))
         // Not while a backup is taking its place
         XCTAssertNil(MoveInView.wayBack(try move("running", "Restoring", kept: #", "kept": true"#)))
         XCTAssertNil(MoveInView.wayBack(try move("swapped", "Restored", kept: #", "kept": true"#)))
+        // What's asked says which way it goes, and the NAS is told the same thing for both
+        XCTAssertEqual(MoveInView.Question.undo(again: false).title, "Go back to what was here?")
+        XCTAssertEqual(MoveInView.Question.undo(again: true).title, "Go to the restored backup again?")
+        // Which password it is then, by what the NAS says it's at
+        XCTAssertEqual(MoveInView.password(after: "Restoring the backup from 2026-03-14"), "the backup")
+        XCTAssertEqual(MoveInView.password(after: "Putting back what was here before"), "before the restore")
+        XCTAssertEqual(MoveInView.password(after: "Back to how it was before the restore"), "before the restore")
     }
 
     func testHowAMoveStands() throws {
@@ -193,7 +206,7 @@ final class DoorMoreTests: XCTestCase {
         XCTAssertEqual(MoveInView.Question.putBack("onenas-2026-03-14-0300.dump").asked, "onenas-2026-03-14-0300.dump")
         XCTAssertEqual(MoveInView.Question.restoreSent(name: "mine.dump").asked, "upload")
         XCTAssertTrue(MoveInView.Question.restoreSent(name: "mine.dump").text.contains("replaced by what's in mine.dump."))
-        XCTAssertEqual(MoveInView.Question.undo.asked, "undo")
+        XCTAssertEqual(MoveInView.Question.undo(again: false).asked, "undo")
     }
 
     /// Any file can be picked. One that isn't a backup doesn't leave the iPhone.

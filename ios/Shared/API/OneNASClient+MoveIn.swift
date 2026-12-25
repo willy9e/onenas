@@ -37,9 +37,14 @@ struct MoveState: Decodable, Sendable {
     /// What was here before a restore is still kept, to go back to: also after OneNAS has restarted, and
     /// when a later restore stopped halfway. A newer NAS says it.
     var kept: Bool?
+    /// Somebody has gone back to that since, so what's kept is the backup that was restored. A NAS that says
+    /// whether it was offers the way back also while it's looking the backup over.
+    var wentBack: Bool?
 
     /// A backup is taking its place. The NAS may not answer for a moment meanwhile.
-    var isBusy: Bool { status?.state == "running" || status?.state == "swapped" }
+    var isBusy: Bool { status?.state == "running" || isSettling }
+    /// It's in place, and OneNAS is bringing it up to this version: for a few seconds, or for good when it can't.
+    var isSettling: Bool { status?.state == "swapped" }
 }
 
 extension OneNASClient {

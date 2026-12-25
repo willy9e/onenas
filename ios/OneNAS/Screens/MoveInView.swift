@@ -83,7 +83,7 @@ struct MoveInView: View {
         } else if move.isBusy {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 ProgressView().accessibilityHidden(true)
-                Text("\(words.isEmpty ? "Restoring" : words)… When it's done, sign in with the password from the backup.")
+                Text("\(words.isEmpty ? "Restoring" : words)… When it's done, sign in with the password from \(Self.password(after: words)).")
                     .font(.subheadline).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -195,7 +195,9 @@ struct MoveInView: View {
             if let words = Self.wayBack(move) {
                 VStack(alignment: .leading, spacing: 4) {
                     quiet(words)
-                    TextButton("Go back to it") { question = .undo }.accessibilityLabel("Go back to what was here before")
+                    let again = move.wentBack == true
+                    TextButton(again ? "Go to it again" : "Go back to it") { question = .undo(again: again) }
+                        .accessibilityLabel(again ? "Go to the restored backup again" : "Go back to what was here before")
                 }
             }
         }
@@ -205,9 +207,16 @@ struct MoveInView: View {
     /// backup is taking its place, and where nothing from before is kept. A newer NAS says whether it is. An
     /// older one keeps it right after a restore that worked, and says nothing of it later.
     nonisolated static func wayBack(_ move: MoveState) -> String? {
-        let done = move.status?.state == "done"
-        guard !move.isBusy, move.kept ?? done else { return nil }
-        return done ? "\(move.status?.message ?? "Restored"). What was here before is kept." : "What was here before an earlier restore is still kept."
+        let done = move.status?.state == "done", settling = move.isSettling && move.wentBack != nil
+        guard !move.isBusy || settling, move.kept ?? done else { return nil }
+        let again = move.wentBack == true
+        return done || settling ? "\(move.status?.message ?? "Restored"). \(again ? "The backup you restored" : "What was here before") is kept."
+            : "\(again ? "The backup from" : "What was here before") an earlier restore is still kept."
+    }
+
+    /// Going back to what was here before a restore, it's the password from then. The NAS's words tell which it is.
+    nonisolated static func password(after words: String) -> String {
+        words.contains("what was here before") || words.contains("before the restore") ? "before the restore" : "the backup"
     }
 
     @ViewBuilder private func ownBackups(_ backups: [Backups.File]) -> some View {
@@ -273,14 +282,14 @@ struct MoveInView: View {
         /// One of this NAS's own backups, by its name.
         case putBack(String)
         case restoreSent(name: String)
-        case undo
+        case undo(again: Bool)
 
         var title: String {
             switch self {
             case .fetch: "Download everything OneNAS knows"
             case .putBack: "Put this backup back?"
             case .restoreSent: "Restore from this file?"
-            case .undo: "Go back to what was here?"
+            case .undo(let again): again ? "Go to the restored backup again?" : "Go back to what was here?"
             }
         }
 
@@ -289,7 +298,8 @@ struct MoveInView: View {
             case .fetch: "The file has your accounts and saved keys in it. Keep it private, and delete it once the new NAS is running."
             case .putBack: "OneNAS goes back to how it was then: tags, albums, settings and accounts from after it are gone from view, but kept, so you can go back. Your files aren't touched."
             case .restoreSent(let name): "Everything OneNAS on this NAS knows now is replaced by what's in \(name). What was here is kept, so you can go back. Your files aren't touched."
-            case .undo: "The backup you restored makes way for what OneNAS had before it."
+            case .undo(let again): again ? "The backup you restored takes the place of what OneNAS has now, which is kept, so you can go back to it."
+                : "The backup you restored makes way for what OneNAS had before it."
             }
         }
 
