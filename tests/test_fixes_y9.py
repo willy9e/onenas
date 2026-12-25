@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import time
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -535,3 +536,117 @@ def test_a_small_picture_a_browser_kept_isnt_shown_for_another_file_after_a_rest
     auth.reset_limits()
     assert cl.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
     assert cl.cookies.get(auth.COOKIE) not in (None, before) and cl.get(f"/api/thumb/{pic}").status_code == 200
+
+
+# ---------------------------------------------------------------- the clean-up, and a twin the bit-rot check found damaged
+BACKUP, SHOT, RETAKE = "Y9/Phone backup/IMG_1.jpg", "Y9/P/IMG_1.jpg", "Y9/P/IMG_2.jpg"
+
+
+def _shot(rel, body, minute, look, sharp):
+    """A photo taken in one minute of an afternoon ten days ago, on the disk and in the index as a scan and the look at it
+    leave it: what it looks like (64 bits), and how sharp it is."""
+    from onenas import extract
+    i = _file(rel, body, phash=look, sharp=sharp, px=12_000_000)
+    then = time.time() - 10 * 86400 + minute * 60
+    os.utime(_full(rel), (then, then))
+    _rows("UPDATE items SET mtime = to_timestamp(%s), hash = %s WHERE id = %s RETURNING id", os.stat(_full(rel)).st_mtime, extract.file_hash(_full(rel), len(body)), i)
+    return i
+
+
+def _retaken(*firsts):
+    """The first shot of something, once in each of these places, and the retake a minute later, which is sharper."""
+    for n, rel in enumerate(firsts):
+        _shot(rel, b"\xff\xd8 the first shot", n / 60, 0b1111, 100)
+    _shot(RETAKE, b"\xff\xd8 the second shot, a retake", 1, 0b1100, 300)
+
+
+def _rot(rel):
+    """What a failing disk does to a file: other bytes in it, at the same size and date. The bit-rot check finds that."""
+    from onenas import db, integrity
+    st = os.stat(_full(rel))
+    with open(_full(rel), "r+b") as f:
+        f.write(b"\0" * (st.st_size // 2))
+    os.utime(_full(rel), ns=(st.st_atime_ns, st.st_mtime_ns))
+    with db.connect() as c:
+        assert integrity.check_one(c, c.execute("SELECT * FROM items WHERE path = %s", (rel,)).fetchone()) == "bad"
+
+
+def _cleanup(cl):
+    """The clean-up's list, as its page is given it: for each of its sections, the files in it (their numbers by their places)."""
+    return {g["key"]: {i["path"]: i["id"] for i in g["items"]} for g in cl.get("/api/cleanup").json()["groups"]}
+
+
+def _clear(cl, listed, *rels):
+    """These files ticked on that list, and "Move to Trash" pressed: how many went, and what is said of the others."""
+    ticked = [(key, i) for key, files in listed.items() for rel, i in files.items() if rel in rels]
+    assert len(ticked) == len(rels)
+    r = cl.post("/api/cleanup/trash", json={"ids": [i for _, i in ticked], "similar": [i for key, i in ticked if key == "similar"]})
+    assert r.status_code == 200, r.text[:300]
+    return r.json()["trashed"], r.json()["errors"]
+
+
+def _there(*rels):
+    return [r for r in rels if os.path.isfile(_full(r))]
+
+
+@pytest.mark.parametrize("damaged", (SHOT, BACKUP))
+def test_the_clean_up_clears_a_photo_for_the_better_shot_though_its_twin_was_found_damaged(cl, damaged):
+    """A damaged file is no copy of anything, so the clean-up lists its good twin for what else it is: the lesser one of two
+    shots, with the retake to keep. Ticked there it stayed all the same, "the one that would stay may be damaged": but only
+    when its place had the longer name of the two, which made it the one that's called the extra copy."""
+    _retaken(SHOT, BACKUP)
+    good = BACKUP if damaged == SHOT else SHOT
+    _rot(damaged)
+    listed = _cleanup(cl)
+    assert {key: list(files) for key, files in listed.items()} == {"similar": [good]}
+    assert _clear(cl, listed, good) == (1, [])
+    assert _there(SHOT, BACKUP, RETAKE) == [damaged, RETAKE]
+
+
+def test_all_that_the_clean_up_lists_goes_for_the_better_shot(cl):
+    """The first shot is there three times, and one of those was found damaged. Of the two good ones the clean-up lists one as
+    an extra copy and the other as the lesser shot: all of it ticked, both go. The damaged one and the retake stay."""
+    album = "Y9/Phone backup/Album/IMG_1.jpg"
+    _retaken(SHOT, BACKUP, album)
+    _rot(SHOT)
+    listed = _cleanup(cl)
+    assert {key: list(files) for key, files in listed.items()} == {"duplicates": [album], "similar": [BACKUP]}
+    assert _clear(cl, listed, album, BACKUP) == (2, [])
+    assert _there(SHOT, BACKUP, album, RETAKE) == [SHOT, RETAKE]
+
+
+@pytest.mark.parametrize("since", ("its twin was found damaged", "the retake was found damaged too", "the retake was deleted"))
+def test_the_last_good_one_stays_in_the_clean_up_when_its_twin_was_found_damaged(cl, since):
+    """What must not come of that. Ticked as an extra copy, on a list from before its twin was found damaged, it's the only
+    good one there is by now: that a retake stays isn't what was asked. And ticked for the retake it goes only while that one
+    is there, and a good one itself."""
+    _retaken(SHOT, BACKUP)
+    if since == "its twin was found damaged":
+        listed = _cleanup(cl)
+        assert {key: list(files) for key, files in listed.items()} == {"duplicates": [BACKUP], "similar": [SHOT]}
+        _rot(SHOT)
+    else:
+        _rot(SHOT)
+        listed = _cleanup(cl)
+        assert {key: list(files) for key, files in listed.items()} == {"similar": [BACKUP]}
+        if "damaged" in since:
+            _rot(RETAKE)
+        else:
+            os.rename(_full(RETAKE), _full("Y9/elsewhere.jpg"))
+    n, said = _clear(cl, listed, BACKUP)
+    assert n == 0 and _there(SHOT, BACKUP) == [SHOT, BACKUP]
+    assert len(said) == 1 and said[0].startswith(BACKUP + ": ") and "bit-rot check" in said[0] and "Status" in said[0]
+
+
+def test_the_clean_up_says_which_were_ticked_under_similar_photos(cl):
+    """The NAS is told by the page: the same file, ticked on one list or on the other, is asked for with the same number.
+    Asked without that, as the iPhone app does, it's taken for an extra copy: the safe way."""
+    _retaken(SHOT, BACKUP)
+    _rot(SHOT)
+    good = _cleanup(cl)["similar"][BACKUP]
+    r = cl.post("/api/cleanup/trash", json={"ids": [good]}).json()
+    assert r["trashed"] == 0 and "bit-rot check" in r["errors"][0] and _there(SHOT, BACKUP, RETAKE) == [SHOT, BACKUP, RETAKE]
+    r = cl.post("/api/cleanup/trash", json={"ids": [good], "similar": ["all"]})
+    assert r.status_code == 400 and "“similar” is a list of file numbers" in r.json()["detail"]
+    press = _between(_page("cleanup.ts"), "cuTrash:", "toast(")
+    assert 'g.key === "similar"' in press and "picked.has(id)" in press and "body: { ids: [...picked], similar }" in press

@@ -154,13 +154,14 @@ def _like(conn, asked: list[Any], how: How) -> tuple[dict[int, list[Any]], set[i
 
 @router.post("/api/cleanup/trash")
 def trash(request: Request, body: dict = Body(...)):
-    """{"ids": [...]}: those files to the Trash. An old video, an installer or a leftover file goes as asked. One
-    that's on the list because another like it stays goes only while one does, whatever was ticked with it: when all
-    of them were, or the list is older than what's on the disk, one stays and is named in `errors`."""
-    from .routes.duplicates import Aside, as_known
+    """{"ids": [...], "similar": [...]}: those files to the Trash. An old video, an installer or a leftover file goes as
+    asked. One that's on the list because another like it stays goes only while one does, whatever was ticked with it:
+    when all of them were, or the list is older than what's on the disk, one stays and is named in `errors`. `similar`:
+    which of them were ticked under Similar photos, where a better shot of the same is what stays."""
+    from .routes.duplicates import Aside, as_known, damaged
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can clear space")
-    ids = _ids(body, "ids")
+    ids, alike = _ids(body, "ids"), _ids(body, "similar", None)
     n, freed, errors = 0, 0, []
     with db.connect() as c:
         asked = {r["id"]: r for r in c.execute("SELECT id, path, size, mtime, hash, kind, phash FROM items WHERE id = ANY(%s)", (ids,))
@@ -178,13 +179,20 @@ def trash(request: Request, body: dict = Body(...)):
                            ([asked[i]["hash"] for i in alone - leftover],)):
             same.setdefault(k["hash"], []).append(k)
         like, best = _like(c, [r for i, r in asked.items() if i not in simply], how)
+        lesser = {asked[i]["hash"] for i in alike if i in asked}
         aside = Aside(c)
         going = set(asked)              # until one turns out to be the last of its kind
         # The one the plan would keep comes first: when all of its kind were ticked that one stays, and the rest can go
         for i, r in sorted(asked.items(), key=lambda x: (x[0] not in best, len(x[1]["path"]), x[0])):
             stay = [k for k in like.get(i, []) if k["id"] not in (asked if i in alone else going)]
             if i in extra:              # listed as exactly the same as another: one that only looks like it will do when that one goes too
-                stay = [k for k in stay if k["hash"] == r["hash"]] or stay
+                twins = [k for k in stay if k["hash"] == r["hash"]]
+                # ...or when that one is damaged, and so no copy of anything, and this one was ticked for the better shot that
+                # stays. Ticked as an extra copy, on a list from before the damage was found, it's the last good one: it stays
+                if twins and r["hash"] in lesser:
+                    bad = damaged(c, *twins)
+                    twins = [k for k in twins if k["id"] not in bad]
+                stay = twins or stay
             try:
                 if stay:
                     aside.move(r, stay)
