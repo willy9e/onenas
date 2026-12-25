@@ -490,6 +490,47 @@ def test_add_ons_tables_come_along(cl):
     assert _knows(i) == before
 
 
+def test_a_receipt_put_back_belongs_to_its_payment_again(cl):
+    """In the Rentals add-on a payment points to its receipt, and to the bank's file it came from. The database empties
+    that when the file's row goes, so a receipt somebody had picked by hand had to be found and picked again."""
+    from conftest import add_addons
+    add_addons(("rentals",))
+    receipt, bank, new = _known("T1/Receipts/paint.jpg"), _known("T1/bank.jpg"), _known("T1/new.jpg")
+    a, b, c = (_rows("""INSERT INTO bank_txns (item_id, account, fitid, posted, amount, receipt_id, receipt_by)
+                        VALUES (%s, 'Checking 1234', %s, '2026-01-10', -54.2, %s, 'you') RETURNING id""", bank, n, receipt)[0]["id"] for n in "123")
+
+    def payments():
+        return {r["id"]: (r["receipt_id"], r["receipt_by"], r["file_id"]) for r in cl.get("/api/bank").json()["rows"]}
+    assert payments() == dict.fromkeys((a, b, c), (receipt, "you", bank))
+    _trash(cl, bank, folders=["T1/Receipts"])
+    _run("UPDATE bank_txns SET receipt_id = %s WHERE id = %s", new, b)    # another one was picked for this meanwhile
+    _run("DELETE FROM bank_txns WHERE id = %s", c)
+    assert payments() == {a: (None, "you", None), b: (new, "you", None)}
+    _restore(cl, "_to_delete/T1/Receipts", "_to_delete/T1/bank.jpg")
+    assert payments() == {a: (receipt, "you", bank), b: (new, "you", bank)}
+
+
+def test_an_add_on_that_came_or_went_a_moment_ago_counts(cl, monkeypatch):
+    """Which tables hang on files is looked up once for many files. That mustn't outlast an add-on that was removed with
+    its data, or miss one that's new."""
+    from onenas import files
+    monkeypatch.setenv("ONENAS_MEMO", "1")                                # answers are kept, as on a NAS
+    _run("INSERT INTO trash_kept (path, item_id, item) VALUES ('T1/never there.jpg', 99, '{}')")
+    for name in ("came", "went"):
+        i = _known(f"T1/{name}.jpg")
+        files._finish()                                                   # looks them up, and nothing in the index changes after it
+        if name == "came":
+            _run("CREATE TABLE t1_notes (id BIGSERIAL PRIMARY KEY, item_id BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE, note TEXT)")
+            _run("INSERT INTO t1_notes (item_id, note) VALUES (%s, 'mine')", i)
+        else:
+            _run("DROP TABLE t1_notes")
+        before = _knows(i)
+        assert ("t1_notes" in before[1]) == (name == "came")
+        _trash(cl, i)
+        _restore(cl, f"_to_delete/T1/{name}.jpg")
+        assert _at(f"T1/{name}.jpg") == i and _knows(i) == before, name
+
+
 def test_a_big_folder_goes_and_comes_in_reasonable_time(cl, monkeypatch):
     from onenas import files
     monkeypatch.setattr(files, "WAIT", 0.05, raising=False)

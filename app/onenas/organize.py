@@ -12,7 +12,7 @@ from typing import Any, Callable, Iterator
 
 from psycopg import OperationalError
 
-from . import config
+from . import config, memo
 
 log = logging.getLogger("onenas.organize")
 
@@ -653,10 +653,10 @@ def quarantine(conn, item_id, look=None):
 
 
 # A file in the Trash isn't in the index: nothing lists, finds or counts it. What OneNAS knows about it waits in
-# trash_kept, by its place in the Trash, and comes back with it: its row, and those of every table the database clears
-# when a file's row goes (albums, reminders, the people in it, its earlier versions, what an add-on noted). None of
-# this may stand in the file's way. When something can't be kept or put back the log says so, and the file comes
-# back as one OneNAS has never seen: the next scan finds it.
+# trash_kept, by its place in the Trash, and comes back with it: its row, those of every table the database clears when
+# a file's row goes (albums, reminders, the people in it, its earlier versions, what an add-on noted), and which rows
+# elsewhere pointed to it. None of this may stand in the file's way. When something can't be kept or put back the log
+# says so, and the file comes back as one OneNAS has never seen: the next scan finds it.
 #
 # What's kept goes where its file goes (follow). A place outside the Trash means that the file is back there, and that
 # its row still has to go back into the index. For thousands of photos that takes minutes, and the folder can be moved,
@@ -765,13 +765,35 @@ def _tables(conn) -> dict[str, list[dict[str, Any]]]:
     return out
 
 
+def _links(conn) -> dict[str, dict[str, Any]]:
+    """The columns that point to a file from a row that stays when the file's row goes: the database only empties them. (In
+    the Rentals add-on, the receipt that somebody picked for a payment.) Each by its name, "bank_txns.receipt_id", with
+    its table and the column that a row there is found by."""
+    return {f"{r['tab']}.{r['col']}": r for r in conn.execute("""
+        SELECT f.conrelid::regclass::text AS tab, quote_ident(a.attname) AS col, k.attname AS name, quote_ident(k.attname) AS key
+        FROM pg_constraint f JOIN pg_attribute a ON a.attrelid = f.conrelid AND f.conkey = ARRAY[a.attnum]
+             JOIN pg_constraint p ON p.conrelid = f.conrelid AND p.contype = 'p'
+             JOIN pg_attribute k ON k.attrelid = p.conrelid AND p.conkey = ARRAY[k.attnum]
+        WHERE f.contype = 'f' AND f.confrelid = 'items'::regclass AND f.confdeltype = 'n'""")}
+
+
+def _around(conn) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
+    """_tables and _links, looked up once for all the files of a request: a thousand can go to the Trash one by one. And
+    again when a table came or went, with an add-on: the database has triggers of its own on items for each."""
+    now = conn.execute("SELECT count(*) AS n, max(oid) AS last FROM pg_trigger WHERE tgrelid = 'items'::regclass").fetchone()
+    return memo.get(conn, ("trash-tables", now["n"], now["last"]), lambda: (_tables(conn), _links(conn)), stale=60, own=True)
+
+
 def _keep_sql(conn) -> str:
     """The statement that copies files' rows, and all that hang on them, to trash_kept. Another file's row, which a scan
     has made for one that's only just back from the Trash, doesn't replace what's kept there."""
-    tables = _tables(conn)
-    own = ", ".join("i." + c["col"] for c in tables.pop("items"))
-    others = " UNION ALL ".join(f"SELECT r.{c['col']} AS id, '{t}' AS tab, to_jsonb(r) AS kept FROM {t} r WHERE r.{c['col']} = ANY(%(ids)s)"
-                                for t, cols in tables.items() for c in cols if c["parent"] == "items" and c["gone"] == "c")
+    tables, links = _around(conn)
+    own = ", ".join("i." + c["col"] for c in tables["items"])
+    others = " UNION ALL ".join(
+        [f"SELECT r.{c['col']} AS id, '{t}' AS tab, to_jsonb(r) AS kept FROM {t} r WHERE r.{c['col']} = ANY(%(ids)s)"
+         for t, cols in tables.items() if t != "items" for c in cols if c["parent"] == "items" and c["gone"] == "c"]
+        + [f"SELECT r.{l['col']}, '{n}', jsonb_build_object('{l['name']}', r.{l['key']}) FROM {l['tab']} r WHERE r.{l['col']} = ANY(%(ids)s)"
+           for n, l in links.items()])
     return f"""INSERT INTO trash_kept (path, item_id, item, linked)
                SELECT %(new)s || substr(i.path, %(cut)s), i.id, (SELECT to_jsonb(x) FROM (SELECT {own}) x), coalesce(l.linked, '{{}}')
                FROM items i
@@ -835,15 +857,16 @@ def put_back(conn, place: str | None = None, until: float | None = None) -> int:
         conn.execute(f"""WITH there AS (DELETE FROM trash_kept k USING items i WHERE i.id = k.item_id AND i.path = k.path AND {which} RETURNING i.id)
                          UPDATE items SET seen_at = now() WHERE id IN (SELECT id FROM there)""", args)
         kept = conn.execute(f"SELECT k.path, k.item_id FROM trash_kept k WHERE {which} ORDER BY k.path", args).fetchall()
-        tables = _tables(conn) if kept else {}
+        tables, links = _around(conn) if kept else ({}, {})
         for k in kept:
             if until is not None and time.monotonic() > until:
                 break
             for go in (1, 2):               # twice: a scan can be adding the file at that very moment, and it's in the way only once
                 try:
                     with conn.transaction():
-                        if _put_back(conn, k["path"], tables):
-                            done.append(k["item_id"])
+                        dealt = _put_back(conn, k["path"], tables, links)
+                    if dealt:
+                        done.append(k["item_id"])
                     break
                 except Exception as e:
                     if go == 2 and isinstance(e, OperationalError):
@@ -871,7 +894,7 @@ def waiting(conn, place: str | None = None) -> bool:
         return False
 
 
-def _put_back(conn, path, tables) -> bool:
+def _put_back(conn, path, tables, links) -> bool:
     from . import files, locked
     k = conn.execute("""SELECT item_id > (SELECT last_value FROM items_id_seq) AS ahead, ARRAY(SELECT jsonb_object_keys(item)) AS item,
                                (SELECT jsonb_object_agg(t.key, (SELECT jsonb_agg(c) FROM jsonb_object_keys(t.value->0) c)) FROM jsonb_each(linked) t) AS linked
@@ -892,10 +915,15 @@ def _put_back(conn, path, tables) -> bool:
                 "jsonb_populate_record(NULL::items, k.item || jsonb_build_object('path', k.path, 'name', %s::text, 'seen_at', now(), 'updated_at', now()))",
                 (os.path.basename(path), path))
         for t, had in (k["linked"] or {}).items():
-            if t in tables:                 # not one of an add-on that has gone meanwhile
+            if t in tables or t in links:   # not one of an add-on that has gone meanwhile
                 try:
                     with conn.transaction():
-                        _insert(conn, t, tables[t], had, f"jsonb_populate_recordset(NULL::{t}, k.linked->%s)", (t, path), " ON CONFLICT DO NOTHING")
+                        if t in tables:
+                            _insert(conn, t, tables[t], had, f"jsonb_populate_recordset(NULL::{t}, k.linked->%s)", (t, path), " ON CONFLICT DO NOTHING")
+                        else:               # unless it points to another file by now
+                            tab, col, key = (links[t][n] for n in ("tab", "col", "key"))
+                            conn.execute(f"""UPDATE {tab} r SET {col} = k.item_id FROM trash_kept k, jsonb_populate_recordset(NULL::{tab}, k.linked->%s) had
+                                             WHERE k.path = %s AND r.{key} = had.{key} AND r.{col} IS NULL""", (t, path))
                 except OperationalError:
                     raise
                 except Exception as e:
