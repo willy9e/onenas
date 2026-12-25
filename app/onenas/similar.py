@@ -185,7 +185,8 @@ def similar(limit: int = Query(60, ge=1, le=500)):
 @router.post("/api/similar/keep")
 def keep(request: Request, body: dict = Body(...)):
     """{"keep": id, "remove": [ids]}: the others go to the Trash. One that can't be moved doesn't stop
-    the rest: it's named in `failed`, with why."""
+    the rest: it's named in `failed`, with why. One that isn't there for this account any more (the list on
+    the page can be minutes old, and it was cleared or moved away since) is counted in `gone`, when there is one."""
     from .routes.duplicates import Aside, damaged, on_disk
     remove = _ids(body, "remove", 200, "photos' numbers")
     best = _id(body, "keep", "a photo's number")
@@ -202,11 +203,16 @@ def keep(request: Request, body: dict = Body(...)):
             raise HTTPException(409, "The photo you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
         if damaged(c, k):
             raise HTTPException(409, "The bit-rot check found that the photo you're keeping may be damaged, so nothing was moved. Settle that under Status first")
+        asked = len(set(remove))
         remove = accounts.seen(c, remove)
+        gone = asked - len(remove)
         aside = Aside(c)
         for i in remove:
             row = c.execute("SELECT id, path, size, mtime, hash FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
-            if not row or config.in_library(row["path"]):
+            if not row:
+                gone += 1
+                continue
+            if config.in_library(row["path"]):
                 continue
             try:
                 aside.move(row, [k])
@@ -214,4 +220,4 @@ def keep(request: Request, body: dict = Body(...)):
             except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone
                 failed.append({"id": i, "error": getattr(e, "strerror", None) or str(e)})
     activity.log("delete", f"Moved {n} similar photo{'s' if n != 1 else ''} to the Trash", request)
-    return {"trashed": n, "failed": failed}
+    return {"trashed": n, "failed": failed, **({"gone": gone} if gone else {})}

@@ -337,7 +337,7 @@ def test_a_persons_page_says_which_of_their_photos_is_a_live_photo(cl):
 
 def _alike(rel, look, sharp, **cols):
     """A photo OneNAS has looked at: the ones with the same `look` look alike."""
-    return _file(rel, os.urandom(40), phash=look, sharp=sharp, px=12_000_000, hash=os.path.basename(rel), mtime="2026-05-01T10:00:00+00:00", **cols)
+    return _file(rel, os.urandom(40), phash=look, sharp=sharp, px=12_000_000, hash=os.path.basename(rel), **cols)
 
 
 def test_similar_photos_says_which_is_a_live_photo(cl):
@@ -410,3 +410,25 @@ def test_a_place_onenas_suggested_itself_goes_as_its_written(cl):
     sid = _suggest(scan, "Y9/Bills/Tax: 2024/scan.pdf")
     r = cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": "Y9/Bills/Tax: 2024/scan.pdf"})          # the page sends the card's place back
     assert (r.status_code, r.json()) == (200, {"to_path": "Y9/Bills/Tax: 2024/scan.pdf"})
+
+
+def test_keeping_one_of_similar_photos_says_how_many_were_gone_already(cl):
+    """Similar photos' list can be minutes old on the page. A photo on it that went to the Trash meanwhile (in another
+    tab, by somebody else) was passed over without a word: a card of three answered "Kept one; 1 in the Trash"."""
+    best, second, third = (_alike(f"Y9/Burst/{n}.jpg", 91, sharp) for n, sharp in (("a", 9.0), ("b", 5.0), ("c", 4.0)))
+    assert {p["id"] for p in cl.get("/api/similar").json()["groups"][0]["photos"]} == {best, second, third}       # what the page has
+    assert cl.post("/api/fs/trash", json={"item_ids": [third]}).status_code == 200 and not os.path.exists(_full("Y9/Burst/c.jpg"))
+    # It's counted, and not put among those that couldn't be moved: the page keeps those on the card to try again
+    assert cl.post("/api/similar/keep", json={"keep": best, "remove": [second, third]}).json() == {"trashed": 1, "failed": [], "gone": 1}
+    assert os.path.isfile(_full("_to_delete/Y9/Burst/b.jpg")) and os.path.isfile(_full("Y9/Burst/a.jpg"))
+    # A number that's nobody's, or somebody else's, is the same to whoever asks. And when all were there, nothing is said
+    one, two = _alike("Y9/Burst/d.jpg", 92, 9.0), _alike("Y9/Burst/e.jpg", 92, 5.0)
+    assert cl.post("/api/similar/keep", json={"keep": one, "remove": [987654321]}).json() == {"trashed": 0, "failed": [], "gone": 1}
+    assert cl.post("/api/similar/keep", json={"keep": one, "remove": [two]}).json() == {"trashed": 1, "failed": []}
+
+    # The page adds it to what it says, also when some couldn't be moved
+    keep = _between(_page("similar.ts"), "  simKeep: el =>", "\n  simSkip:")
+    assert 'failed?: { id: number; error: string }[]; gone?: number }>("/api/similar/keep"' in keep
+    assert 'const done = `Kept one; ${r.trashed} in the Trash${r.gone ? ` · ${r.gone} ${r.gone === 1 ? "was" : "were"} already gone` : ""}`;' in keep
+    assert "if (!stuck.length) { toast(done); card?.remove(); return; }" in keep
+    assert "toast(`${done} · ${stuck.length} couldn't be moved: ${stuck[0]?.error}`, 9000);" in keep

@@ -394,7 +394,7 @@ def test_tidying_up_leaves_other_peoples_private_files_alone(cl):
     assert r.status_code == never.status_code == 404 and r.json() == never.json() and _there("S3b/Lease.pdf")
     # Similar photos
     pic, his_pic = _file("S3b/a.jpg", b"jpg"), _file("Users/Dad/b.jpg", b"jpg")
-    assert mom.post("/api/similar/keep", json={"keep": pic, "remove": [his_pic]}).json() == {"trashed": 0, "failed": []}
+    assert mom.post("/api/similar/keep", json={"keep": pic, "remove": [his_pic]}).json() == {"trashed": 0, "failed": [], "gone": 1}
     assert _there("Users/Dad/b.jpg")
 
     # the number beside Review in the menu is of what she'll find there
