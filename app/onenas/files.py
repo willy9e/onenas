@@ -465,6 +465,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
 
 # ---------------------------------------------------------------- the Trash
 NOT_IN_TRASH = "It's not in the Trash any more"
+NOT_TEXT = "Its name has letters in it that OneNAS can't read. Take it out of _to_delete with the NAS's own file manager"
 
 
 def _trash_root():
@@ -542,6 +543,13 @@ def _entries() -> Iterator[dict[str, Any]]:
                 continue
             was = moved[rel]["from_path"] if rel in moved else rel[len(TRASH) + 1:]
             yield {"path": rel, "from": was, "folder": False, "bytes": size, "at": _when(full)}
+
+
+def _shown(rel: str) -> str:
+    """A place in the Trash as it's listed. A name on the disk needn't be text (an old computer's "café"), and no answer could
+    be sent with such a one in it: what isn't text in it is written out, "caf\\xe9.txt", so that no two look the same. The page
+    sends it back like that, and _in_trash finds the one it stands for."""
+    return os.fsencode(rel).decode("utf-8", "backslashreplace")
 
 
 def _place(rel: str) -> bytes:
@@ -648,7 +656,7 @@ def _was_in(c, rel: str) -> str:
     """Where something in the Trash was, and goes back to. A file in a folder that went in whole was in that folder,
     whatever that is called in here: "Docs (2)", or by the name its account had then. The last move there counts, be it
     the file's own or the folder's: what an earlier one took to that very place has left it since."""
-    ways = [rel[:i] for i, ch in enumerate(rel) if ch == "/"] + [rel]
+    ways = organize._text([rel[:i] for i, ch in enumerate(rel) if ch == "/"] + [rel])
     m = c.execute(f"SELECT from_path, to_path FROM {organize.MOVED} WHERE to_path = ANY(%s) ORDER BY id DESC LIMIT 1", (ways,)).fetchone()
     return (organize.safe_rel(m["from_path"] + rel[len(m["to_path"]):], exact=True) if m else None) or rel[len(TRASH) + 1:]
 
@@ -678,6 +686,8 @@ def _in_trash(rel):
     rel = organize.safe_rel(rel or "", exact=True)
     if not rel or not rel.startswith(TRASH + "/"):
         raise HTTPException(400, "That isn't in the Trash")
+    if "\\x" in rel and not os.path.lexists(os.path.join(_root(), rel)):
+        rel = next((e["path"] for e in _entries() if _shown(e["path"]) == rel), rel)
     # (Not where a link leads to, when it is one: that's something else, or nothing)
     full = os.path.join(os.path.realpath(os.path.join(_root(), posixpath.dirname(rel))), posixpath.basename(rel))
     if not full.startswith(_trash_root() + os.sep) or not os.path.lexists(full):
@@ -705,6 +715,7 @@ def _drop_empty(conn, path):
 def list_trash():
     """The newest SHOWN things. "bytes" and "total" are of everything in the Trash; "more" says how many aren't listed."""
     items, total, size = trash_newest()
+    items = [{**e, "path": _shown(e["path"]), "from": _shown(e["from"])} for e in items]
     return {"items": items, "bytes": size, "days": config.TRASH_DAYS, "total": total, "more": total - len(items)}
 
 
@@ -721,6 +732,8 @@ def restore(request: Request, body: dict = Body(...)):
         for p in paths:
             try:
                 rel, _ = _in_trash(p)
+                if _shown(rel) != rel:                  # a move is written down first, and the database can't hold that name
+                    raise HTTPException(409, NOT_TEXT)
                 # Where it was is asked in its turn, and again after a wait, as is whether it's still in there: what went
                 # first may have been this very thing, put back, and something else at its place in here by now
                 now = organize.move(c, rel, partial(_was_in, c, rel), "restored", check=partial(_in_trash, rel))
@@ -824,7 +837,7 @@ def delete_forever(request: Request, body: dict = Body(...)):
                 continue
             except (organize.MoveError, OSError) as e:
                 first = first or (e if isinstance(e, OSError) else None)
-                errors.append(f"{p}: {getattr(e, 'strerror', None) or e}")
+                errors.append(f"{_shown(p)}: {getattr(e, 'strerror', None) or e}")
                 continue
             n, size = n + 1, size + takes
     if n:

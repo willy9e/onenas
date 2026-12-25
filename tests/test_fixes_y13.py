@@ -526,3 +526,59 @@ def test_a_link_to_a_folder_takes_no_more_room_than_a_link(cl):
     _trash(cl, folders=["Shortcut"])
     assert _listed(cl) == [("_to_delete/Shortcut", "Shortcut", False)] and cl.get("/api/trash").json()["bytes"] < 100
     assert cl.post("/api/trash/delete", json={"all": True}).json()["bytes"] < 100 and _here("Films/long.mkv")
+
+
+# ---------------------------------------------------------------- a name that isn't text
+def test_a_name_that_is_not_text_does_not_keep_the_trash_from_opening(cl, monkeypatch):
+    """An old computer wrote "café" in letters of its own, and a file can still be called that. It's no text, so no answer can hold
+    it: with one such file in there, moved in by hand, the Trash didn't open at all."""
+    from onenas import files
+    _trash(cl, _file("E/a.txt"))
+    entries = files._entries
+
+    def with_two():                     # not every disk can hold such a name, so the list is told of them
+        for b in ("\udce8", "\udce9"):
+            yield {"path": f"_to_delete/caf{b}.txt", "from": f"caf{b}.txt", "folder": False, "bytes": 1, "at": 1.0}
+        yield from entries()
+    monkeypatch.setattr(files, "_entries", with_two)
+    assert _listed(cl) == [("_to_delete/E/a.txt", "E/a.txt", False), (r"_to_delete/caf\xe8.txt", r"caf\xe8.txt", False), (r"_to_delete/caf\xe9.txt", r"caf\xe9.txt", False)]
+
+
+def _of_an_old_computer(monkeypatch, *names):
+    """Files right in the Trash whose names aren't text. Where the disk takes no such name (a Mac's doesn't), they are ordinary
+    ones that are only listed like that."""
+    from onenas import files
+    for n in names:
+        try:
+            with open(os.fsencode(_full("_to_delete")) + b"/" + n, "wb") as f:
+                f.write(b"x")
+        except OSError:
+            _file("_to_delete/" + n.decode("latin-1"))
+            monkeypatch.setattr(files, "_shown", lambda rel: "".join(ch if ch.isascii() else f"\\x{ord(ch):x}" for ch in rel), raising=False)
+
+
+def test_what_has_such_a_name_can_be_deleted_for_good(cl, monkeypatch):
+    """It goes by the name it's listed with, and that tells it from the one beside it. It can't be put back from here: a move is
+    written down first, and that name can't be."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    _of_an_old_computer(monkeypatch, b"caf\xe8.txt", b"caf\xe9.txt")
+    assert [e[0] for e in _listed(cl)] == [r"_to_delete/caf\xe8.txt", r"_to_delete/caf\xe9.txt"]
+    _trash(cl, _file("a.txt"))
+    r = cl.post("/api/trash/restore", json={"paths": [r"_to_delete/caf\xe9.txt", "_to_delete/a.txt"]})
+    why = "Its name has letters in it that OneNAS can't read. Take it out of _to_delete with the NAS's own file manager"
+    assert (r.status_code, r.json()) == (200, {"restored": 1, "paths": ["a.txt"], "errors": [rf"_to_delete/caf\xe9.txt: {why}"]})
+    who = {"name": "Ann", "password": "Another-Strong-Pass-88"}
+    assert cl.post("/api/accounts", json={**who, "role": "editor"}).status_code == 200
+    ann = TestClient(api.app)
+    assert ann.post("/api/login", json=who).status_code == 200
+    r = ann.post("/api/trash/restore", json={"paths": [r"_to_delete/caf\xe9.txt"]})
+    assert (r.status_code, r.json()) == (409, {"detail": why}) and len(os.listdir(_full("_to_delete"))) == 2
+    assert cl.post("/api/trash/delete", json={"paths": [r"_to_delete/caf\xe9.txt"]}).json() == {"deleted": 1, "bytes": 1, "errors": []}
+    assert [e[0] for e in _listed(cl)] == [r"_to_delete/caf\xe8.txt"]
+    # what can't be deleted is said with that name too
+    _stuck(monkeypatch, *os.listdir(_full("_to_delete")))
+    _trash(cl, _file("b.txt"))
+    assert cl.post("/api/trash/delete", json={"all": True}).json() == {"deleted": 1, "bytes": 1, "errors": [r"_to_delete/caf\xe8.txt: Permission denied"]}
+    # and one that isn't there any more isn't
+    assert cl.post("/api/trash/delete", json={"paths": [r"_to_delete/caf\xe9.txt"]}).json()["deleted"] == 0
