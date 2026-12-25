@@ -177,3 +177,23 @@ def test_a_photo_immich_has_no_preview_of_says_so():
     assert script.startswith("this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',") and script.endswith("}))")
     # the Live Photo's button and the blur, which are made on the same line
     assert '<div class="lbmedia${live ? " islive" : ""}" ${live ? `data-live="${esc(live)}"` : ""}>' in line and '${live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;' in line
+
+
+# ---------------------------------------------------------------- Duplicates: who empties the Trash
+def test_duplicates_tells_only_the_owner_to_empty_the_trash():
+    """Where the Trash is never emptied by itself, Duplicates said "Nothing is deleted until you empty the Trash" to
+    everybody who can open it. An editor can't: only the owner empties the Trash."""
+    from onenas import files
+    import inspect
+    assert 'raise HTTPException(403, "Only the owner can empty the Trash")' in inspect.getsource(files.delete_forever)
+    assert 'meRole() === "owner" ? `<button class="sm" data-act="trDelSel" disabled>Delete for good</button><button class="sm" data-act="trEmpty">Empty Trash</button>` : ""' in _page("trash.ts")
+    top = _between(_page("review.ts"), "export async function viewDupes() {", "<div id=\"dgroups\">")
+    # asked first: a Trash that's never emptied by itself, and somebody who can't empty it
+    said = re.search(r'\$\{!d\.trash_days && meRole\(\) !== "owner" \? "Nothing is deleted until the owner empties the Trash\." : d\.trash_days \? `', top)
+    assert said, "an editor is told to empty the Trash"
+    # the owner's words are as they were (test_fixes_w3: test_duplicates_page_says_the_copies_go_to_the_trash), and so is the
+    # sentence for a Trash that is emptied by its date, which already told the owner alone where to change that
+    assert '${meRole() === "owner" ? " (change it in Settings → Rules)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>' in top[said.end():]
+    assert _page("review.ts").count("until you empty the Trash") == 1
+    # and a drive of its own, which can't be moved or deleted like a folder: the owner is named there too
+    assert "That's a drive of its own. The owner can change or remove it in Settings → Drives & folders" in inspect.getsource(files._not_drive)
