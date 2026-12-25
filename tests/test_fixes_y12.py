@@ -619,6 +619,19 @@ def test_what_was_found_in_a_file_later_is_looked_for_again_when_it_changed(cl, 
     assert (before, go()[name]) == (found.replace(later, first), found)
 
 
+def test_a_date_taken_away_by_hand_stays_away_when_the_file_changed(cl, monkeypatch):
+    """The words are still in there ("Expires 03/14/2029"), and with every change of the file the date was found again, and
+    reminded of."""
+    go = _looking(monkeypatch)
+    _write("Docs/card.pdf", CARD.encode())
+    _scan()
+    assert go()["card.pdf"] == "2029-03-14"
+    assert cl.patch(f"/api/items/{_known()['Docs/card.pdf'][0]}", json={"expires": None}).status_code == 200
+    _saved_over("Docs/card.pdf", (CARD + " (paid)").encode())
+    _scan()
+    assert go()["card.pdf"] == CARD + " (paid)"         # read again, and no date
+
+
 def test_a_photo_thats_given_a_rating_keeps_its_words(cl, monkeypatch):
     """A rating or keywords in a file beside the photo have the photo read again as well."""
     go = _looking(monkeypatch)
