@@ -220,3 +220,50 @@ def test_similar_photos_are_another_accounts_own_groups(cl):
     assert one["total"] == 2 and [g["best"] for g in one["groups"]] == [shared[0]]          # the one that frees most, of hers
     dad = _signin("Dad").get("/api/similar").json()
     assert dad["total"] == 5 and {his} < {p["id"] for g in dad["groups"] for p in g["photos"]}
+
+
+def _copy(rel, same, size=1000, **cols):
+    """A file as the index has it: every file with the same `same` holds the same, to the last byte."""
+    from onenas import db
+    cols = {"path": rel, "name": os.path.basename(rel), "ext": os.path.splitext(rel)[1].lower(), "status": "done", "size": size, "hash": same,
+            "mtime": "2026-05-01T10:00:00+00:00", **cols}
+    with db.connect() as c:
+        return c.execute(f"INSERT INTO items ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", list(cols.values())).fetchone()["id"]
+
+
+def test_duplicates_are_another_accounts_own_sets(cl):
+    """The page was cut out of everybody's sets, and the copies in other people's private folders taken out after: an
+    account's own sets came after pages with nothing on them, under a number of sets and of bytes that were everybody's."""
+    from onenas import config, db
+    homes = config.HOMES_FOLDER
+    _accounts(cl, "Mom", "Dad")
+    for g in range(1, 4):               # Dad's own, and big: they come first
+        for n in "ab":
+            _copy(f"{homes}/Dad/Films/film{g}{n}.mkv", f"film{g}", size=9_000_000)
+    hers = [_copy(f"X5/Docs/{n}.pdf", "lease", size=5000) for n in ("lease", "lease (1)", "lease copy")]
+    _copy("X5/Docs/tax.pdf", "tax", size=7000)
+    _copy(f"{homes}/Dad/tax.pdf", "tax", size=7000)                    # the only other copy is where she can't see it: no set of hers
+    notes = [_copy(f"X5/Docs/notes{n}.txt", "notes", size=10) for n in "12"]
+
+    everything = cl.get("/api/duplicates?limit=2").json()
+    assert everything["total_groups"] == 6 and everything["total_wasted"] == 3 * 9_000_000 + 7000 + 2 * 5000 + 10      # the owner: as it was
+    assert [g["hash"] for g in everything["groups"]] == ["film1", "film2"]
+    mom = _signin("Mom")
+    got = mom.get("/api/duplicates?limit=2").json()
+    assert [g["hash"] for g in got["groups"]] == ["lease", "notes"], got["groups"]           # it was an empty page
+    assert (got["total_groups"], got["total_wasted"]) == (2, 2 * 5000 + 10)                  # not 6 sets and 27 MB
+    assert [(g["copies"], g["wasted"], sorted(f["id"] for f in g["files"])) for g in got["groups"]] == [(3, 10000, hers), (2, 10, notes)]
+    # page by page, as the iPhone app reads it: every set once, and the end where the number says
+    pages = [mom.get(f"/api/duplicates?limit=1&offset={o}").json() for o in range(3)]
+    assert [[g["hash"] for g in p["groups"]] for p in pages] == [["lease"], ["notes"], []]
+    assert {p["total_groups"] for p in pages} == {2}
+    dad = _signin("Dad").get("/api/duplicates").json()
+    assert dad["total_groups"] == 6 and len(dad["groups"]) == 6
+
+    # the same for whoever isn't shown a file for another reason: the bit-rot check found it damaged
+    with db.connect() as c:
+        c.execute("INSERT INTO integrity_issues (item_id, path, expected, found) VALUES (%s, 'X5/Docs/notes1.txt', 'a', 'b')", (notes[0],))
+    for who in (cl, mom):
+        got = who.get("/api/duplicates?limit=500").json()
+        assert "notes" not in [g["hash"] for g in got["groups"]]
+        assert got["total_groups"] == len(got["groups"]) and got["total_wasted"] == sum(g["wasted"] for g in got["groups"]), who is cl

@@ -202,11 +202,27 @@ def dupe_hashes(c) -> list[tuple[str, int, int]]:
            GROUP BY hash HAVING count(*) > 1 ORDER BY (count(*) - 1) * max(size) DESC, hash""")]
 
 
+def _shown_sets(c) -> list[tuple[str, int, int]]:
+    """dupe_hashes as the account that asks is shown them: made of the copies it may see, so not of those in somebody
+    else's private folder, of the pictures it hides, or of a file the bit-rot check found damaged. The pages are cut
+    out of this list and the totals are its own: cut out of everybody's, a page could have nothing on it that the
+    account is shown, with its own sets pages further on, under totals that weren't its own."""
+    every = memo.get(c, "dupe-hashes", lambda: dupe_hashes(c))
+    sc, sp = accounts.scope_sql()
+    hide = _hide()
+    bad = c.execute("SELECT count(*) AS n, coalesce(max(id), 0) AS last FROM integrity_issues WHERE resolved IS NULL").fetchone()
+    if not (sc or hide or bad["n"]):
+        return every                     # every copy counts: the list read from the index alone
+    return memo.get(c, ("dupe-sets", sc, tuple(map(str, sp)), hide, bad["n"], bad["last"]), lambda: [(r["hash"], r["n"], int(r["sz"])) for r in c.execute(
+        f"""SELECT hash, count(*) AS n, max(size) AS sz FROM items WHERE hash = ANY(%s) AND size > 0{sc}{hide}{undamaged()}
+            GROUP BY hash HAVING count(*) > 1 ORDER BY (count(*) - 1) * max(size) DESC, hash""", [[h for h, _, _ in every], *sp])])
+
+
 @router.get("/api/duplicates")
 def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=100_000)):
     hide = _hide()                       # not the pictures an account hides: their names and folders are told here
     with conn() as c:
-        dup = memo.get(c, "dupe-hashes", lambda: dupe_hashes(c))
+        dup = _shown_sets(c)
         page = dup[offset:offset + limit]
         files: dict[str, list] = {}
         if page:
@@ -215,8 +231,8 @@ def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=
                               'kind', kind) ORDER BY mtime) AS files
                        FROM items WHERE hash = ANY(%s) AND size > 0{hide}{undamaged()} GROUP BY hash""", ([h for h, _, _ in page],)):
                 files[r["hash"]] = r["files"]
-        groups = [{"hash": h, "copies": n, "size": sz, "wasted": (n - 1) * sz, "files": files.get(h, [])}
-                  for h, n, sz in page]
+        groups: list[dict[str, Any]] = [{"hash": h, "copies": n, "size": sz, "wasted": (n - 1) * sz, "files": files.get(h, [])}
+                                        for h, n, sz in page]
         tot = {"groups": len(dup), "wasted": sum((n - 1) * sz for _, n, sz in dup)}
     if not accounts.is_owner():          # not another account's home folder
         for g in groups:
