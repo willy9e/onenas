@@ -159,3 +159,53 @@ def test_with_the_rentals_addon_a_files_properties_load_as_before():
     r = _load(cl, f)
     assert r["done"]["properties"] == 1 and r["not_loaded"] == {} and [p["name"] for p in cl.get("/api/properties").json()] == ["12 Main St"]
     assert _rows("SELECT detail FROM activity WHERE kind = 'settings' ORDER BY id DESC LIMIT 1")[0]["detail"].endswith("0 places in long audio)")
+
+
+# ---------------------------------------------------------------- Settings: addresses
+ADDRESSES = ("OLLAMA_URL", "OLLAMA_MODEL", "IMMICH_URL", "IMMICH_PUBLIC_URL", "TRANSCRIBE_URL", "ONENAS_URL", "NOTIFY_PROVIDER", "NOTIFY_URL", "NTFY_URL")
+
+
+@pytest.mark.parametrize("key, typed, said", [
+    ("ollama_url", "http://192.168.1..20:11434", "The AI's address isn't one OneNAS can use. It should look like http://192.168.1.20:11434"),
+    ("immich_url", "192.168.1.20:228e", "Immich's address isn't one OneNAS can use. It should look like http://192.168.1.20:2283"),
+    ("immich_public_url", "http://[192.168.1.20:2283", "The address you open Immich at isn't one OneNAS can use. It should look like http://192.168.1.20:2283"),
+    ("transcribe_url", "htp://192.168.1.20:8000/v1", "The speech-to-text server's address isn't one OneNAS can use. It should look like http://192.168.1.20:8000/v1"),
+    ("onenas_url", "http://my nas:8484", "The address you open OneNAS at isn't one OneNAS can use. It should look like http://192.168.1.10:8484"),
+    ("notify_url", "http:/ntfy.sh/my-nas", "The topic or webhook address for alerts isn't one OneNAS can use. It should look like https://ntfy.sh/my-nas-8f3k2"),
+    ("ntfy_url", "https://ntfy..sh/my-nas", "The ntfy topic's address isn't one OneNAS can use. It should look like https://ntfy.sh/my-nas-8f3k2")],
+    ids=lambda v: v if v.endswith("_url") else "")
+def test_settings_refuses_a_new_address_that_cant_be_one(cl, monkeypatch, key, typed, said):
+    """An address with a slip of the finger in it, two dots in a row say, was saved without a word when it came through
+    Settings, which is how the iPhone app sends the AI's too (the AI page refuses it). What's asked there only failed
+    later. The other fields sent with it aren't saved either, as with any field that's refused."""
+    from onenas import config
+    _put_back(monkeypatch, *ADDRESSES)
+    was = (config.current(key), config.OLLAMA_MODEL)
+    r = cl.put("/api/settings", json={"ollama_model": "other", key: typed})
+    assert r.status_code == 400, f"saved without a word: {key} is now {r.json()['values'][key]!r}"
+    assert r.json()["detail"] == said
+    assert (config.current(key), config.OLLAMA_MODEL) == was and _rows("SELECT key FROM settings WHERE key = ANY(%s)", [key, "ollama_model"]) == []
+
+
+def test_settings_takes_the_addresses_it_took_before(cl, monkeypatch):
+    """None at all, one typed without http://, a webhook with a name and password in it, and a name that only this network knows."""
+    from onenas import config, db, setup
+    _put_back(monkeypatch, *ADDRESSES)
+    r = cl.put("/api/settings", json={"ollama_url": "", "immich_url": "192.168.1.30:2283/", "immich_public_url": "photos.example.com", "onenas_url": "nas.local:8484",
+                                      "transcribe_url": " mac-mini:8000/v1 ", "notify_provider": "webhook", "notify_url": "https://me:secret@hooks.example.com/alerts?to=my phone",
+                                      "ntfy_url": "ntfy.sh/my-nas-8f3k2"})
+    assert r.status_code == 200, r.text
+    v = r.json()["values"]
+    assert [v[k] for k in ("ollama_url", "immich_url", "immich_public_url", "onenas_url", "transcribe_url", "notify_url", "ntfy_url")] == [
+        "", "http://192.168.1.30:2283", "https://photos.example.com", "http://nas.local:8484", "http://mac-mini:8000/v1",
+        "https://me:secret@hooks.example.com/alerts?to=my phone", "https://ntfy.sh/my-nas-8f3k2"]
+    # One that can't be one and is here already, saved before or set in .env: its page sends it along with every Save,
+    # and the rest of the page is saved all the same
+    with db.connect() as c:
+        setup._save(c, "notify_url", "http://192.168.1..5/alerts")
+        setup._reload(c)
+    r = cl.put("/api/settings", json={"notify_url": "http://192.168.1..5/alerts", "notify_digest_hour": 7, "onenas_url": "http://nas.local:8484"})
+    assert r.status_code == 200 and r.json()["values"]["notify_digest_hour"] == 7, r.text
+    monkeypatch.setattr(config, "NOTIFY_DIGEST_HOUR", 8)
+    # and another one that can't be one is refused there too
+    assert cl.put("/api/settings", json={"notify_url": "http://192.168.1..6/alerts"}).status_code == 400

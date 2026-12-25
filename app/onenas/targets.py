@@ -42,6 +42,18 @@ def _host(s):
     return host
 
 
+def can_be(url):
+    """Whether this can be a web server's address at all. Nothing is looked up and nothing is asked there, so it's for
+    an address that is being saved, as check() is for one that's asked right away. "http:/nas", "htp://nas",
+    "http://nas:abc", "http://my nas" and "http://192.168.1..20" can't be reached on any network."""
+    try:
+        scheme, host, _ = _parts(url)
+        host.encode("idna")             # what looking it up begins with: no two dots in a row, no part of more than 63 letters
+    except ValueError:
+        return False
+    return bool(host) and scheme in ("http", "https") and not re.search(r"\s", host)
+
+
 def check(url_or_host):
     """Raise BadTarget unless the address is one the tests may contact."""
     s = str(url_or_host or "").strip()

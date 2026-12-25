@@ -197,6 +197,18 @@ def get_settings():
     }
 
 
+# The settings that are another computer's address: what the pages call each, and how one looks
+ADDRESSES = {
+    "ollama_url": ("The AI's address", "http://192.168.1.20:11434"),
+    "immich_url": ("Immich's address", "http://192.168.1.20:2283"),
+    "immich_public_url": ("The address you open Immich at", "http://192.168.1.20:2283"),
+    "transcribe_url": ("The speech-to-text server's address", "http://192.168.1.20:8000/v1"),
+    "onenas_url": ("The address you open OneNAS at", "http://192.168.1.10:8484"),
+    "notify_url": ("The topic or webhook address for alerts", "https://ntfy.sh/my-nas-8f3k2"),
+    "ntfy_url": ("The ntfy topic's address", "https://ntfy.sh/my-nas-8f3k2"),
+}
+
+
 @router.put("/api/settings")
 def put_settings(request: Request, body: dict = Body(...)):
     # Every field is checked before any is saved, and then they're saved together. A page sends its
@@ -212,9 +224,14 @@ def put_settings(request: Request, body: dict = Body(...)):
         if secret and value == "__clear__":
             value = ""
         try:
-            conv(value)
+            new = conv(value)
         except (TypeError, ValueError):
             raise HTTPException(400, f"bad value for {key}")
+        # An address that can't be one on any network (http://192.168.1..20:11434, a slip of the finger) was saved without a
+        # word, and what was asked there only failed later, or stood still. Only one that's new: a page sends all of its
+        # fields, and one that is saved already isn't in the way of saving the rest
+        if key in ADDRESSES and new and new != config.current(key) and not targets.can_be(new):
+            raise HTTPException(400, "%s isn't one OneNAS can use. It should look like %s" % ADDRESSES[key])
         changes.append((key, value))
     with db.connect() as c:
         with c.transaction():

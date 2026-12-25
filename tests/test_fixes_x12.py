@@ -1216,9 +1216,14 @@ def test_a_bad_token_for_one_place_doesnt_keep_an_alert_from_the_others(nas, mon
 def test_nor_does_a_mistake_in_an_address(nas, monkeypatch, bad):
     """Two dots in a row ended the round as well. So did something invisible in the address that OneNAS is opened at: it goes
     along with an alert as its link, in a header like the token."""
+    from onenas import db, setup
     _put_back(monkeypatch, "NOTIFY_PROVIDER", "NOTIFY_URL", "NOTIFY_TOKEN", "NTFY_URL", "ONENAS_URL")
     HOOKS.clear()
-    nas.put("/api/settings", json={"notify_provider": "ntfy", "notify_token": "", "ntfy_url": "http://127.0.0.1:8777/ntfy/alerts", **bad})
+    nas.put("/api/settings", json={"notify_provider": "ntfy", "notify_token": "", "ntfy_url": "http://127.0.0.1:8777/ntfy/alerts"})
+    with db.connect() as c:                             # Settings refuses two dots in a row now: one saved before that, or set in .env
+        for key, value in bad.items():
+            setup._save(c, key, value)
+        setup._reload(c)
     assert nas.post("/api/notify/test").json()["ok"] is True and len(HOOKS) == 1
 
 
