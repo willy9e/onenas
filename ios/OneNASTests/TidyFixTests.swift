@@ -597,6 +597,35 @@ final class TidyFixTests: XCTestCase {
         XCTAssertEqual(why(.organized, 0, 0), "As old as the others")
     }
 
+    /// Copies are all one size, so "The largest" always kept the oldest. It isn't offered, as on the
+    /// web, and where an older NAS still has it kept it's the oldest that's meant.
+    func testTheLargestCopyIsNotOfferedAndReadsAsTheOldest() throws {
+        let field = try XCTUnwrap(Options.section("dupes")?.fields.first { $0.key == "dupes.keep" })
+        guard case .pick(let choices) = field.kind else { return XCTFail("One of a few") }
+        XCTAssertEqual(choices.map(\.value), ["organized", "oldest", "newest"])
+        XCTAssertEqual(choices.map(\.words), ["The copy in a tidy folder", "The oldest", "The newest"])
+        XCTAssertEqual(Tidy.Keep.allCases.map(\.title), choices.map(\.words))
+
+        func config(_ ui: String) throws -> ServerConfig {
+            try OneNASClient.decode(Data(#"""
+            {"version": "0.23.4", "me": {"name": "Sam", "role": "owner", "owner": true}, "immich": false, "inbox": "Inbox",
+             "categories": [], "thumb_exts": [], "ui": {\#(ui)}}
+            """#.utf8))
+        }
+        // An older NAS still has it kept: Duplicates keeps the oldest, and the options say so
+        let old = Tidy.Choices(try config(#""dupes.keep": "largest""#))
+        XCTAssertEqual(old.keep, .oldest)
+        XCTAssertEqual(old.keep.label, "the oldest copy")
+        XCTAssertEqual(Options.chosen("largest", for: "dupes.keep"), "oldest")
+        XCTAssertTrue(choices.contains { $0.value == Options.chosen("largest", for: "dupes.keep") })
+        // The others are as they were, and so is a search's "Largest" first
+        XCTAssertEqual(Tidy.Choices(try config(#""dupes.keep": "newest""#)).keep, .newest)
+        XCTAssertEqual(Tidy.Choices(try config("")).keep, .organized)
+        XCTAssertEqual(Tidy.Choices(try config(#""dupes.keep": "something new""#)).keep, .organized)
+        XCTAssertEqual(Options.chosen("newest", for: "dupes.keep"), "newest")
+        XCTAssertEqual(Options.chosen("largest", for: "search.sort"), "largest")
+    }
+
     func testEmptyFilesAreNoCopies() {
         XCTAssertTrue(Tidy.counted([same("a", "b", size: 0)], without: []).isEmpty)
         XCTAssertEqual(Tidy.counted([same("a", "b")], without: []).count, 1)

@@ -707,7 +707,11 @@ enum Tidy {
 
     /// Which copy Duplicates picks to keep: the account's "dupes.keep" option, under the web's names.
     enum Keep: String, CaseIterable, Identifiable, Sendable {
-        case organized, oldest, newest, largest
+        case organized, oldest, newest
+
+        /// As the NAS has it kept. "The largest" was one of these once, and an older NAS may still
+        /// have it kept: copies are all the same size, so it always came down to the oldest.
+        init?(kept: String) { self.init(rawValue: kept == "largest" ? "oldest" : kept) }
 
         var id: String { rawValue }
 
@@ -717,16 +721,14 @@ enum Tidy {
             case .organized: "The copy in a tidy folder"
             case .oldest: "The oldest"
             case .newest: "The newest"
-            case .largest: "The largest"
             }
         }
 
-        /// The web's words for it in the middle of a sentence. Copies are all the same size, so
-        /// "the largest" comes down to the oldest.
+        /// The web's words for it in the middle of a sentence.
         var label: String {
             switch self {
             case .organized: "the copy in a tidy folder"
-            case .oldest, .largest: "the oldest copy"
+            case .oldest: "the oldest copy"
             case .newest: "the newest copy"
             }
         }
@@ -754,7 +756,7 @@ enum Tidy {
         case .newest:
             let best = files.dropFirst().reduce(first) { day($1) > day($0) ? $1 : $0 }
             return Pick(id: best.id, why: byDate(best, files, "The newest"))
-        case .oldest, .largest:
+        case .oldest:
             let best = files.dropFirst().reduce(first) { day($1) < day($0) ? $1 : $0 }
             return Pick(id: best.id, why: byDate(best, files, "The oldest"))
         case .organized:

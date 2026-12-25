@@ -105,7 +105,7 @@ extension Options {
         ], also: ["rules"]),
         Section(id: "dupes", title: "Duplicates & similar photos", icon: "square.on.square", fields: [
             Field(key: "dupes.keep", label: "Keep, by default", kind: .pick([
-                Choice("organized", "The copy in a tidy folder"), Choice("oldest", "The oldest"), Choice("newest", "The newest"), Choice("largest", "The largest")])),
+                Choice("organized", "The copy in a tidy folder"), Choice("oldest", "The oldest"), Choice("newest", "The newest")])),
             Field(key: "dupes.strict", label: "Similar photos", kind: .pick([
                 Choice("loose", "Loose: more groups"), Choice("normal", "Normal"), Choice("strict", "Strict: only near-identical")])),
             Field(key: "dupes.exclude", label: "Folders that never count (backups…)", kind: .folders),

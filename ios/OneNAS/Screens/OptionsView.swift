@@ -144,10 +144,10 @@ private struct OptionRow: View {
                     }
                 }
             case .pick(let choices):
-                let now: String = keeper.option(field.key)
+                let choice = keeper.choice(field.key), now = choice.wrappedValue
                 named {
                     menu(choices.first { $0.value == now }?.words ?? now) {
-                        Picker(field.label, selection: keeper.binding(field.key) as Binding<String>) {
+                        Picker(field.label, selection: choice) {
                             ForEach(choices) { Text($0.words).tag($0.value) }
                         }
                     }

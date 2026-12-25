@@ -322,7 +322,7 @@ extension Tidy {
 
         /// What the NAS doesn't say is as it starts.
         init(_ config: ServerConfig?) {
-            keep = Keep(rawValue: config?.option("dupes.keep")?.text ?? "") ?? .organized
+            keep = Keep(kept: config?.option("dupes.keep")?.text ?? "") ?? .organized
             strict = config?.option("dupes.strict")?.text ?? "normal"
             exclude = config?.option("dupes.exclude")?.words ?? []
         }

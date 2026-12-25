@@ -91,6 +91,11 @@ extension OptionsKeeper {
         Binding(get: { self.option(key) }, set: { self.choose(key, $0) })
     }
 
+    /// The same for a row of choices: what's kept is read as one of them (`Options.chosen`).
+    func choice(_ key: String) -> Binding<String> {
+        Binding(get: { Options.chosen(self.option(key), for: key) }, set: { self.choose(key, $0) })
+    }
+
     /// The options on a page back to how they come, and no others. The NAS can do it to all whose names
     /// begin alike, but those aren't the ones on the page: History has "trash.confirm", and Coming up's
     /// reminder times are chosen elsewhere.
@@ -209,6 +214,12 @@ enum Options {
     }
 
     static func section(_ id: String) -> Section? { sections.first { $0.id == id || $0.also.contains(id) } }
+
+    /// What's kept for a row of choices, as one of them. An older NAS may still keep one that's off
+    /// the list by now: "The largest" copy to keep, which was the oldest all along.
+    static func chosen(_ kept: String, for key: String) -> String {
+        key == "dupes.keep" ? Tidy.Keep(kept: kept)?.rawValue ?? kept : kept
+    }
 
     /// What each is until somebody chooses.
     static let usual: [String: PrefValue] = [
