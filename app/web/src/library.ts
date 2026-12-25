@@ -2,7 +2,7 @@
 // book and comic reader in reader.ts.
 import type { Actions, Item, LibCard, LibFile, LibGoing, LibList, LibOne, Library, Params, PlayInfo } from "./types";
 import { $, $maybe, api, esc, guard, icon, toast } from "./dom";
-import { hms, playOn, playQueue } from "./music";
+import { hms, marked, playOn, playQueue } from "./music";
 import { openPlayer } from "./player";
 import { openReader, readable } from "./reader";
 import { pref } from "./prefs";
@@ -160,7 +160,7 @@ async function read(id: number) {
   return openReader(id, f?.ext ?? "", d.title ?? f?.title ?? "", f?.done ? "" : f?.place ?? "", () => { if (parseHash().route === "library") { one = null; render(); } });
 }
 
-const seen = (ids: number[], done: boolean) => guard(async () => { await api("/api/library/seen", { method: "POST", body: { ids, done } }); one = null; render(); });
+const seen = (ids: number[], done: boolean) => guard(async () => { await api("/api/library/seen", { method: "POST", body: { ids, done } }); marked(ids, done); one = null; render(); });
 
 export const actions = {
   libPlay: el => guard(() => playVideo(Number(el.dataset.id), el.dataset.at == null ? undefined : Number(el.dataset.at), !!el.dataset.next)),

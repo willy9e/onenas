@@ -314,6 +314,28 @@ def test_a_paused_books_place_isnt_told_again_when_the_player_is_left(cl):
     assert "player.kept = undefined;" in _between(js, "export function playQueue(", "let bar = ")
 
 
+def test_a_book_marked_as_finished_while_it_plays_stays_finished(cl):
+    """The player tells the NAS the place every 15 seconds and when it's closed, and a place says that the book isn't finished:
+    "Mark as finished", pressed on the page of a book that played on below, was gone again seconds later."""
+    from onenas import db
+    book = _file("X10/Audiobooks/Credits.m4b")
+    with db.connect() as c:
+        c.execute("INSERT INTO library (item_id, kind, path, title, grp) SELECT id, 'audiobook', path, name, 'x10/credits' FROM items WHERE id = %s", (book,))
+    at = lambda: [(f["position"], f["done"]) for f in cl.get("/api/library/audiobooks/one", params={"id": book}).json()["files"]]
+    cl.post("/api/library/seen", json={"ids": [book], "done": True})
+    assert at() == [(0, True)]
+    cl.put(f"/api/library/progress/{book}", json={"position": 700, "duration": 900})          # so none may follow the mark
+    assert at() == [(700, False)]
+    seen = _between(_page("library.ts"), "const seen = ", "\n\n")
+    assert seen.index('await api("/api/library/seen"') < seen.index("marked(ids, done);")
+    js = _page("music.ts")
+    marked = _between(js, "export function marked(", "\n}\n")
+    assert "!ids.includes(p.cur.id)) return;" in marked and "else if (au.readyState > 0) p.long = !done;" in marked
+    assert "!p.long) return;" in _between(js, "export function savePos(", "\n}\n")          # what isn't long has no place to keep
+    assert "if (done && au.paused) p.kept = au.currentTime;" in marked                       # nor does closing the player keep one
+    assert "if (S.player?.book) S.player.long = true;" in _between(js, "export function playOn(", "\n}\n")
+
+
 def test_listen_goes_on_where_the_book_is_by_now():
     """The player goes on below a book's page. Pressing Carry on there again, an hour later, started at the place, and in the part,
     the book was at when the page was opened."""

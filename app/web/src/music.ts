@@ -180,13 +180,23 @@ function leaveOff() {
 /** Whether this is the place the NAS was last told of for what's in the player */
 const isKept = (at: number) => S.player?.kept != null && Math.abs(at - S.player.kept) < 1;
 
+/** Parts of a book were marked as finished, or as not finished. The place in the one that's in the player isn't kept any more
+ *  then: the next time, seconds later or when the player is closed, would take the mark back. It is again from the next part
+ *  on, once the mark is taken away, or when that part is gone on with */
+export function marked(ids: number[], done: boolean) {
+  const p = S.player, au = $maybe<HTMLAudioElement>("#player audio");
+  if (!p?.book || !p.cur || !au || !ids.includes(p.cur.id)) return;
+  if (done && au.paused) p.kept = au.currentTime;
+  else if (au.readyState > 0) p.long = !done;
+}
+
 /** Go on with a file that's in the player already. It knows the place there to the second; the NAS is told of it now and
  *  then. False when it isn't what's in the player, or has come to its end there. Or when it was paused here and the NAS has
  *  it somewhere else by now (`at`): played on on the phone, say, or marked as finished */
 export function playOn(id: number, at: number, book = true) {
   const au = $maybe<HTMLAudioElement>("#player audio");
   const here = !!S.player?.book === book && S.player?.cur?.id === id && !!au && au.readyState > 0 && !au.ended && (!au.paused || isKept(at));
-  if (here) au.play().catch(() => {});
+  if (here) { if (S.player?.book) S.player.long = true; au.play().catch(() => {}); }
   return here;
 }
 
