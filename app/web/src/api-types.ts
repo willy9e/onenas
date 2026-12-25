@@ -1589,6 +1589,7 @@ export interface UploadLink {
   created_at: string;
   created_by: string;
   expires_at: string;
+  revoked_at: string | null;
   files: number;
   bytes: number;
   last_used: string | null;

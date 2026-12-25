@@ -1560,6 +1560,7 @@ class UploadLink(TypedDict):
     created_at: str
     created_by: str
     expires_at: str
+    revoked_at: str | None          # when it was turned off
     files: int
     bytes: int
     last_used: str | None

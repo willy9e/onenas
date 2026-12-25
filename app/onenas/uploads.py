@@ -70,7 +70,8 @@ def make(request: Request, body: dict = Body(...)):
 def list_links(request: Request):
     u = accounts.current()
     with db.connect() as c:
-        rows = c.execute("""SELECT id, token, folder, title, note, ask_name, max_bytes, created_at, created_by, expires_at, files, bytes, last_used,
+        rows = c.execute("""SELECT id, token, folder, title, note, ask_name, max_bytes, created_at, created_by, expires_at, revoked_at,
+                                   files, bytes, last_used,
                                    (revoked_at IS NULL AND expires_at > now()) AS live
                             FROM upload_links WHERE %s OR created_by = %s ORDER BY live DESC, created_at DESC LIMIT 300""",
                          (u["role"] == "owner", u["name"])).fetchall()
