@@ -1,9 +1,14 @@
 """Faults found by reading and using it, each with the test that shows it: what a settings file carries and what it says
 when it can't be loaded, Settings' addresses and folders, settings after a restore, alerts that no place took, the
 test of the places for alerts, automations beside Review, watched searches, and emails that can't be imported."""
+import email
+import errno
+import imaplib
 import json
 import os
+import random
 import shutil
+import string
 
 import pytest
 
@@ -732,3 +737,136 @@ def test_a_watched_search_counts_what_the_search_page_lists(cl):
     # the options are the search page's of this moment: without them, what was left out is news after all
     assert cl.put("/api/prefs", json={"search.exclude_kinds": [], "search.exclude_categories": []}).status_code == 200
     assert _look() == [("2 new in “Backups”", "Backup drive receipt, Backup archive")] and _look() == []
+
+
+# ---------------------------------------------------------------- emails that can't be imported
+HALF = "=?utf-7?q?+2AA-?="              # half of a character: Python's reader of an email's lines trips over it
+LONG = "".join(random.Random(4).choices(string.ascii_letters, k=6000))
+
+
+def _email(pdf='filename="bill.pdf"', **lines):
+    """An email as it comes from the mail server, odd lines and all, with a PDF attached to it (or nothing)."""
+    lines = {"From": "Pat <pat@example.com>", "Subject": "Bill", "Date": "Tue, 15 Dec 2026 09:30:00 -0500", **{k.replace("_", "-"): v for k, v in lines.items()}}
+    parts = ["Content-Type: text/plain\r\n\r\nSee attached."]
+    if pdf:
+        parts.append(f"Content-Type: application/pdf\r\nContent-Disposition: attachment; {pdf}\r\n\r\n%PDF-1.7 {lines['Subject']}")
+    head = "".join(f"{k}: {v}\r\n" for k, v in lines.items()) + "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n"
+    return email.message_from_bytes((head + "".join(f"--x\r\n{x}\r\n" for x in parts) + "--x--\r\n").encode())
+
+
+def _unreadable(about="Lease 2027"):
+    """One that can't be read: the name of the file attached to it has half of a character in it."""
+    return _email("filename*=utf-7''+2AA-.pdf", From="Odd Lots <odd@example.com>", Subject=about)
+
+
+def _mailbox(monkeypatch, *emails, **settings):
+    """A mailbox with these unread emails in it."""
+    from onenas import config
+    from test_intake import FakeIMAP
+    for k, v in {"INBOX_FOLDER": "Y4/Inbox", "MAIL_ENABLED": True, "MAIL_HOST": "imap.test", "MAIL_USER": "u", "MAIL_PASSWORD": "p", "MAIL_FOLDER": "INBOX",
+                 "MAIL_ONLY_UNREAD": True, "MAIL_FROM": [], "MAIL_AFTER": "read", **settings}.items():
+        monkeypatch.setattr(config, k, v)
+    os.makedirs(f"{NAS}/Y4/Inbox", exist_ok=True)
+    return FakeIMAP(emails)
+
+
+def _check(cl, box):
+    """One check of the mailbox, as the intake container makes one every ten minutes: how many files it brought, and what
+    the Status page says of the mailbox afterwards, to the owner."""
+    from onenas import db, mail
+    with db.connect() as c:
+        n = mail.run(c, client=box)
+    return n, cl.get("/api/intake").json()["mail_error"]
+
+
+def _came():
+    """What's in the inbox, without the day each name begins with."""
+    return sorted(n[11:] for n in os.listdir(f"{NAS}/Y4/Inbox"))
+
+
+def _told():
+    return [r["detail"] for r in _rows("SELECT detail FROM activity WHERE kind = 'system' ORDER BY id")]
+
+
+GIVEN_UP = "OneNAS can't read 1 email and no longer tries to: “Lease 2027” from Odd Lots. If you need what's attached, save it yourself."
+
+
+def test_an_email_that_cant_be_read_is_left_alone_after_three_checks(cl, monkeypatch, caplog):
+    """One that Python's reader trips over was tried again at every check, every ten minutes, for as long as it was unread
+    or for thirty days. All that time the Status page said "An email couldn't be imported", and not which one."""
+    from fastapi.testclient import TestClient
+    box = _mailbox(monkeypatch, _unreadable(), _email())
+    tried = lambda: caplog.text.count("couldn't import the email “Lease 2027”")
+    for n in (1, 2):                            # as it was; the email after it comes in
+        assert _check(cl, box)[1].startswith("An email couldn't be imported: ") and tried() == n and _told() == []
+    assert _came() == ["Pat - bill.pdf"]
+    for _ in range(5):                          # the third is the last, and the owner is told which one it is
+        assert _check(cl, box) == (0, GIVEN_UP) and tried() == 3
+    assert len(_told()) == 1 and _told()[0].startswith("The email “Lease 2027” from Odd Lots couldn't be read (")
+    # who wrote to the owner, and what about, is the owner's alone. The page is for every account
+    dad = {"name": "Dad", "password": "Another-Strong-Pass-88"}
+    assert cl.post("/api/accounts", json={**dad, "role": "viewer"}).status_code == 200
+    his = TestClient(cl.app)
+    assert his.post("/api/login", json=dad).status_code == 200
+    assert his.get("/api/intake").json()["mail_error"] == "OneNAS can't read 1 email and no longer tries to."
+    # the ones that come later have their turn
+    box.msgs[b"3"], box.flags[b"3"] = _email(Subject="Receipt"), set()
+    assert _check(cl, box) == (1, GIVEN_UP) and _came() == ["Pat - bill (2).pdf", "Pat - bill.pdf"]
+    # and once the owner has read it in the mailbox, or put it elsewhere, nothing is said of it any more
+    box.flags[b"1"].add("\\Seen")
+    assert _check(cl, box) == (0, "") and _check(cl, box) == (0, "")
+
+
+def test_an_email_there_is_no_room_for_is_tried_until_it_fits(cl, monkeypatch):
+    """That one may come in with the next check, so it's tried for as long as it's there, however often that is."""
+    from onenas import mail
+    box = _mailbox(monkeypatch, _email(Subject="Lease"), _unreadable(), _email())
+    save, full = mail.save, [True]
+
+    def no_room(msg, files):
+        if full and msg["Subject"] == "Lease":
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return save(msg, files)
+    monkeypatch.setattr(mail, "save", no_room)
+    said = [_check(cl, box)[1] for _ in range(6)]
+    assert said[2:] == [f"An email couldn't be imported: No space left on device. {GIVEN_UP}"] * 4 and _came() == ["Pat - bill.pdf"]
+    full.clear()
+    assert _check(cl, box) == (1, GIVEN_UP) and _came() == ["Pat - bill (2).pdf", "Pat - bill.pdf"]
+
+
+def test_a_check_that_is_cut_off_counts_too(cl, monkeypatch, caplog):
+    """When the mail server hangs up at a later email, with every check, the one that can't be read is left alone all the same."""
+    box = _mailbox(monkeypatch, _unreadable(), _email())
+    uid = box.uid
+
+    def hangs_up(cmd, *args):
+        if cmd == "FETCH" and args[0] == b"2":
+            raise imaplib.IMAP4.abort("socket error: EOF")
+        return uid(cmd, *args)
+    monkeypatch.setattr(box, "uid", hangs_up)
+    said = [_check(cl, box) for _ in range(5)]
+    assert said[:2] == [(0, "socket error: EOF")] * 2 and said[2:] == [(0, f"socket error: EOF. {GIVEN_UP}")] * 3
+    assert caplog.text.count("couldn't import the email “Lease 2027”") == 3 and len(_told()) == 1
+
+
+def test_a_sender_that_cant_be_read_isnt_one_of_those_that_are_wanted(cl, monkeypatch):
+    """Where only some senders' emails are imported it can't be told whether it's from one of them: it stays out, and the
+    owner is told of it. But not of one with nothing attached: nothing is missed there."""
+    box = _mailbox(monkeypatch, _email("", From=f"{HALF} <news@example.com>", Subject="News"), MAIL_FROM=["duke"])
+    assert [_check(cl, box) for _ in range(4)] == [(0, "")] * 4 and _told() == []
+    box = _mailbox(monkeypatch, *(_email(From=f"{HALF} <duke@example.com>", Subject=x) for x in ("Lease 2027", "", "March", "April", "May")), MAIL_FROM=["duke"])
+    said = [_check(cl, box) for _ in range(4)]
+    assert said[2:] == [(0, "OneNAS can't read 5 emails and no longer tries to: “Lease 2027”, “(no subject)”, “March” and 2 more. "
+                            "If you need what's attached, save it yourself.")] * 2 and _came() == [] and len(_told()) == 5
+
+
+@pytest.mark.parametrize("line, came", [
+    ({"Subject": "=?utf-8?q?Bill=00?="}, "Pat - bill.pdf"), ({"From": "=?utf-8?q?Pat=00?= <pat@example.com>"}, "Pat - bill.pdf"), ({"Message_ID": "<1\0@example.com>"}, "Pat - bill.pdf"),
+    ({"Subject": HALF}, "Pat - bill.pdf"), ({"From": f"{HALF} <pat@example.com>"}, "Email - bill.pdf"), ({"Message_ID": f"<{LONG}@example.com>"}, "Pat - bill.pdf"),
+    ({"Date": "Tue, 15 Dec 99999999999999999999 09:30:00 -0500"}, "Pat - bill.pdf"),
+], ids=["zero byte in the subject", "zero byte in the sender", "zero byte in the id", "half a character in the subject", "half a character in the sender", "an id of 6,000 letters", "a year of 20 digits"])
+def test_an_odd_line_neither_keeps_an_emails_attachment_out_nor_brings_it_in_again(cl, monkeypatch, line, came):
+    """An email's own lines are only for the name of the file and for the record. With a zero byte in the subject, as some
+    junk has it, the database refused the record when the attachment was saved already: every check saved it once more."""
+    box = _mailbox(monkeypatch, _email(**line), MAIL_AFTER="none")              # so it's met again with every check
+    assert [_check(cl, box) for _ in range(4)] == [(1, ""), (0, ""), (0, ""), (0, "")] and _came() == [came]

@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from .. import accounts, config, db, delivery, intake, organize, reading, sensitive, thumbs
+from .. import accounts, config, db, delivery, intake, mail, organize, reading, sensitive, thumbs
 from .common import ITEM_COLS, _ids, _live_pairs, conn
 
 router = APIRouter()
@@ -158,7 +158,8 @@ def restore_conversion(cid: int):
 @router.get("/api/intake")
 def intake_status():
     with conn() as c:
-        st = {k: db.get_state(c, k) for k in ("intake_alive", "mail_last", "mail_error")}
+        st = {k: db.get_state(c, k) for k in ("intake_alive", "mail_last")}
+        st["mail_error"] = mail.problem(c, accounts.is_owner())         # which emails can't be read is said to the owner alone
         q = {r["ocr_state"]: r["n"] for r in c.execute(
             "SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1")}
         unchecked = c.execute("SELECT count(*) AS n FROM items WHERE ext='.pdf' "
