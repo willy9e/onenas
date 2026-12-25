@@ -14,11 +14,10 @@ export async function viewBrowse(params: Params, rest?: string) {
   const path = rest || "";
   const sort = params.sort || pref("browse.sort");
   S.layout = pref("browse.layout");
-  if (path && (S.locked || []).some(f => path === f || path.startsWith(f + "/"))) return viewLocked(path);
   const here = onPage("browse");
   const d = await api<BrowseResult>(`/api/browse?path=${encodeURIComponent(path)}&sort=${sort}${pref("browse.hidden") ? "&hidden=1" : ""}`);
   if (!here()) return;
-  if (d.locked) return viewLocked(path);          // S.locked is from when the page was loaded, and knows nothing of links
+  if (d.locked) return viewLocked(path);
   S.results = d.files; S.browsePath = path;
   const sizes = pref("browse.sizes"), drives = new Set(!path && pref("browse.drives") === "group" ? S.cfg.drives ?? [] : []);
   const folderHTML = (f: BrowseResult["folders"][number]) => {
@@ -38,7 +37,7 @@ export async function viewBrowse(params: Params, rest?: string) {
     ${dfold.length ? `<h3 class="small muted">Drives</h3><div class="folders">${dfold.map(folderHTML).join("")}</div>${rest2.length ? `<h3 class="small muted">Folders</h3>` : ""}` : ""}
     ${rest2.length ? `<div class="folders">${rest2.map(folderHTML).join("")}</div>` : ""}
     ${d.more ? `<div class="note small">This folder has more files than the ${d.files.length.toLocaleString()} shown here. Search to find the others.</div>` : ""}
-    <div id="results">${d.files.length ? itemsHTML(d.files) : d.folders.length ? "" : `<div class="empty">${d.missing ? "This folder isn't on the NAS. It may have been moved, renamed or deleted." : canManage() ? "Nothing here yet. Drop files on this page to upload them." : "Nothing indexed here yet."}</div>`}</div>
+    <div id="results">${d.files.length ? itemsHTML(d.files) : d.folders.length ? "" : `<div class="empty">${d.missing ? GONE : canManage() ? "Nothing here yet. Drop files on this page to upload them." : "Nothing indexed here yet."}</div>`}</div>
     <input type="file" id="fsFiles" multiple hidden>`;
   if (canManage()) dropUpload(view(), () => S.browsePath || "");
 }
@@ -105,12 +104,20 @@ export async function pickFolder(title: string, start = ""): Promise<string | nu
   });
 }
 
+const GONE = "This folder isn't on the NAS. It may have been moved, renamed or deleted.";
+
 export async function viewLocked(path: string) {
   const here = onPage("browse");
+  dropUpload(view(), () => path);        // the NAS says no to that. It used to go into the folder seen before this one, for all to find
+  const parts = path.split("/");
+  const crumbs = [`<a href="#/browse">Home</a>`].concat(parts.map((p, i) => `<span class="muted">/</span><a href="#/browse/${parts.slice(0, i + 1).map(encodeURIComponent).join("/")}">${esc(p)}</a>`)).join("");
   let d: LockedList;
   try { d = await api<LockedList>(`/api/locked/list?path=${encodeURIComponent(path)}`); }
   catch (e) {
+    const open = await api<{ open: boolean }>("/api/locked").then(l => l.open).catch(() => false);
     if (!here()) return;
+    // With the lock open it isn't the password that's missing: it was asked for again after each try
+    if (open) { view().innerHTML = `<div class="crumbs">${icon("lock")}${crumbs}</div><div class="empty">${GONE}</div>`; return; }
     view().innerHTML = `<div class="lockgate">${icon("lock")}<h2>${esc(path.split("/").pop())} is locked</h2>
       <p class="muted">Enter your password to open locked folders in this browser for 10 minutes. What's inside isn't indexed, searched or shared.</p>
       <form id="lkf" class="row" style="justify-content:center"><input type="password" id="lkpw" autocomplete="current-password" placeholder="Password" style="max-width:260px"><button class="primary">Open</button></form></div>`;
@@ -119,8 +126,6 @@ export async function viewLocked(path: string) {
     return;
   }
   if (!here()) return;
-  const parts = path.split("/");
-  const crumbs = [`<a href="#/browse">Home</a>`].concat(parts.map((p, i) => `<span class="muted">/</span><a href="#/browse/${parts.slice(0, i + 1).map(encodeURIComponent).join("/")}">${esc(p)}</a>`)).join("");
   const url = (f: LockedFile) => `/api/locked/file?path=${encodeURIComponent(f.path)}`;
   view().innerHTML = `<div class="crumbs">${icon("lock")}${crumbs}</div>
     <div class="toolbar"><span class="muted">${d.folders.length} folders · ${d.files.length} files · open for 10 minutes</span><span class="right"><button class="sm" data-act="lockClose">Lock now</button></span></div>
@@ -162,8 +167,9 @@ export const actions = {
     const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { folders: [el.dataset.path] } }); toast(r.errors.length ? r.errors[0] : r.trashed ? "In the Trash" : "It isn't there any more"); render(); }),
   lockFolder: el => guard(async () => {
     if (!confirm(`Lock ${el.dataset.path}?\n\nOneNAS will forget everything it indexed inside it (it won't be in search, Ask, Home or alerts), turn off its share links, and ask for your password to open it. The files themselves don't change.`)) return;
-    const r = await api<{ folders: string[]; forgot: number }>("/api/locked", { method: "POST", body: { path: el.dataset.path } }); S.locked = r.folders; toast(`Locked. OneNAS forgot ${r.forgot} indexed file${r.forgot === 1 ? "" : "s"} inside.`, 4500); render(); }),
+    const n = (await api<{ forgot?: number }>("/api/locked", { method: "POST", body: { path: el.dataset.path } })).forgot;
+    toast(n === undefined ? "It was locked already" : `Locked. OneNAS forgot ${n} indexed file${n === 1 ? "" : "s"} inside.`, 4500); render(); }),
   unlockFolder: el => guard(async () => { const pw = await askPassword(`Stop locking ${el.dataset.path}? OneNAS will index it again.`); if (!pw) return;
-    const r = await api<{ folders: string[] }>("/api/locked/remove", { method: "POST", body: { path: el.dataset.path, password: pw } }); S.locked = r.folders; render(); }),
+    await api("/api/locked/remove", { method: "POST", body: { path: el.dataset.path, password: pw } }); render(); }),
   lockClose: () => guard(async () => { await api("/api/locked/close", { method: "POST" }); render(); }),
 } satisfies Actions;

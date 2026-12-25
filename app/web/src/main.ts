@@ -68,13 +68,10 @@ window.addEventListener("hashchange", () => { closeBoxes(); if (S.cleanup) { S.c
 (async () => {
   applyTheme();   // also moves an older saved theme to the new accent colors
   startOffline();  // the service worker, for files kept offline (offline.ts)
-  // asked together: over a VPN each round trip is felt (the second is refused for other accounts)
-  const locked = api<{ folders: string[] }>("/api/locked").then(v => v.folders).catch((): string[] => []);
   S.cfg = await api<Config>("/api/config").catch(() => S.cfg);
   if (!navigator.onLine && !location.hash.startsWith("#/offline")) location.hash = "#/offline";
   applyUi();      // density, text size, date style… (prefs.ts)
   await loadAddons(S.cfg.addons);
-  if (meRole() === "owner") S.locked = await locked;
   loadSaved(); refreshPending(); renderSideFoot().then(refreshTasks);   // the version is in the sidebar's footer
   if (S.cfg.setup_done === false && !location.hash.startsWith("#/setup")) location.hash = "#/setup"; else render();
   const seen = (f: () => unknown) => () => { if (!document.hidden) f(); };      // a tab in the background asks nothing

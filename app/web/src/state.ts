@@ -60,7 +60,6 @@ export interface State {
   current?: Item;
   cleanup?: (() => void) | null;
   browsePath?: string;
-  locked?: string[];
   // pages
   rv: ReviewState;
   rvh?: ReviewHistory;
