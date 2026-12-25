@@ -324,9 +324,32 @@ def test_listen_goes_on_where_the_book_is_by_now():
     main = re.search(r'<button class="primary" data-act="libListen" data-id="\$\{nxt\.id\}"([^>]*)>', js)[1]
     assert 'data-next="1"' in main and "!!el.dataset.next" in js[js.index("  libListen:"):]
     # in the player already: it knows the place to the second, and the NAS hears of it now and then
-    assert listen.index("if (at == null && playOn(id)) return;") < listen.index("playQueue(")
+    assert "left = f.done ? 0 : f.position;" in listen and listen.index("if (at == null && playOn(id, left)) return;") < listen.index("playQueue(")
     on = _between(_page("music.ts"), "export function playOn(", "\n}\n")
-    assert "S.player?.book" in on and "S.player.cur?.id === id" in on and "!au.ended" in on and "au.play()" in on
+    assert "!!S.player?.book === book" in on and "S.player?.cur?.id === id" in on and "!au.ended" in on and "au.play()" in on
+    # but paused here, and played on on the phone since or marked as finished: then it goes on where the NAS has it
+    assert "(!au.paused || isKept(at))" in on
+
+
+def test_the_other_ways_to_go_on_ask_where_it_is_by_now_too(cl):
+    """The Library's front page and Music's "Continue listening" started where the file was when they were drawn as well: an
+    audiobook's first part from its beginning again, though the second was playing in the player below."""
+    from onenas import db
+    parts = [_file(f"X10/Audiobooks/Tides/{n}.mp3") for n in (1, 2)]
+    with db.connect() as c:
+        for n, i in enumerate(parts, 1):
+            c.execute("INSERT INTO library (item_id, kind, path, title, series, season, episode, grp) SELECT id, 'audiobook', path, name, 'Tides', 1, %s, 'x10/tides' FROM items WHERE id = %s", (n, i))
+    put = lambda i, **body: cl.put(f"/api/library/progress/{i}", json=body)
+    put(parts[0], position=30, duration=900)
+    drawn = [g["id"] for g in cl.get("/api/library").json()["going"]]
+    put(parts[0], done=True); put(parts[1], position=20, duration=900)
+    book = cl.get("/api/library/audiobooks/one", params={"id": parts[0]}).json()
+    assert drawn == [parts[0]] and book["next"] == parts[1] and [f["done"] for f in book["files"]] == [True, False]       # asked with the old part, it names the new one
+    go = _page("library.ts")
+    assert "await listen(g.id, undefined, true);" in go[go.index("  libGo: "):go.index("  libSeen: ")]
+    resume = _between(_page("music.ts"), "  muResume: ", "\n  plAdd: ")
+    ask = resume.index("await api<{ position: number }>(`/api/music/position/${was.id}`)")
+    assert ask < resume.index("if (playOn(x.id, position, false)) return;") < resume.index("playQueue([x], 0)")
 
 
 # ---------------------------------------------------------------- Ask: the conversation this browser keeps

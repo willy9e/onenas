@@ -147,10 +147,10 @@ export async function playVideo(id: number, at?: number) {
 async function listen(id: number, at?: number, next = false) {
   const d = at != null && one?.files.some(f => f.id === id) ? one : await api<LibOne>(`/api/library/audiobooks/one?id=${id}`);
   if (next) id = d.next ?? id;
-  if (at == null && playOn(id)) return;
   const q = d.files.map((f): Item => ({ id: f.id, name: f.name, path: f.path, title: d.files.length > 1 ? f.title : d.title ?? f.title, artist: d.author ?? "", album: d.title ?? "" }));
-  const i = Math.max(0, q.findIndex(x => x.id === id)), f = d.files[i];
-  playQueue(q, i, { book: true, at: at ?? (f.done ? 0 : f.position) });
+  const i = Math.max(0, q.findIndex(x => x.id === id)), f = d.files[i], left = f.done ? 0 : f.position;
+  if (at == null && playOn(id, left)) return;
+  playQueue(q, i, { book: true, at: at ?? left });
 }
 
 function read(id: number) {
@@ -165,7 +165,7 @@ export const actions = {
   libListen: el => guard(() => listen(Number(el.dataset.id), el.dataset.at == null ? undefined : Number(el.dataset.at), !!el.dataset.next)),
   libRead: el => guard(() => read(Number(el.dataset.id))),
   libGo: el => guard(async () => { const g = going[Number(el.dataset.i)]; if (!g) return; one = null;
-    if (g.kind === "book") { one = await api<LibOne>(`/api/library/books/one?id=${g.id}`); await read(g.id); } else if (g.kind === "audiobook") await listen(g.id); else await playVideo(g.id, g.position); }),
+    if (g.kind === "book") { one = await api<LibOne>(`/api/library/books/one?id=${g.id}`); await read(g.id); } else if (g.kind === "audiobook") await listen(g.id, undefined, true); else await playVideo(g.id, g.position); }),
   libSeen: el => { if (one) seen(one.files.map(f => f.id), !!el.dataset.done); },
   libSeenOne: el => seen([Number(el.dataset.id)], !!el.dataset.done),
   libSeenSeason: (el, e) => { e.preventDefault(); if (one) seen(one.files.filter(f => (f.season ?? 1) === Number(el.dataset.s)).map(f => f.id), !!el.dataset.done); },

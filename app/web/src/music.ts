@@ -180,11 +180,12 @@ function leaveOff() {
 /** Whether this is the place the NAS was last told of for what's in the player */
 const isKept = (at: number) => S.player?.kept != null && Math.abs(at - S.player.kept) < 1;
 
-/** Go on with a book that's in the player already. It knows the place there to the second; the NAS is told of it now and
- *  then. False when that part isn't the one in the player, or has come to its end there */
-export function playOn(id: number) {
+/** Go on with a file that's in the player already. It knows the place there to the second; the NAS is told of it now and
+ *  then. False when it isn't what's in the player, or has come to its end there. Or when it was paused here and the NAS has
+ *  it somewhere else by now (`at`): played on on the phone, say, or marked as finished */
+export function playOn(id: number, at: number, book = true) {
   const au = $maybe<HTMLAudioElement>("#player audio");
-  const here = !!S.player?.book && S.player.cur?.id === id && !!au && au.readyState > 0 && !au.ended;
+  const here = !!S.player?.book === book && S.player?.cur?.id === id && !!au && au.readyState > 0 && !au.ended && (!au.paused || isKept(at));
   if (here) au.play().catch(() => {});
   return here;
 }
@@ -219,7 +220,11 @@ export const actions = {
     if (p.shuffle) { p.orig = p.queue; p.queue = [cur, ...shuffled(p.queue.filter(x => x !== cur))]; p.i = 0; }
     else if (p.orig) { p.queue = p.orig; p.i = Math.max(0, p.queue.findIndex(x => x.id === cur.id)); }
     toast(p.shuffle ? "Shuffle on" : "Shuffle off", 1400); },
-  muResume: el => { const x = S.muCont[Number(el.dataset.i)]; if (!x) return; playQueue([x], 0); if (S.player) S.player.resumeAt = x.position; },
+  // Where it's to go on is asked for now: since the page was drawn it may have played on, in the player below it or on the phone
+  muResume: el => guard(async () => { const was = S.muCont[Number(el.dataset.i)]; if (!was) return;
+    const { position } = await api<{ position: number }>(`/api/music/position/${was.id}`), x = { ...was, position };
+    if (playOn(x.id, position, false)) return;
+    playQueue([x], 0); if (S.player) S.player.resumeAt = x.position; }),
   plAdd: el => guard(() => pickPlaylist([Number(el.dataset.id)])),
   plPick: el => guard(async () => {
     const id = el.dataset.id; let name: string;
