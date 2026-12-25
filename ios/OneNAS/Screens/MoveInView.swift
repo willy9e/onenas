@@ -210,6 +210,8 @@ struct MoveInView: View {
         let done = move.status?.state == "done", settling = move.isSettling && move.wentBack != nil
         guard !move.isBusy || settling, move.kept ?? done else { return nil }
         let again = move.wentBack == true
+        // Its message is on the page already, in red
+        if move.status?.stuck == true { return "\(again ? "The backup you restored" : "What was here before") is kept." }
         return done || settling ? "\(move.status?.message ?? "Restored"). \(again ? "The backup you restored" : "What was here before") is kept."
             : "\(again ? "The backup from" : "What was here before") an earlier restore is still kept."
     }

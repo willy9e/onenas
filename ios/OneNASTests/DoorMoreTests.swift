@@ -175,6 +175,10 @@ final class DoorMoreTests: XCTestCase {
         // In place, and OneNAS can't bring it up to its version: a NAS that says all this lets one go back from there
         XCTAssertEqual(MoveInView.wayBack(try move("swapped", "Restored", kept: #", "kept": true, "went_back": false"#)), "Restored. What was here before is kept.")
         XCTAssertNil(MoveInView.wayBack(try move("running", "Restoring", kept: #", "kept": true, "went_back": false"#)))
+        // In place, but this OneNAS can't bring it up to date: it's this restore's own safety copy that's kept, not an
+        // earlier one's, and it's what there is to go back to
+        let stuck: MoveState = try decode(#"{"online": true, "backups": [], "status": {"state": "failed", "message": "Restored, but this version of OneNAS can't bring it up to date", "stuck": true}, "waiting": false, "folders": [], "found": 0, "here": [], "uploaded": false, "data_root": "/data", "kept": true, "went_back": false}"#)
+        XCTAssertEqual(MoveInView.wayBack(stuck), "What was here before is kept.")
         // Gone back to already, or never restored: nothing to go back to
         XCTAssertNil(MoveInView.wayBack(try move("done", "Went back", kept: #", "kept": false"#)))
         // Not while a backup is taking its place

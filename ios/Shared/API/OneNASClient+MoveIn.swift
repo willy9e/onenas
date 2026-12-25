@@ -6,6 +6,9 @@ struct MoveState: Decodable, Sendable {
         /// "running", "swapped" (it's in place, and OneNAS is still looking it over), "done" or "failed".
         var state: String
         var message: String?
+        /// "failed" only now: the backup is in place, OneNAS can't bring it up to its version, and what was
+        /// here before it is kept. A newer NAS says it.
+        var stuck: Bool?
     }
 
     /// One of the folders at the top of the restored list of files, or "" for the files in none.
