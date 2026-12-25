@@ -749,6 +749,28 @@ def test_the_test_says_which_place_didnt_get_it(cl, monkeypatch):
     assert "if (at) at.innerHTML = t.ok && !t.failed?.length ? `✓ ${esc(t.message)}` : `<span class=\"err\">${esc(t.message)}</span>`;" in says[:says.index("\n};\n")]
 
 
+def test_nor_does_a_place_that_misses_the_alerts_themselves_go_unnoticed(cl, monkeypatch):
+    """"Last error" is beside the button that sends the test. With two places set up it stayed empty while one of them took
+    none of the alerts: those that went to the other one counted as sent, and only the log said the rest."""
+    from datetime import datetime, timedelta
+    from onenas import db, notify
+    _put_back(monkeypatch, *ALERTS)
+    at = datetime(2026, 12, 21, 15, 0)
+    _three_things(cl, at)
+    last = lambda: cl.get("/api/connections").json()["notify_error"]
+    assert cl.put("/api/settings", json={"ntfy_url": "http://127.0.0.1:9/my-nas"}).status_code == 200 and last() == ""
+    n, came = _round(at + timedelta(minutes=5))
+    assert n == 3 and sorted(t for t, _ in came) == ["Call the landlord", "Lease ends in 3 days", "NAS almost full"]
+    assert last() == "Not sent to ntfy: Couldn't reach the notification service (ConnectionError)."
+    assert _round(at + timedelta(minutes=10)) == (0, []) and last()            # one place has them: they aren't sent again
+    # until it takes one
+    assert cl.put("/api/settings", json={"ntfy_url": "http://127.0.0.1:8777/ntfy/my-nas"}).status_code == 200
+    _rows("INSERT INTO reminders (item_id, text, on_date) SELECT id, 'Pay the deposit', current_date FROM items RETURNING id")
+    with db.connect() as c:
+        assert notify.run(c, now=at + timedelta(minutes=15)) == 1
+    assert last() == ""
+
+
 # ---------------------------------------------------------------- automations beside Review
 def _batch():
     """One round of the automations, as the intake container makes one: with a connection of its own."""

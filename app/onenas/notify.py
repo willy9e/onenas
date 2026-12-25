@@ -92,6 +92,11 @@ def send(title, body, path="", event="test", priority="default") -> list[tuple[s
     return went
 
 
+def missed(went) -> str:
+    """Of what send() hands back: the places that didn't get it and why, for a page to say. "" when each of them did."""
+    return " ".join(f"Not sent to {name}: {why.rstrip('.')}." for name, why in went if why)
+
+
 def _send_one(ch, title, body, url, event, priority):
     kind, a, b, _label = ch
     try:
@@ -408,10 +413,11 @@ def run(conn, now=None):
     # would wait for its answer in turn. That one goes last: if it's the message itself they refuse, it isn't in the others' way
     line: list[tuple[Any, ...]] = [*((*m, None) for m in msgs), *held]
     sent, n, last, why = 0, 0, [], ""
+    went: list[tuple[str, str]] = []
     try:
         for n, (title, body, path, event, prio, at) in enumerate(line):
             # one that comes late says when it's from: "in 3 days" and "95% used" were true then
-            send(title, body + (f"\n(From {datetime.fromtimestamp(at):%b %-d, %H:%M}: it couldn't be sent then.)" if at else ""), path, event, prio)
+            went = send(title, body + (f"\n(From {datetime.fromtimestamp(at):%b %-d, %H:%M}: it couldn't be sent then.)" if at else ""), path, event, prio)
             sent += 1
         n = len(line)
     except NotifyError as e:
@@ -425,8 +431,8 @@ def run(conn, now=None):
             db.set_state(conn, "notify_unsent", json.dumps(left))
     if why:
         db.set_state(conn, "notify_error", why)
-    elif sent:
-        db.set_state(conn, "notify_error", "")
+    elif sent:           # a place that didn't take it while another did: said, too, or nobody would notice that it doesn't work
+        db.set_state(conn, "notify_error", missed(went)[:300])
     return sent
 
 
