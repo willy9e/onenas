@@ -10,6 +10,8 @@ import pytest
 
 from conftest import TEST_PASSWORD, add_addons
 from test_fixes_x4 import _file as _indexed, _full, _mode, _whose, _write, cl as own  # noqa: F401  (own is a fixture: the owner, on a NAS folder of its own)
+from test_fixes_s6b import _index, _restored
+from test_fixes_t3 import nas  # noqa: F401  (a fixture: a small database of its own, and the backup script working on it)
 from test_fixes_x15 import NAS, Rclone, Volume, _choose, _file, _night, cl, there  # noqa: F401  (cl and there are fixtures)
 
 USB = "/volumeUSB1/usbshare"
@@ -534,3 +536,46 @@ def test_a_backup_file_coming_in_keeps_nobody_waiting_for_the_disk(own, tmp_path
             await movein.upload(_Sent(b"PGDMP aaaa", b"-tail", wait=asyncio.Event()))
         return movein._arriving
     assert asyncio.run(given_up()) is None and os.listdir(st / "restore") == ["upload.dump"]
+
+
+def test_folders_that_changed_places_told_twice_before_their_files_are_here_change_once(own):
+    """Whether a telling has been done already was read from the disk alone: where the files are. While they're still being
+    copied to the new NAS nothing is there to read, and told a second time (the answer was lost and the button pressed again,
+    or it was said on another device too) two folders that had changed places changed back."""
+    from onenas import db
+    ids = _restored(("P1/a.txt", "one"), ("P1/c.txt", "one"), ("P2/b.txt", "two"))
+    for d in ("P1", "P2", "P3"):                            # the folders are made, the files are yet to come
+        os.makedirs(_full(d))
+    swap = [{"from": "P1", "to": "P2"}, {"from": "P2", "to": "P1"}]
+    tell = lambda **body: own.post("/api/move/folder", json=body)
+    assert tell(pairs=swap).status_code == 200
+    right = {"P2/a.txt": (ids["P1/a.txt"], ["one"]), "P2/c.txt": (ids["P1/c.txt"], ["one"]), "P1/b.txt": (ids["P2/b.txt"], ["two"])}
+    assert _index() == right
+    for again in (swap, swap[::-1]):                        # the same two, in whichever order they're named
+        r = tell(pairs=again)
+        assert r.status_code == 409 and "nothing was changed" in r.json()["detail"] and "P1 is now P2" in r.json()["detail"], r.text
+        assert _index() == right
+    # anything else is taken at its word as before, and so a wrong telling can be put right
+    assert tell(**{"from": "P2", "to": "P3"}).status_code == 200 and set(_index()) == {"P3/a.txt", "P3/c.txt", "P1/b.txt"}
+    assert tell(**{"from": "P3", "to": "P2"}).status_code == 200 and _index() == right
+    # only the last telling is remembered, and only until "They're here"
+    assert tell(pairs=swap).status_code == 200 and tell(pairs=swap).status_code == 409
+    assert own.post("/api/move/ready", json={"anyway": True}).json() == {"ok": True}
+    with db.connect() as c:
+        assert db.get_state(c, "move_told") is None
+    # and it's about the files it moved: a backup put back anew is told from the start
+    _restored(("P1/a.txt", "one"), ("P1/c.txt", "one"), ("P2/b.txt", "two"))
+    with db.connect() as c:
+        db.set_state(c, "move_told", json.dumps([["P1", "P2", [ids["P1/a.txt"]]], ["P2", "P1", [ids["P2/b.txt"]]]]))
+    assert tell(pairs=swap).status_code == 200 and set(_index()) == set(right)
+
+
+def test_a_backup_put_back_remembers_nothing_said_about_its_folders(nas):
+    """The last telling is kept in the database, so a backup made while one NAS waited for its files brings it along: on the
+    NAS it's put back on, nothing has been said yet."""
+    nas.sql("""INSERT INTO state VALUES ('move_told', '[["P1", "P2", [1]]]'), ('theme', 'dark')""")
+    (nas.st / "backup-request").write_text("")
+    nas.script()
+    said, _ = nas.script(sorted(f.name for f in nas.out.glob("onenas-*.dump"))[-1])
+    assert said["state"] == "swapped", said
+    assert nas.sql("SELECT string_agg(key, ' ' ORDER BY key) FROM state") == "move_waiting safety_hold scan_requested theme"

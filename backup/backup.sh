@@ -221,10 +221,13 @@ restore() {  # restore FILE | undo
   case "$n" in ''|*[!0-9]*) give_up "That backup isn't from OneNAS, so nothing was changed."; return ;; esac
   # Until you say your files are here too: no scan (it would forget every file it can't find) and no
   # off-site copy (it would clear out the copies there). One that doesn't know this isn't put in place.
+  # And nothing has been said yet about where its folders are on this NAS: what the backup remembers of
+  # that (movein.py, the last telling) was said where it was made.
   if ! psql -d "$new" -q -v ON_ERROR_STOP=1 > /dev/null 2>> "$ST/restore.log" <<'SQL'
 INSERT INTO state (key, value) VALUES ('move_waiting', '1'), ('scan_requested', '0'),
   ('safety_hold', '{"at": "' || to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS+00:00') || '", "text": "Waiting for you to say your files are here, after a restore.", "by": "move"}')
   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+DELETE FROM state WHERE key = 'move_told';
 SQL
   then
     give_up "Couldn't put it in place, so nothing was changed: $(tail -c 200 "$ST/restore.log")"; return

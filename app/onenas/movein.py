@@ -36,6 +36,7 @@ log = logging.getLogger("onenas.movein")
 router = APIRouter()
 _tickets: dict[str, tuple[str, float]] = {}
 SAMPLE = 60
+TOLD = "move_told"          # the folders said last to be somewhere else here (folder(), below), until the files are said to be here
 
 
 def _p(name: str) -> str:
@@ -393,6 +394,21 @@ def folder(request: Request, body: dict = Body(...)):
                 there = _here(got)
                 if there > _here([new + p[len(old):] for p in got]) and (old in taken or there * 2 >= len(got)):
                     raise HTTPException(409, f"On this NAS more of the files of {old} are in {old} than in {new}, so nothing was changed. You may have said already where your folders are now: look at the list again.")
+            # While the files are still being copied here, nothing on the disk says any of that. So the last telling is
+            # kept, with some of the files it moved, until "They're here": the very same folders told again while those
+            # files are still where it put them is that telling a second time. (Anything else is taken at its word, so
+            # a wrong one can be put right.)
+            try:
+                last = [(str(old), str(new), [int(i) for i in some]) for old, new, some in json.loads(db.get_state(c, TOLD) or "[]")]
+            except (ValueError, TypeError):
+                last = []
+            if sorted((old, new) for old, new, _ in last) == sorted(pairs):
+                for old, new, some in last:
+                    if c.execute("SELECT 1 FROM items WHERE id = ANY(%s) AND path LIKE %s LIMIT 1", (some, files._like(new) + "/%")).fetchone():
+                        raise HTTPException(409, f"You've said already that {old} is now {new}, so nothing was changed. Look at the list again.")
+            moved = [[old, new, [r["id"] for r in c.execute("SELECT id FROM items WHERE path LIKE %s ORDER BY id LIMIT 20", (files._like(old) + "/%",))]]
+                     for old, new in pairs]
+            db.set_state(c, TOLD, json.dumps(moved))
             # A folder that another one moves into leaves first, for a place no file has. Told one after
             # the other, "Photos is now Pictures" put both folders' files under Pictures, and "Pictures is
             # now Old pictures" then took them all along: one folder's tags were gone after the scan.
@@ -419,6 +435,7 @@ def ready(request: Request, body: dict = Body(default={})):
             if found < 95 and not body.get("anyway"):
                 raise HTTPException(409, f"Only about {found}% of the files are here so far. Files that aren't here are forgotten, with their tags, once you go on.")
             db.set_state(c, "move_waiting", None)
+            db.set_state(c, TOLD, None)
             if (changes.held(c) or {}).get("by") == "move":
                 changes.release(c)
             db.set_state(c, "scan_requested", "1")
