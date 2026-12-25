@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
-from onenas import accounts, activity, config, db
+from onenas import accounts, activity, config, db, sensitive
 
 router = APIRouter()
 TEXT = ("name", "category", "room", "brand", "model", "serial", "notes")
@@ -62,8 +62,8 @@ def _clean(body, new):
 
 def _with_files(c, rows):
     ids = sorted({i for r in rows for i in (r["files"] or [])})
-    found = {r["id"]: r for r in c.execute("SELECT id, path, name, title, ext, kind, sensitive FROM items WHERE id = ANY(%s)", (ids,))} if ids else {}
-    found = {i: r for i, r in found.items() if accounts.in_scope(r["path"])}
+    found = {r["id"]: r for r in accounts.visible(c.execute(
+        f"SELECT id, path, name, title, ext, kind, sensitive FROM items WHERE id = ANY(%s){sensitive.sql()}", (ids,)).fetchall())} if ids else {}
     for r in rows:
         r["file_rows"] = [found[i] for i in (r["files"] or []) if i in found]
     return rows

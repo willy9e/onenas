@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from onenas import accounts, config, db, organize
+from onenas import accounts, config, db, organize, sensitive
 
 router = APIRouter()
 
@@ -67,7 +67,7 @@ def where(p):
     if not parts:
         return "false", []
     sc, sp = accounts.scope_sql()                      # what this account may see
-    return "(" + " OR ".join(parts) + ")" + sc, params + sp
+    return "(" + " OR ".join(parts) + ")" + sc + sensitive.sql(), params + sp
 
 
 def _in_box(box, kept):

@@ -163,3 +163,39 @@ def test_a_deleted_accounts_folder_isnt_open_to_anybody_any_more(cl):
     _account(cl, "Ann")
     assert [f["path"] for f in bobs.get("/api/shared").json()["folders"]] == ["Apart"]               # what the owner shared stays
     assert bobs.get(f"/api/items/{boat}").status_code == 404 and _signin("Vic").get(f"/api/items/{plan}").status_code == 200
+
+
+# ---------------------------------------------------------------- pictures an account hides
+def _in_zip(r):
+    import zipfile
+    assert r.status_code == 200, r.text
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        return sorted(os.path.basename(n) for n in z.namelist() if n.endswith(".jpg"))
+
+
+def test_add_ons_hand_out_no_picture_the_account_hides(cl):
+    """Sensitive pictures aren't there for an account that hides them. The lists of three add-ons still named them, and
+    the zips they make (an insurance claim, a property's year, the tax papers) had the pictures themselves inside."""
+    client(addons=("household", "rentals", "taxes"))
+    lamp, safe = _photo("Apart/Lamp/lamp.jpg"), _photo("Apart/Lamp/safe.jpg", sensitive=True)
+    roof, bath = (_photo(f"Apart/Elm/{n}.jpg", doc_date="2025-05-01", sensitive=n == "bath") for n in ("roof", "bath"))
+    slip, check = (_photo(f"Apart/Tax/{n}.jpg", doc_date="2025-02-01", title="Donation receipt", sensitive=n == "check") for n in ("slip", "check"))
+    assert cl.post("/api/inventory", json={"name": "Lamp", "files": [lamp, safe]}).status_code == 200
+    elm = cl.post("/api/properties", json={"name": "Elm St", "folders": ["Apart/Elm"]}).json()["id"]
+    teen = _account(cl, "Teen", "viewer")
+    assert cl.put(f"/api/accounts/{teen}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+
+    def told(who):
+        thing = who.get("/api/inventory").json()["items"][0]
+        page, papers = who.get(f"/api/properties/{elm}").json(), who.get("/api/taxes/2025").json()
+        return ([f["id"] for f in thing["file_rows"]], sorted(f["id"] for b in page["buckets"] for f in b["items"]),
+                sorted(f["id"] for g in papers["groups"] for f in g["docs"]))
+    zips = ("/api/inventory/claim.zip", f"/api/properties/{elm}/export?year=2025", "/api/taxes/2025/zip")
+    assert told(cl) == ([lamp, safe], [roof, bath], [slip, check])                   # to who only blurs them they're there
+    assert [_in_zip(cl.get(z)) for z in zips] == [["lamp.jpg", "safe.jpg"], ["bath.jpg", "roof.jpg"], ["check.jpg", "slip.jpg"]]
+    hers = _signin("Teen")
+    assert told(hers) == ([lamp], [roof], [slip])
+    assert [_in_zip(hers.get(z)) for z in zips] == [["lamp.jpg"], ["roof.jpg"], ["slip.jpg"]]
+    assert "safe.jpg" not in hers.get("/api/inventory/export.csv").text
+    # the thing keeps its files, whoever changes something else about it
+    assert cl.get("/api/inventory").json()["items"][0]["files"] == [lamp, safe]

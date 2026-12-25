@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from onenas import accounts, config, db, addons
+from onenas import accounts, config, db, addons, sensitive
 
 router = APIRouter()
 MAX_ZIP = 4 * 1024 ** 3
@@ -75,7 +75,7 @@ def _sender(r):
 def gather(c, year):
     sc, sp = accounts.scope_sql()
     rows = c.execute(f"""SELECT id, path, name, title, doc_type, correspondent, amount, doc_date, mtime, ext FROM items
-                        WHERE coalesce(doc_date, mtime::date) BETWEEN %s AND %s AND path NOT LIKE '\\_to\\_delete/%%'{sc}""",
+                        WHERE coalesce(doc_date, mtime::date) BETWEEN %s AND %s AND path NOT LIKE '\\_to\\_delete/%%'{sc}{sensitive.sql()}""",
                      (date(year - 1, 1, 1), date(year + 1, 12, 31), *sp)).fetchall()
     found: dict[str, list[Any]] = {k: [] for k in KIND}
     for r in rows:

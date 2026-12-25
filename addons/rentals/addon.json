@@ -8,7 +8,7 @@
   "files": {
     "addon_rentals/__init__.py": "dfc1a3e5c233ea5dd39e66ac1c8c7794b275511495448a1c28b678e674545524",
     "addon_rentals/bank.py": "ccee15bb5fa0512b865ba71e532b55035b9e7de15f25c2b4ae8051c0d34d9d7e",
-    "addon_rentals/properties.py": "39896e8db9c7dc7a9bb413cde628e34a2e7f195dd243f9725179da9da6abec1e",
+    "addon_rentals/properties.py": "a2cf78649d2429734739a315b7b857810c18f6a24bd05b2747ce211c305d84c8",
     "addon_rentals/schema.sql": "c47803926b1171bb42c8849f517313e979ccc00e6c69bfcd4ad6c65d646ecba2",
     "addon_rentals/schemas.py": "32502905a86c2742143875bf427b8540ebbf3c73e4873273e40657e0485681ac",
     "addon_rentals/units.py": "b7d6af9de66d8edcef87f5ba0d19f0368ce1a484767ca04d13cdfdae85fc8b19",

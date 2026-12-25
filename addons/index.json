@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "48b2e67554567a258e04c537afbddc0417f9a8bf8ff46ca240c6b70e9505d535"
+      "sha256": "e2abb09cbeb1101d51b1e83d2432e03cffabd3c7ea88866f547a307865628a71"
     },
     {
       "id": "recipes",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "3c955c77e36d8f6a795f5ef3d60127a52a24b937101c289a974188961a4b9551"
+      "sha256": "c1145517acbf5b9b7ad93783d359bd0f54b86133dff1032af70504aa76b59785"
     },
     {
       "id": "resumes",
@@ -95,7 +95,7 @@
       "icon": "taxes",
       "summary": "Each year's tax documents in one list and one zip for your accountant.",
       "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too.",
-      "sha256": "5045b2056907cb4524ed426f147f8ff5b7c77ea23cca689e3e0eea247c38916d"
+      "sha256": "2cb0fefc740b13db3495f74e36e1ada05e2ac61a2c3e5ae4167be6e7d89f80a1"
     },
     {
       "id": "travel",
