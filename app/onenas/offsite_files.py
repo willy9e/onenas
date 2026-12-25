@@ -164,6 +164,8 @@ def _copied(conn, f: str, today: str) -> bool | None:
         try:
             offsite._rclone([_how(conn, f, place), os.path.join(config.DATA_ROOT, place), f"files:current/{_name(f)}",
                              "--backup-dir", f"files:versions/{today}/{_name(f)}", "--exclude", ".onenas-*/**",
+                             # and the files OneNAS is still writing, an upload under way: half of one is no use there
+                             "--exclude", ".onenas-*",
                              *[a for p in _linked(f) for a in ("--exclude", p)], "--retries", "1"], timeout=24 * 3600)
             return True
         except RuntimeError as e:

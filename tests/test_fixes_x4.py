@@ -4,6 +4,8 @@ import contextlib
 import errno
 import io
 import os
+import re
+import shutil
 import stat
 import threading
 import zipfile
@@ -1007,3 +1009,42 @@ def test_a_file_that_cant_be_moved_doesnt_hold_up_the_other_sure_ones(cl, monkey
         said = {r["from_path"]: (r["status"], r["error"]) for r in c.execute("SELECT from_path, status, error FROM suggestions").fetchall()}
         assert said == {"In/a.txt": ("failed", "[Errno 28] No space left on device"), "In/b.txt": ("approved", None), "In/c.txt": ("approved", None)}
         assert intake.auto_file(c) == 0
+
+
+# ---------------------------------------------------------------- the copy off-site
+def _left_out(rel, patterns):
+    """Whether rclone's --exclude leaves this file out, as its manual has it: ** is anything, * is anything up to a slash,
+    and a pattern that doesn't begin with a slash may begin after any slash of the path."""
+    return any(re.search(("^" if p.startswith("/") else "(^|/)") + re.escape(p.lstrip("/")).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$", rel)
+               for p in patterns)
+
+
+@pytest.mark.parametrize("real", [False, pytest.param(True, marks=pytest.mark.skipif(not shutil.which("rclone"), reason="rclone not installed"))])
+def test_a_file_thats_still_on_its_way_in_isnt_copied_off_site(cl, monkeypatch, tmp_path_factory, real):
+    """What OneNAS is still writing has a hidden name of its own, in the folder it's for. The nightly copy left out OneNAS's
+    folders of such names, but not its files: half a film went off-site, and stayed there as a deleted file for weeks."""
+    from onenas import config, db, offsite, offsite_files
+    for k in ("OFFSITE_KIND", "OFFSITE_BUCKET", "OFFSITE_KEY_ID", "OFFSITE_SECRET", "OFFSITE_PASSPHRASE", "FILES_OFFSITE"):
+        monkeypatch.setattr(config, k, getattr(config, k))      # put back after the test
+    monkeypatch.setenv("OFFSITE_TEST_DIR", str(tmp_path_factory.mktemp("remote")))
+    assert cl.put("/api/settings", json={"offsite_kind": "s3", "offsite_bucket": "b", "offsite_key_id": "a made-up key", "offsite_secret": "a made-up secret",
+                                         "offsite_passphrase": "a long passphrase", "files_offsite": "In"}).status_code == 200
+    own = ["a.txt", "Sub/b.txt", "Sub/.hidden", "my.onenas-notes.txt"]
+    for rel in (*own, ".onenas-upload-k3j", "Sub/.onenas-import", "Sub/.onenas-move-1/Box/c.txt", "_to_delete/d.txt"):
+        _write(f"In/{rel}")
+    copied = []
+
+    def rclone(args, timeout=0):
+        if args[0] == "sync":
+            leave = [args[n + 1] for n, a in enumerate(args) if a == "--exclude"]
+            for d, _, names in os.walk(args[1]):
+                copied.extend(r for n in names if not _left_out(r := os.path.relpath(os.path.join(d, n), args[1]), leave))
+        return ""
+    with monkeypatch.context() as m, db.connect() as c:
+        if not real:
+            m.setattr(offsite, "_rclone", rclone)
+            m.setattr(offsite_files, "restore_check", lambda fs: {"ok": True, "checked": 0, "bad": []})
+        assert offsite_files.run(c, force=True) is True
+        if real:
+            copied = offsite._rclone(["lsf", "files:current/In", "-R", "--files-only"]).splitlines()
+    assert sorted(copied) == sorted(own)
