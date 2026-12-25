@@ -671,6 +671,10 @@ def test_a_scan_for_a_folder_thats_away_waits_for_another_one(cl, away, monkeypa
     assert save("Docs/Old ").json()["path"] == "Docs/Old /Paper.pdf"
     page = _page(cl, monkeypatch, tmp_path_factory)
     assert save("In ").json()["path"] == "In/Paper.pdf"
+    # an earlier version kept what was typed on a Windows computer as it was, and scans go there as before
+    page = _page(cl, monkeypatch, tmp_path_factory)
+    _rows("UPDATE ui_prefs SET prefs = jsonb_set(prefs, '{scan.folder}', %s) RETURNING 1", json.dumps("Docs\\Scans"))
+    assert save("Docs\\Scans").json()["path"] == "Docs/Scans/Paper.pdf"
 
 
 def test_nor_is_its_neighbour_suggested(cl, away):
@@ -689,6 +693,41 @@ def test_nor_is_its_neighbour_suggested(cl, away):
         assert _suggested() == []
         organize.propose(c, it, {"confidence": 0.9, "suggested_folder": "Docs/New", "suggested_name": "", "reason": "It's a bill"})
         assert _suggested() == ["Docs/New/bill.txt"]
+
+
+@pytest.mark.parametrize("typed", ["Docs\\New", "\\Docs\\New", "Docs\\{year}"])
+def test_an_automation_from_an_earlier_version_goes_on_filing(cl, typed):
+    """Up to v0.23.20 an automation's folder was kept the way it was typed, and tidied each time it was used."""
+    from onenas import automations, db
+    os.makedirs(_full("Docs"))
+    _rows("INSERT INTO automations (name, enabled, match, actions) VALUES ('Bills', true, %s, %s) RETURNING 1",
+          json.dumps({"field": "name", "match_type": "contains", "pattern": "bill", "folder": "", "category": ""}), json.dumps({"folder": typed, "review": False}))
+    i = _file("In/bill.txt")
+    to = "Docs/New" if "New" in typed else f"Docs/{time.strftime('%Y')}"
+    with db.connect() as c:
+        assert automations.next_batch(c) == 1
+        assert c.execute("SELECT said FROM automation_runs WHERE item_id = %s", (i,)).fetchone()["said"] == f"moved to {to}"
+    assert _names(to) == ["bill.txt"]
+
+
+@pytest.mark.parametrize("says", ["Docs/New", "Docs\\New", "/Docs/New/"])
+def test_what_the_ai_writes_is_tidied_as_before(cl, monkeypatch, says):
+    """It's shown the folders, but writes the name of one itself, as somebody would who types it."""
+    from onenas import config, db, meaning, reading
+    client(addons=("ai",))
+    from addon_ai import ollama
+    os.makedirs(_full("Docs/New"))
+    i = _file("In/bill.txt")
+    _rows("UPDATE items SET status = 'extracted', text_content = %s WHERE id = %s RETURNING 1",
+          "Piedmont Power. Your electric bill for March 2026. Energy charge 1,012 kWh. Total amount due $131.60 by April 3, 2026.", i)
+    monkeypatch.setattr(ollama, "classify", lambda item, places: {
+        "summary": "A power bill.", "title": "Power bill", "doc_type": "bill", "correspondent": "Piedmont Power", "amount": None, "doc_date": None, "expires": None,
+        "category": None, "tags": [], "suggested_folder": says, "suggested_name": "", "confidence": 0.95, "reason": "It's a bill"})
+    monkeypatch.setattr(ollama, "embed", lambda t, kind="document": [0.1] * config.EMBED_DIM)
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+    with db.connect() as c:
+        assert reading.process_batch(c, ["Docs", "Docs/New", "In"]) == 1
+    assert [os.path.dirname(to) for to in _suggested()] == ["Docs/New"]
 
 
 # ---------------------------------------------------------------- links whose maker isn't known any more

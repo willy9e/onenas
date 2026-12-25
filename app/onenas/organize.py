@@ -95,8 +95,10 @@ def picked(path, kept=()):
 def missing(folder):
     """What to say when files are about to go into a folder that was saved, or is known by its files, under a name nobody
     gets by typing it ("Old ", with a space at its end), and none of that very name is there now. "" as a rule. picked
-    tidies the name then, which is right for what somebody has just typed, but the files would land in its neighbour "Old"."""
-    if picked(folder) == safe_rel(folder, exact=True):
+    tidies the name then, which is right for what somebody has just typed, but the files would land in its neighbour "Old".
+    With a backslash in it, it was typed: on Windows that's a slash, and an automation's folder and Scan's were kept the
+    way they were typed for a long time (up to v0.23.20). An AI may write one that way, too."""
+    if picked(folder) in (safe_rel(folder, exact=True), safe_rel((folder or "").replace("\\", "/"), exact=True)):
         return ""
     return f"There's no folder called “{folder}” right now. Its drive may be unplugged, or it was renamed."
 
