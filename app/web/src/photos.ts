@@ -364,9 +364,10 @@ export function lightbox(id: string) {
       api<Partial<Photo>>(`/api/immich/asset/${encodeURIComponent(a.id)}`).then(d => { Object.assign(a, d); if (list[i] === a && document.body.contains(lb)) show(); }).catch(() => {});
     }
     const veil = blurred(a.sensitive) && !asked.has(a.id), live = veil ? null : a.live;
+    // What a picture without a preview says is script in its own onerror: the apostrophe is written \\' so that it gets there as \'
     const media = a.type === "VIDEO"
       ? `<video controls${veil ? "" : " autoplay"} playsinline preload="metadata" poster="/api/immich/thumb/${esc(a.id)}?size=preview" src="/api/immich/video/${esc(a.id)}"></video>`
-      : `<div class="lbmedia${live ? " islive" : ""}" ${live ? `data-live="${esc(live)}"` : ""}><img src="/api/immich/thumb/${esc(a.id)}?size=preview" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',textContent:'Immich hasn\'t made a preview for this yet.'}))">${live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;
+      : `<div class="lbmedia${live ? " islive" : ""}" ${live ? `data-live="${esc(live)}"` : ""}><img src="/api/immich/thumb/${esc(a.id)}?size=preview" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',textContent:'Immich hasn\\'t made a preview for this yet.'}))">${live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;
     lb.innerHTML = `${veil ? `<div class="lbmedia sens">${media}</div>` : media}${a.caption ? `<div class="lb-cap">${esc(a.caption)}</div>` : ""}<div class="bar">
       <button data-lb="prev" ${i <= 0 ? "disabled" : ""}>‹ Prev</button><a class="primary" href="${esc(a.url)}" target="_blank" rel="noopener"><button class="primary">Open in Immich</button></a>
       <button data-lb="next" ${i >= list.length - 1 ? "disabled" : ""}>Next ›</button>${live ? `<button data-lb="live" title="Or press and hold the photo">Play Live</button>` : ""}<button data-lb="close">Close</button></div>`;

@@ -140,3 +140,40 @@ def test_the_players_bar_blurs_a_marked_cover_and_the_lock_screen_gets_none():
     assert art, "the lock screen gets a marked picture"
     # a song's cover in Music is as it was
     assert "coverHTML(x.id)" in bar[0] and 'export const coverHTML = (id: number | null | undefined, cls = "") => id ? `<span class="mucover ${cls}"><img loading="lazy" src="/api/thumb/${id}" alt="" data-fallback="♪"></span>`' in _page("music.ts")
+
+
+# ---------------------------------------------------------------- Photos' viewer: a photo Immich has no preview of yet
+def _as_the_browser_gets_it(written):
+    """A piece of a page's `…` text, with what the page's own language makes of its backslashes: \\' is ', \\\\ is \\."""
+    return re.sub(r"\\(.)", lambda m: m[1], written)
+
+
+def _quotes_closed(script):
+    """Whether every '…' in a line of script ends where it's meant to: what's left outside them has no letter next to a quote."""
+    out, i, inside = [], 0, False
+    while i < len(script):
+        ch = script[i]
+        if inside and ch == "\\":
+            i += 2
+            continue
+        if ch == "'":
+            inside = not inside
+        elif not inside:
+            out.append(ch)
+        i += 1
+    return not inside and not re.search(r"[A-Za-z]{2,} [a-z]", "".join(out))
+
+
+def test_a_photo_immich_has_no_preview_of_says_so():
+    """In the viewer for Immich's photos, one without a preview yet is to say "Immich hasn't made a preview for this yet."
+    It never did: the apostrophe ended the words where the browser reads them, so what the picture was to do when it
+    couldn't be loaded was no script at all, and the picture stayed broken."""
+    assert _quotes_closed("a('it\\'s here')") and not _quotes_closed("a('it's here')")          # the check itself
+    line = next(l for l in _page("photos.ts").splitlines() if "lb-missing" in l)
+    written = re.search(r'<img src="/api/immich/thumb/\$\{esc\(a\.id\)\}\?size=preview" alt="" onerror="([^"]*)">', line)[1]
+    script = _as_the_browser_gets_it(written)
+    assert "textContent:'Immich hasn\\'t made a preview for this yet.'" in script, script
+    assert _quotes_closed(script), script
+    assert script.startswith("this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',") and script.endswith("}))")
+    # the Live Photo's button and the blur, which are made on the same line
+    assert '<div class="lbmedia${live ? " islive" : ""}" ${live ? `data-live="${esc(live)}"` : ""}>' in line and '${live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;' in line
