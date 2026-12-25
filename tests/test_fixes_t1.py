@@ -695,6 +695,35 @@ def test_what_was_left_when_onenas_was_stopped_comes_back_too(cl, monkeypatch):
     assert _rows("SELECT value FROM state WHERE key = 'scan_requested'")[0]["value"] == "0"
 
 
+def test_onenas_stopped_while_a_folder_was_copied_back(cl, monkeypatch):
+    """To another drive a folder goes back file by file, and leaves the Trash when all of it has arrived. When OneNAS is
+    stopped before that, it's still in the Trash, and still known in there, whenever somebody tries again."""
+    from onenas import files
+    a, b = _known("T1/Box/a.jpg"), _known("T1/Box/b.jpg")
+    before = {i: _knows(i) for i in (a, b)}
+    _trash(cl, folders=["T1/Box"])
+
+    def half(src, dst):
+        os.makedirs(dst)
+        shutil.copy2(os.path.join(src, "a.jpg"), dst)
+        _run("CREATE TABLE t1_then AS SELECT * FROM trash_kept")
+        raise OSError(5, "Stopped")
+    with monkeypatch.context() as m:
+        m.setattr(files, "_mv", half)
+        r = cl.post("/api/trash/restore", json={"paths": ["_to_delete/T1/Box"]})
+        assert r.status_code == 500 and "Stopped" in r.json()["detail"], r.text        # what the disk said, in words (files._disk)
+    _run("DELETE FROM trash_kept")                                        # what it did after that, it didn't when it was stopped
+    _run("INSERT INTO trash_kept SELECT * FROM t1_then")
+    _run("DROP TABLE t1_then")
+    files._stopped()                                                      # as it does when it starts
+    files._finish()
+    files.empty_old(), files.empty_old()
+    _scan()
+    assert _at("T1/Box/a.jpg") == a and _kept() == ["_to_delete/T1/Box/b.jpg"]
+    assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box (2)"]
+    assert _at("T1/Box (2)/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before
+
+
 def test_while_the_database_cant_write_it_waits(cl, monkeypatch):
     from psycopg import errors
 

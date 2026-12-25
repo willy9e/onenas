@@ -8,6 +8,7 @@ file waits with it in there, and comes back or goes for good with it (organize.k
 import contextlib
 import errno
 import heapq
+import logging
 import os
 import posixpath
 import shutil
@@ -22,6 +23,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from . import accounts, activity, config, db, locked, organize, scanner, sensitive, tasks
 
 router = APIRouter()
+log = logging.getLogger("onenas.files")
 TRASH = organize.QUARANTINE
 MAX_UPLOAD = 20 * 1024 ** 3                      # 20 GB a file
 SHOWN = 5000                                     # the Trash page lists this many things, the newest
@@ -620,6 +622,27 @@ def _finish_soon() -> None:
     threading.Thread(target=_finish, name="trash-back", daemon=True).start()
 
 
+def _gone(rel: str) -> bool:
+    """Is there nothing at this place? Not while that can't be told."""
+    try:
+        os.lstat(os.path.join(_root(), rel))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _stopped() -> None:
+    """At start, before anything else can be on its way: what was being put back when OneNAS was stopped, and is still in
+    the Trash, is known there again. (To another drive a folder is copied, and leaves the Trash only when all of it is there.)"""
+    with db.connect() as c:
+        out = c.execute(f"SELECT k.path, k.came FROM trash_kept k WHERE {organize.OUT} AND starts_with(k.came, %s)", (TRASH + "/",)).fetchall()
+        still = [r["path"] for r in out if _gone(r["path"]) and not _gone(r["came"])]
+        c.execute("""UPDATE trash_kept k SET path = came, came = NULL
+                     WHERE path = ANY(%s) AND NOT EXISTS (SELECT 1 FROM trash_kept t WHERE t.path = k.came)""", (still,))
+
+
 def _delete(full):
     if os.path.isdir(full) and not os.path.islink(full):
         shutil.rmtree(full)
@@ -662,20 +685,11 @@ def _forget_emptied(conn) -> None:
     Trash a moment before what was kept about it goes along. And not while the drive one is back on is unplugged."""
     from . import storage
     global _not_there
-
-    def gone(rel: str) -> bool:
-        try:
-            os.lstat(os.path.join(_root(), rel))
-        except (FileNotFoundError, NotADirectoryError):
-            return True
-        except OSError:                             # can't be told right now
-            pass
-        return False
     if organize.busy():                             # a folder of another drive can be on its way there for hours
         _not_there = set()
         return
     off = tuple(v + "/" for v in storage.offline(conn))
-    away = {r["path"] for r in conn.execute("SELECT path FROM trash_kept").fetchall() if gone(r["path"]) and not r["path"].startswith(off)}
+    away = {r["path"] for r in conn.execute("SELECT path FROM trash_kept").fetchall() if _gone(r["path"]) and not r["path"].startswith(off)}
     conn.execute("DELETE FROM trash_kept WHERE path = ANY(%s)", (list(away & _not_there),))
     _not_there = away - _not_there
 
@@ -724,4 +738,8 @@ def start(every=3600):
             except Exception:
                 pass
             time.sleep(every)
+    try:
+        _stopped()
+    except Exception as e:
+        log.warning("couldn't look at what was being put back from the Trash when OneNAS was stopped: %s", e)
     threading.Thread(target=loop, name="trash", daemon=True).start()

@@ -809,7 +809,7 @@ def follow(conn, old: str, new: str) -> int:
         with conn.transaction():
             # Nothing was at that place a moment ago: what's still kept there is about something long gone
             conn.execute("DELETE FROM trash_kept WHERE path = %s OR path LIKE %s", _at_or_in(new))
-            return conn.execute("UPDATE trash_kept SET path = %s || substr(path, %s) WHERE path = %s OR path LIKE %s",
+            return conn.execute("UPDATE trash_kept SET path = %s || substr(path, %s), came = path WHERE path = %s OR path LIKE %s",
                                 (new, len(old) + 1, *_at_or_in(old))).rowcount
     except Exception as e:
         log.warning("what's kept about %s couldn't go along to %s: %s", old, new, e)
