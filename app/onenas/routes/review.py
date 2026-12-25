@@ -317,6 +317,25 @@ def rule_create(sid: int, body: dict = Body(default={})):
     return {"id": rid, "name": rule["name"], "retargeted": moved}
 
 
+def _makeable(rel):
+    """The folders on the way to `rel` that aren't there yet are made by the move. Each is checked as New folder in
+    Browse checks a name, and the way mustn't run through a file: said here, before anything is tried, it's said in
+    OneNAS's words and the suggestion goes on waiting. A folder that's there is taken under whatever name it has
+    (over the network share more can be written)."""
+    *folders, name = rel.split("/")
+    there = files._root()
+    for n, folder in enumerate(folders):
+        full = os.path.join(there, folder)
+        if not os.path.lexists(full):
+            for new in folders[n:]:
+                files._fits(there, files._name(new))
+            break
+        if not os.path.isdir(full):
+            raise HTTPException(400, f"{'/'.join(folders[:n + 1])} is a file, and files can only go into a folder")
+        there = full
+    files._fits(there, name)
+
+
 def _destination(c, sid, to_path=None):
     """Where approving this suggestion may take its file: the place it suggests (None), or `to_path`, what
     somebody put there instead. Either way it's a move like one in Browse and follows its rules: not into a
@@ -328,7 +347,8 @@ def _destination(c, sid, to_path=None):
         raise organize.MoveError("suggestion not pending")
     typed = str(to_path or "").strip()
     rel, full = files._abs(organize.picked(str(to_path), (s["to_path"],)) if typed else s["to_path"])
-    if typed and rel != s["to_path"]:
+    other = bool(typed) and rel != s["to_path"]
+    if other:
         now, suggested = (posixpath.basename(s[k]) for k in ("from_path", "to_path"))
         if typed.endswith("/") or os.path.isdir(full):
             rel = posixpath.join(rel, suggested)
@@ -342,6 +362,8 @@ def _destination(c, sid, to_path=None):
     files._not_ours(rel)        # also what's on the card itself: a rule from before may still name one of OneNAS's own folders
     files._not_the_nas(c, rel)
     files._guard(c, rel)
+    if other:               # after the lock was looked at: what's in a locked folder isn't told to anyone
+        _makeable(rel)
     return rel if typed else None
 
 

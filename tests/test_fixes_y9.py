@@ -363,3 +363,50 @@ def test_albums_and_similar_photos_draw_a_live_photo_as_photos_does():
     assert 'p.live_id && pref("photos.live")' in shot and 'data-live-src="/api/file/${p.live_id}"' in shot and '<span class="livebadge">LIVE</span>' in shot
     assert "live_id?: number" in _between(_page("types.ts"), "export interface SimilarGroup {", "\n")
     assert re.search(r"document\.addEventListener\(\"pointerdown\", e => \{\s*const el = \(e\.target as Element\)\.closest<HTMLElement>\(\"\.islive, \.hoverplay\"\);", _page("photos.ts"))
+
+
+def _suggest(item, to):
+    """A suggestion that waits in Review: this file, to there."""
+    return _rows("INSERT INTO suggestions (item_id, from_path, to_path, confidence) SELECT id, path, %s, 0.9 FROM items WHERE id = %s RETURNING id",
+                 to, item)[0]["id"]
+
+
+def test_a_folder_typed_on_a_review_card_is_checked_as_new_folder_in_browse_checks_one(cl):
+    """What's typed into a card's "To" box may name folders that aren't there yet, and the move makes them. They were
+    made under any name at all, and a place no disk can make was answered in the disk's words, with the card failed."""
+    os.makedirs(_full("Y9/Bills"))
+    scan = _file("Y9/In/scan.pdf", b"%PDF-1.7")
+    sid = _suggest(scan, "Y9/Bills/scan.pdf")
+    yes = lambda to: (lambda r: (r.status_code, r.json().get("detail") or r.json()))(cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": to}))
+    names = 'Names can\'t be empty or use \\ / : * ? " < > |'
+    assert cl.post("/api/fs/folder", json={"path": "Y9/Bills", "name": "What? *new* <2024>"}).json()["detail"] == names       # Browse says
+    assert yes("Y9/Bills/What? *new* <2024>/scan.pdf") == (400, names)
+    assert yes("Y9/Bills/2024/a: b/") == (400, names)                   # at any depth, and when a folder is all that's typed
+    assert yes("Y9/Bills/" + "y" * 300 + "/scan.pdf") == (400, "That name is too long. Use a shorter one.")
+    _file("Y9/Bills/note.txt", b"a note")
+    assert yes("Y9/Bills/note.txt/2024/scan.pdf") == (400, "Y9/Bills/note.txt is a file, and files can only go into a folder")
+    # Each was said before anything was tried: nothing is made, the file is where it was and its card waits as before
+    assert sorted(os.listdir(_full("Y9/Bills"))) == ["note.txt"] and os.path.isfile(_full("Y9/In/scan.pdf"))
+    assert _rows("SELECT status, error FROM suggestions WHERE id = %s", sid) == [{"status": "pending", "error": None}]
+
+    # Of a locked folder nobody is told what's in it: that it's locked is all there is to say
+    os.makedirs(_full("Y9/Vault"))
+    with open(_full("Y9/Vault/secret.txt"), "wb") as f:
+        f.write(b"a secret")
+    assert cl.post("/api/locked", json={"path": "Y9/Vault"}).status_code == 200
+    assert yes("Y9/Vault/secret.txt/2024/scan.pdf") == yes("Y9/Vault/nothing/2024/scan.pdf") == (400, "That's in a locked folder")
+
+    # A folder that's there under such a name (the network share lets more through) is as good as any, and so is a new
+    # one made in it
+    os.makedirs(_full("Y9/Bills/Tax: 2024"))
+    assert yes("Y9/Bills/Tax: 2024/Receipts/scan.pdf") == (200, {"to_path": "Y9/Bills/Tax: 2024/Receipts/scan.pdf"})
+    assert os.path.isfile(_full("Y9/Bills/Tax: 2024/Receipts/scan.pdf"))
+
+
+def test_a_place_onenas_suggested_itself_goes_as_its_written(cl):
+    """Only what somebody typed is checked so: a suggestion nobody changed is approved as it was before."""
+    os.makedirs(_full("Y9/Bills"))
+    scan = _file("Y9/In/scan.pdf", b"%PDF-1.7")
+    sid = _suggest(scan, "Y9/Bills/Tax: 2024/scan.pdf")
+    r = cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": "Y9/Bills/Tax: 2024/scan.pdf"})          # the page sends the card's place back
+    assert (r.status_code, r.json()) == (200, {"to_path": "Y9/Bills/Tax: 2024/scan.pdf"})
