@@ -8,7 +8,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 
 from .. import accounts, config, db, files, organize, rules
 from .common import conn
-from .filing_rules import check_folder
+from .filing_rules import check_folder, sees_typed
 
 router = APIRouter()
 
@@ -146,22 +146,38 @@ def waiting(c) -> int:
 VIEW_KEYS = {"by": str, "min": float, "max": float, "kind": str, "src": str, "q": str}
 
 
+def _views(c):
+    """The household's saved views, as they are kept, and which of them this account is given. The owner all of them;
+    another account not one that looks in a folder it can't see, somebody's private one or a locked one: the view
+    names that folder, and mostly is named after it."""
+    try:
+        kept = json.loads(db.get_state(c, "review_views") or "[]")
+    except ValueError:
+        kept = []
+    typed = sees_typed(c)
+    return kept if isinstance(kept, list) else [], lambda v: not isinstance(v, dict) or typed(str(v.get("src") or ""))
+
+
 @router.get("/api/review/views")
 def review_views():
     with conn() as c:
-        raw = db.get_state(c, "review_views")
-    try:
-        return json.loads(raw) if raw else []
-    except ValueError:
-        return []
+        kept, given = _views(c)
+        return [v for v in kept if given(v)]
 
 
 @router.put("/api/review/views")
 def save_review_views(body: list = Body(...)):
-    """The named filter sets shown above Review (at most 30)."""
+    """The named filter sets shown above Review (at most 30). The pages send the whole list as they have it: the
+    views this account isn't given (_views) stay as they are and where they are, and count among the thirty."""
     out = clean_review_views(body)
     with conn() as c:
-        db.set_state(c, "review_views", json.dumps(out))
+        kept, given = _views(c)
+        rest = [(at, v) for at, v in enumerate(kept) if not given(v)]
+        out = [v for v in out if given(v)][:max(0, 30 - len(rest))]
+        kept = list(out)
+        for at, v in rest:
+            kept.insert(min(at, len(kept)), v)
+        db.set_state(c, "review_views", json.dumps(kept))
     return out
 
 

@@ -470,3 +470,46 @@ def test_the_list_of_rules_leaves_out_one_that_files_from_a_folder_the_account_c
         assert names(dad) == sorted([*plain, *dads]), disk
         assert names(cl) == sorted([*plain, *dads, *moms, "Locked papers", "Locked, small"]), disk
         _a_disk_that_tells_capitals_apart(monkeypatch)
+
+
+# ---------------------------------------------------------------- Review's saved filters
+def test_reviews_saved_filters_on_a_folder_an_account_cant_see_arent_given_to_it(cl, monkeypatch):
+    """The household has one list of saved filters, and every account got all of it: also "Ann's tax papers", with the
+    folder in Ann's private folder that it looks in. Saving sends the whole list back, so an account that isn't given
+    one would otherwise delete it."""
+    _account(cl, "Ann")
+    _account(cl, "Bob")
+    _account(cl, "Guest", "viewer")
+    _folder("Vault/Papers")
+    assert cl.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    unsure, anns, scans = {"name": "Unsure", "max": 0.7}, {"name": "Ann's tax papers", "by": "to", "src": "Users/Ann/Taxes 2025"}, {"name": "Scans", "src": "Scans"}
+    locked, small = {"name": "Locked", "src": "Vault/Papers"}, {"name": "Ann's, small", "src": "users/ann"}       # it finds files whatever the capitals
+    assert cl.put("/api/review/views", json=[unsure, anns, scans, locked, small]).json() == [unsure, anns, scans, locked, small]
+    ann, bob, guest = _signin("Ann"), _signin("Bob"), _signin("Guest")
+    views = lambda who: who.get("/api/review/views").json()
+    for disk in ("this one", "one that tells capitals apart"):
+        assert views(bob) == [unsure, scans] and views(guest) == [unsure, scans], disk
+        assert views(ann) == [unsure, anns, scans, small], disk
+        assert views(cl) == [unsure, anns, scans, locked, small], disk                  # the owner has all of them
+        _a_disk_that_tells_capitals_apart(monkeypatch)
+
+    # Bob saves one, as the pages do: the list he has and the new one. The ones he isn't given stay where they are
+    bobs = {"name": "Bob's", "src": "Users/Bob/In"}
+    assert bob.put("/api/review/views", json=[unsure, scans, bobs]).json() == [unsure, scans, bobs]
+    assert views(cl) == [unsure, anns, scans, locked, small, bobs]
+    assert views(ann) == [unsure, anns, scans, small] and views(guest) == [unsure, scans]
+    # and deletes one
+    assert bob.put("/api/review/views", json=[unsure, bobs]).json() == [unsure, bobs]
+    assert views(cl) == [unsure, anns, bobs, locked, small]
+    # one on a folder he can't see isn't kept for him, who would never be given it again
+    assert bob.put("/api/review/views", json=[unsure, bobs, {"name": "Peek", "src": "Users/Ann/Taxes 2025"}]).json() == [unsure, bobs]
+    assert views(cl) == [unsure, anns, bobs, locked, small]
+    # the list holds thirty in all, as before: the ones he isn't given count
+    more = [{"name": f"View {n}"} for n in range(40)]
+    assert bob.put("/api/review/views", json=[unsure, bobs, *more]).json() == [unsure, bobs, *more[:25]]
+    assert len(views(cl)) == 30 and [v for v in views(cl) if v in (anns, locked, small)] == [anns, locked, small]
+    # the settings file carries all of them
+    assert cl.post("/api/config-backup/export", json={}).json()["review_views"] == views(cl)
+    # and the owner changes all of them
+    assert cl.put("/api/review/views", json=[scans]).json() == [scans]
+    assert views(cl) == [scans] and views(bob) == [scans] and views(ann) == [scans]
