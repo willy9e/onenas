@@ -19,7 +19,10 @@ export const fmtBytes = (v: unknown): string => { let b = Number(v) || 0; const 
 export const UI = { date: "auto", clock: "auto", currency: "USD", toast: 2600, week: "sun" };
 export const setUiFormat = (v: Partial<typeof UI>) => { Object.assign(UI, v); };
 const pad = (n: number) => String(n).padStart(2, "0");
-const numDate = (x: Date) => UI.date === "iso" ? `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`
+/** A day the way the NAS and a date box take it ("2027-01-15"), today unless told otherwise: the day it is here. toISOString() gives
+ *  the one in London, which is tomorrow in the Americas in the evening. */
+export const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const numDate = (x: Date) => UI.date === "iso" ? localDay(x)
   : UI.date === "us" ? `${pad(x.getMonth() + 1)}/${pad(x.getDate())}/${x.getFullYear()}` : `${pad(x.getDate())}/${pad(x.getMonth() + 1)}/${x.getFullYear()}`;
 export const fmtDate = (d: string | number | Date | null | undefined): string => {
   if (!d) return "";

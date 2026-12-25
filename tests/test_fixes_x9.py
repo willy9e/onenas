@@ -301,3 +301,15 @@ def test_saving_a_search_is_offered_only_to_whoever_the_nas_lets(cl):
     # and More on a phone, which isn't there for an account with nothing in it (all its pages have a tab, and it has no saved searches)
     assert '${meRole() === "limited" ? "" : `<h3>Saved searches</h3>' in _part(_src("events.ts"), "  moreMenu: () => {", "\n  },")
     assert 'more().length || meRole() !== "limited" ? [["more", "More", "more"]] : []' in _part(_src("router.ts"), "export function renderNav(", "\n}\n")
+
+
+# ---------------------------------------------------------------- today's date
+def test_the_app_has_one_way_to_say_today():
+    """Date boxes were filled in with toISOString(), which is the day in London: in the Americas in the evening that is
+    tomorrow. Add-ons can take the day from the app (their "@core/dom") once it has it; the scan's name does already."""
+    dom = _src("dom.ts")
+    day = next(x for x in dom.splitlines() if x.startswith("export const localDay = "))
+    assert "`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`" in day
+    assert "d = new Date()" in day and "ISOString" not in day
+    assert 'p.replace("{date}", localDay())' in next(x for x in _src("prefs.ts").splitlines() if x.startswith("export const scanName"))
+    assert "mods: { browse, deadlines, dom," in _src("main.ts")                     # what an add-on imports as "@core/dom"

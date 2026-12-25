@@ -442,8 +442,7 @@ def test_a_scan_named_by_date_gets_todays_date_where_you_are():
     """{date} in a scan's name was the day in London: in the Americas in the evening tomorrow's, in Asia and
     Australia in the morning yesterday's."""
     name = next(line for line in _src("prefs.ts").splitlines() if line.startswith("export const scanName"))
-    assert "toISOString" not in name
-    assert "d.getFullYear()" in name and "d.getMonth() + 1" in name and "d.getDate()" in name and "padStart(2, " in name
+    assert "toISOString" not in name and "localDay()" in name          # (dom.ts; test_fixes_x9.py has it)
     assert name.count('"{date}"') == 1
     # The day the box is drawn, not the day the scan was started: the next one is started as soon as one is saved, so in
     # an app that stays open it had the day of the scan before
