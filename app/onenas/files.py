@@ -356,7 +356,8 @@ def move(request: Request, body: dict = Body(...)):
                 continue
             except (HTTPException, organize.MoveError, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
-        _rescan(c)
+        if done:
+            _rescan(c)
     if done:
         activity.log("move", f"Moved {done} item{'s' if done != 1 else ''} to {to or 'the top'}", request)
     return {"moved": done, "errors": errors[:20]}

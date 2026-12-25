@@ -289,3 +289,23 @@ def test_any_other_fault_the_database_finds_is_still_a_server_error(cl, monkeypa
     monkeypatch.setattr(search, "conn", refused)
     with pytest.raises(psycopg.errors.InvalidTextRepresentation):
         cl.get("/api/saved")
+
+
+# ---------------------------------------------------------------- what Browse is told when there was nothing to do
+def test_a_move_that_moved_nothing_has_nothing_looked_through_again(cl):
+    """Each move asked for a look through the whole NAS, also when the file was in that folder already or wasn't let go:
+    minutes of work for the disks of a large one."""
+    from onenas import db
+    i = _file("Docs/a.txt")
+    _folder("Docs/Sub")
+    _folder("Else")
+
+    def move(**what):
+        with db.connect() as c:
+            db.set_state(c, "scan_requested", "0")
+        moved = cl.post("/api/fs/move", json=what).json()["moved"]
+        return moved, _rows("SELECT value FROM state WHERE key = 'scan_requested'")[0]["value"]
+    assert move(item_ids=[i], folders=["Docs/Sub"], to="Docs") == (0, "0")              # it's all there
+    assert move(item_ids=[987654], folders=["Nope"], to="Else") == (0, "0")
+    assert move(folders=["Docs"], to="Docs/Sub") == (0, "0")                            # refused: into itself
+    assert move(item_ids=[i], to="Else") == (1, "1") and move(folders=["Docs/Sub"], to="Else") == (1, "1")
