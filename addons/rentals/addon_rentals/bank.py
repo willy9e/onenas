@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from onenas import activity, config, db, formats
+from onenas import accounts, activity, config, db, formats
 from . import properties
 
 log = logging.getLogger("onenas.bank")
@@ -208,12 +208,13 @@ def receipt_candidates(conn, t, limit=8) -> list[dict[str, Any]]:
     if t["amount"] >= 0:
         return []
     amt = -Decimal(t["amount"])
-    rows = conn.execute("""SELECT id, path, name, title, correspondent, amount, doc_date, ext, kind FROM items
+    sc, sp = accounts.scope_sql()
+    rows = conn.execute(f"""SELECT id, path, name, title, correspondent, amount, doc_date, ext, kind FROM items
                            WHERE amount IS NOT NULL AND abs(amount - %s) < 0.005
                              AND doc_date BETWEEN %s::date - 10 AND %s::date + 5
                              AND coalesce(doc_type, '') <> 'statement' AND coalesce(ext, '') <> ALL(%s)
-                             AND NOT EXISTS (SELECT 1 FROM bank_txns o WHERE o.receipt_id = items.id AND o.id <> %s)
-                           LIMIT 40""", (amt, t["posted"], t["posted"], list(BANK_EXT) + [".csv"], t["id"])).fetchall()
+                             AND NOT EXISTS (SELECT 1 FROM bank_txns o WHERE o.receipt_id = items.id AND o.id <> %s){sc}
+                           LIMIT 40""", (amt, t["posted"], t["posted"], list(BANK_EXT) + [".csv"], t["id"], *sp)).fetchall()
     words = set(payee_key(t["payee"]).split())
     for r in rows:
         have = set(payee_key(f"{r['correspondent'] or ''} {r['title'] or ''} {r['name']}").split())
@@ -382,7 +383,7 @@ def update_txn(tid: int, body: dict = Body(...)):
                                      (prop, line, others)).rowcount
         if "receipt_id" in body:
             rid = body.get("receipt_id")
-            if rid is not None and not c.execute("SELECT 1 FROM items WHERE id = %s", (int(rid),)).fetchone():
+            if rid is not None and not (c.execute("SELECT 1 FROM items WHERE id = %s", (int(rid),)).fetchone() and accounts.own_ids(c, [int(rid)])):
                 raise HTTPException(400, "no such file")
             c.execute("UPDATE bank_txns SET receipt_id = %s, receipt_by = 'you', no_receipt = false WHERE id = %s",
                       (int(rid) if rid is not None else None, tid))

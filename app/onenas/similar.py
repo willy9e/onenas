@@ -171,7 +171,7 @@ def keep(request: Request, body: dict = Body(...)):
         raise HTTPException(400, "Can't keep and remove the same photo")
     n = 0
     with db.connect() as c:
-        for i in remove:
+        for i in accounts.own_ids(c, remove):
             row = c.execute("SELECT path FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
             if not row or config.in_library(row["path"]):
                 continue

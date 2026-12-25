@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import mimetypes
 import re
 import threading
 from pathlib import Path
@@ -41,6 +42,19 @@ def file_hash(p: Path) -> str:
 
 
 ASSET = re.compile(r'(?P<attr>(?:src|href)=")/static/(?P<path>[\w./-]+\.(?:js|css|webmanifest|svg|png|woff2))"')
+
+
+# What may open in the page itself. Anything else downloads: a web page or an XML file from the share could
+# run its scripts as OneNAS, with the sign-in of whoever opened it. A list of what's fine, since the kinds
+# that aren't are many (.xht, .xsl, .rdf, .svgz…) and differ from one system to the next.
+SHOWN = {"application/pdf", "application/json", "text/plain", "text/csv", "text/markdown", "text/css", "text/vtt", "text/tab-separated-values"}
+
+
+def shown(name: str) -> str:
+    """How a file of yours is sent: "inline" (shown in the page) or "attachment" (downloaded)."""
+    t = mimetypes.guess_type(name)[0] or "text/plain"            # as FileResponse has it
+    ok = t in SHOWN or (t.startswith(("image/", "video/", "audio/")) and "xml" not in t)
+    return "inline" if ok else "attachment"
 
 
 def page(p: Path) -> str:

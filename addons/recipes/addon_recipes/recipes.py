@@ -8,6 +8,7 @@ recipe without those headings isn't found; add it by hand. Anything found that i
 be marked "not a recipe" and won't come back.
 """
 import re
+from collections import Counter
 from datetime import date, timedelta
 from typing import Any
 
@@ -99,7 +100,8 @@ def list_recipes(q: str = Query("", max_length=100), tag: str = Query("", max_le
         args.append(tag)
     with db.connect() as c:
         rows = _visible(c, c.execute(sql + " ORDER BY lower(title) LIMIT 1000", args).fetchall())
-        tags = c.execute("SELECT t AS tag, count(*) AS n FROM recipes, unnest(tags) t WHERE NOT hidden GROUP BY t ORDER BY 2 DESC, 1 LIMIT 30").fetchall()
+        n = Counter(t for r in _visible(c, c.execute("SELECT item_id, tags FROM recipes WHERE NOT hidden").fetchall()) for t in r["tags"])
+        tags = [{"tag": t, "n": k} for t, k in sorted(n.items(), key=lambda x: (-x[1], x[0]))[:30]]
         left = c.execute("SELECT count(*) AS n FROM items WHERE NOT recipe_checked AND status = 'done' AND kind = ANY(%s)", (list(KINDS),)).fetchone()["n"]
     return {"recipes": rows, "tags": tags, "still_looking": left}
 

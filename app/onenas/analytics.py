@@ -15,7 +15,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from . import config, db, memo
+from . import accounts, config, db, memo
 
 log = logging.getLogger("onenas.analytics")
 
@@ -267,12 +267,13 @@ def scan_volume(conn):
 def index_stats(conn):
     """Totals by kind, folder, year… An overview, so it may be up to two minutes behind while
     files are being added (memo.py); otherwise it's kept until the library changes."""
-    return memo.get(conn, "index-stats", lambda: _index_stats(conn), stale=120)
+    only, sp = accounts.scope_items()                       # another account: of what it may see
+    return memo.get(conn, ("index-stats", only, tuple(map(str, sp))) if only else "index-stats", lambda: _index_stats(conn, only, sp), stale=120)
 
 
-def _index_stats(conn):
-    q = lambda sql, *a: conn.execute(sql, a).fetchall()
-    one = lambda sql, *a: conn.execute(sql, a).fetchone()
+def _index_stats(conn, only="", sp=()):
+    q = lambda sql: conn.execute(only + sql, tuple(sp)).fetchall()
+    one = lambda sql: conn.execute(only + sql, tuple(sp)).fetchone()
     nas = "true"        # every indexed file is on the NAS
     out = {
         "totals": one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas}"),
@@ -296,7 +297,7 @@ def _index_stats(conn):
                      f"FROM items WHERE {nas} AND kind='image' AND meta->>'Model' IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 10"),
     }
     from .routes.duplicates import dupe_hashes
-    dh = memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))
+    dh = dupe_hashes(conn, only, list(sp)) if only else memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))
     dup = {"bytes": sum(sz * (n - 1) for _, n, sz in dh), "files": sum(n - 1 for _, n, _ in dh)}
     # three totals in one pass over the table
     inst_in = ",".join(repr(e) for e in INSTALLER_EXT)

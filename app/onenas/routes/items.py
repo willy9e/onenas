@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
-from .. import accounts, config, db, intake, organize, reading, sensitive, thumbs
+from .. import accounts, config, db, delivery, intake, organize, reading, sensitive, thumbs
 from .common import ITEM_COLS, _live_pairs, conn
 
 router = APIRouter()
@@ -83,6 +83,8 @@ def bulk_edit(body: dict = Body(...)):
     ids = [int(i) for i in body.get("ids") or []][:5000]
     if not ids:
         raise HTTPException(400, "no ids")
+    with conn() as c:
+        ids = accounts.own_ids(c, ids)
     add = [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()]
     remove = [str(t).strip().lower() for t in body.get("remove_tags") or [] if str(t).strip()]
     with conn() as c:
@@ -210,10 +212,8 @@ def _nas_file(item_id):
 @router.get("/api/file/{item_id}")
 def open_file(item_id: int, download: bool = False):
     full, name = _nas_file(item_id)
-    # Never render HTML/SVG from the share inline: they could run scripts in OneNAS's page
-    risky = os.path.splitext(name)[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
     return FileResponse(full, filename=name,
-                        content_disposition_type="attachment" if (download or risky) else "inline",
+                        content_disposition_type="attachment" if download else delivery.shown(name),
                         headers={"X-Content-Type-Options": "nosniff"})
 
 

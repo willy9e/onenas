@@ -55,11 +55,33 @@ def _view_filter(f):
     return sql, params
 
 
+def _seen(*cols: str) -> tuple[str, list]:
+    """SQL that keeps other accounts' private files out, for these columns of paths."""
+    sql, params = "", []
+    for col in cols:
+        sc, sp = accounts.scope_sql(accounts.BEFORE_MOVED.format(col))
+        sql += sc
+        params += sp
+    return sql, params
+
+
+def _check(c, sid: int) -> None:
+    """404 when a suggestion is about a file this account may not see."""
+    s = c.execute("""SELECT s.from_path, s.to_path, s.status, i.path FROM suggestions s LEFT JOIN items i ON i.id = s.item_id
+                     WHERE s.id = %s""", (sid,)).fetchone()
+    if s:
+        for p in (s["from_path"], s["path"] or "", s["to_path"] if s["status"] != "pending" else ""):
+            accounts.check_path(p)
+
+
 def _group_filter(by, key, min_conf, extra=None):
     """SQL and parameters for "pending suggestions in this group" (by must be a GROUP_BY key)."""
     sql: str
     params: list[Any]
     sql, params = "s.status = 'pending' AND s.confidence >= %s - 1e-6", [min_conf]   # REAL: 0.9 is 0.8999…
+    sc, sp = _seen("s.from_path")
+    sql += sc
+    params += sp
     if extra:
         x, xp = _view_filter(extra)
         sql += x
@@ -83,7 +105,8 @@ def suggestions(status: str = "pending", limit: int = Query(200, ge=1, le=1000),
         if by or min_conf or any(extra[k] for k in ("kind", "src", "q")) or max_conf < 1:
             where, params = _group_filter(by, key, min_conf, extra)
         else:
-            where, params = "s.status = %s", [status]
+            sc, sp = _seen("s.from_path")
+            where, params = "s.status = %s" + sc, [status, *sp]
         return accounts.visible(c.execute(
             f"""SELECT s.*, i.summary, i.category, i.tags, i.size, i.ext, i.kind, i.correspondent, i.doc_type
                 FROM suggestions s JOIN items i ON i.id = s.item_id
@@ -105,7 +128,8 @@ def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), ma
                 FROM suggestions s JOIN items i ON i.id = s.item_id
                 WHERE {where}
                 GROUP BY 1 ORDER BY n DESC, key LIMIT 200""", params).fetchall()
-        total = c.execute("SELECT count(*) AS n FROM suggestions WHERE status = 'pending'").fetchone()["n"]
+        sc, sp = _seen("s.from_path")
+        total = c.execute(f"SELECT count(*) AS n FROM suggestions s WHERE status = 'pending'{sc}", sp).fetchone()["n"]
     return {"total": total, "groups": groups}
 
 
@@ -166,6 +190,7 @@ def _rule_from(c, sid, folder):
                      WHERE s.id = %s""", (sid,)).fetchone()
     if not s:
         raise HTTPException(404, "no such suggestion")
+    _check(c, sid)
     folder = organize.safe_rel(folder or posixpath.dirname(s["to_path"]))
     if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
         raise HTTPException(400, "pick a folder inside an existing top-level folder")
@@ -184,13 +209,22 @@ def _rule_from(c, sid, folder):
     return rule, describe
 
 
+def _stays(target: str) -> tuple[str, list]:
+    """SQL that leaves out the files a rule may not take along: ones this account can't see, and ones in a
+    home folder the target isn't in (organize.leaves_home)."""
+    sc, sp = accounts.scope_sql()
+    homes = accounts._esc(config.HOMES_FOLDER) + "/%/%"
+    return sc + " AND (path NOT LIKE %s OR path LIKE %s)", [*sp, homes, accounts._esc(accounts.home_in(target + "/x") or "") + "/%"]
+
+
 @router.get("/api/suggestions/{sid}/rule")
 def rule_preview(sid: int, folder: str = Query("", max_length=500)):
     with conn() as c:
         rule, describe = _rule_from(c, sid, folder)
         where, params = rules.sql_where(rule)
+        stay, home = _stays(rule["target_folder"])
         n = c.execute(f"""SELECT count(*) AS n FROM suggestions WHERE status = 'pending' AND id <> %s
-                          AND item_id IN (SELECT id FROM items WHERE {where})""", (sid, *params)).fetchone()["n"]
+                          AND item_id IN (SELECT id FROM items WHERE {where}{stay})""", (sid, *params, *home)).fetchone()["n"]
     return {"rule": rule, "describe": describe, "folder": rule["target_folder"], "waiting": n}
 
 
@@ -205,16 +239,19 @@ def rule_create(sid: int, body: dict = Body(default={})):
                            RETURNING id""", rule).fetchone()["id"]
         rules.invalidate()
         where, params = rules.sql_where(rule)
+        stay, home = _stays(rule["target_folder"])
         moved = c.execute(f"""UPDATE suggestions SET to_path = %s || '/' || regexp_replace(to_path, '^.*/', ''),
                                      reason = %s, confidence = 1.0
-                              WHERE status = 'pending' AND item_id IN (SELECT id FROM items WHERE {where})""",
-                          (rule["target_folder"], f"Rule: {rule['name']}", *params)).rowcount
+                              WHERE status = 'pending' AND item_id IN (SELECT id FROM items WHERE {where}{stay})""",
+                          (rule["target_folder"], f"Rule: {rule['name']}", *params, *home)).rowcount
     return {"id": rid, "name": rule["name"], "retargeted": moved}
 
 
 @router.post("/api/suggestions/{sid}/approve")
 def approve(sid: int, body: dict = Body(default={})):
     with conn() as c:
+        _check(c, sid)
+        accounts.check_path(organize.safe_rel(body.get("to_path")) or "")
         try:
             return {"to_path": organize.approve(c, sid, body.get("to_path"))}
         except (organize.MoveError, OSError) as e:
@@ -224,6 +261,7 @@ def approve(sid: int, body: dict = Body(default={})):
 @router.post("/api/suggestions/{sid}/reject")
 def reject(sid: int):
     with conn() as c:
+        _check(c, sid)
         organize.reject(c, sid)
     return {"ok": True}
 
@@ -251,6 +289,7 @@ def bulk(body: dict = Body(...)):
                 "ORDER BY s.confidence DESC LIMIT 5000", params)]
         for sid in ids:
             try:
+                _check(c, int(sid))
                 if action == "approve":
                     organize.approve(c, int(sid))
                 elif action == "reject":
@@ -273,7 +312,8 @@ def _history_where(status, q):
         like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         where.append("(s.from_path ILIKE %s OR s.to_path ILIKE %s)")
         params += [like, like]
-    return " AND ".join(where), params
+    sc, sp = _seen("s.from_path", "s.to_path")
+    return " AND ".join(where) + sc, params + sp
 
 
 @router.get("/api/suggestions/history")
@@ -290,8 +330,9 @@ def suggestion_history(status: str = "", q: str = Query("", max_length=300),
                 LEFT JOIN LATERAL (SELECT id, undone_at FROM moves WHERE suggestion_id = s.id ORDER BY id DESC LIMIT 1) m ON true
                 WHERE {where} ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s OFFSET %s""",
             (*params, limit, offset)).fetchall()
+        sc, sp = _seen("s.from_path", "s.to_path")
         counts = {r["status"]: r["n"] for r in c.execute(
-            "SELECT status, count(*) AS n FROM suggestions WHERE status <> 'pending' GROUP BY status")}
+            f"SELECT status, count(*) AS n FROM suggestions s WHERE status <> 'pending'{sc} GROUP BY status", sp)}
         total = c.execute(f"SELECT count(*) AS n FROM suggestions s WHERE {where}", params).fetchone()["n"]
     for r in rows:
         r["can_undo"] = not r["has_pending"] and r["item_id"] is not None
@@ -323,10 +364,11 @@ def undo_decisions(body: dict = Body(...)):
         skipped = []
         for r in order:
             try:
+                _check(c, r["id"])
                 if organize.reopen(c, r["id"]).startswith("moved back"):
                     moved += 1
                 done += 1
-            except (organize.MoveError, OSError) as e:
+            except (organize.MoveError, OSError, HTTPException) as e:
                 skipped.append({"id": r["id"], "reason": str(e)})
     return {"ok": True, "done": done, "moved_back": moved, "skipped": len(skipped), "why": skipped[:5]}
 
@@ -334,6 +376,7 @@ def undo_decisions(body: dict = Body(...)):
 @router.post("/api/suggestions/{sid}/undo")
 def undo_decision(sid: int):
     with conn() as c:
+        _check(c, sid)
         try:
             return {"ok": True, "result": organize.reopen(c, sid)}
         except (organize.MoveError, OSError) as e:
@@ -343,13 +386,17 @@ def undo_decision(sid: int):
 @router.get("/api/moves")
 def moves(limit: int = Query(300, ge=1, le=2000), days: int = Query(3650, ge=1, le=3650)):
     with conn() as c:
-        return c.execute("SELECT * FROM moves WHERE moved_at > now() - make_interval(days => %s) ORDER BY moved_at DESC LIMIT %s",
-                         (days, limit)).fetchall()
+        sc, sp = _seen("from_path", "to_path")
+        return c.execute(f"SELECT * FROM moves WHERE moved_at > now() - make_interval(days => %s){sc} ORDER BY moved_at DESC LIMIT %s",
+                         (days, *sp, limit)).fetchall()
 
 
 @router.post("/api/moves/{mid}/undo")
 def undo(mid: int):
     with conn() as c:
+        m = c.execute("SELECT from_path, to_path FROM moves WHERE id = %s", (mid,)).fetchone()
+        for p in (m["from_path"], m["to_path"]) if m else ():
+            accounts.check_path(p)
         try:
             return {"path": organize.undo(c, mid)}
         except (organize.MoveError, OSError) as e:

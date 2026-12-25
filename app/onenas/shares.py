@@ -14,7 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
-from . import accounts, activity, config, db, organize, thumbs
+from . import accounts, activity, config, db, delivery, organize, thumbs
 
 router = APIRouter()
 MAX_DAYS = 365
@@ -30,8 +30,9 @@ def _base(request):
 def _live(conn, token):
     if not isinstance(token, str) or not 20 <= len(token) <= 80:
         return None
-    return conn.execute("""SELECT * FROM shares WHERE token = %s AND revoked_at IS NULL
-                           AND (expires_at IS NULL OR expires_at > now())""", (token,)).fetchone()
+    s = conn.execute("""SELECT * FROM shares WHERE token = %s AND revoked_at IS NULL
+                        AND (expires_at IS NULL OR expires_at > now())""", (token,)).fetchone()
+    return s if s and accounts.link_stands(conn, s["created_by"], s["path"], "/api/shares") else None
 
 
 # ---------------------------------------------------------------- making and listing links
@@ -51,7 +52,8 @@ def make(request: Request, body: dict = Body(...)):
             if not path or not os.path.isdir(os.path.join(config.DATA_ROOT, path)):
                 raise HTTPException(400, "Pick a folder inside OneNAS")
             is_dir = True
-        accounts.check_path(path)
+        (accounts.check_folder if is_dir else accounts.check_path)(path)
+        accounts.check_own(path)
         from . import locked
         if locked.is_locked(c, path):
             raise HTTPException(400, "Locked folders can't be shared")
@@ -237,8 +239,7 @@ def share_file(token: str, item_id: int, request: Request, download: bool = Fals
     full = os.path.realpath(os.path.join(root, row["path"]))
     if not full.startswith(root + os.sep) or not os.path.isfile(full):
         raise HTTPException(404)
-    risky = os.path.splitext(row["name"])[1].lower() in (".html", ".htm", ".xhtml", ".svg", ".xml", ".js")
-    return FileResponse(full, filename=row["name"], content_disposition_type="attachment" if (download or risky) else "inline",
+    return FileResponse(full, filename=row["name"], content_disposition_type="attachment" if download else delivery.shown(row["name"]),
                         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
 
 

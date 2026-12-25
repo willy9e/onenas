@@ -3,7 +3,7 @@ import os
 import posixpath
 import shutil
 
-from . import config
+from . import accounts, config
 
 
 class MoveError(Exception):
@@ -12,7 +12,7 @@ class MoveError(Exception):
 
 def safe_rel(path):
     """Normalize a relative path and refuse anything that escapes DATA_ROOT."""
-    if not path:
+    if not path or "\0" in path:
         return None
     p = posixpath.normpath(path.replace("\\", "/").strip().lstrip("/"))
     if p in (".", "") or p.startswith("..") or "/../" in f"/{p}/":
@@ -36,11 +36,18 @@ def build_target(item, result):
     return posixpath.join(folder, name)
 
 
+def leaves_home(src: str, dst: str, by_rule: bool = False) -> bool:
+    """Would this take a file out of someone's private folder, or put one into it? Filing never does the first:
+    a private file stays private until someone moves it. Only a rule or automation, which name the folder, does the second."""
+    a, b = accounts.home_in(src), accounts.home_in(dst)
+    return a != b and (a is not None or not by_rule)
+
+
 def propose(conn, item, result):
     if result["confidence"] < config.SUGGEST_MIN_CONFIDENCE or config.in_library(item["path"]):
         return None
     target = build_target(item, result)
-    if not target or target == item["path"]:
+    if not target or target == item["path"] or leaves_home(item["path"], target, bool(result.get("by_rule"))):
         return None
     exists = conn.execute(
         "SELECT 1 FROM suggestions WHERE item_id=%s AND status='pending'", (item["id"],)

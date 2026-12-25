@@ -50,7 +50,7 @@ def add(request: Request, body: dict = Body(...)):
     name = (str(body.get("name") or "").strip() or "iPhone")[:60]
     folder = organize.safe_rel(str(body.get("folder") or "").strip("/")) or _default_folder(u)
     if u["role"] != "owner":
-        accounts.check_path(folder)
+        accounts.check_folder(folder)
         home = accounts.home_of(u) or ""
         if (u["role"] != "editor" or u.get("folders")) and not (folder == home or folder.startswith(home + "/")):
             raise HTTPException(403, "Your account can send into your own folder")
@@ -73,14 +73,6 @@ def remove(did: int, request: Request):
     return {"ok": True}
 
 
-def _account(conn, who: str) -> dict[str, Any] | None:
-    if who == "owner":
-        return accounts.OWNER
-    r = conn.execute("""SELECT id, name, role, folders, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared
-                        FROM users WHERE id = %s AND NOT disabled""", (int(who.split(":")[1]),)).fetchone()
-    return dict(r) if r else None
-
-
 @router.post("/api/send")
 async def send(request: Request, name: str = Query("", max_length=200)):
     """One file with the device's key (Authorization: Bearer on_…): as a form's file, which brings its
@@ -91,7 +83,7 @@ async def send(request: Request, name: str = Query("", max_length=200)):
     def begin():
         with db.connect() as c:
             d = c.execute("SELECT id, who, name, folder FROM device_keys WHERE key_hash = %s", (_hash(key),)).fetchone() if key.startswith("on_") else None
-            u = _account(c, d["who"]) if d else None
+            u = accounts.by_key(c, d["who"]) if d else None
             if not d or not u:
                 raise HTTPException(401, "This key isn't valid. Make a new one in OneNAS: Settings → People & sharing → Send from your phone.")
             tok = accounts.CURRENT.set(u)

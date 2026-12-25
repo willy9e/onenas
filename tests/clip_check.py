@@ -3,6 +3,7 @@ checksum, then looks for a few well-known sample photos by describing them."""
 import io
 import os
 import sys
+import time
 
 import requests
 from PIL import Image
@@ -18,7 +19,18 @@ NOTHING = ["dog on the beach", "red sports car", "birthday cake", "receipt from 
 pictures.download()
 assert pictures.ready()
 names = list(WANT)
-photos = [Image.open(io.BytesIO(requests.get(SRC + n, timeout=60).content)) for n in names]
+
+
+def photo(name):
+    for wait in (5, 15, 30, 60, 0):                       # the site turns a busy address away now and then
+        r = requests.get(SRC + name, timeout=60)
+        if r.ok:
+            return Image.open(io.BytesIO(r.content))
+        time.sleep(wait)
+    raise SystemExit(f"couldn't download {name}: {r.status_code}")
+
+
+photos = [photo(n) for n in names]
 bad = 0
 small = pictures.image_vectors(photos)
 

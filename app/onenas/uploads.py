@@ -33,8 +33,8 @@ _slots = threading.BoundedSemaphore(8)
 def _live(conn, token: str) -> dict[str, Any] | None:
     if not isinstance(token, str) or not 20 <= len(token) <= 80:
         return None
-    return conn.execute("""SELECT l.* FROM upload_links l WHERE l.token = %s AND l.revoked_at IS NULL AND l.expires_at > now()
-                           AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = l.created_by AND u.disabled)""", (token,)).fetchone()
+    link = conn.execute("SELECT * FROM upload_links WHERE token = %s AND revoked_at IS NULL AND expires_at > now()", (token,)).fetchone()
+    return link if link and accounts.link_stands(conn, link["created_by"], link["folder"], "/api/upload-links") else None
 
 
 @router.post("/api/upload-links")
@@ -42,7 +42,7 @@ def make(request: Request, body: dict = Body(...)):
     folder = organize.safe_rel(str(body.get("folder") or "").strip("/"))
     if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder)):
         raise HTTPException(400, "Pick a folder inside OneNAS")
-    accounts.check_path(folder)
+    accounts.check_folder(folder)
     try:
         days, mb = int(body.get("days") or 14), int(body.get("max_mb") or 5120)
     except (TypeError, ValueError):

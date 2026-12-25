@@ -54,6 +54,7 @@ def _abs(rel):
     full = os.path.realpath(os.path.join(_root(), rel)) if rel else _root()
     if full != _root() and not full.startswith(_root() + os.sep):
         raise HTTPException(400, "That isn't a place inside OneNAS")
+    accounts.check_path(os.path.relpath(full, _root()))          # where a link on the disk leads
     return rel, full
 
 
@@ -69,6 +70,16 @@ def _guard(conn, rel):
         raise HTTPException(400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
     if locked.is_locked(conn, rel):
         raise HTTPException(400, "That's in a locked folder")
+
+
+def _whole(conn, rel):
+    """A folder about to move, with everything in it: not an account's own, not one with others' private folders,
+    and not one with a locked folder inside (it would be unlocked where it lands)."""
+    accounts.check_folder(rel)
+    if rel == accounts.home_of():
+        raise HTTPException(400, "That's your own folder: it stays where it is")
+    if any(f.startswith(rel + "/") for f in locked.folders(conn)):
+        raise HTTPException(400, "There's a locked folder inside. Stop locking it first (Settings → Security)")
 
 
 def _rescan(conn):
@@ -91,6 +102,7 @@ def _move_folder_rows(conn, old, new):
 def new_folder(request: Request, body: dict = Body(...)):
     rel, full = _abs(body.get("path"))
     name = _name(body.get("name"))
+    accounts.check_path(posixpath.join(rel, name))
     with db.connect() as c:
         _guard(c, posixpath.join(rel, name))
     dest = os.path.join(full, name)
@@ -123,7 +135,9 @@ def rename(request: Request, body: dict = Body(...)):
             if not rel or not os.path.isdir(full):
                 raise HTTPException(400, "Pick a folder")
             _guard(c, rel)
+            _whole(c, rel)
             final = posixpath.join(posixpath.dirname(rel), name)
+            accounts.check_path(final)
             if os.path.exists(os.path.join(_root(), final)):
                 raise HTTPException(409, "There's already something with that name here")
             _not_drive(c, rel)
@@ -133,12 +147,19 @@ def rename(request: Request, body: dict = Body(...)):
     return {"path": final}
 
 
+def _cant(path: str, e: Exception) -> str:
+    """Why a file stayed where it is. One this account can't see isn't named: numbers can be guessed."""
+    return f"{path}: {getattr(e, 'detail', e)}" if accounts.in_scope(path) else "A file you can't open was left alone"
+
+
 @router.post("/api/fs/move")
 def move(request: Request, body: dict = Body(...)):
     """{"item_ids": [...], "folders": [...], "to": folder}."""
     to, to_full = _abs(body.get("to"))
     if not os.path.isdir(to_full):
         raise HTTPException(400, "Move into an existing folder")
+    if to:
+        accounts.check_folder(to)
     ids = [int(i) for i in (body.get("item_ids") or [])][:5000]
     folders = [str(f) for f in (body.get("folders") or [])][:200]
     done, errors = 0, []
@@ -158,7 +179,7 @@ def move(request: Request, body: dict = Body(...)):
                 c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (i, rel, final))
                 done += 1
             except (HTTPException, organize.MoveError, OSError) as e:
-                errors.append(f"{it['path']}: {getattr(e, 'detail', e)}")
+                errors.append(_cant(it["path"], e))
         for f in folders:
             try:
                 rel, full = _abs(f)
@@ -169,6 +190,7 @@ def move(request: Request, body: dict = Body(...)):
                     raise HTTPException(400, "can't move a folder into itself")
                 dst = organize._unique(os.path.join(to_full, posixpath.basename(rel)))
                 _not_drive(c, rel)
+                _whole(c, rel)
                 _mv(full, dst)
                 _move_folder_rows(c, rel, os.path.relpath(dst, _root()))
                 done += 1
@@ -196,7 +218,7 @@ def to_trash(request: Request, body: dict = Body(...)):
                 organize.quarantine(c, i)
                 done += 1
             except (HTTPException, organize.MoveError, OSError) as e:
-                errors.append(f"{it['path']}: {getattr(e, 'detail', e)}")
+                errors.append(_cant(it["path"], e))
         for f in folders:
             try:
                 rel, full = _abs(f)
@@ -206,6 +228,7 @@ def to_trash(request: Request, body: dict = Body(...)):
                 dst = organize._unique(os.path.join(_root(), TRASH, rel))
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _not_drive(c, rel)
+                _whole(c, rel)
                 _mv(full, dst)
                 like = rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
                 c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
@@ -222,6 +245,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
     """The file is the request body. Never overwrites: a name that's taken gets (2), (3)…"""
     rel, full = _abs(path)
     fname = _name(name)
+    accounts.check_path(posixpath.join(rel, fname))
     if not os.path.isdir(full):
         raise HTTPException(400, "Upload into an existing folder")
     with db.connect() as c:
@@ -330,7 +354,7 @@ def _drop_empty(path):
 
 @router.get("/api/trash")
 def list_trash():
-    items = trash_entries()
+    items = accounts.visible(trash_entries())
     return {"items": items, "bytes": sum(e["bytes"] for e in items), "days": config.TRASH_DAYS}
 
 
@@ -344,6 +368,8 @@ def restore(request: Request, body: dict = Body(...)):
             rel, full = _in_trash(p)
             m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
             orig = organize.safe_rel(m["from_path"]) if m else rel[len(TRASH) + 1:]
+            for x in (rel, orig):
+                (accounts.check_folder if os.path.isdir(full) else accounts.check_path)(x)
             dst = organize._unique(os.path.join(_root(), orig))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             _mv(full, dst)

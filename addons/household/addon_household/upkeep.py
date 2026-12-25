@@ -127,8 +127,12 @@ def done(tid: int, body: dict = Body(...)):
 @router.get("/api/upkeep/{tid}/log")
 def history(tid: int):
     with db.connect() as c:
-        return c.execute("""SELECT l.*, i.path, i.name AS file_name FROM home_task_log l LEFT JOIN items i ON i.id = l.item_id
+        rows = c.execute("""SELECT l.*, i.path, i.name AS file_name FROM home_task_log l LEFT JOIN items i ON i.id = l.item_id
                             WHERE l.task_id = %s ORDER BY l.done_on DESC, l.id DESC""", (tid,)).fetchall()
+    for r in rows:
+        if r["path"] and not accounts.in_scope(r["path"]):       # someone else's private file
+            r["path"] = r["file_name"] = r["item_id"] = None
+    return rows
 
 
 @router.delete("/api/upkeep-log/{lid}")
