@@ -74,6 +74,9 @@ enum Volumes {
         var name: String?
         /// Where it is from the top of the main folder: for one inside it, the folder to leave out.
         var rel: String?
+        /// It's on the list, and another disk than the one that was added is in its place. The NAS leaves that one
+        /// alone until it hears that it's the new one. A newer NAS says it.
+        var other: Bool?
 
         var id: String { path }
         /// One of the two the owner chooses about. The main folder's own volume and what's mounted
@@ -152,9 +155,11 @@ enum CloudDrives {
         /// How many files were new or had changed.
         var copied: Int
         var error: String?
+        /// Its time was up before it was through: the next copy goes on with the rest. A newer NAS says it.
+        var more: Bool?
 
-        init(ok: Bool, at: String? = nil, copied: Int = 0, error: String? = nil) {
-            (self.ok, self.at, self.copied, self.error) = (ok, at, copied, error)
+        init(ok: Bool, at: String? = nil, copied: Int = 0, error: String? = nil, more: Bool? = nil) {
+            (self.ok, self.at, self.copied, self.error, self.more) = (ok, at, copied, error, more)
         }
 
         init(from decoder: Decoder) throws {
@@ -163,10 +168,11 @@ enum CloudDrives {
             ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? (error == nil)
             at = try c.decodeIfPresent(String.self, forKey: .at)
             copied = try c.decodeIfPresent(Int.self, forKey: .copied) ?? 0
+            more = try c.decodeIfPresent(Bool.self, forKey: .more)
         }
 
         private enum Keys: String, CodingKey {
-            case ok, at, copied, error
+            case ok, at, copied, error, more
         }
     }
 
@@ -209,18 +215,19 @@ extension OneNASClient {
 
     /// Tells the NAS which volumes to index besides the main folder: the whole list, each with the
     /// folder it shows as. What's no longer on it leaves the index at once, which can take the NAS a
-    /// while for a big drive; then OneNAS restarts to mount the rest.
-    func index(volumes: [Volumes.Choice]) async throws {
-        let list = J.a(volumes.map { .o(["path": .s($0.path), "name": .s($0.name)]) })
+    /// while for a big drive; then OneNAS restarts to mount the rest. `newDisk` is where one of them is
+    /// mounted whose place holds another disk now, which is the one to go on with.
+    func index(volumes: [Volumes.Choice], newDisk: String? = nil) async throws {
+        let list = J.a(volumes.map { .o(["path": .s($0.path), "name": .s($0.name)].merging($0.path == newDisk ? ["other": .b(true)] : [:]) { $1 }) })
         try await ifThere { try await self.act("/api/storage/drives", ["drives": list], within: 120) }
     }
 
     /// The same, with volumes that are on the NAS's list already and that it can't see right now (a drive
     /// that's unplugged), so that they stay on it. False from a NAS too old for that: it refuses such a
     /// list whole, before it changes anything, and has to be given one without them.
-    func index(volumes: [Volumes.Choice], keeping away: [Volumes.Choice]) async throws -> Bool {
+    func index(volumes: [Volumes.Choice], keeping away: [Volumes.Choice], newDisk: String? = nil) async throws -> Bool {
         do {
-            try await index(volumes: volumes + away)
+            try await index(volumes: volumes + away, newDisk: newDisk)
             return true
         } catch APIError.server(status: 400, message: let words) where away.contains(where: { words == "\($0.path) isn't a volume OneNAS can add" }) {
             return false

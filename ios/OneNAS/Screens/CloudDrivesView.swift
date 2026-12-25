@@ -134,8 +134,9 @@ struct CloudDrivesView: View {
         guard status.ok else { return ("Last copy failed: \(status.error ?? "")", true) }
         let files = Upkeep.count(status.copied, "new or changed file", "new or changed files")
         // The NAS always says when. Without that, "never" as on the web would be wrong: it did copy
-        guard let at = Upkeep.moment(status.at) else { return ("Last copy: \(files)", false) }
-        return ("Last copy \(Upkeep.ago(at, now: now)): \(files)", false)
+        let rest = status.more == true ? ". That isn't all of it yet: the next copy goes on with the rest" : ""
+        guard let at = Upkeep.moment(status.at) else { return ("Last copy: \(files)\(rest)", false) }
+        return ("Last copy \(Upkeep.ago(at, now: now)): \(files)\(rest)", false)
     }
 
     /// What the NAS found when it looked into a drive.

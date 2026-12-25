@@ -645,6 +645,26 @@ final class VolumesTests: XCTestCase {
         XCTAssertEqual(IndexedVolumesView.leaving(with: [old], from: try layout(Self.storage)), ["Old"])
     }
 
+    /// Another stick is where the one that was added was. A newer NAS leaves it alone until it hears that it's the new one.
+    func testTheNewDiskInAnOldOnesPlace() async throws {
+        var s = try layout(Self.storage)
+        XCTAssertNil(s.volumes[2].other, "An older NAS takes any disk there for the same one, and says nothing")
+        let row = #"{"path": "/mnt/usb", "fstype": "exfat", "indexed": "added", "how": "another disk is in its place now", "name": "USB", "rel": "", "other": true}"#
+        s.volumes[2] = try OneNASClient.decode(Data(row.utf8))
+        XCTAssertEqual(s.volumes[2].other, true)
+        XCTAssertEqual(IndexedVolumesView.unplugged(s), [Volumes.Choice(path: "/mnt/gone", name: "Old")])
+
+        // The list as it is, the one that's unplugged too, whatever else was ticked meanwhile
+        let change = IndexedVolumesView.goingOn(withTheDiskAt: "/mnt/usb", in: s)
+        XCTAssertEqual(change, IndexedVolumesView.Change(want: [usb], staying: [Volumes.Choice(path: "/mnt/gone", name: "Old")], newDisk: "/mnt/usb"))
+        let client = nas(["POST /api/storage/drives": [Reply(#"{"ok": true}"#)]])
+        let took = try await client.index(volumes: change.want, keeping: change.staying, newDisk: change.newDisk)
+        XCTAssertTrue(took)
+        struct Asked: Decodable, Equatable { struct Drive: Decodable, Equatable { var path: String; var name: String; var other: Bool? }; var drives: [Drive] }
+        let sent = try XCTUnwrap(Told.desk.all.last { $0.what == "POST /api/storage/drives" })
+        XCTAssertEqual(try OneNASClient.decode(sent.body) as Asked, Asked(drives: [.init(path: "/mnt/usb", name: "USB", other: true), .init(path: "/mnt/gone", name: "Old")]))
+    }
+
     func testADriveThatsUnpluggedStaysOnTheList() throws {
         let s = try layout(Self.storage), old = Volumes.Choice(path: "/mnt/gone", name: "Old")
         // One more volume is ticked: the drive that isn't there goes along, and nothing is forgotten, so nothing is asked
@@ -927,6 +947,11 @@ final class VolumesTests: XCTestCase {
         XCTAssertEqual(said.words, "Last copy 2 min ago: 1 new or changed file")
         said = CloudDrivesView.status(CloudDrives.Status(ok: true, at: "2026-12-21T09:00:00+00:00", copied: 0), now: nine)
         XCTAssertEqual(said.words, "Last copy 3 days ago: 0 new or changed files")
+        // Six hours weren't enough for all of it
+        let part: CloudDrives.Status = try OneNASClient.decode(Data(#"{"ok": true, "at": "2026-12-24T08:58:00+00:00", "copied": 9000, "more": true}"#.utf8))
+        said = CloudDrivesView.status(part, now: nine)
+        XCTAssertEqual(said.words, "Last copy 2 min ago: \(9000.formatted()) new or changed files. That isn't all of it yet: the next copy goes on with the rest")
+        XCTAssertFalse(said.failed)
         // The NAS didn't say when: not "never", for it did copy
         said = CloudDrivesView.status(CloudDrives.Status(ok: true, copied: 4), now: nine)
         XCTAssertEqual(said.words, "Last copy: 4 new or changed files")

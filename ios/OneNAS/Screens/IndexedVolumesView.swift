@@ -297,6 +297,7 @@ struct IndexedVolumesView: View {
                 .accessibilityValue(Self.spoken(volume, away: away))
                 .accessibilityAddTraits(ticked ? .isSelected : [])
                 if ticked { name(volume) }
+                if volume.other == true { theNewOne(volume, in: s) }
             }
         } else {
             HStack(alignment: .top, spacing: 12) {
@@ -467,6 +468,8 @@ struct IndexedVolumesView: View {
         /// The folders it forgets because it can't see their volume: an older NAS refuses a list with
         /// one of them on it, so any other list is one without them.
         var unplugged: [String] = []
+        /// Where one of them is mounted whose place holds another disk now: that's the one to go on with.
+        var newDisk: String?
     }
 
     struct Renamed: Equatable, Sendable {
@@ -490,10 +493,10 @@ struct IndexedVolumesView: View {
         var forgets: Bool
     }
 
-    nonisolated static func change(to want: [Volumes.Choice], staying: [Volumes.Choice] = [], from s: Volumes.Layout) -> Change {
+    nonisolated static func change(to want: [Volumes.Choice], staying: [Volumes.Choice] = [], newDisk: String? = nil, from s: Volumes.Layout) -> Change {
         let rows = Dictionary(s.volumes.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let listed = Set(s.drives.map(\.path)), list = want + staying
-        var change = Change(want: want, staying: staying)
+        var change = Change(want: want, staying: staying, newDisk: newDisk)
         change.added = want.map(\.path).filter { !listed.contains($0) }
         change.risky = change.added.filter { rows[$0]?.isSystem == true }
         for drive in s.drives {
@@ -587,6 +590,35 @@ struct IndexedVolumesView: View {
         }
     }
 
+    /// Another disk is where a volume on the list was (a stick that was replaced, or formatted anew). It's left alone
+    /// until this says that it's the one to go on with.
+    private func theNewOne(_ volume: Volumes.Volume, in s: Volumes.Layout) -> some View {
+        let name = s.drives.first { $0.path == volume.path }?.name ?? volume.name ?? volume.path
+        return AskingButton("It's the new “\(name)”", question: "Go on with the disk that's at \(volume.path) now as \(name)?",
+                            detail: Self.newDiskWords, yes: "It's the new one", role: .destructive) {
+            // The NAS takes no list with one of those on it, and it isn't for this button to take it off
+            if let stuck = Self.stuck(s).first { return problem = "\(stuck.name) can't be indexed as a folder of its own any more. Take it off the list first." }
+            send(Self.goingOn(withTheDiskAt: volume.path, in: s), from: s, keepsEdits: true)
+        }
+        .buttonStyle(.quiet)
+        .controlSize(.small)
+        .disabled(sending)
+        .accessibilityIdentifier("volumesNewDisk")
+    }
+
+    nonisolated static let newDiskWords = """
+        OneNAS reads it in under that name. What it knows of the files that aren't on this disk is forgotten, with their tags. \
+        Nothing on either disk changes. OneNAS restarts for a moment.
+
+        If the other one is only away for now, cancel: its files stay in search and Browse until it's back.
+        """
+
+    /// The NAS's list as it is, and the disk that's in one's place now is the new one.
+    nonisolated static func goingOn(withTheDiskAt path: String, in s: Volumes.Layout) -> Change {
+        let list = connected(s)
+        return Change(want: list, staying: staying(beside: list, from: s), newDisk: path)
+    }
+
     private func ask(_ want: [Volumes.Choice], _ s: Volumes.Layout) {
         naming = nil
         let staying = Self.staying(beside: want, from: s)
@@ -607,7 +639,7 @@ struct IndexedVolumesView: View {
             var why = await session.attempt { same = try await $0.lists(s.drives, or: change.want + change.staying) }
             if same == true {
                 why = await session.attempt(inDoubt: Self.doubt) {
-                    went = try await $0.index(volumes: change.want, keeping: change.staying)
+                    went = try await $0.index(volumes: change.want, keeping: change.staying, newDisk: change.newDisk)
                     tooOld = !went
                 }
             } else if same == false {
@@ -617,7 +649,7 @@ struct IndexedVolumesView: View {
             // An answer for a NAS that's been left meanwhile is nobody's, and nothing is waited for there
             guard session.client === asked else { return }
             if let why { problem = why }
-            if tooOld { asking = Self.change(to: change.want, from: s) }
+            if tooOld { asking = Self.change(to: change.want, newDisk: change.newDisk, from: s) }
             if went {
                 if !keepsEdits { (ticks, names) = ([:], [:]) }
                 said = Said("Restarting OneNAS to mount the drives…")
