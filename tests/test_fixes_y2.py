@@ -382,11 +382,13 @@ def test_google_photos_under_its_name_in_another_language(imp, folder, album):
              "Takeout/Drive/Trip/IMG_3.jpg": _jpeg((1, 2, 3)), "Takeout/Drive/Trip/IMG_3.jpg.json": _record()}
     st = _run(c, [_pack("takeout-20261201T000000Z-001.zip", files)])
     assert st["state"] == "done" and not st["errors"], st
+    # and the records in that folder are Google's own, the albums' too. By a name that OneNAS doesn't know it's only sure of the ones in an album
+    unsure = ["Imports/Google Kuvat/shared_album_comments.json"] if folder == "Google Kuvat" else []
     got = _tree("Photos", "Imports")
-    assert got == ["Imports/Google Drive/Trip/IMG_3.jpg", "Imports/Google Drive/Trip/IMG_3.jpg.json", "Imports/Google Keep/sketch.png",
+    assert got == ["Imports/Google Drive/Trip/IMG_3.jpg", "Imports/Google Drive/Trip/IMG_3.jpg.json", "Imports/Google Keep/sketch.png", *unsure,
                    "Photos/Imported/Google/2019/07/IMG_1.jpg"], f"{folder}: they went to {got}"
-    # and the records in that folder are Google's own, the albums' too
-    assert st["message"] == "Imported 4 files; 0 were already on the NAS; 3 of Google's own records (of the photos, the albums and the export) were left out"
+    assert st["message"] == (f"Imported {4 + len(unsure)} files; 0 were already on the NAS; {3 - len(unsure)} of Google's own records "
+                             "(of the photos, the albums and the export) were left out")
 
 
 def test_a_part_with_no_records_in_it_knows_that_folder_by_the_other_parts(imp):
@@ -402,6 +404,26 @@ def test_a_part_with_no_records_in_it_knows_that_folder_by_the_other_parts(imp):
                   _unpack("Takeout/Google Снимки", {"2019/IMG_10.jpg": _jpeg((10, 10, 10)), "2019/метаданни.json": "{}"})])
     assert (st["state"], st["imported"], st["errors"]) == ("done", 2, []) and _tree("Imports") == [], (st, _tree("Imports"))
     assert {f"{now}/IMG_9.jpg", f"{now}/IMG_10.jpg"} < set(_tree("Photos")), _tree("Photos")
+
+
+@pytest.mark.parametrize("photos", ["Google Фото", "Google Kuvat"])
+def test_drive_under_another_name_isnt_taken_for_google_photos(imp, photos):
+    """Drive has another name in some languages too. With one album of an old export kept in it, records and all, it was
+    taken for the folder of Google Photos: every picture in it was sorted by date, and every .json left out as Google's
+    own. Who deleted the export after that had lost those."""
+    files = {f"Takeout/{photos}/2019/IMG_1.jpg": _jpeg(), f"Takeout/{photos}/2019/IMG_1.jpg.supplemental-metadata.json": _record(),
+             "Takeout/Диск/Отпуск/IMG_3.jpg": _jpeg((1, 2, 3)), "Takeout/Диск/Отпуск/IMG_3.jpg.json": _record(),
+             "Takeout/Диск/Проекты/config.json": "{}", "Takeout/Диск/Документы/scan.jpg": _jpeg((4, 5, 6)), "Takeout/Диск/notes.json": "[]"}
+    for parts in ([_pack("takeout-20261201T000000Z-001.zip", files)],
+                  [_pack(f"takeout-20261202T000000Z-00{n}.zip", dict(list(files.items())[n::2])) for n in range(2)]):       # and in two parts
+        st = _run(imp, parts)
+        assert st["state"] == "done" and not st["errors"], st
+        got = _tree("Photos", "Imports")
+        assert got == ["Imports/Google Диск/notes.json", "Imports/Google Диск/Документы/scan.jpg", "Imports/Google Диск/Отпуск/IMG_3.jpg",
+                       "Imports/Google Диск/Проекты/config.json", "Photos/Imported/Google/2019/07/IMG_1.jpg"], f"they went to {got}"
+        assert "; 2 of Google's own records" in st["message"], st             # the two that are of a photo
+        shutil.rmtree(os.path.join(NAS, "Photos"))
+        shutil.rmtree(os.path.join(NAS, "Imports"))
 
 
 # ---------------------------------------------------------------- what a Mac leaves beside each file on a share

@@ -262,24 +262,29 @@ def _named(dates: dict[str, float]) -> set[str]:
     under Takeout that has albums with Google's records of their photos (google_dates). Google names it in the
     account's language, and OneNAS knew it as Google Photos and Google Fotos: from an export in Italian or Polish
     ("Google Foto", "Zdjęcia Google") the photos went to Imports as files, not to Photos/Imported by year and month.
-    Never Drive: somebody may keep an album of an old export there, records and all."""
-    out = set()
+    With it the albums that have such records, by their paths: only in those is a .json taken for one of Google's (_own).
+
+    Never Drive: somebody may keep an album of an old export there, records and all. And Drive isn't called that
+    everywhere either ("Диск", "Dysk"), so the name has to have Google in it, as Google Photos' has. Drive under such a
+    name was taken for Google Photos on account of one old album: all its pictures were sorted by date, and every
+    .json in it was left out as Google's own."""
+    out: set[str] = set()
     for name in dates:
-        parts = name.replace("\\", "/").lstrip("/").split("/")
-        if len(parts) == 4 and parts[0].lower() == "takeout":
-            out.add(parts[1].lower())
-    return out - {"drive"}
+        parts = name.replace("\\", "/").lstrip("/").lower().split("/")
+        if len(parts) == 4 and parts[0] == "takeout" and "google" in parts[1] and parts[1] != "google drive":
+            out |= {parts[1], "/".join(parts[:3])}
+    return out
 
 
 def _own(path: str, kind: str, dates: dict[str, float] | None = None, named: Collection[str] = ()) -> bool:
     """Is this one of the files Google adds to its export for itself (OWN)? The folder of Google Photos has another
-    name in some languages ("Google Foto", "Zdjęcia Google"): there it's every .json in the folder the records are
-    in (named). And it has none when only one year's folder in it was picked: there a photo's record is one
-    google_dates found a date in."""
+    name in some languages ("Google Foto", "Zdjęcia Google"): where OneNAS doesn't know that, it's every .json in an
+    album with records in it (named). And it has none when only one year's folder in it was picked: there a photo's
+    record is one google_dates found a date in."""
     if kind == "icloud":
         return False
     p = path.replace("\\", "/").lstrip("/")
-    if kind == "google" and (OWN.match(p) or p.lower().endswith(".json") and _product(p) in named):
+    if kind == "google" and (OWN.match(p) or p.lower().endswith(".json") and posixpath.dirname(p).lower() in named):
         return True
     return bool(dates and _photo_of(path) in dates and not DRIVE.search(posixpath.dirname(p)))
 
