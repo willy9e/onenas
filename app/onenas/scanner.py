@@ -34,8 +34,9 @@ PSEUDO_FS = {"proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "ramfs", "cgroup", 
 _pseudo: tuple[float, frozenset[str]] = (0.0, frozenset())
 # What OneNAS writes under a hidden name until all of it is there: an upload, an email's attachment, a version that's put back,
 # a document from the editor (with eight letters of tempfile's own), a copy from another drive (with the number of its note:
-# organize.TMP), and the folder a scan is made searchable in. Stopped in the middle, it leaves that behind, where no list has it
-UNFINISHED = re.compile(r"\.onenas-(?:(upload|mail|restore|edit|binder)-[a-z0-9_]{8}|moving-\d+|(?!versions)[a-z0-9_]{8})")
+# organize.TMP), and the folder a scan is made searchable in. Stopped in the middle, it leaves that behind, where no list has it.
+# Up to 0.23.20 an attachment was called what it was going to be called, with .part after it
+UNFINISHED = re.compile(r"\.onenas-(?:(upload|mail|restore|edit|binder)-[a-z0-9_]{8}|\d{4}-\d\d-\d\d .+\.(part)|moving-\d+|(?!versions)[a-z0-9_]{8})")
 
 
 def excluded(name):

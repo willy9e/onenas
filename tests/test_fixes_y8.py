@@ -554,6 +554,23 @@ def test_what_was_never_finished_goes_into_the_trash(cl, monkeypatch):
     assert [(r["kind"], r["who"]) for r in said] == [("move", "")] and said[0]["detail"].startswith("Put 5 things into the Trash that were never finished:")
 
 
+def test_and_so_does_what_an_earlier_version_never_finished(cl, monkeypatch):
+    """Up to 0.23.20 the copy of a file had no folder around it, and an attachment was called what it was going to be called."""
+    half = {"Docs/.onenas-moving-7": b"half a film", "In/.onenas-2026-12-01 Bank - bill for May.pdf.part": b"half a bill"}
+    own = {"Docs/.onenas-moving-7.txt": b"mine", "In/.onenas-bill.pdf.part": b"mine", "In/2026-12-01 Bank - bill.pdf.part": b"mine",
+           "In/.onenas-2026-12-01 Bank - bills.part/May.pdf": b"mine"}
+    for rel, body in (half | own).items():
+        _write(rel, body)
+    _scan()
+    _hourly(monkeypatch, 1.9)
+    assert _under() == half | own
+    _hourly(monkeypatch, 2.1)
+    left = _under()
+    assert {p: b for p, b in left.items() if not p.startswith("_to_delete/")} == own and sorted(left.values()) == sorted((half | own).values())
+    today = time.strftime("%Y-%m-%d")
+    assert sorted(e["from"] for e in cl.get("/api/trash").json()["items"]) == [f"Docs/Unfinished copy {today}", f"In/Unfinished attachment {today}"]
+
+
 def test_what_isnt_finished_yet_is_left_alone(cl, monkeypatch):
     """What's still being written, a copy whose move waits for its drive, what's in a folder locked since the scan, and all of it
     while OneNAS is on hold."""
