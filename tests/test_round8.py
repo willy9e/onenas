@@ -120,16 +120,19 @@ def test_every_route_is_listed_for_other_accounts():
     from onenas import accounts, api
     viewer = {"id": 1, "name": "v", "role": "viewer", "folders": []}
     limited = {**viewer, "folders": ["A"]}
-    for r in api.app.routes:
-        path = getattr(r, "path", "")
+    paths = api.app.openapi()["paths"]              # app.routes has only the app's own: a router's are nested in it
+    assert len(paths) > 200
+    for path, methods in paths.items():
         if not path.startswith("/api/") or path in api.OPEN_EXACT:
             continue
         p = path.replace("{item_id}", "1").replace("{sid}", "1").replace("{pid}", "1").replace("{mid}", "1").replace("{rid}", "1")
-        for m in getattr(r, "methods", []):
+        for m in (m.upper() for m in methods):
             if p.startswith(("/api/settings", "/api/accounts", "/api/security", "/api/updates", "/api/backups", "/api/config-backup",
                              "/api/activity", "/api/connections", "/api/offsite", "/api/setup", "/api/cloud", "/api/drives")):
                 assert not accounts.allowed(viewer, m, p), (m, p)
-            if m != "GET" and not p.startswith(("/api/logout", "/api/me/", "/api/passkeys")):
+            own = ("/api/logout", "/api/me/", "/api/passkeys", "/api/prefs", "/api/phone", "/api/albums", "/api/shared/folders", "/api/library/progress",
+                   "/api/library/seen", "/api/play/")             # their own sign-in, options, albums and place in a film
+            if m != "GET" and not p.startswith(own):
                 assert not accounts.allowed(limited, m, p), (m, p)
 
 

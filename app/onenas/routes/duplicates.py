@@ -8,18 +8,19 @@ from .common import conn
 router = APIRouter()
 
 # ---------------------------------------------------------------- duplicates
-def dupe_hashes(c) -> list[tuple[str, int, int]]:
+def dupe_hashes(c, only: str = "", params: list | None = None) -> list[tuple[str, int, int]]:
     """(hash, copies, size) for each set of identical files, the most wasted space first. Read
     from items_hash_size_idx alone, without touching the table."""
     return [(r["hash"], r["n"], int(r["sz"])) for r in c.execute(
-        """SELECT hash, count(*) AS n, max(size) AS sz FROM items WHERE hash IS NOT NULL AND size > 0
-           GROUP BY hash HAVING count(*) > 1 ORDER BY (count(*) - 1) * max(size) DESC, hash""")]
+        only + """SELECT hash, count(*) AS n, max(size) AS sz FROM items WHERE hash IS NOT NULL AND size > 0
+           GROUP BY hash HAVING count(*) > 1 ORDER BY (count(*) - 1) * max(size) DESC, hash""", params or [])]
 
 
 @router.get("/api/duplicates")
 def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=100_000)):
     with conn() as c:
-        dup = memo.get(c, "dupe-hashes", lambda: dupe_hashes(c))
+        only, sp = accounts.scope_items()
+        dup = memo.get(c, ("dupe-hashes", only, tuple(map(str, sp))) if only else "dupe-hashes", lambda: dupe_hashes(c, only, sp))
         page = dup[offset:offset + limit]
         files: dict[str, list] = {}
         if page:
@@ -46,9 +47,9 @@ def resolve_duplicates(body: dict = Body(...)):
     moved, failed = [], []
     with conn() as c:
         k = c.execute("SELECT hash FROM items WHERE id=%s", (keep,)).fetchone()
-        if not k or not k["hash"]:
+        if not k or not k["hash"] or not accounts.own_ids(c, [keep]):
             raise HTTPException(404, "keeper not found")
-        for rid in remove:
+        for rid in accounts.own_ids(c, remove):
             r = c.execute("SELECT hash FROM items WHERE id=%s", (rid,)).fetchone()
             if not r or r["hash"] != k["hash"]:
                 failed.append({"id": rid, "error": "not a copy of the kept file"})

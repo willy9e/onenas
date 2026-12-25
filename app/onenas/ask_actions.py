@@ -198,7 +198,8 @@ def undo(aid: int, request: Request):
             n = rename.undo_batch(a["batch"])["done"]
         else:
             items = a["items"] if isinstance(a["items"], list) else json.loads(a["items"])
-            for x in items:
+            mine = set(accounts.own_ids(c, [x["id"] for x in items]))
+            for x in (x for x in items if x["id"] in mine):
                 if a["kind"] == "tag":
                     c.execute("UPDATE items SET tags = %s, locked = %s WHERE id = %s", (x.get("tags") or [], x.get("locked", False), x["id"]))
                 else:

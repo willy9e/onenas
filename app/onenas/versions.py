@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from . import accounts, activity, config, db, extract
+from . import accounts, activity, config, db, delivery, extract
 
 log = logging.getLogger("onenas.versions")
 router = APIRouter()
@@ -222,7 +222,7 @@ def open_version(item_id: int, vid: int, request: Request):
         raise HTTPException(410, "That version's copy is missing")
     stem, ext = os.path.splitext(it["name"])
     activity.log("download", f"Opened an earlier version of {it['path']}", request, dedupe=600)
-    return FileResponse(src, filename=f"{stem} (version from {v['saved_at']:%Y-%m-%d}){ext}", content_disposition_type="inline")
+    return FileResponse(src, filename=f"{stem} (version from {v['saved_at']:%Y-%m-%d}){ext}", content_disposition_type=delivery.shown(it["name"]))
 
 
 @router.post("/api/items/{item_id}/versions/{vid}/restore")

@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from onenas import config, db, organize
+from onenas import accounts, config, db, organize
 
 router = APIRouter()
 
@@ -64,7 +64,10 @@ def where(p):
         parts.append("(coalesce(title, '') ILIKE %s OR coalesce(correspondent, '') ILIKE %s OR name ILIKE %s "
                      "OR left(coalesce(text_content, ''), 50000) ILIKE %s)")
         params += [_like(k)] * 4
-    return ("(" + " OR ".join(parts) + ")") if parts else "false", params
+    if not parts:
+        return "false", []
+    sc, sp = accounts.scope_sql()                      # what this account may see
+    return "(" + " OR ".join(parts) + ")" + sc, params + sp
 
 
 def _clean(body):
