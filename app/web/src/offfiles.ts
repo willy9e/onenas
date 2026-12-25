@@ -11,12 +11,12 @@ import { S } from "./state";
  *  what isn't on them any more: the copy's own words say why when it went well (the iPhone app has only those), and otherwise
  *  it's said here */
 function standing() {
-  const o = S.offf, st = o?.status, other = o?.other_disk ?? [];
+  const o = S.offf, st = o?.status, other = o?.other_disk ?? [], [its, it] = other.length === 1 ? ["its", "it"] : ["their", "them"];
   const lines = [
     st?.state ? `${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${fmtDateTime(st.at)}${st.check ? ` · ${st.check.checked} file${st.check.checked === 1 ? "" : "s"} read back ${st.check.ok ? "and matched" : "and didn't match"}` : ""}` : "",
     ...(o?.putting_back ?? []).map(p => `… Putting back ${esc(p.folder)} into <code>${esc(p.to)}</code> · since ${fmtDateTime(p.at)}`),
     ...(o?.put_back ?? []).map(back => `${back.ok ? `✓ Put back ${esc(back.folder)} into <code>${esc(back.to)}</code>` : `✕ Putting back ${esc(back.folder)} failed: ${esc(back.error)}`} · ${fmtDateTime(back.at)}`),
-    other.length ? `${st?.state === "done" ? "" : `<div>Much of what was copied of ${esc(other.join(", "))} before isn't on ${other.length === 1 ? "it" : "them"} now. That may be another disk, so nothing is cleared out of that copy, and what's there now is added to it.</div>`}<button class="sm" data-act="offfFollow" style="margin-top:6px">The old files may go</button>` : "",
+    other.length ? `${st?.state === "done" ? "" : `<div>When ${esc(other.join(", "))} got ${its} place in Drives &amp; folders, not all of what was copied of ${it} before was on ${it}. That may be another disk, so nothing is cleared out of that copy, and what's there now is added to it.</div>`}<button class="sm" data-act="offfFollow" style="margin-top:6px">The old files may go</button>` : "",
   ].filter(Boolean);
   return `<div id="offfst">${lines.length ? `<div class="card note small ${st?.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${lines.map(l => `<div>${l}</div>`).join("")}</div>` : ""}</div>`;
 }
@@ -70,7 +70,7 @@ export const actions = {
   // What was copied of a volume and isn't on it now may be all that's left of the disk that was there before: only the owner knows
   offfFollow: () => guard(async () => {
     const volumes = S.offf?.other_disk ?? [], days = S.offf?.days ?? 30;
-    if (!volumes.length || !confirm(`Let what isn't on ${volumes.join(", ")} any more go from the copy there?\n\nFrom the next copy on, the copy is as the disk is now. What goes is kept with that night's deleted files for ${days} day${days === 1 ? "" : "s"}, and is gone after that. If you still need something of it, put the folder back first.`)) return;
+    if (!volumes.length || !confirm(`Let what isn't on ${volumes.join(", ")} any more go from the copy there?\n\nFrom the next copy on, the copy is as the disk is now. What goes is kept with that night's deleted files for ${days} day${days === 1 ? "" : "s"}, and is gone after that. The nights that were kept for longer because of this go with the next copy. If you still need something of it, put the folder back first.`)) return;
     await api("/api/offsite/files/follow", { method: "POST", body: { volumes } }).finally(() => followOffsite(true));
     toast("From the next copy on, the copy is as the disk is now", 4000);
   }),

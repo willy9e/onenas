@@ -6,7 +6,7 @@ import os
 import shutil
 import sys
 import threading
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -18,8 +18,12 @@ class Storage(Rclone):
     the copy then like anything else that's gone from the folder, to --backup-dir."""
 
     def _does(self, what, *rest):
-        self.clears_left_out = "--delete-excluded" in rest
+        self.clears_left_out, self.all_the_way_down = "--delete-excluded" in rest, "--recursive" in rest
         return super()._does(what, *rest)
+
+    def _lsf(self, plain, opts):
+        listed = super()._lsf(plain, opts)
+        return "".join(f"{rel}\n" for rel in self.has(plain[0])) if self.all_the_way_down else listed          # only ever asked with --files-only
 
     buckets = False                 # storage by buckets (S3), which knows no folders: it says nothing of what isn't there, and that's no error
 
@@ -108,9 +112,9 @@ def test_another_disk_under_a_volumes_name_keeps_the_copy_of_the_one_before(cl, 
     # the page says so, in the words of the copy for the iPhone app, and names the volume for the web app's button
     assert page["other_disk"] == ["X15Disk"] and page["status"]["state"] == "done" and page["status"]["check"]["ok"]
     assert page["status"]["message"].startswith("Copied 2 folders in ") and page["status"]["message"].endswith(
-        ". Much of what was copied of X15Disk before isn't on it now. That may be another disk, so nothing is cleared out of that copy, "
-        "and what's there now is added to it, until you press “The old files may go” in the web app (Settings → Backups)")
-    assert _history(cl, "Off-site:") == ["Off-site: much of what was copied of X15Disk isn't on it now, so nothing is cleared out of its copy"]
+        ". When X15Disk got its place in Drives & folders, not all of what was copied of it before was on it. That may be another disk, so nothing is cleared "
+        "out of that copy, and what's there now is added to it, until you press “The old files may go” in the web app (Settings → Backups)")
+    assert _history(cl, "Off-site:") == ["Off-site: not all of what was copied of X15Disk is on it now, so nothing is cleared out of its copy"]
 
     # it stays that way, whatever comes onto the new disk and goes from it, until the owner says the old one's files may go
     for i in range(40):
@@ -143,7 +147,7 @@ def test_until_onenas_has_started_with_the_other_place_nothing_is_decided(cl, th
     os.unlink(f"{NAS}/X15Disk/Film/a.mkv")
     went, page = _night(cl)                          # only added to meanwhile, and the storage isn't asked what it has
     assert went and _of_the_disk(there) == old and there.has("files:versions") == [] and page["other_disk"] == []
-    assert not [a for a, _ in there.asked if a[0] == "lsf" and a[1].startswith("files:current/")]
+    assert not [a for a, _ in there.asked if a[0] == "lsf" and a[-1].startswith("files:current/")]
     _goes_to(cl, tmp_path, "/volume3")
     shutil.rmtree(disk.top)
     _file("X15Disk/New/a.txt")
@@ -169,13 +173,11 @@ def test_the_same_stick_at_another_place_is_copied_as_ever(cl, there, monkeypatc
         assert _of_the_disk(there) == sorted([*old[:1], *old[2:], "Photos/new.jpg"])
         assert [f.split("/", 2)[2] for f in there.has("files:versions")] == ["Photos/00.jpg"]
     # asked once: the storage isn't asked what it has of the volume every night
-    assert len([a for a, _ in there.asked if a[0] == "lsf" and a[1].startswith("files:current/X15Disk")]) == 3
+    assert len([a for a, _ in there.asked if a[0] == "lsf" and a[-1].startswith("files:current/X15Disk")]) == 3
 
 
 def test_a_stick_with_its_files_deep_down_is_told_to_be_the_same(cl, there, monkeypatch, tmp_path):
-    """Years of photos, a folder for each day: gone through from the top, the folders the storage is asked for were used up
-    before the first file was met."""
-    from onenas import offsite_files
+    """Years of photos, a folder for each day: the storage isn't asked for each of those by itself, only for each year."""
     _nas_with_volumes(monkeypatch, tmp_path)
     for year in range(2019, 2027):
         for month in range(1, 13):
@@ -187,8 +189,8 @@ def test_a_stick_with_its_files_deep_down_is_told_to_be_the_same(cl, there, monk
     _goes_to(cl, tmp_path, "/volume3")
     os.unlink(f"{NAS}/X15Disk/Photos/2019/01/03/a.jpg")
     went, page = _night(cl)
-    asked = [a[1] for a, _ in there.asked if a[0] == "lsf" and a[1].startswith("files:current/")]
-    assert went and page["other_disk"] == [] and 0 < len(asked) <= offsite_files.LOOKS and len(set(asked)) == len(asked)
+    asked = [a[-1] for a, _ in there.asked if a[0] == "lsf" and a[-1].startswith("files:current/")]
+    assert went and page["other_disk"] == [] and len(asked) == 9
     assert [f.split("/", 2)[2] for f in there.has("files:versions")] == ["Photos/2019/01/03/a.jpg"]
 
 
@@ -208,7 +210,7 @@ def test_a_volume_thats_new_on_the_list_is_copied_as_ever(cl, there, monkeypatch
         went, page = _night(cl)
         assert went and page["other_disk"] == [] and _of_the_disk(there) == ["Film/a.mkv", "Photos/b.jpg"]
     with db.connect() as c:
-        assert offsite_files._others(c) == {"asked": {}, "kept": []}
+        assert offsite_files._others(c) == {"asked": {}, "kept": {}}
     os.unlink(f"{NAS}/X15Disk/Film/a.mkv")
     assert _night(cl)[0] and _of_the_disk(there) == ["Photos/b.jpg"]
     assert [f.split("/", 2)[2] for f in there.has("files:versions")] == ["Film/a.mkv"]
@@ -230,6 +232,153 @@ def test_a_new_disk_with_a_part_of_the_old_ones_files_keeps_the_rest_there_too(c
     assert went and page["other_disk"] == ["X15Disk"] and len(_of_the_disk(there)) == 41 and there.has("files:versions") == []
 
 
+@pytest.mark.parametrize("couldnt_be_read", ["a small folder", "a few files here and there"])
+def test_a_new_disk_with_nearly_all_of_the_old_ones_files_keeps_the_rest_there_too(cl, there, monkeypatch, tmp_path, couldnt_be_read):
+    """The old disk was failing, and all that could still be read of it was saved to the new one: 390 of 400 files or so. The few that
+    couldn't be are the very ones that are off-site and nowhere else, and they went for being so few."""
+    disk = _nas_with_volumes(monkeypatch, tmp_path)
+    files = [f"Photos/{year}/{i:02}.jpg" for year in range(2010, 2023) for i in range(30)] + [f"Papers/Taxes/{i:02}.pdf" for i in range(10)]
+    for rel in files:
+        _file(f"X15Disk/{rel}")
+    _choose(cl, "X15Disk")
+    assert _night(cl)[0]
+    old = _of_the_disk(there)
+    _goes_to(cl, tmp_path, "/volume3")
+    lost = files[-10:] if couldnt_be_read == "a small folder" else files[7:390:50]
+    for rel in lost:
+        os.unlink(f"{disk.top}/{rel}")
+    if couldnt_be_read == "a small folder":
+        shutil.rmtree(f"{disk.top}/Papers")
+    went, page = _night(cl)
+    assert there.has("files:versions") == [], f"the {len(lost)} files that are nowhere else left the copy, for that night's deleted files"
+    assert went and page["other_disk"] == ["X15Disk"] and _of_the_disk(there) == old
+
+
+def test_what_tells_a_disk_isnt_what_comes_and_goes_on_every_disk(cl, there, monkeypatch, tmp_path):
+    """The same stick at another place: what an older OneNAS sent there of the NAS's own (a snapshot that's gone by now), caches in hidden
+    folders, and names that rclone can only write its own way aren't looked for."""
+    _nas_with_volumes(monkeypatch, tmp_path)
+    for i in range(40):
+        _file(f"X15Disk/Photos/{i:02}.jpg")
+        _file(f"X15Disk/me/.cache/thumbnails/{i:02}.png")
+    _file("X15Disk/@home/kim/letter.txt")
+    _choose(cl, "X15Disk")
+    assert _night(cl)[0]
+    not_here = [f"#snapshot/GMT-2026.12.01-03.00.01/Photos/{i:02}.jpg" for i in range(20)] + [f"@anything of the NAS's/{i}.bin" for i in range(20)]
+    not_here += [f"Photos/@eaDir/{i:02}.jpg/SYNOFILE_THUMB_M.jpg" for i in range(20)] + [f"Photos/gro‛DF {i}.jpg" for i in range(20)] + ["Photos/Icon", "Photos/.DS_Store", "Photos/._00.jpg"]
+    for rel in not_here:
+        p = there.path(f"files:current/X15Disk/{rel}")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write("sent there once")
+    _goes_to(cl, tmp_path, "/volume3")
+    shutil.rmtree(f"{NAS}/X15Disk/me/.cache")
+    went, page = _night(cl)
+    assert went and page["other_disk"] == []
+    # the home folders are yours, and count
+    for i in range(8):
+        _file(f"X15Disk/@home/kim/{i}.txt")
+    assert _night(cl)[0]
+    _goes_to(cl, tmp_path, "/volume2")
+    shutil.rmtree(f"{NAS}/X15Disk/@home")
+    assert _night(cl)[1]["other_disk"] == ["X15Disk"]
+
+
+def test_a_copy_with_nothing_but_hidden_files_is_kept_too(cl, there, monkeypatch, tmp_path):
+    """Hidden files were passed over in the look at whose copy it is, and with nothing else in it that went for a copy that's all on
+    the new disk."""
+    disk = _nas_with_volumes(monkeypatch, tmp_path)
+    shutil.rmtree(disk.top)
+    _file("X15Disk/me/.ssh/id_ed25519", "the only one")
+    _file("X15Disk/me/.config/app/settings.json")
+    _choose(cl, "X15Disk/me")
+    assert _night(cl)[0]
+    old = _of_the_disk(there)
+    _goes_to(cl, tmp_path, "/volume3")
+    shutil.rmtree(disk.top)
+    _file("X15Disk/me/new.txt")
+    went, page = _night(cl)
+    assert went and page["other_disk"] == ["X15Disk"] and _of_the_disk(there) == sorted([*old, "me/new.txt"]) and there.has("files:versions") == []
+
+
+def test_a_file_of_the_old_disk_that_the_new_ones_took_the_place_of_is_kept_as_well(cl, there, monkeypatch, tmp_path):
+    """A camera begins at IMG_0001 again, and a letter comes back from an older backup: the old disk's own go to that night's earlier
+    versions then. Those were gone after the days set, while the page said that nothing is cleared out of the copy."""
+    from onenas import config, offsite_files
+    monkeypatch.setattr(config, "FILES_OFFSITE_DAYS", 30)
+    later = [0]
+
+    class Day(date):
+        @classmethod
+        def today(cls):
+            return date.today() + timedelta(days=later[0])
+    monkeypatch.setattr(offsite_files, "date", Day)
+    nights = lambda: sorted(os.listdir(there.path("files:versions")))
+    disk = _nas_with_volumes(monkeypatch, tmp_path)
+    for i in range(20):
+        _file(f"X15Disk/DCIM/IMG_{i:04}.jpg", f"the old disk's photo {i}")
+    _choose(cl, "X15Disk", "X15/Docs")
+    assert _night(cl)[0]
+    os.makedirs(there.path("files:versions/2020-01-01/X15/Docs"))                 # a night from long before
+    _goes_to(cl, tmp_path, "/volume3")
+    shutil.rmtree(disk.top)
+    _file("X15Disk/DCIM/IMG_0001.jpg", "a photo of today")
+    went, page = _night(cl)
+    that_night = date.today().isoformat()
+    old_one = there.path(f"files:versions/{that_night}/X15Disk/DCIM/IMG_0001.jpg")
+    assert went and page["other_disk"] == ["X15Disk"] and nights() == [that_night]            # the one from long before went, as ever
+    assert open(old_one).read() == "the old disk's photo 1" and page["status"]["versions_removed"] == 1
+    later[0] = 45
+    assert _night(cl)[0] and os.path.exists(old_one), "45 days later it was gone, and it was nowhere else"
+    assert cl.post("/api/offsite/files/follow", json={"volumes": ["X15Disk"]}).status_code == 200
+    went, page = _night(cl)
+    now = Day.today().isoformat()
+    assert went and page["status"]["versions_removed"] == 1 and nights() == [now]                # the owner said so: that night goes, and tonight's has the rest
+    assert len(there.has(f"files:versions/{now}/X15Disk")) == 21
+
+
+def test_while_it_looks_whose_copy_it_is_the_page_says_so(cl, there, monkeypatch, tmp_path):
+    """The look takes a while with a big volume, and all that time the page had the last night's word: whoever pressed Copy now saw
+    nothing begin, and the page didn't go on asking."""
+    _nas_with_volumes(monkeypatch, tmp_path)
+    _choose(cl, "X15Disk")
+    assert _night(cl)[0]
+    _goes_to(cl, tmp_path, "/volume3")
+    said = []
+
+    def looks(args):
+        if args[0] == "lsf" and args[-1].startswith("files:current/X15Disk"):
+            st = cl.get("/api/offsite/files").json()["status"]
+            said.append((st["state"], st["message"], st["folders"]))
+    there.meanwhile = looks
+    assert _night(cl)[0] and set(map(str, said)) == {str(("running", "Looking whether X15Disk is still the disk that was copied", ["X15Disk"]))}
+
+
+def test_a_copy_that_cant_be_looked_at_is_only_added_to_and_the_others_are_copied(cl, there, monkeypatch, tmp_path):
+    """The storage answers, but not for this one volume: the round ended there, and no folder was copied that night."""
+    from onenas import db, offsite_files
+    disk = _nas_with_volumes(monkeypatch, tmp_path)
+    _choose(cl, "X15Disk", "X15/Docs")
+    assert _night(cl)[0]
+    old = _of_the_disk(there)
+    _goes_to(cl, tmp_path, "/volume3")
+    shutil.rmtree(disk.top)
+    _file("X15Disk/New/a.txt")
+    _file("X15/Docs/new.txt")
+
+    def cant(args):
+        if args[0] == "lsf" and args[-1].startswith("files:current/X15Disk/"):
+            raise RuntimeError("error listing: unexpected EOF")
+    there.meanwhile = cant
+    went, page = _night(cl)
+    assert went and there.has("files:current/X15") == ["Docs/a.txt", "Docs/new.txt"], page["status"]
+    assert _of_the_disk(there) == sorted([*old, "New/a.txt"]) and there.has("files:versions") == [] and page["other_disk"] == []
+    with db.connect() as c:
+        assert list(offsite_files._others(c)["asked"]) == ["X15Disk"]                   # it's looked at again the next night
+    there.meanwhile = lambda args: None
+    assert _night(cl)[1]["other_disk"] == ["X15Disk"] and _of_the_disk(there) == sorted([*old, "New/a.txt"])
+
+
 def test_another_account_cant_say_that_the_old_disks_files_may_go(cl, there, monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from onenas import api, auth, db, offsite_files
@@ -246,7 +395,7 @@ def test_another_account_cant_say_that_the_old_disks_files_may_go(cl, there, mon
     assert kim.post("/api/login", json={"name": "Kim", "password": "Another-Strong-Pass-88"}).status_code == 200
     assert kim.post("/api/offsite/files/follow", json={"volumes": ["X15Disk"]}).status_code == 403
     with db.connect() as c:
-        assert offsite_files._others(c)["kept"] == ["X15Disk"]
+        assert list(offsite_files._others(c)["kept"]) == ["X15Disk"]
 
 
 # ---------------------------------------------------------------- the NAS's own folders in what's chosen
