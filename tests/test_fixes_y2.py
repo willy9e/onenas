@@ -189,3 +189,38 @@ def test_the_good_copy_of_a_file_the_bit_rot_check_found_damaged_is_imported(imp
     assert (st["imported"], st["duplicates"]) == (1, 0) and _tree("Photos") == [f"{month}/IMG_1 (2).jpg", f"{month}/IMG_1.jpg"], st
     with open(os.path.join(NAS, month, "IMG_1.jpg"), "rb") as was, open(os.path.join(NAS, month, "IMG_1 (2).jpg"), "rb") as new:
         assert (was.read(), new.read()) == (bad, good)
+
+
+# ---------------------------------------------------------------- the folder a Takeout was unpacked into
+def test_the_folder_around_takeout_can_be_picked(imp):
+    """Windows unpacks an archive into a folder called after it, with Takeout inside. Who picked that folder got
+    Drive's files in "Imports/Google takeout-…-001/Takeout/Drive"."""
+    c, year = imp, "Google Photos/Photos from 2019"
+    one = _unpack("takeout-20261201T000000Z-001/Takeout", {"Drive/Taxes/2023.txt": "t", f"{year}/IMG_1.jpg": _jpeg(), f"{year}/IMG_1.jpg.supplemental-metadata.json": _record(),
+                                                           f"{year}/IMG_2.jpg.supplemental-metadata.json": _record(), "Drive/vault/.obsidian/app.json": "{}"})[:-8]
+    st = _run(c, [one])
+    assert st["state"] == "done" and not st["errors"], st
+    want = ["Imports/Google Drive/Taxes/2023.txt", "Imports/Google Drive/vault/.obsidian/app.json", "Photos/Imported/Google/2019/07/IMG_1.jpg"]
+    assert _tree("Photos", "Imports") == want, f"they went to {_tree('Photos', 'Imports')}"
+    assert st["message"] == "Imported 3 files; 0 were already on the NAS; 2 of Google's own records (of the photos, the albums and the export) were left out"
+    # with the next part, unpacked the same way: a photo's date can be in the other one
+    two = _unpack("takeout-20261201T000000Z-002/Takeout", {f"{year}/IMG_2.jpg": _jpeg((1, 2, 3)), "Drive/Taxes/2024.txt": "u"})[:-8]
+    st = _run(c, [one, two])
+    assert (st["state"], st["imported"], st["duplicates"], st["errors"]) == ("done", 2, 3, []), st
+    assert _tree("Photos", "Imports") == sorted([*want, "Imports/Google Drive/Taxes/2024.txt", "Photos/Imported/Google/2019/07/IMG_2.jpg"])
+    assert os.path.getmtime(os.path.join(NAS, "Photos/Imported/Google/2019/07/IMG_2.jpg")) == AT.timestamp()
+
+
+def test_a_folder_somebody_made_for_what_they_unpacked_can_be_picked(imp):
+    """The same for a folder of one's own with the parts in it as a Mac unpacks them, Takeout and "Takeout 2"."""
+    c, year = imp, "Google Photos/Photos from 2019"
+    _unpack("From Google", {f"Takeout/{year}/IMG_1.jpg": _jpeg(), f"Takeout 2/{year}/IMG_1.jpg.supplemental-metadata.json": _record(),
+                            "Takeout 2/Drive/a.txt": "a", "Takeout/Keep/note.html": "n", "notes/Takeout": "a file of that name, further in"})
+    st = _run(c, ["Y2/From Google"])
+    assert st["state"] == "done" and not st["errors"], st
+    got = _tree("Photos", "Imports")
+    assert [p for p in got if "/notes/" not in p] == ["Imports/Google Drive/a.txt", "Imports/Google Keep/note.html", "Photos/Imported/Google/2019/07/IMG_1.jpg"], got
+    assert [p for p in got if p.endswith("/notes/Takeout")] and st["imported"] == 4, got      # what's beside them comes along as well
+    # a file that's called Takeout is a file
+    st = _run(c, [_unpack("Loose", {"Takeout": "no folder", "b.txt": "b"})])
+    assert st["state"] == "done" and _tree("Imports/Loose") == ["Imports/Loose/Takeout", "Imports/Loose/b.txt"], (st, _tree("Imports"))

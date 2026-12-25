@@ -49,6 +49,8 @@ MEDIA = VIDEO | {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".t
 OWN = re.compile(r"^(?:(?!(?:icloud ?)?drive/)[^/]*/)*(?:google (?:photos|fotos)/.*\.json|takeout(?: \d+)?/archive_browser\.html)$", re.I)
 LITTER = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db)$", re.I)      # what a Mac and Windows leave in the folders they've shown
 DRIVE = re.compile(r"(^|/)(icloud ?)?drive(/|$)", re.I)           # in somebody's Google Drive or iCloud Drive
+THEIR_DRIVE = re.compile(r"(google |icloud ?)?drive$", re.I)      # a folder that is one, or that an import made of one
+INNER = re.compile(r"Takeout( \d+)?(?=/|$)", re.I)                # a Takeout right inside the folder that was picked (_folder)
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
 EXPORT = r"^(takeout|icloud)[^/]*\.(zip|tgz|tar\.gz|tar)$"      # what Google and Apple call an export's archives, in lower case (for Postgres too)
 # The folder one was unpacked into, by the names Google and Apple give those: "Takeout 2", "iCloud Photos Part 1 of 3"
@@ -60,6 +62,7 @@ INTO = ("Imports/", "Photos/Imported/")      # the folders an import fills
 # And what Google's and Apple's things become in there. An export that's in Imports beside those was put there by somebody
 FILLED = re.compile(r"^(?:Photos/Imported|Imports/(?:Google .+|iCloud|iCloud Drive))/")
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
+         re.compile(r"^((?:.*/)?takeout-[^/]*?)(?:(?<=Z)-\d+)?-\d{3}$", re.I),            # or the folder around that one, as Windows makes it: takeout-…Z-001
          re.compile(r"^((?:.*/)?Takeout)(?: \d+)?$", re.I),                                # Takeout, "Takeout 2": the folders a Mac unpacks them into, side by side
          re.compile(r"^((?:.*?/)??)([^/]*icloud[^/]* )\d+( [^/\d]+ \d+)(?:\.zip|/\2\d+\3)?$", re.I))      # iCloud Photos Part 1 of 3.zip, or its folder (from Windows in another of that name)
 ICLOUD_DRIVE = ("icloud drive", "iclouddrive")      # the folder with somebody's own files in an iCloud export
@@ -115,6 +118,17 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
     # A Mac unpacks every part of a Takeout beside the last one: Takeout, "Takeout 2", "Takeout 3". The number
     # is left off: where a file goes, and which record is a photo's, is found by its path in the export.
     top = re.sub(r"^(Takeout) \d+$", r"\1", os.path.basename(full), flags=re.I)
+    # Windows unpacks one into a folder called after the archive, "takeout-…-001", with Takeout inside it, and some
+    # unpack theirs into a folder they made for it. Who picked that folder got Drive's files in "Imports/Google
+    # takeout-…-001/Takeout/Drive". So a Takeout right inside the folder that was picked is read like one that was
+    # picked itself. Not in somebody's Drive, where it's a folder of theirs: Google saves an export there, if asked to.
+    above = top.lower() != "takeout" and not THEIR_DRIVE.match(top)
+
+    def inside(p: str) -> str:
+        """The path of a file or a folder in the export."""
+        rel = os.path.relpath(p, full)
+        m = INNER.match(rel) if above and (os.sep in rel or os.path.isdir(p)) else None      # a folder of that name, not a file
+        return os.path.normpath(f"Takeout{rel[m.end():]}" if m else os.path.join(top, rel))
 
     def opener(p: str) -> Callable[[], IO[bytes]]:
         return lambda: open(p, "rb")
@@ -129,11 +143,11 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
 
         def go() -> IO[bytes]:
             raise OSError("it's a link to something that isn't there" if lost else ex.strerror)
-        out.append(Entry(os.path.normpath(os.path.join(top, os.path.relpath(p, full))), 0, None, go))
+        out.append(Entry(inside(p), 0, None, go))
     for dp, dirs, names in os.walk(full, onerror=refused):
         # A drive keeps its own index and what was deleted in hidden folders. In somebody's Drive one is theirs
         # (.obsidian, .git) and comes along, as it does from the archive; what the NAS makes in every folder (@eaDir) doesn't.
-        theirs = DRIVE.search(os.path.join(top, os.path.relpath(dp, full)))
+        theirs = DRIVE.search(inside(dp))
         dirs[:] = [d for d in dirs if d not in scanner.SYSTEM_DIRS and (theirs or not d.startswith("."))]
         for n in names:
             if dp == full and n in others:
@@ -144,7 +158,7 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
             except OSError as ex:
                 refused(ex)
                 continue
-            out.append(Entry(os.path.join(top, os.path.relpath(p, full)), st.st_size, st.st_mtime, opener(p)))
+            out.append(Entry(inside(p), st.st_size, st.st_mtime, opener(p)))
     return out, lambda: None
 
 
