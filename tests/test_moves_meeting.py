@@ -183,6 +183,22 @@ def test_nobody_waits_long_for_what_takes_hours(nas, monkeypatch):
     assert _at("C/Case/x.jpg") == x
 
 
+def test_an_old_one_thats_just_looked_at_isnt_taken_for_a_long_one(nas, monkeypatch):
+    """A file was on its way out of the folder to a drive when the power went, and the drive isn't connected. What's noted about that is
+    looked at again every hour, for a moment: who wants something with the folder right then isn't told to come back later."""
+    from onenas import db, organize, storage
+    a = _known("C/Box/a.jpg")
+    monkeypatch.setattr(storage, "offline", lambda c: [DISK])
+    [n] = _rows("""INSERT INTO moving (what, from_path, to_path, started_at) VALUES ('file', 'C/Box/x.jpg', %s, now() - interval '3 days') RETURNING id""", f"{DISK}/x.jpg")
+    with db.connect() as c:
+        assert organize._hold(c, n["id"])
+        t = threading.Timer(0.4, lambda: organize._release(c, n["id"]))
+        t.start()
+        r = nas.post("/api/fs/rename", json={"path": "C/Box", "name": "Case"})
+        t.join()
+    assert r.status_code == 200 and _at("C/Case/a.jpg") == a, r.text
+
+
 @pytest.mark.parametrize("why", ["the folder is on its way", "the drive isn't there"])
 def test_what_files_by_itself_has_its_turn_again(nas, monkeypatch, why):
     """An automation, automatic filing and a yes in Review, for a folder that's just being copied somewhere else, or one on a drive that

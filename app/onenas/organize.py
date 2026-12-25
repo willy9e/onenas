@@ -691,8 +691,7 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
     same moment: a note says that too, whatever happens next. None when another note spoke of one of these places. That one
     comes first, or what's kept about its files would be taken for something long gone (follow), and a file would be looked for
     in a folder that has just gone elsewhere: one that was cut short has been settled now, or can't be yet (`passed`), and one
-    that still runs has had a moment, though not after `until`, nor when it has been at it for longer than that already. Then
-    the places have to be looked at again."""
+    that still runs has had a moment, though not after `until`. Then the places have to be looked at again."""
     cut = mine = None
     try:
         with conn.transaction():
@@ -719,7 +718,10 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
     if mine:
         return dict(mine)
     if cut is None:
-        if time.monotonic() > until or (datetime.now(timezone.utc) - m["started_at"]).total_seconds() > TURN:
+        # A big folder on its way to another drive has been at it for longer than that already: there's no use in waiting. But a
+        # second, as it may be an old one that was cut short, and that recover() is just looking at once more
+        long = (datetime.now(timezone.utc) - m["started_at"]).total_seconds() > TURN
+        if time.monotonic() > until - (max(TURN - 1, 0) if long else 0):
             raise MoveError(BUSY)
         time.sleep(0.1)
     elif not _settle_it(conn, cut, now=True):
