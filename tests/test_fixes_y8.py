@@ -602,3 +602,91 @@ def test_the_same_words_later_in_the_day_are_another_note(cl, monkeypatch):
     assert send(b"I'm home", kind="text/plain")[1] == "Note 2026-12-25 10.30.01.txt" and len(_names("In")) == 1
     _rows("UPDATE device_sent SET at = at - interval '1 hour' RETURNING 1")
     assert send(b"I'm home", kind="text/plain")[1] == "Note 2026-12-25 10.30.03.txt" and len(_names("In")) == 2
+
+
+# ---------------------------------------------------------------- a folder called "Old ", while it's off the disk
+NONE_THERE = "There's no folder called “Docs/Old ” right now. Its drive may be unplugged, or it was renamed."
+
+
+@pytest.fixture()
+def away(cl):
+    """Docs has two folders, "Old " and "Old". The first one goes, as when its drive is unplugged, or comes back."""
+    for d in ("Docs/Old ", "Docs/Old"):
+        os.makedirs(_full(d))
+
+    def go(back=False):
+        os.rename(*(map(_full, ("Gone", "Docs/Old ")) if back else map(_full, ("Docs/Old ", "Gone"))))
+    return go
+
+
+def _suggested():
+    return [r["to_path"] for r in _rows("SELECT to_path FROM suggestions ORDER BY id")]
+
+
+@pytest.mark.parametrize("way", ["a rule", "a rule for the files that are here", "an automation"])
+def test_what_files_into_a_folder_thats_away_leaves_its_neighbour_alone(cl, away, monkeypatch, way):
+    """The folder was saved by the very name it has, space and all. While it was away, its name was tidied like something somebody
+    typed, and the files went into the folder beside it."""
+    from onenas import automations, config, db, reading
+    monkeypatch.setattr(config, "OLLAMA_URL", "")
+    if way == "an automation":
+        made = cl.post("/api/automations", json={"name": "Bills", "match": {"field": "name", "pattern": "bill"}, "actions": {"folder": "Docs/Old "}})
+    else:
+        made = cl.post("/api/rules", json={"name": "Bills", "field": "name", "match_type": "contains", "pattern": "bill", "target_folder": "Docs/Old "})
+    assert made.status_code == 200, made.text
+
+    def comes(name):
+        i = _file(f"In/{name}")
+        with db.connect() as c:
+            if way == "an automation":
+                assert automations.next_batch(c) == 1
+                return c.execute("SELECT said FROM automation_runs WHERE item_id = %s", (i,)).fetchone()["said"]
+            if way == "a rule":
+                c.execute("UPDATE items SET status = 'extracted', text_content = 'a bill' WHERE id = %s", (i,))
+                assert reading.process_batch(c, []) == 1
+                return (c.execute("SELECT detail FROM activity WHERE detail LIKE 'Rule%%' ORDER BY id DESC LIMIT 1").fetchone() or {"detail": ""})["detail"]
+        r = cl.post(f"/api/rules/{made.json()['id']}/apply")
+        return r.json()["detail"] if r.status_code == 409 else r.json()
+    away()
+    said = comes("bill 1.txt")
+    assert _suggested() == [] and _names("In") == ["bill 1.txt"] and _names("Docs") == ["Old"] and _names("Docs/Old") == []
+    assert said == {"a rule": f"Rule “Bills” can't file anything. {NONE_THERE}", "an automation": f"no move: {NONE_THERE}"}.get(way, NONE_THERE)
+    away(back=True)
+    said = comes("bill 2.txt")
+    if way == "an automation":
+        assert said == "moved to Docs/Old " and _names("Docs/Old ") == ["bill 2.txt"]
+    else:
+        assert "Docs/Old /bill 2.txt" in _suggested()
+
+
+def test_a_scan_for_a_folder_thats_away_waits_for_another_one(cl, away, monkeypatch, tmp_path_factory):
+    """Scan's own option. What's typed is tidied still, when it's saved and when it's sent."""
+    page = _page(cl, monkeypatch, tmp_path_factory)
+    save = lambda folder: cl.post("/api/capture/save", json={"pages": [page], "name": "Paper", "folder": folder})
+    assert cl.put("/api/prefs", json={"scan.folder": "Docs/Old "}).json()["prefs"]["scan.folder"] == "Docs/Old "
+    away()
+    r = save("Docs/Old ")
+    assert (r.status_code, r.json()) == (409, {"detail": NONE_THERE}) and _names("Docs") == ["Old"] and _names("Docs/Old") == []
+    away(back=True)
+    assert save("Docs/Old ").json()["path"] == "Docs/Old /Paper.pdf"
+    page = _page(cl, monkeypatch, tmp_path_factory)
+    assert save("In ").json()["path"] == "In/Paper.pdf"
+
+
+def test_nor_is_its_neighbour_suggested(cl, away):
+    """By the files like it, whose folder is known while the drive is away. Nor does Review make a rule for the neighbour."""
+    from onenas import db, organize
+    i = _file("In/bill.txt")
+    with db.connect() as c:
+        it = c.execute("SELECT * FROM items WHERE id = %s", (i,)).fetchone()
+        s = c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s, 'In/bill.txt', 'Docs/Old /bill.txt', 0.9) RETURNING id", (i,)).fetchone()["id"]
+        c.execute("UPDATE items SET correspondent = 'Piedmont Power' WHERE id = %s", (i,))
+    away()
+    assert cl.get(f"/api/suggestions/{s}/rule").json()["folder"] == "Docs/Old "
+    _rows("DELETE FROM suggestions RETURNING 1")
+    with db.connect() as c:
+        organize.propose(c, it, {"confidence": 0.9, "suggested_folder": "Docs/Old ", "suggested_name": "", "reason": "3 files like this one are in Docs/Old "})
+        assert _suggested() == []
+        organize.propose(c, it, {"confidence": 0.9, "suggested_folder": "Docs/New", "suggested_name": "", "reason": "It's a bill"})
+        assert _suggested() == ["Docs/New/bill.txt"]
+

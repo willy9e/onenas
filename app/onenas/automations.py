@@ -187,6 +187,8 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
             said.append(f"moved to {final.rsplit('/', 1)[0]}")
         elif sid:
             said.append("a move waiting in Review")
+        elif why := organize.missing(target):
+            said.append(f"no move: {why}")
         elif act.get("review") and locked.is_locked(conn, target):
             said.append("no move: that folder is locked, and Review can't put anything there")
         elif why := organize.refused(conn, posixpath.join(target, it["name"]), itself=True):

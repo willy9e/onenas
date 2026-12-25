@@ -92,6 +92,15 @@ def picked(path, kept=()):
     return safe_rel(there + exact[len(there):].replace("\\", "/").translate(UNSEEN).rstrip(ENDS), exact=True) if there else typed
 
 
+def missing(folder):
+    """What to say when files are about to go into a folder that was saved, or is known by its files, under a name nobody
+    gets by typing it ("Old ", with a space at its end), and none of that very name is there now. "" as a rule. picked
+    tidies the name then, which is right for what somebody has just typed, but the files would land in its neighbour "Old"."""
+    if picked(folder) == safe_rel(folder, exact=True):
+        return ""
+    return f"There's no folder called “{folder}” right now. Its drive may be unplugged, or it was renamed."
+
+
 NAME_BYTES = 240          # a disk takes 255 bytes for one name; " (2)" and the endings of files being written need room
 # What nobody sees in a name, or can type again: a line end, a tab, a zero byte, which no disk takes. A name that comes with
 # a file, or from an AI, gets a space there (it's for str.translate), and so does the path of a folder that isn't there yet
@@ -123,7 +132,7 @@ def with_ending(name, was):
 
 def build_target(item, result):
     folder = picked(result.get("suggested_folder"))
-    if not folder:
+    if not folder or missing(result["suggested_folder"]):
         return None
     # New folders must hang off an existing top-level folder
     top = folder.split("/")[0]
@@ -176,6 +185,10 @@ def propose(conn, item, result):
         return None
     target = build_target(item, result)
     if not target or target == item["path"]:
+        said = result.get("reason") or ""
+        if (why := missing(result.get("suggested_folder"))) and said.startswith("Rule: "):     # an automation says it itself (perform)
+            from . import activity
+            activity.log("move", f"Rule “{said[6:]}” can't file anything. {why}", conn=conn, dedupe=3600, who="")       # not for each file
         return None
     exists = conn.execute(
         "SELECT 1 FROM suggestions WHERE item_id=%s AND status='pending'", (item["id"],)

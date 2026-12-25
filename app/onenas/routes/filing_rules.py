@@ -182,6 +182,8 @@ def apply_rule(rid: int):
         r = c.execute("SELECT * FROM rules WHERE id=%s", (rid,)).fetchone()
         if not r:
             raise HTTPException(404)
+        if why := organize.missing(r["target_folder"]):
+            raise HTTPException(409, why)
         try:
             with c.transaction():
                 c.execute("SET LOCAL statement_timeout = '60s'")

@@ -17,7 +17,7 @@ from datetime import datetime
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from . import accounts, activity, config, db, files, organize
+from . import accounts, activity, config, db, files, organize, prefs
 
 router = APIRouter()
 MAX_UPLOAD = 30 * 1024 * 1024
@@ -218,7 +218,10 @@ def save(request: Request, body: dict = Body(...)):
         else:
             done.append(Image.fromarray(clean(flat)).convert("L"))
     # Scan's options: a folder of its own, or the inbox (where scans get filed like anything else)
-    asked = organize.picked(str(body.get("folder") or ""))
+    said = str(body.get("folder") or "")
+    asked = organize.picked(said)
+    if (why := organize.missing(said)) and said == prefs.mine("scan.folder"):         # tidied already, when it was saved
+        raise HTTPException(409, why)
     if asked:
         files._abs(asked)                           # not the Trash, nor where a link leads out of the NAS
         accounts.check_path(asked + "/x")
