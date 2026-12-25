@@ -242,7 +242,7 @@ function keepIndex(g: DupeGroup) {
   });
   return best;
 }
-const KEEP_LABEL: Record<string, string> = { organized: "the copy in a tidy folder", oldest: "the oldest copy", newest: "the newest copy", largest: "the oldest copy" };
+const KEEP_LABEL: Record<string, string> = { organized: "the copy in a tidy folder", oldest: "the oldest copy", newest: "the newest copy" };
 
 export async function viewDupes() {
   const here = onPage("dupes"), d0 = await api<Duplicates>("/api/duplicates?limit=100");

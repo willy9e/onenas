@@ -163,7 +163,7 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
     { k: "review.confirm", label: "Approving many at once", opts: yes("Ask first", "Just do it") },
   ]],
   ["dupes", "Duplicates & similar photos", [
-    { k: "dupes.keep", label: "Keep, by default", opts: [["organized", "The copy in a tidy folder"], ["oldest", "The oldest"], ["newest", "The newest"], ["largest", "The largest"]] },
+    { k: "dupes.keep", label: "Keep, by default", opts: [["organized", "The copy in a tidy folder"], ["oldest", "The oldest"], ["newest", "The newest"]] },
     { k: "dupes.strict", label: "Similar photos", opts: [["loose", "Loose: more groups"], ["normal", "Normal"], ["strict", "Strict: only near-identical"]] },
     { k: "dupes.exclude", label: "Folders that never count (backups…)", list: "lines" },
   ]],

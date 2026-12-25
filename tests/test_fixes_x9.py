@@ -1,6 +1,7 @@
 """Fixes to the web app's menu, settings, home, options and add-on pages. The web app has no tests of its own, so
 what only a browser runs is pinned here by reading its source (as test_fixes_w2.py does), and whatever it leans on
 at the NAS is run for real."""
+import json
 import os
 import re
 
@@ -313,3 +314,27 @@ def test_the_app_has_one_way_to_say_today():
     assert "d = new Date()" in day and "ISOString" not in day
     assert 'p.replace("{date}", localDay())' in next(x for x in _src("prefs.ts").splitlines() if x.startswith("export const scanName"))
     assert "mods: { browse, deadlines, dom," in _src("main.ts")                     # what an add-on imports as "@core/dom"
+
+
+# ---------------------------------------------------------------- Duplicates' options
+def test_the_largest_copy_isnt_offered_and_reads_as_the_oldest(cl):
+    """Copies are the same file, so they're all one size: with "The largest" chosen OneNAS kept the oldest, and the button
+    on the page said so. It isn't offered any more. Where it was chosen, or is by an iPhone app that still has it, it says
+    what it does: the oldest."""
+    from onenas import db
+    vera = _people(cl)["Vera"]
+    r = cl.put("/api/prefs", json={"dupes.keep": "largest"})
+    assert r.status_code == 200 and r.json()["prefs"]["dupes.keep"] == "oldest"          # still accepted
+    assert cl.get("/api/prefs").json()["prefs"]["dupes.keep"] == cl.get("/api/config").json()["ui"]["dupes.keep"] == "oldest"
+    # one chosen before this: another account's, seen by the owner and by that account, and kept with the next change
+    vid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Vera")
+    with db.connect() as c:
+        c.execute("INSERT INTO ui_prefs (who, prefs) VALUES (%s, %s)", (f"user:{vid}", json.dumps({"dupes.keep": "largest", "dupes.strict": "loose"})))
+    assert cl.get(f"/api/accounts/{vid}/prefs").json()["prefs"]["dupes.keep"] == vera.get("/api/prefs").json()["prefs"]["dupes.keep"] == "oldest"
+    r = cl.put(f"/api/accounts/{vid}/prefs", json={"prefs": {"dupes.strict": "strict"}}).json()["prefs"]
+    assert r["dupes.keep"] == "oldest" and r["dupes.strict"] == "strict"
+    assert vera.put("/api/prefs", json={"dupes.keep": "newest"}).json()["prefs"]["dupes.keep"] == "newest"
+    # the other choices are as they were, and "the largest" is nowhere in the web app's words
+    assert 'opts: [["organized", "The copy in a tidy folder"], ["oldest", "The oldest"], ["newest", "The newest"]] }' in _src("prefs.ts")
+    label = next(x for x in _src("review.ts").splitlines() if x.startswith("const KEEP_LABEL"))
+    assert "largest" not in label and all(f"{k}: " in label for k in ("organized", "oldest", "newest"))

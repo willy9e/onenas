@@ -234,7 +234,12 @@ def _who(u: dict[str, Any]) -> str:
 
 def _load(c, who: str) -> dict[str, Any]:
     r = c.execute("SELECT prefs FROM ui_prefs WHERE who = %s", (who,)).fetchone()
-    return dict(r["prefs"]) if r else {}
+    prefs = dict(r["prefs"]) if r else {}
+    if prefs.get("dupes.keep") == "largest":
+        # Copies are one size, so this always kept the oldest. The web app no longer offers it, but it's in what people
+        # chose before, and the iPhone app still sends it.
+        prefs["dupes.keep"] = "oldest"
+    return prefs
 
 
 def _save(c, who: str, prefs: dict[str, Any]) -> None:
