@@ -299,7 +299,7 @@ kbd{font:500 11.5px Inter,system-ui,sans-serif;padding:1px 6px;border-radius:5px
 /* Property report */
 .proprep{margin:14px 0}.repl summary{display:flex;gap:12px;align-items:center;padding:8px 4px;border-top:1px solid var(--line);cursor:pointer;list-style:none}
 .repl summary::-webkit-details-marker{display:none}.repl summary .num:first-child{width:24px}.repl .list{margin:4px 0 8px 36px}
-.repsum{display:flex;justify-content:space-between;padding:8px 4px;border-top:1px solid var(--line);font-size:14px}.repsum.net{border-top:2px solid var(--text);font-size:15px}
+.repsum{display:flex;justify-content:space-between;padding:8px 4px;border-top:1px solid var(--line);font-size:14px}.repsum.net{border-top:2px solid var(--ink);font-size:15px}
 /* Settings file */
 .cfgtab{width:100%;margin:8px 0;border-collapse:collapse}.cfgtab td{padding:5px 6px;border-top:1px solid var(--line)}.cfgtab tr:first-child td{border-top:0}
 /* Security */
