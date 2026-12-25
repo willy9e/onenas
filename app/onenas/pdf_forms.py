@@ -346,7 +346,7 @@ def fill(pdf, values: dict[str, Any], marks: list[Any], lock: bool) -> None:
     for m in marks[:pdf_tools.MAX_MARKS]:
         try:
             n = int(m["page"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             raise HTTPException(400, "bad mark")
         if not 0 <= n < len(pdf.pages) or m.get("kind") != "stamp":
             raise HTTPException(400, "bad mark")

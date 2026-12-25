@@ -211,10 +211,10 @@ def _rect(m: dict[str, Any]) -> tuple[float, float, float, float]:
     return x, y, w, h
 
 
-def _stamp(raw: str):
+def _stamp(raw: Any):
     """A signature or typed text, drawn by the browser: a PNG with a clear background."""
     from PIL import Image
-    m = re.match(r"data:image/png;base64,([A-Za-z0-9+/=]+)$", raw or "")
+    m = re.match(r"data:image/png;base64,([A-Za-z0-9+/=]+)$", raw) if isinstance(raw, str) else None
     if not m or len(raw) > 6_000_000:
         raise HTTPException(400, "The signature must be a PNG picture")
     try:
@@ -307,7 +307,7 @@ def build(c, pages: list[Any], seen: dict[str, Any] | None = None) -> tuple[byte
         for i, p in enumerate(pages):
             try:
                 iid, n, turn = _number(p["item"]), int(p["page"]), int(p.get("turn") or 0)
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):       # the last one for 1e999, which is a number in JSON
                 raise HTTPException(400, "bad page")
             if iid not in srcs:
                 it = _source(c, iid)
@@ -465,7 +465,7 @@ def split(request: Request, body: dict = Body(...)):
         if body.get("every"):
             try:
                 k = max(1, int(body["every"]))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise HTTPException(400, "How many pages each?")
             parts = [list(range(i, min(n, i + k))) for i in range(0, n, k)]
         else:

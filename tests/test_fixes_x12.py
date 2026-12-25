@@ -982,20 +982,24 @@ def test_a_form_with_more_boxes_than_are_listed_says_so(pdfs, monkeypatch):
 
 
 def test_a_pdf_request_that_makes_no_sense_is_refused_and_changes_nothing(pdfs):
-    """True is 1 in Python, so "replace: true" was file number 1. A number where a list belongs was a server error."""
+    """True is 1 in Python, so "replace: true" was file number 1. A number where a list or a picture belongs was a server
+    error, and so was one that's too big to be one."""
     from onenas import db
     first = _put("X12/first.pdf", _pdf("the", "first"))
     with db.connect() as c:                                             # the file true would stand for
         c.execute("UPDATE items SET id = 1 WHERE id = %s", (first,))
     a = _put("X12/a.pdf", _pdf("one", "two", "three"))
-    page = {"item": a, "page": 0}
+    page, mark = {"item": a, "page": 0}, {"page": 0, "kind": "stamp", "x": .1, "y": .1, "w": .2, "h": .2, "image": 5}
     for url, body, code in [
             ("save", {"pages": [page], "replace": True}, 404), ("save", {"pages": [{**page, "item": True}], "name": "x"}, 400),
             ("split", {"item": True, "every": 1}, 404), ("fill", {"item": True, "values": {}, "name": "x"}, 404),
             ("split", {"item": a, "parts": 5}, 400), ("split", {"item": a, "parts": True}, 400), ("split", {"item": a, "parts": "ab"}, 400),
             ("save", {"pages": 5, "name": "x"}, 400), ("save", {"pages": True, "replace": a}, 400),
-            ("save", {"pages": [{**page, "marks": 5}], "name": "x"}, 400), ("fill", {"item": a, "values": {}, "marks": 5, "name": "x"}, 400)]:
-        r = pdfs.post(f"/api/pdf/{url}", json=body)
+            ("save", {"pages": [{**page, "marks": 5}], "name": "x"}, 400), ("fill", {"item": a, "values": {}, "marks": 5, "name": "x"}, 400),
+            ("save", {"pages": [{**page, "marks": [mark]}], "name": "x"}, 400), ("fill", {"item": a, "values": {}, "marks": [mark], "name": "x"}, 400),
+            ("save", {"pages": [{**page, "page": 1e999}], "name": "x"}, 400), ("split", {"item": a, "every": 1e999}, 400),
+            ("fill", {"item": a, "values": {}, "marks": [{**mark, "page": 1e999}], "name": "x"}, 400)]:
+        r = pdfs.post(f"/api/pdf/{url}", content=json.dumps(body), headers={"Content-Type": "application/json"})
         assert r.status_code == code and isinstance(r.json()["detail"], str), (url, body, r.text)
     assert sorted(os.listdir(f"{NAS}/X12")) == ["a.pdf", "first.pdf"]
     assert _texts("X12/first.pdf") == ["the", "first"] and _texts("X12/a.pdf") == ["one", "two", "three"]
