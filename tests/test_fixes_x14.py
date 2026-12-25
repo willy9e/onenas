@@ -388,4 +388,8 @@ def test_a_request_that_gets_no_answer_is_said_in_onenas_words(cl):
         assert re.search(r'^import \{[^}]*\bnoAnswer\b[^}]*\} from "\./dom";$', src, re.M), page
     chat = _part(_src("ask.ts"), '    const r = await fetch("/api/ask", {', "\n}\n")
     assert "} catch (e) { a.error = errText(e); }" in chat                           # it is the answer's own line there
+    # Keeping files offline stops there as well, and as when the sign-in has run out: with what was kept so far on the list
+    keep = _part(_src("offline.ts"), "export async function keep(", "\n}\n")
+    assert "const r = await get(`/api/file/${it.id}`).catch(async () => { await listed(); return noAnswer(); });" in keep
+    assert keep.index("return noAnswer(); });") < keep.index("if (r.status === 401) { await listed(); await toSignIn(r); return; }")
     # (Browse's upload says the same sentence since test_fixes_y6.py, in its own way: a file that got no answer wasn't uploaded)

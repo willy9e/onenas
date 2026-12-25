@@ -2,7 +2,7 @@
 // serves them then). The list of kept files lives in the browser's own storage, next to them.
 // What was kept is cleared when nobody is signed in any more (signed-out.ts).
 import type { Actions, Item } from "./types";
-import { esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
+import { esc, fmtBytes, fmtDateTime, guard, icon, noAnswer, toast } from "./dom";
 import { toSignIn } from "./signed-out";
 import { S, onPage, view } from "./state";
 
@@ -40,7 +40,8 @@ export async function keep(items: { id: number; name: string; kind?: string | nu
   // What was fetched has to be on the list, also when this stops halfway: what isn't there can't be removed again
   const listed = () => saveList([...have.filter(h => !done.some(d => d.id === h.id)), ...done]);
   for (const it of items) {
-    const r = await get(`/api/file/${it.id}`);
+    // No answer at all (the NAS is restarting, the Wi-Fi dropped) stops this as a sign-in that ran out does, and is said in OneNAS's words
+    const r = await get(`/api/file/${it.id}`).catch(async () => { await listed(); return noAnswer(); });
     if (r.status === 401) { await listed(); await toSignIn(r); return; }
     if (!r.ok) continue;
     await c.put(`/api/file/${it.id}`, r);
