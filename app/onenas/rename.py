@@ -104,14 +104,10 @@ def apply(body: dict = Body(...)):
                     skipped.append({"id": r["id"], "reason": r["error"]})
                 continue
             try:
-                final = organize._move(r["from"], r["to"])
+                organize.move(c, r["from"], r["to"], item_id=r["id"], batch=batch)
             except (organize.MoveError, OSError) as e:
                 skipped.append({"id": r["id"], "reason": str(e)[:200]})
                 continue
-            c.execute("UPDATE items SET path=%s, name=%s, seen_at=now(), updated_at=now() WHERE id=%s",
-                      (final, posixpath.basename(final), r["id"]))
-            c.execute("INSERT INTO moves (item_id, from_path, to_path, batch) VALUES (%s, %s, %s, %s)",
-                      (r["id"], r["from"], final, batch))
             done += 1
     return {"done": done, "skipped": skipped, "batch": batch if done else None}
 
