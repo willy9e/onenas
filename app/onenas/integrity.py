@@ -26,20 +26,34 @@ router = APIRouter()
 READ_MB_S = 30
 BATCH = 200
 UNREAD = ""             # what a problem says was `found` in a file that couldn't be read at all: nobody knows what it holds
-# For a query on items: is due a check. Never checked, or not for INTEGRITY_DAYS (the query's value); files from before
-# this check existed count from when OneNAS first saw them. One that couldn't be checked at its last try waits a day for
-# the next: it isn't checked, so it stays due, and it would be first in line again each round.
-DUE = """status = 'done' AND hash IS NOT NULL AND size > 0
-         AND coalesce(verified_at, added_at, '2000-01-01') < now() - make_interval(days => %s)
-         AND coalesce(verify_tried, '2000-01-01') < now() - interval '1 day'"""
 _silent: dict[tuple[int, str], float] = {}      # the drives that didn't answer, and when that was (_drive_answers)
 
 
+def _due(conn) -> tuple[str, list[Any]]:
+    """For a query on items: is due a check, and the values that takes. Never checked, or not for INTEGRITY_DAYS; files
+    from before this check existed count from when OneNAS first saw them. One that couldn't be checked at its last try
+    (it's gone, it was saved since, it can't be read) waits a day for the next: it isn't checked, so it stays due, and
+    would be first in line each round, ahead of all that can be. The files of a drive that isn't there right now
+    aren't tried at all until it's back: the scan keeps them too."""
+    from . import locked, storage
+    away = storage.offline(conn)
+    return ("""status = 'done' AND hash IS NOT NULL AND size > 0
+               AND coalesce(verified_at, added_at, '2000-01-01') < now() - make_interval(days => %s)
+               AND coalesce(verify_tried, '2000-01-01') < now() - interval '1 day'""" + "".join(" AND path NOT LIKE %s" for _ in away),
+            [max(1, config.INTEGRITY_DAYS), *(locked._like(a) for a in away)])
+
+
 def due(conn, limit=BATCH) -> list[dict[str, Any]]:
-    """Files due a check (DUE), the longest unchecked first."""
-    return conn.execute(f"""SELECT id, path, size, mtime, hash FROM items WHERE {DUE}
-                            ORDER BY coalesce(verified_at, added_at, '2000-01-01'), id LIMIT %s""",
-                        (config.INTEGRITY_DAYS, limit)).fetchall()
+    """Files due a check, the longest unchecked first."""
+    which, values = _due(conn)
+    return conn.execute(f"""SELECT id, path, size, mtime, hash FROM items WHERE {which}
+                            ORDER BY coalesce(verified_at, added_at, '2000-01-01'), id LIMIT %s""", (*values, limit)).fetchall()
+
+
+def left(conn) -> int:
+    """How many files are due a check (for Tasks)."""
+    which, values = _due(conn)
+    return conn.execute(f"SELECT count(*) AS n FROM items WHERE {which}", values).fetchone()["n"]
 
 
 def _same_stat(it, st) -> bool:
@@ -108,6 +122,12 @@ def _read(conn, it, full, st) -> str | None:
     return UNREAD
 
 
+def _later(conn, it, said: str) -> str:
+    """It couldn't be checked now: it's tried again in a day (_due)."""
+    conn.execute("UPDATE items SET verify_tried = now() WHERE id = %s", (it["id"],))
+    return said
+
+
 def check_one(conn, it) -> str:
     """'ok', 'changed' (an ordinary edit: the scanner reads it again), 'gone', 'bad' (it changed without its date
     changing) or 'unreadable' (it's there, and the disk doesn't give it back)."""
@@ -115,9 +135,9 @@ def check_one(conn, it) -> str:
     try:
         st = os.stat(full)
     except OSError:
-        return "gone"
+        return _later(conn, it, "gone")
     if not _same_stat(it, st):
-        return "changed"
+        return _later(conn, it, "changed")
     now = _read(conn, it, full, st)
     was = conn.execute("SELECT id, found FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (it["id"],)).fetchone()
     if not now:
@@ -127,8 +147,7 @@ def check_one(conn, it) -> str:
             conn.execute("INSERT INTO integrity_issues (item_id, path, expected, found, size) VALUES (%s, %s, %s, %s, %s)",
                          (it["id"], it["path"], it["hash"], UNREAD, it["size"]))
             log.warning("bit-rot check: %s is there and the disk doesn't give it back", it["path"])
-        conn.execute("UPDATE items SET verify_tried = now() WHERE id = %s", (it["id"],))       # its row last, as in accept
-        return "gone" if now is None else "unreadable"
+        return _later(conn, it, "gone" if now is None else "unreadable")        # its row last, as in accept
     if now == it["hash"]:
         if was and was["found"] == UNREAD:      # the disk gives it back again, as it was
             conn.execute("UPDATE integrity_issues SET resolved = 'sound', resolved_at = now() WHERE id = %s", (was["id"],))
@@ -208,11 +227,12 @@ def alerts(new: list[dict[str, Any]]) -> list[tuple[str, str, str, str, str]]:
 def status():
     """How far the check has got, and what it found."""
     with db.connect() as c:
+        which, values = _due(c)
         s = c.execute(f"""SELECT count(*) AS files,
                                   count(*) FILTER (WHERE verified_at > now() - make_interval(days => %s)) AS checked,
-                                  count(*) FILTER (WHERE {DUE}) AS due
+                                  count(*) FILTER (WHERE {which}) AS due
                            FROM items WHERE status = 'done' AND hash IS NOT NULL AND size > 0""",
-                      (max(1, config.INTEGRITY_DAYS), max(1, config.INTEGRITY_DAYS))).fetchone()
+                      (max(1, config.INTEGRITY_DAYS), *values)).fetchone()
         # unreadable: the file is there and the disk doesn't give it back (the others changed without their date changing)
         issues = c.execute("""SELECT g.id, g.item_id, g.path, g.size, g.found_at, g.found = %s AS unreadable,
                                      EXISTS (SELECT 1 FROM file_versions v WHERE v.item_id = g.item_id AND v.hash = g.expected) AS has_good_copy

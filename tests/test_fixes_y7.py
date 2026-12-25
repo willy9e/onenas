@@ -405,3 +405,65 @@ def test_a_file_older_than_the_copy_isnt_taken_for_it_either(cl):
         scanner.scan(c)
     assert cl.post(f"/api/conversions/{conv}/restore").json() == {"ok": True, "path": "Inbox/scan.jpg"}
     assert _read("Inbox/scan.pdf") == b"%PDF-1.4 last year's tax return" and not os.path.exists(_full("_to_delete"))
+
+
+# ---------------------------------------------------------------- the bit-rot check, while a drive is unplugged
+def _films(folder, n=205):
+    """A folder of `n` files, in the index and read, there since before every other file."""
+    from onenas import db, extract, scanner
+    for k in range(n):
+        _write(f"{folder}/film{k:03}.mkv", b"a film")
+    with db.connect() as c:
+        scanner.scan(c, sub=folder)
+        c.execute("UPDATE items SET status = 'done', hash = %s, added_at = now() - interval '90 days' WHERE path LIKE %s",
+                  (extract.file_hash(_full(f"{folder}/film000.mkv"), 6), folder + "/%"))
+
+
+def _waiting_in_tasks():
+    from onenas import db, tasks
+    with db.connect() as c:
+        return tasks._waiting(c)["verify"]
+
+
+def test_an_unplugged_drive_doesnt_hold_up_the_bitrot_check(cl, monkeypatch, tmp_path_factory):
+    """A drive's files stay in the index while it's unplugged. To the check each of them was gone, and it didn't note
+    that it had looked: they stayed first in line, 200 a round, and no file on another drive got its turn."""
+    from onenas import db, scanner, storage
+    _films("USB")
+    will = _file("Docs/will.txt", b"my last will", days=60)
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"path": "/volume9", "name": "USB"}])
+    monkeypatch.setattr(storage, "offline", lambda conn: ["USB"])
+    away = str(tmp_path_factory.mktemp("unplugged") / "USB")
+    os.rename(_full("USB"), away)
+    os.makedirs(_full("USB"))                                   # what an unplugged drive leaves on the NAS: its empty folder
+    with db.connect() as c:
+        scanner.scan(c)
+    assert _rows("SELECT count(*) AS n FROM items WHERE path LIKE 'USB/%%'")[0]["n"] == 205      # kept, rightly
+    assert _check(3) == [1, 0, 0] and _item(will)["verified_at"]
+    st = cl.get("/api/integrity").json()
+    assert (st["checked"], st["files"], st["due"], st["issues"]) == (1, 206, 0, []) and _waiting_in_tasks() == 0
+    # and once it's back its files have their turn, at once
+    os.rmdir(_full("USB"))
+    os.rename(away, _full("USB"))
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    assert cl.get("/api/integrity").json()["due"] == 205 and _waiting_in_tasks() == 205
+    assert _check(3) == [200, 5, 0] and cl.get("/api/integrity").json()["checked"] == 206
+
+
+def test_files_that_cant_be_checked_go_to_the_back_of_the_line(cl, tmp_path_factory):
+    """The same for files that were deleted since the last scan, or on a drive OneNAS doesn't know to be away: looked
+    at once, they wait a day, and the others have their turn. So does one that was saved since the index last saw it."""
+    from onenas import db, scanner
+    _films("Old")
+    will, notes = _file("Docs/will.txt", b"my last will", days=60), _file("Docs/notes.txt", b"notes", days=60)
+    _write("Docs/notes.txt", b"notes, and a line more")
+    os.rename(_full("Old"), str(tmp_path_factory.mktemp("deleted") / "Old"))
+    assert _check(3) == [200, 7, 0]
+    assert _item(will)["verified_at"] and not _item(notes)["verified_at"] and _waiting_in_tasks() == 0
+    st = cl.get("/api/integrity").json()
+    assert (st["checked"], st["files"], st["due"], st["issues"]) == (1, 207, 0, [])
+    _a_day_later()
+    assert _check(2) == [200, 6]                                # tried again a day later, and it was no check
+    with db.connect() as c:                                     # the scan forgets what's gone, and reads what was saved
+        scanner.scan(c)
+    assert [r["path"] for r in _rows("SELECT path FROM items ORDER BY path")] == ["Docs/notes.txt", "Docs/will.txt"]

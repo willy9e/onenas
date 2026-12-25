@@ -479,9 +479,11 @@ def _counted() -> dict[str, bool]:
 
 def _waiting(conn) -> dict[str, int]:
     """How many files each job still has ahead of it: the same conditions the jobs pick their work by."""
-    from . import library, meaning, media_text, photo_text, pictures, sensitive, similar, thumbs
+    from . import integrity, library, meaning, media_text, photo_text, pictures, sensitive, similar, thumbs
     on = _counted()
     more = {"library": library.left(conn) if on["library"] else 0}
+    if on["verify"]:
+        more["verify"] = integrity.left(conn)       # not what's on a drive that's unplugged, nor what couldn't be checked today
     if on["pictures"]:
         more["pictures"] = conn.execute(f"SELECT count(*) AS n {pictures.TODO}").fetchone()["n"]
     if on["meaning"]:
