@@ -1273,7 +1273,7 @@ NIGHT = {f"onenas-2026-01-01_0300.{part}": 5 for part in ("dump", "env", "settin
 
 @pytest.mark.parametrize("lost, tool, does", [
     ("The backup's copy of .env (the keys and passwords)", "cp", FULL),
-    ("The backup's copy of the settings", "cp", f"case $last in *.settings.json) {FULL};; esac"),
+    ("The backup's copy of the settings", "cp", f"case $last in *.settings.json*) {FULL};; esac"),
     ("The backup's copy of .env (the keys and passwords)", "cp", """: > "$last"; exit 0"""),          # and one that says nothing of it
     ("The backup", "mv", f"case $last in *.dump) {FULL};; esac")], ids=["env", "settings", "empty", "name"])
 def test_a_backup_with_a_part_missing_isnt_called_done(tmp_path, lost, tool, does):
@@ -1296,6 +1296,36 @@ def test_a_backup_with_a_part_missing_isnt_called_done(tmp_path, lost, tool, doe
     said, there, day = _turn(env)
     assert said["state"] == "done" and day == time.strftime("%Y-%m-%d"), said
     assert sorted(there) == [said["file"], said["file"][:-5] + ".env", said["file"][:-5] + ".settings.json"] and min(there.values()) > 0
+
+
+def test_a_backup_that_fails_leaves_the_one_made_in_the_same_minute(tmp_path):
+    """Backups are named to the minute. Back up now pressed again right after one, with the disk full by then, took away that
+    one too: what was cleared away had the same names."""
+    env = _backup_env(tmp_path)
+    (tmp_path / "bin" / "date").write_text('#!/bin/sh\n[ "$*" = +%Y-%m-%d_%H%M ] && { echo 2026-12-25_0300; exit; }\nexec /bin/date "$@"\n')
+    (tmp_path / "bin" / "date").chmod(0o755)
+    said, whole, _ = _turn(env)
+    assert said["state"] == "done" and list(whole) == ["onenas-2026-12-25_0300.dump", "onenas-2026-12-25_0300.env"]
+    for tool, does in (("cp", FULL), ("mv", "exit 1")):
+        _stands_in(tmp_path, tool, does)
+        (tmp_path / "st" / "backup-request").write_text("now")
+        said, there, _ = _turn(env)
+        assert said["state"] == "failed" and there == whole, (tool, there)
+        os.remove(tmp_path / "bin" / tool)
+
+
+def test_a_backup_is_there_to_see_only_once_all_of_it_is(tmp_path):
+    """The pages, and the copy off-site, go by the dump: met before .env was beside it, a backup went off-site without its keys
+    and counted as sent."""
+    env = _backup_env(tmp_path)
+    (tmp_path / "st").mkdir()
+    (tmp_path / "st" / "onenas-settings.json").write_text('{"settings": {}}')
+    for tool in ("cp", "mv", "chown"):                        # what's there as each of these begins, as somebody would find it
+        _stands_in(tmp_path, tool, f'ls "$OUT" >> {tmp_path}/seen; echo . >> {tmp_path}/seen' + ("; exit 0" if tool == "chown" else ""))
+    said, there, _ = _turn({**env, "PUID": "1026"})
+    assert said["state"] == "done" and len(there) == 3
+    found = [names.split() for names in (tmp_path / "seen").read_text().split(".\n")]
+    assert len(found) > 3 and not [names for names in found if any(n.endswith(".dump") for n in names) and len(names) < 3], found
 
 
 def test_a_backup_with_no_env_and_no_settings_to_copy_is_still_one(tmp_path):

@@ -66,28 +66,33 @@ copied() {  # copied FROM TO
 
 run_backup() {
   stamp=$(date +%Y-%m-%d_%H%M)
-  tmp="$OUT/.onenas-$stamp.dump.part"
+  part="$OUT/.onenas-$stamp"
   status running "Backing up"
-  if ! pg_dump -Fc -f "$tmp" 2> "$ST/backup.log"; then
-    rm -f "$tmp"
+  if ! pg_dump -Fc -f "$part.dump.part" 2> "$ST/backup.log"; then
+    rm -f "$part.dump.part"
     status failed "The database backup failed: $(tail -c 200 "$ST/backup.log")"
     return 1
   fi
   # A backup is the database with OneNAS's .env beside it, and its settings as a readable file (no passwords or
   # keys), to load into a fresh install. Without one of them that was there to copy it's no backup: it isn't left
-  # looking like one, the day isn't done, and the older ones stay until there's a whole one.
+  # looking like one, the day isn't done, and the older ones stay until there's a whole one, one that was made in
+  # the same minute too. So the three get their names once all of them are there, and the dump last: the pages and
+  # the copy off-site go by that.
   base="$OUT/onenas-$stamp"; lost=
-  if ! mv "$tmp" "$base.dump" 2> "$ST/backup.log"; then lost="The backup"
-  elif [ -f "$ENVF" ] && ! copied "$ENVF" "$base.env"; then lost="The backup's copy of .env (the keys and passwords)"
-  elif [ -f "$ST/onenas-settings.json" ] && ! copied "$ST/onenas-settings.json" "$base.settings.json"; then lost="The backup's copy of the settings"
+  if [ -f "$ENVF" ] && ! copied "$ENVF" "$part.env.part"; then lost="The backup's copy of .env (the keys and passwords)"
+  elif [ -f "$ST/onenas-settings.json" ] && ! copied "$ST/onenas-settings.json" "$part.settings.json.part"; then lost="The backup's copy of the settings"
   fi
+  for f in env settings.json dump; do
+    [ -n "$lost" ] || [ ! -f "$part.$f.part" ] || mv "$part.$f.part" "$base.$f" 2> "$ST/backup.log" || lost="The backup"
+  done
   if [ -n "$lost" ]; then
-    rm -f "$tmp" "$base.dump" "$base.env" "$base.settings.json"
+    rm -f "$part".*.part
+    [ -s "$base.dump" ] || rm -f "$base.dump" "$base.env" "$base.settings.json"
     status failed "$lost couldn't be written to the backup folder, so this backup wasn't kept: $(tail -c 170 "$ST/backup.log")"
     return 1
   fi
-  chmod 600 "$OUT/onenas-$stamp".* 2>/dev/null
-  hand_over "$OUT/onenas-$stamp".*
+  chmod 600 "$base".* 2>/dev/null
+  hand_over "$base".*
   # Keep the newest KEEP backups (a dump and its .env go together)
   ls -1 "$OUT"/onenas-*.dump 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | while read -r old; do
     rm -f "$old" "${old%.dump}.env" "${old%.dump}.settings.json"
@@ -296,7 +301,7 @@ cut_short() {
   left_running backup-status.json && status failed "The backup was interrupted when the backup service restarted. Press Back up now to make a new one."
   rm -f "$ST/backup-busy"
   # What there was of it, up to the size of a whole one: nothing else would ever clear it away
-  rm -f "$OUT"/.onenas-????-??-??_????.dump.part
+  rm -f "$OUT"/.onenas-????-??-??_????.*.part
   # A restore that was asked for just before this service was stopped, and it's started days later: OneNAS has gone on
   # since, and all of that would make way for the backup. Only looked at here: in the loop below one can rightly
   # have waited this long, behind a backup or a check.
