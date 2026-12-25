@@ -134,8 +134,8 @@ export async function saveSmart(params: Record<string, string>) {
   // An order alone is nothing to look for: the album would hold every file, and the NAS says no to that
   if (!Object.keys(keep).some(k => k !== "sort")) { toast("Search for something first, then save it as a smart album"); return; }
   const name = prompt("Name this smart album:", keep.q || ""); if (!name?.trim()) return;
-  const r = await api<{ id: number }>("/api/albums", { method: "POST", body: { name: name.trim(), smart: keep } });
-  toast(`Made the smart album ${name.trim()}`); location.hash = `#/albums/${r.id}`;
+  const here = sameAddress(), r = await api<{ id: number }>("/api/albums", { method: "POST", body: { name: name.trim(), smart: keep } });
+  toast(`Made the smart album ${name.trim()}`); if (here()) location.hash = `#/albums/${r.id}`;
 }
 
 export async function viewShared() {
@@ -168,7 +168,7 @@ const tick = (id: number, on: boolean) => {
 };
 
 export const actions = {
-  albumNew: () => guard(async () => { const name = prompt("Album name:"); if (!name?.trim()) return; const r = await api<{ id: number }>("/api/albums", { method: "POST", body: { name: name.trim() } }); location.hash = `#/albums/${r.id}`; }),
+  albumNew: () => guard(async () => { const name = prompt("Album name:"); if (!name?.trim()) return; const here = sameAddress(), r = await api<{ id: number }>("/api/albums", { method: "POST", body: { name: name.trim() } }); if (here()) location.hash = `#/albums/${r.id}`; }),
   albumNewSmart: () => { toast("Search for what the album should hold, then choose Save as smart album"); location.hash = "#/search"; },
   albumOpen: el => {
     const a = A.page?.album, it = A.page?.items.find(x => x.id === Number(el.dataset.id)); if (!a || !it) return;
@@ -180,7 +180,7 @@ export const actions = {
   albumRemove: el => guard(async () => { if (!S.sel.size) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { remove: [...S.sel] } }); toast(`Took out ${S.sel.size}`); S.sel.clear(); S.selecting = false; again(Number(el.dataset.id)); }),
   albumMore: el => guard(() => viewAlbum(Number(el.dataset.id), true)),
   albumRename: el => guard(async () => { const name = prompt("New name:", A.page?.album.name ?? ""); if (!name?.trim()) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { name: name.trim() } }); again(Number(el.dataset.id)); }),
-  albumDelete: el => guard(async () => { if (!confirm("Delete this album? The files in it stay where they are.")) return; await api(`/api/albums/${el.dataset.id}`, { method: "DELETE" }); location.hash = "#/albums"; }),
+  albumDelete: el => guard(async () => { if (!confirm("Delete this album? The files in it stay where they are.")) return; const here = sameAddress(); await api(`/api/albums/${el.dataset.id}`, { method: "DELETE" }); if (here()) location.hash = "#/albums"; }),
   albumShare: el => guard(async () => {
     const ids = await pickUsers("Share this album", (A.page?.shared_with ?? []).map(u => u.id), "They'll see it under Shared and Albums, with its photos, even ones outside their own folders."); if (!ids) return;
     await api(`/api/albums/${el.dataset.id}/share`, { method: "PUT", body: { users: ids } }); toast(ids.length ? "Shared" : "Not shared with anyone now"); again(Number(el.dataset.id));

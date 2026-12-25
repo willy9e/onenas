@@ -218,6 +218,21 @@ def test_what_a_button_brings_late_isnt_put_over_the_page_opened_since():
             assert re.search(rf"^  {act}: el => guard\(async \(\) => {{(?:(?!^  \w+: ).)*?; again\((?:id|Number\(el\.dataset\.id\))\);", src, re.S | re.M), act
 
 
+def test_a_button_doesnt_take_you_off_the_page_opened_since():
+    """A new album or playlist opens once it's made, and the list once one is deleted, or two people are put together. With another page
+    opened before the NAS had done it, that one was left again for Albums, Music or People. (Tried in a browser.)"""
+    goes, found = re.compile(r"location\.hash = |(?<![\w.])go\("), []
+    for name in sorted(n for n in os.listdir(os.path.join(ROOT, "app", "web", "src")) if n.endswith(".ts")):
+        acts = _src(name).partition("export const actions")[2]
+        parts = re.findall(r"^  \w+: .*?(?=^  \w+: |^})", acts, re.S | re.M)
+        for act in parts + ([_part(_src(name), "export async function saveSmart(", "\n}\n")] if name == "albums.ts" else []):
+            after = act.partition("await api")[2]
+            for m in goes.finditer(after):
+                found.append(name)
+                assert after[:m.start()].endswith("if (here()) "), (name, act[:60])
+    assert set(found) >= {"albums.ts", "music.ts", "people.ts", "security.ts"} and len(found) >= 10
+
+
 def test_whats_typed_in_a_files_details_is_saved_to_that_file():
     """With one file's category still being saved, another file was opened. The late answer to the save made the first one the
     open file again, under the details of the second, and the summary typed there went to the first. (Tried in a browser.)"""

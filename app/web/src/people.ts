@@ -4,7 +4,7 @@ import { $maybe, api, esc, guard, icon, toast } from "./dom";
 import { canManage } from "./browse";
 import { nasTile } from "./photos";
 import { parseHash } from "./router";
-import { S, onPage, view } from "./state";
+import { S, onPage, sameAddress, view } from "./state";
 
 const P: { list?: People; page?: PersonPage; shown: number } = { shown: 0 };
 const face = (id: number | null, cls = "") => id ? `<img class="facepic ${cls}" src="/api/faces/${id}/thumb" alt="" loading="lazy" decoding="async">` : `<span class="facepic none ${cls}">${icon("users")}</span>`;
@@ -67,19 +67,20 @@ export async function facesInPhoto(itemId: number): Promise<string> {
 
 export const actions = {
   personName: el => guard(async () => {
-    const name = ($maybe<HTMLInputElement>("#pname")?.value ?? "").trim(), id = Number(el.dataset.id);
+    const here = sameAddress(), name = ($maybe<HTMLInputElement>("#pname")?.value ?? "").trim(), id = Number(el.dataset.id);
     try { await api(`/api/people/${id}`, { method: "PUT", body: { name } }); }
     catch (e) {
       if (!String(e).includes("already called") || !confirm(`${name} is already someone else here. Merge them into one?`)) throw e;
       await api(`/api/people/${id}`, { method: "PUT", body: { name, merge: true } });
-      location.hash = "#/people"; return;
+      if (here()) location.hash = "#/people";
+      return;
     }
     toast(name ? `Named ${name}` : "Name cleared"); again(id);
   }),
   personMerge: el => guard(async () => {
     const into = Number($maybe<HTMLSelectElement>("#pmerge")?.value || 0); if (!into) return;
-    const r = await api<{ id: number }>(`/api/people/${el.dataset.id}/merge`, { method: "POST", body: { into } });
-    toast("Merged"); location.hash = `#/people/${r.id}`;
+    const here = sameAddress(), r = await api<{ id: number }>(`/api/people/${el.dataset.id}/merge`, { method: "POST", body: { into } });
+    toast("Merged"); if (here()) location.hash = `#/people/${r.id}`;
   }),
   personHide: el => guard(async () => { await api(`/api/people/${el.dataset.id}`, { method: "PUT", body: { hidden: !!el.dataset.on } }); again(Number(el.dataset.id)); }),
   personMore: el => guard(() => viewPerson(Number(el.dataset.id), true)),
