@@ -6,7 +6,7 @@ import { $, $$, $maybe, api, dirOf, errText, esc, guard, icon, toast } from "./d
 import { signature } from "./pdf";
 import { optsButton, pref } from "./prefs";
 import { openPreview } from "./preview";
-import { onPage, view } from "./state";
+import { onPage, sameAddress, view } from "./state";
 
 interface Stamp { page: number; image: string; x: number; y: number; w: number; h: number }
 interface Draft { form: PdfForm; values: Map<string, string>; stamps: Stamp[] }
@@ -202,7 +202,7 @@ export const actions = {
     const ww = Math.min(w, h * 1.4 * ph / pw * g.ratio), hh = ww * pw / ph / g.ratio;
     D.stamps.push({ page, image: g.url, x: x + (w - ww) / 2, y: y + (h - hh) / 2, w: ww, h: hh }); again(); }),
   fmSave: () => guard(async () => {
-    const d = D; if (!d) return;
+    const d = D, here = sameAddress(); if (!d) return;
     if (!d.values.size && !d.stamps.length) { toast("Nothing filled in yet"); return; }
     const o = await askSave(); if (!o) return;
     let r: { id: number; path: string };
@@ -213,10 +213,11 @@ export const actions = {
       // check and save again. Any other failure is told as it is: when only the NAS's answer got lost, the PDF has been saved.
       const now = errText(e).includes("has changed on the NAS") ? await api<PdfForm>(`/api/pdf/${d.form.id}/form`).catch(() => null) : null;
       if (!now) throw e;
-      d.form = now; d.stamps = d.stamps.filter(s => s.page < now.pages.length); if (D === d) draw();
+      d.form = now; d.stamps = d.stamps.filter(s => s.page < now.pages.length); if (D === d && here()) draw();
       toast(`${now.name} changed on the NAS since you opened it, so nothing was saved. This is the form as it is now, with what you filled in: check it, then save again.`, 9000); return;
     }
     drafts.delete(d.form.id); toast(`Saved ${r.path}`, 5000);
+    if (!here()) return;                                         // another page, or another form, was opened while it was being saved
     if (o.replace) await viewForm({}, String(r.id)); else { D = { ...d, values: new Map(), stamps: [] }; drafts.set(d.form.id, D); draw(); }
-    openPreview(r.id); }),
+    if (here()) openPreview(r.id); }),
 } satisfies Actions;

@@ -1,7 +1,7 @@
 import type { ScanState } from "./state";
 import type { Actions } from "./types";
 import { $, $maybe, api, esc, fmtDate, guard, icon, need, toast } from "./dom";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 import { pref, scanName } from "./prefs";
 import { toSignIn } from "./signed-out";
 
@@ -80,7 +80,8 @@ async function saveScan(el: HTMLInputElement | HTMLButtonElement | null) {
     const r = await api<{ pages: number; path: string; inbox: boolean }>("/api/capture/save", { method: "POST", body: { pages: sc.pages.map(p => ({ id: p.id, corners: p.corners, rotate: p.rotate || 0 })),
       name: ($maybe<HTMLInputElement>("#scanName")?.value ?? sc.name ?? scanName()).trim(), look: $maybe<HTMLSelectElement>("#scanColor")?.value ?? look(sc),
       folder: pref("scan.folder") || undefined, review: pref("scan.review") } });
-    S.scan = null; toast(`Saved ${r.pages} page${r.pages === 1 ? "" : "s"} to ${r.path}${r.inbox ? ". OneNAS will make it searchable and suggest where it goes." : ""}`, 5000); viewScan();
+    S.scan = null; toast(`Saved ${r.pages} page${r.pages === 1 ? "" : "s"} to ${r.path}${r.inbox ? ". OneNAS will make it searchable and suggest where it goes." : ""}`, 5000);
+    if (onPage("scan")()) viewScan();                            // another page may be open by now
   } finally { if (el?.isConnected) { el.disabled = false; el.textContent = "Save PDF"; } }
 }
 

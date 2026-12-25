@@ -134,3 +134,6 @@ export const opening = (name: string) => { page = name; opened++; };
  *  once the answers are in, whether that page is still the one that's open. Drawn without asking, a page left while it
  *  loaded covers the one opened since, and what it leaves in S belongs to another page than the one on the screen. */
 export const onPage = (...names: string[]) => { const n = opened; return () => n === opened && names.includes(page); };
+/** For what a button brings once the NAS has answered: its page drawn again, the player, a book. Called as it's pressed; what comes back
+ *  says whether the same address is still open. The page's name wouldn't do there: the next album or PDF is a page of the same name. */
+export const sameAddress = () => { const at = location.hash; return () => location.hash === at; };

@@ -8,7 +8,7 @@ import { pref, setPrefs } from "./prefs";
 import type { PrefValues } from "./prefs-types";
 import { askPassword, canShare } from "./security";
 import { toSignIn } from "./signed-out";
-import { S, onPage, view } from "./state";
+import { S, onPage, sameAddress, view } from "./state";
 
 export async function viewBrowse(params: Params, rest?: string) {
   const path = rest || "";
@@ -50,7 +50,7 @@ export function dropUpload(el: HTMLElement, where: () => string) {
 }
 
 export async function uploadFiles(fs: File[], path: string) {
-  let done = 0; const failed: string[] = [];
+  let done = 0; const failed: string[] = [], here = sameAddress();
   const t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t);
   for (const f of fs) {
     t.textContent = `Uploading ${done + 1} of ${fs.length}: ${f.name}`;
@@ -60,7 +60,7 @@ export async function uploadFiles(fs: File[], path: string) {
   }
   t.remove();
   toast(failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})` : `Uploaded ${done} file${done === 1 ? "" : "s"}.`, 5000);
-  render();
+  if (here()) render();        // not another page, opened during a long upload: drawn again, it would lose what's half done there
 }
 
 /** How many of the files somebody picked stay where they are, and why the first one does. The NAS names 20 of them at most */
@@ -105,7 +105,7 @@ export async function viewLocked(path: string) {
       <p class="muted">Enter your password to open locked folders in this browser for 10 minutes. What's inside isn't indexed, searched or shared.</p>
       <form id="lkf" class="row" style="justify-content:center"><input type="password" id="lkpw" autocomplete="current-password" placeholder="Password" style="max-width:260px"><button class="primary">Open</button></form></div>`;
     $("#lkpw").focus();
-    $("#lkf").onsubmit = ev => { ev.preventDefault(); guard(async () => { await api("/api/locked/open", { method: "POST", body: { password: $<HTMLInputElement>("#lkpw").value } }); viewLocked(path); }); };
+    $("#lkf").onsubmit = ev => { ev.preventDefault(); guard(async () => { await api("/api/locked/open", { method: "POST", body: { password: $<HTMLInputElement>("#lkpw").value } }); if (here()) viewLocked(path); }); };
     return;
   }
   if (!here()) return;

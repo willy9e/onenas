@@ -4,7 +4,7 @@ import type { Actions, Item, Params, PdfInfo, SearchResult } from "./types";
 import { $, $$, $maybe, api, dirOf, esc, guard, icon, ls, need, toast } from "./dom";
 import { go } from "./router";
 import { chipsHTML } from "./form";
-import { S, onPage, view } from "./state";
+import { S, onPage, sameAddress, view } from "./state";
 
 interface Mark { kind: "black" | "stamp"; x: number; y: number; w: number; h: number; image?: string; label?: string }
 interface Page { item: number; page: number; turn: number; marks: Mark[]; w: number; h: number; key: number }
@@ -210,11 +210,11 @@ export const actions = {
   pdMove: el => { const i = Number(el.dataset.i), j = i + Number(el.dataset.d); [pages[i], pages[j]] = [pages[j], pages[i]]; changed = true; redraw(); },
   pdMark: el => markPage(Number(el.dataset.i)),
   pdTake: () => guard(async () => { const n = await askName("Save these pages", files[0].name.replace(/\.[^.]+$/, "") + " (pages)"); if (n) await saved({ pages: body(picked()), name: n, seen: seen(picked()) }, "Saved"); }),
-  pdSave: () => guard(async () => { const n = await askName("Save as a new file", files[0].name.replace(/\.[^.]+$/, "") + (files.length > 1 ? " (combined)" : " (edited)")); if (!n) return; await saved({ pages: body(pages), name: n, seen: seen(pages) }, "Saved"); changed = false; redraw(); }),
+  pdSave: () => guard(async () => { const here = onPage("pdf"), n = await askName("Save as a new file", files[0].name.replace(/\.[^.]+$/, "") + (files.length > 1 ? " (combined)" : " (edited)")); if (!n) return; await saved({ pages: body(pages), name: n, seen: seen(pages) }, "Saved"); if (here()) { changed = false; redraw(); } }),
   pdReplace: () => guard(async () => {
-    const black = pages.some(p => p.marks.some(m => m.kind === "black"));
+    const id = files[0].id, here = sameAddress(), black = pages.some(p => p.marks.some(m => m.kind === "black"));
     if (!confirm(`Replace ${files[0].name}? The one before is kept under its Earlier versions.${black ? " That earlier version still has what you blacked out." : ""}`)) return;
-    await saved({ pages: body(pages), replace: files[0].id, seen: seen(pages) }, "Replaced"); await viewPdf({}, String(files[0].id)); }),
+    await saved({ pages: body(pages), replace: id, seen: seen(pages) }, "Replaced"); if (here()) await viewPdf({}, String(id)); }),
   pdSplit: () => guard(async () => { const v = prompt("How many pages in each file?", "1"); if (!v) return;
     const r = await api<{ made: { path: string }[] }>("/api/pdf/split", { method: "POST", body: { item: files[0].id, every: Number(v) || 1 } }); toast(`Made ${r.made.length} files next to it`, 4000); }),
 } satisfies Actions;

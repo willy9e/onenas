@@ -3,6 +3,7 @@
 import type { Actions, AlbumCard, AlbumPage, Item, SharedPage } from "./types";
 import { $maybe, api, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
 import { pref } from "./prefs";
+import { parseHash } from "./router";
 import { S, onPage, view } from "./state";
 
 const browseLink = (p: string) => `#/browse/${p.split("/").map(encodeURIComponent).join("/")}`;
@@ -61,6 +62,9 @@ async function viewAlbum(id: number, more = false) {
     ${p.items.length ? `<div class="pgrid">${p.items.map(it => tileFor(a, it)).join("")}</div>` : `<div class="empty">${a.smart ? "Nothing matches this search yet." : "Nothing in this album yet. Select photos or files elsewhere and choose Add to album."}</div>`}
     ${A.shown < d.total ? `<div style="text-align:center;margin:14px"><button class="sm" data-act="albumMore" data-id="${id}">Show more</button></div>` : ""}`;
 }
+
+/** An album drawn again after a change to it, if it's still the one that's open: not over the list, or over another album */
+const again = (id: number) => { if (parseHash().rest === String(id)) viewAlbum(id); };
 
 function lightbox(a: AlbumPage["album"], it: Item) {
   const big = a.mine ? `/api/thumb/${it.id}?size=large` : `/api/albums/${a.id}/thumb/${it.id}?size=large`;
@@ -169,13 +173,13 @@ export const actions = {
   },
   albumPick: (el, e) => { e.stopPropagation(); tick(Number(el.dataset.id), el.checked); },
   albumSelect: el => { S.selecting = !S.selecting; S.sel.clear(); viewAlbum(Number(el.dataset.id)); },
-  albumRemove: el => guard(async () => { if (!S.sel.size) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { remove: [...S.sel] } }); toast(`Took out ${S.sel.size}`); S.sel.clear(); S.selecting = false; viewAlbum(Number(el.dataset.id)); }),
+  albumRemove: el => guard(async () => { if (!S.sel.size) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { remove: [...S.sel] } }); toast(`Took out ${S.sel.size}`); S.sel.clear(); S.selecting = false; again(Number(el.dataset.id)); }),
   albumMore: el => guard(() => viewAlbum(Number(el.dataset.id), true)),
-  albumRename: el => guard(async () => { const name = prompt("New name:", A.page?.album.name ?? ""); if (!name?.trim()) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { name: name.trim() } }); viewAlbum(Number(el.dataset.id)); }),
+  albumRename: el => guard(async () => { const name = prompt("New name:", A.page?.album.name ?? ""); if (!name?.trim()) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { name: name.trim() } }); again(Number(el.dataset.id)); }),
   albumDelete: el => guard(async () => { if (!confirm("Delete this album? The files in it stay where they are.")) return; await api(`/api/albums/${el.dataset.id}`, { method: "DELETE" }); location.hash = "#/albums"; }),
   albumShare: el => guard(async () => {
     const ids = await pickUsers("Share this album", (A.page?.shared_with ?? []).map(u => u.id), "They'll see it under Shared and Albums, with its photos, even ones outside their own folders."); if (!ids) return;
-    await api(`/api/albums/${el.dataset.id}/share`, { method: "PUT", body: { users: ids } }); toast(ids.length ? "Shared" : "Not shared with anyone now"); viewAlbum(Number(el.dataset.id));
+    await api(`/api/albums/${el.dataset.id}/share`, { method: "PUT", body: { users: ids } }); toast(ids.length ? "Shared" : "Not shared with anyone now"); again(Number(el.dataset.id));
   }),
   albumAddOne: el => guard(() => addToAlbum([Number(el.dataset.id)])),
   albumAddSel: () => guard(() => addToAlbum([...S.sel])),

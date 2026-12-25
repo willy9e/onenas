@@ -3,6 +3,7 @@ import type { Actions, FaceInPhoto, People, PersonPage } from "./types";
 import { $maybe, api, esc, guard, icon, toast } from "./dom";
 import { canManage } from "./browse";
 import { nasTile } from "./photos";
+import { parseHash } from "./router";
 import { S, onPage, view } from "./state";
 
 const P: { list?: People; page?: PersonPage; shown: number } = { shown: 0 };
@@ -52,6 +53,9 @@ async function viewPerson(id: number, more = false) {
     ${P.shown < d.total ? `<div style="text-align:center;margin:14px"><button class="sm" data-act="personMore" data-id="${id}">Show more</button></div>` : ""}`;
 }
 
+/** A person's page drawn again after a change to it, if it's still the one that's open: not over the list, or over somebody else's */
+const again = (id: number) => { if (parseHash().rest === String(id)) viewPerson(id); };
+
 /** "In this photo: Anna, Ben" in a photo's details, with a way to name or correct each face */
 export async function facesInPhoto(itemId: number): Promise<string> {
   const f = await api<FaceInPhoto[]>(`/api/items/${itemId}/faces`).catch((): FaceInPhoto[] => []);
@@ -70,14 +74,14 @@ export const actions = {
       await api(`/api/people/${id}`, { method: "PUT", body: { name, merge: true } });
       location.hash = "#/people"; return;
     }
-    toast(name ? `Named ${name}` : "Name cleared"); viewPerson(id);
+    toast(name ? `Named ${name}` : "Name cleared"); again(id);
   }),
   personMerge: el => guard(async () => {
     const into = Number($maybe<HTMLSelectElement>("#pmerge")?.value || 0); if (!into) return;
     const r = await api<{ id: number }>(`/api/people/${el.dataset.id}/merge`, { method: "POST", body: { into } });
     toast("Merged"); location.hash = `#/people/${r.id}`;
   }),
-  personHide: el => guard(async () => { await api(`/api/people/${el.dataset.id}`, { method: "PUT", body: { hidden: !!el.dataset.on } }); viewPerson(Number(el.dataset.id)); }),
+  personHide: el => guard(async () => { await api(`/api/people/${el.dataset.id}`, { method: "PUT", body: { hidden: !!el.dataset.on } }); again(Number(el.dataset.id)); }),
   personMore: el => guard(() => viewPerson(Number(el.dataset.id), true)),
   faceName: el => guard(async () => {
     const name = prompt("Who is this?"); if (!name?.trim()) return;

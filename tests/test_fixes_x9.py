@@ -186,6 +186,38 @@ def test_a_page_asks_under_the_name_the_menu_opens_it_by():
     assert at == sorted(at)
 
 
+def test_what_a_button_brings_late_isnt_put_over_the_page_opened_since():
+    """A page drew itself again once what it had been asked to save was saved, and a film or a book opened once it had been read
+    in, whatever page was open by then: Scan under the Trash's address, one album or PDF form over another, a film that started
+    to play a page further on. (Tried in a browser, with an answer that took a second.) The page's name isn't enough to go by
+    there: another album is a page of the same name."""
+    assert "export const sameAddress = () => { const at = location.hash; return () => location.hash === at; };" in _src("state.ts")
+
+    def in_turn(part, *lines):               # noted before the wait, and asked after it, before anything is drawn
+        at = [part.index(x) for x in lines]
+        assert at == sorted(at), lines
+    in_turn(_part(_src("form.ts"), "  fmSave:", "\n} satisfies"), "here = sameAddress();", '"/api/pdf/fill"', "if (D === d && here()) draw();",
+            "if (!here()) return;", "await viewForm({}", "draw(); }", "if (here()) openPreview(r.id);")
+    pdf = _src("pdf.ts")
+    in_turn(_part(pdf, "  pdSave:", "  pdReplace:"), 'here = onPage("pdf")', "await saved(", "if (here()) { changed = false; redraw(); }")
+    in_turn(_part(pdf, "  pdReplace:", "  pdSplit:"), "here = sameAddress()", "await saved(", "if (here()) await viewPdf({}, String(id));")
+    # the pages just saved are gone from Scan, also when it was left and opened again meanwhile
+    in_turn(_part(_src("scan.ts"), "async function saveScan(", "\n}\n"), '"/api/capture/save"', "S.scan = null;", 'if (onPage("scan")()) viewScan();')
+    browse = _src("browse.ts")
+    in_turn(_part(browse, "export async function uploadFiles(", "\n}\n"), "here = sameAddress();", "await fetch(", "if (here()) render();")
+    in_turn(_part(browse, "export async function viewLocked(", "\n}\n"), 'here = onPage("browse");', '"/api/locked/open"', "if (here()) viewLocked(path);")
+    in_turn(_part(_src("player.ts"), "export async function openPlayer(", "\n}\n"), "here = sameAddress(), info = await api", "if (!here()) return;", "draw();")
+    reader = _src("reader.ts")
+    for kind in ("epub", "pages"):
+        in_turn(_part(reader, f"async function {kind}(", "\n}\n"), "here = sameAddress(),", "await api", "if (!here()) return;", "shell(title")
+    in_turn(_part(reader, "export async function openReader(", "\n}\n"), "await pages(", "if (!R) return;", '$("#rdx").onclick')
+    for file, view, acts in (("albums.ts", "viewAlbum", ("albumRemove", "albumRename", "albumShare")), ("people.ts", "viewPerson", ("personName", "personHide"))):
+        src = _src(file)
+        assert f"const again = (id: number) => {{ if (parseHash().rest === String(id)) {view}(id); }};" in src
+        for act in acts:
+            assert re.search(rf"^  {act}: el => guard\(async \(\) => {{(?:(?!^  \w+: ).)*?; again\((?:id|Number\(el\.dataset\.id\))\);", src, re.S | re.M), act
+
+
 def test_what_lies_over_a_page_goes_when_another_one_opens():
     """Back is how a box is closed on a phone. It opened the page before and left the box lying on top of that one: Add a
     phone, a folder to pick, the photo on the screen, a page's own options. (Tried in a browser: thirteen of thirteen stayed.)"""

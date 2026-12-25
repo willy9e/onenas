@@ -3,6 +3,7 @@
 import type { PlayInfo, PlaySession } from "./types";
 import { $, api, errText, esc, guard, icon, ls, toast } from "./dom";
 import { pref } from "./prefs";
+import { sameAddress } from "./state";
 
 interface HlsLib { new(o?: Record<string, unknown>): HlsPlayer; isSupported(): boolean }
 interface HlsPlayer { loadSource(u: string): void; attachMedia(v: HTMLVideoElement): void; destroy(): void; on(e: string, f: (e: string, d: { fatal: boolean }) => void): void }
@@ -34,7 +35,8 @@ const total = () => P?.info.duration || (P ? P.off + (vid()?.duration || 0) : 0)
 
 export async function openPlayer(what: PlayWhat) {
   $("#player audio") && $<HTMLAudioElement>("#player audio").pause();
-  const info = await api<PlayInfo>(`/api/play/${what.id}`);
+  const here = sameAddress(), info = await api<PlayInfo>(`/api/play/${what.id}`);
+  if (!here()) return;         // a disk that was asleep can take ten seconds, and the page was left meanwhile
   if (!info.video) throw new Error("There's no video in that file, or it couldn't be read");
   if (!$("#vp")) draw();
   P = { what, info, off: 0, ses: null, hls: null, height: Number(ls("vheight")) || 0, audio: null, subs: "", saved: Date.now(), direct: false, beat: 0, drag: false, busy: false, nextT: 0 };
