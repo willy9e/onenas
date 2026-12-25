@@ -378,3 +378,34 @@ def test_a_decision_on_a_file_that_is_private_by_now_isnt_undone_by_others(cl):
     assert bob.post("/api/suggestions/undo", json={"filter": {}}).json()["done"] == 1 and waiting() == [note]
     assert ann.post(f"/api/suggestions/{letter}/undo").status_code == ann.post("/api/suggestions/undo", json={"ids": [bill]}).status_code == 200
     assert waiting() == [letter, bill, note]
+
+
+def test_undo_in_history_takes_no_folder_along_that_browse_wouldnt(cl):
+    """A folder that was put back from the Trash goes in again with Undo in History, with whatever is in it by then: a
+    folder that was locked since, or, where the owner had put back the folder of everybody's private ones, all of those."""
+    _account(cl, "Ann"), _account(cl, "Bob")
+    ann, bob = _signin("Ann"), _signin("Bob")
+    kept = ("Users/Ann/diary.txt", "Users/Bob/own.txt", "Apart/Papers/bill.txt", "Apart/Papers/IDs/passport.txt")
+    for f in (*kept[:3], "Apart/Trip/map.txt"):
+        _file(f)
+
+    def there_and_back(path):
+        """The numbers of a folder's way into the Trash and of the one out of it again."""
+        assert cl.post("/api/fs/trash", json={"folders": [path]}).json()["trashed"] == 1
+        assert cl.post("/api/trash/restore", json={"paths": [cl.get("/api/moves").json()[0]["to_path"]]}).json()["paths"] == [path]
+        return [m["id"] for m in cl.get("/api/moves").json()[1::-1]]
+
+    def undo(who, m):
+        return who.post(f"/api/moves/{m}/undo").status_code
+
+    def there(*rels):
+        return all(os.path.exists(os.path.join(_root(), r)) for r in rels)
+    (_, papers), (gone, homes), (hers_gone, hers), (_, trip) = (there_and_back(p) for p in ("Apart/Papers", "Users", "Users/Ann", "Apart/Trip"))
+    _file(kept[3])
+    assert cl.post("/api/locked", json={"path": "Apart/Papers/IDs"}).status_code == 200
+    assert [undo(who, m) for who, m in ((bob, papers), (cl, papers), (ann, homes), (bob, homes), (bob, hers), (ann, hers))] == [409] * 6 and there(*kept)
+    assert undo(bob, trip) == 200 and there("_to_delete/Apart/Trip/map.txt")            # that one may go
+    # and out of the Trash: everybody's by the owner alone, somebody's own by themselves too
+    assert undo(cl, homes) == 200 and not there("Users")
+    assert undo(bob, gone) == 409 and undo(cl, gone) == 200 and there(*kept)
+    assert undo(cl, hers) == 200 and undo(bob, hers_gone) == 409 and undo(ann, hers_gone) == 200 and there(*kept)

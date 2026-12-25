@@ -525,14 +525,23 @@ def _whole_folder(conn, m):
 
 
 def _move_folder(conn, src_rel, dst_rel):
-    """A whole folder, moved as Browse does it, and like there not out of a locked one. Nor onto a drive
-    that isn't there right now: what's put into the empty folder it leaves on the NAS is out of sight as
-    soon as the drive is back."""
+    """A whole folder, moved as Browse does it, and like there not out of a locked one, nor one that Browse and
+    the Trash wouldn't take along: everybody's private folders, an account's own, one with a locked folder inside.
+    Nor onto a drive that isn't there right now: what's put into the empty folder it leaves on the NAS is out of
+    sight as soon as the drive is back."""
+    from fastapi import HTTPException
     from . import files, locked, storage
     if locked.is_locked(conn, src_rel):
         raise MoveError("That's in a locked folder")
     if locked.is_locked(conn, dst_rel, storage.offline(conn)):
         raise MoveError("The drive it was on isn't connected right now")
+    try:
+        if _trashed(src_rel):
+            files._was_seen(src_rel)
+        else:
+            files._whole(conn, src_rel)
+    except HTTPException as e:
+        raise MoveError(e.detail) from None
     dst = os.path.join(config.DATA_ROOT, dst_rel)
     make_dirs(os.path.dirname(dst))
     files._mv(os.path.join(config.DATA_ROOT, src_rel), dst)
