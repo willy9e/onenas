@@ -351,12 +351,16 @@ export function ruleForm(r: Partial<Rule> = {}) {
   document.body.appendChild(bg);
   const form = $<HTMLFormElement>("#rform");
   const body = () => { const o: Record<string, unknown> = Object.fromEntries(new FormData(form)); o.add_tags = String(o.add_tags || "").split(",").map(s => s.trim()).filter(Boolean); o.enabled = r.enabled ?? true; return o; };
+  // The count comes a moment after the typing, and then when the NAS has looked. By then the form may be closed, another
+  // rule's may be open in its place, or more may be typed: the line is this form's own, and gets the newest count only
+  let asked = 0;
   const test = debounce(async () => {
-    if (!(form.elements.namedItem("pattern") as HTMLInputElement | null)?.value.trim()) return;
+    const n = ++asked, line = $("#rtest", form), late = () => n !== asked || !form.isConnected;
+    if (late() || !(form.elements.namedItem("pattern") as HTMLInputElement | null)?.value.trim()) return;
     try {
       const t = await api<{ matched: number; sample: { path: string }[] }>("/api/rules/test", { method: "POST", body: body() });
-      $("#rtest").innerHTML = `Matches <b>${t.matched.toLocaleString()}</b> files${t.sample.length ? `<div class="sample">${t.sample.map(s => esc(s.path)).join("<br>")}</div>` : ""}`;
-    } catch (e) { $("#rtest").innerHTML = `<span class="err">${esc(errText(e))}</span>`; }
+      if (!late()) line.innerHTML = `Matches <b>${t.matched.toLocaleString()}</b> files${t.sample.length ? `<div class="sample">${t.sample.map(s => esc(s.path)).join("<br>")}</div>` : ""}`;
+    } catch (e) { if (!late()) line.innerHTML = `<span class="err">${esc(errText(e))}</span>`; }
   }, 400);
   form.oninput = test; test();
   bg.onclick = e => { if (e.target === bg || tgtEl(e).dataset.m === "cancel") bg.remove(); };

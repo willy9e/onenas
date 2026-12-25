@@ -94,3 +94,24 @@ def test_a_files_picture_plays_only_where_the_options_for_photos_and_videos_say_
     opts = _between(_page("prefs.ts"), '["photos", "Photos & videos", [', "\n  ]],")
     assert '{ k: "photos.live", label: "Live Photos", opts: yes("Play their motion when you hover or press", "Show them as stills") }' in opts
     assert '{ k: "photos.autoplay", label: "Videos", opts: yes("Play a preview when you hover", "Don\'t") }' in opts
+
+
+# ---------------------------------------------------------------- Rules: a rule's form closed before its count is in
+def test_a_rules_count_of_matching_files_goes_to_its_own_form_or_nowhere():
+    """A rule's form says how many files its pattern matches, a moment after the typing and when the NAS has looked. Closed
+    before that, the count was written into a line that had gone with the form: an error in the browser's console. With
+    another rule's form opened meanwhile it went there, under a pattern it wasn't counted for."""
+    form = _between(_page("review.ts"), "export function ruleForm(", "\n}\n")
+    test = _between(form, "const test = debounce(async () => {", "}, 400);")
+    # the line is looked up in this form, once, before the NAS is asked: not on the page, where another form's may be by then
+    line = re.search(r'const n = \+\+asked, line = \$\("#rtest", form\), late = \(\) => n !== asked \|\| !form\.isConnected;', test)
+    assert line, "the count is written wherever a line by that name is when it comes"
+    assert '$("#rtest")' not in form
+    # a form that's gone isn't counted for, and the NAS isn't asked
+    stop = test.index("if (late() || !(form.elements.namedItem(\"pattern\") as HTMLInputElement | null)?.value.trim()) return;")
+    assert line.end() < stop < test.index("await api<")
+    # the count and what the NAS says against the pattern (a regex that isn't one) both go to that line, when it's still wanted
+    assert re.search(r"if \(!late\(\)\) line\.innerHTML = `Matches <b>\$\{t\.matched\.toLocaleString\(\)\}</b> files", test)
+    assert re.search(r'\} catch \(e\) \{ if \(!late\(\)\) line\.innerHTML = `<span class="err">\$\{esc\(errText\(e\)\)\}</span>`; \}', test)
+    assert test.count("line.innerHTML =") == 2 and "let asked = 0;" in form[:form.index("const test = debounce(")]
+    assert "form.oninput = test; test();" in form            # counted as it's typed, and once for a rule that's opened to be changed
