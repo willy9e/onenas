@@ -2,7 +2,7 @@
 // book and comic reader in reader.ts.
 import type { Actions, Item, LibCard, LibFile, LibGoing, LibList, LibOne, Library, Params, PlayInfo } from "./types";
 import { $, $maybe, api, esc, guard, icon, toast } from "./dom";
-import { hms, playQueue } from "./music";
+import { hms, playOn, playQueue } from "./music";
 import { openPlayer } from "./player";
 import { openReader, readable } from "./reader";
 import { pref } from "./prefs";
@@ -93,7 +93,7 @@ async function viewOne(tab: Tab, id: number) {
     if (tab === "movies") btns.push(...d.files.map((f, i) => `<button class="${i ? "" : "primary"}" data-act="libPlay" data-id="${f.id}">${icon("play")} ${f.position ? `Resume · ${hms((f.duration ?? 0) - f.position)} left` : "Play"}${d.files.length > 1 ? ` <span class="small">${esc(f.resolution || f.name)}</span>` : ""}</button>`),
       started ? `<button data-act="libPlay" data-id="${nxt.id}" data-at="0">From the start</button>` : "");
     if (tab === "shows") btns.push(`<button class="primary" data-act="libPlay" data-id="${nxt.id}">${icon("play")} ${started ? "Resume" : "Play"} ${esc(code(nxt))}</button>`);
-    if (tab === "audiobooks") btns.push(`<button class="primary" data-act="libListen" data-id="${nxt.id}">${icon("play")} ${started || d.seen ? "Carry on" : "Listen"}</button>`, started || d.seen ? `<button data-act="libListen" data-id="${d.files[0].id}" data-at="0">From the start</button>` : "");
+    if (tab === "audiobooks") btns.push(`<button class="primary" data-act="libListen" data-id="${nxt.id}" data-next="1">${icon("play")} ${started || d.seen ? "Carry on" : "Listen"}</button>`, started || d.seen ? `<button data-act="libListen" data-id="${d.files[0].id}" data-at="0">From the start</button>` : "");
     if (tab === "books") btns.push(...d.files.map(f => readable(f.ext) ? `<button class="primary" data-act="libRead" data-id="${f.id}">${icon("book")} ${f.position && !f.done ? `Carry on · ${Math.round(f.position * 100)}%` : "Read"}</button>` : ""));
     if (tab !== "shows") btns.push(`<a class="btn" href="/api/file/${nxt.id}?download=true">${icon("download")} Download</a>`);
     btns.push(`<button data-act="libSeen" data-done="${d.seen >= d.n ? "" : "1"}">${d.seen >= d.n ? "Mark as not finished" : tab === "movies" || tab === "shows" ? "Mark as watched" : "Mark as finished"}</button>`);
@@ -142,8 +142,12 @@ export async function playVideo(id: number, at?: number) {
     queue: show && d ? d.files.filter(x => x.episode != null || x.id === id).map(x => ({ id: x.id, title: `${d?.title} · ${code(x)} ${x.title}` })) : [], onClose: () => { if (parseHash().route === "library") { one = null; render(); } } });
 }
 
-async function listen(id: number, at?: number) {
-  const d = one && one.files.some(f => f.id === id) ? one : await api<LibOne>(`/api/library/audiobooks/one?id=${id}`);
+/** Listen to one part of a book, from `at` or else where it was left; with `next`, to the part that's to go on with by now.
+ *  Both are asked for as it's pressed: the book plays on below its page, which may have been open for hours */
+async function listen(id: number, at?: number, next = false) {
+  const d = at != null && one?.files.some(f => f.id === id) ? one : await api<LibOne>(`/api/library/audiobooks/one?id=${id}`);
+  if (next) id = d.next ?? id;
+  if (at == null && playOn(id)) return;
   const q = d.files.map((f): Item => ({ id: f.id, name: f.name, path: f.path, title: d.files.length > 1 ? f.title : d.title ?? f.title, artist: d.author ?? "", album: d.title ?? "" }));
   const i = Math.max(0, q.findIndex(x => x.id === id)), f = d.files[i];
   playQueue(q, i, { book: true, at: at ?? (f.done ? 0 : f.position) });
@@ -158,7 +162,7 @@ const seen = (ids: number[], done: boolean) => guard(async () => { await api("/a
 
 export const actions = {
   libPlay: el => guard(() => playVideo(Number(el.dataset.id), el.dataset.at == null ? undefined : Number(el.dataset.at))),
-  libListen: el => guard(() => listen(Number(el.dataset.id), el.dataset.at == null ? undefined : Number(el.dataset.at))),
+  libListen: el => guard(() => listen(Number(el.dataset.id), el.dataset.at == null ? undefined : Number(el.dataset.at), !!el.dataset.next)),
   libRead: el => guard(() => read(Number(el.dataset.id))),
   libGo: el => guard(async () => { const g = going[Number(el.dataset.i)]; if (!g) return; one = null;
     if (g.kind === "book") { one = await api<LibOne>(`/api/library/books/one?id=${g.id}`); await read(g.id); } else if (g.kind === "audiobook") await listen(g.id); else await playVideo(g.id, g.position); }),

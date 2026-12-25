@@ -222,6 +222,21 @@ def test_starting_another_file_keeps_the_place_in_the_one_playing():
     assert loaded.rfind("p.long = false;", 0, ask) > loaded.index("p.long = p.book || ") and ".finally(() => { p.long = true; })" in loaded[ask:]
 
 
+def test_listen_goes_on_where_the_book_is_by_now():
+    """The player goes on below a book's page. Pressing Carry on there again, an hour later, started at the place, and in the part,
+    the book was at when the page was opened."""
+    js = _page("library.ts")
+    listen = _between(js, "async function listen(", "\n}\n")
+    assert re.search(r"const d = at != null && one\?\.files\.some\([^;]*\) \? one : await api<LibOne>\(`/api/library/audiobooks/one\?id=\$\{id\}`\);", listen)     # a chapter's place is on the page
+    assert "if (next) id = d.next ?? id;" in listen
+    main = re.search(r'<button class="primary" data-act="libListen" data-id="\$\{nxt\.id\}"([^>]*)>', js)[1]
+    assert 'data-next="1"' in main and "!!el.dataset.next" in js[js.index("  libListen:"):]
+    # in the player already: it knows the place to the second, and the NAS hears of it now and then
+    assert listen.index("if (at == null && playOn(id)) return;") < listen.index("playQueue(")
+    on = _between(_page("music.ts"), "export function playOn(", "\n}\n")
+    assert "S.player?.book" in on and "S.player.cur?.id === id" in on and "!au.ended" in on and "au.play()" in on
+
+
 # ---------------------------------------------------------------- Ask: the conversation this browser keeps
 def test_ask_keeps_a_changes_card_as_it_is_now():
     """The conversation was kept only when an answer had come: after a reload a change's card was gone, or back to "not done

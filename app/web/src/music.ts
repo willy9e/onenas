@@ -176,6 +176,15 @@ function leaveOff() {
   if (au && !au.ended) savePos(false);
 }
 
+/** Go on with a book that's in the player already. It knows the place there to the second; the NAS is told of it now and
+ *  then. False when that part isn't the one in the player, or has come to its end there */
+export function playOn(id: number) {
+  const au = $maybe<HTMLAudioElement>("#player audio");
+  const here = !!S.player?.book && S.player.cur?.id === id && !!au && au.readyState > 0 && !au.ended;
+  if (here) au.play().catch(() => {});
+  return here;
+}
+
 export function savePos(done: boolean) {
   const p = S.player, au = $maybe<HTMLAudioElement>("#player audio"); if (!p || !p.cur || !au || !p.long) return;
   p.saved = Date.now();
