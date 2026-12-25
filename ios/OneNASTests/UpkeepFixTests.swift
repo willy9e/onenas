@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import OneNAS
 
@@ -34,5 +35,52 @@ final class UpkeepFixTests: XCTestCase {
         XCTAssertEqual(told("Bills/2026/gas.pdf", "gas.pdf"), Filing.Told(name: "gas.pdf", from: "Bills/2026", to: "Top folder"))
         XCTAssertEqual(told("gas.pdf", "Bills/gas.pdf"), Filing.Told(name: "gas.pdf", from: "Top folder", to: "Bills"))
         XCTAssertEqual(told("gas.pdf", "_to_delete/gas.pdf"), Filing.Told(name: "gas.pdf", from: "Top folder", to: "Trash"))
+    }
+
+    // MARK: What a page asks again by itself
+
+    private static let nas = OneNASClient(base: URL(string: "http://nas:8484")!, token: "abc")
+
+    private static func saysSo(_ path: String, method: String = "GET") -> Bool {
+        nas.request(path, method: method).value(forHTTPHeaderField: "X-OneNAS-By-Itself") == "1"
+    }
+
+    /// The NAS makes its thumbnails and finds faces while nobody uses it, and can't tell a page that's
+    /// only open from somebody who presses something: the app has to say so.
+    func testWhatAPageAsksByItselfSaysSo() async {
+        XCTAssertFalse(Self.saysSo("/api/settings"))
+        await OneNASClient.byItself {
+            XCTAssertTrue(Self.saysSo("/api/settings"))
+            // What's asked side by side, as most pages do, is asked by itself too
+            async let one = Self.saysSo("/api/connections")
+            let other = await Task { Self.saysSo("/api/drives/sda") }.value
+            let both = await (one, other)
+            XCTAssertTrue(both.0 && both.1)
+            // A change is somebody's
+            XCTAssertFalse(Self.saysSo("/api/locked/lock", method: "POST"))
+        }
+        XCTAssertFalse(Self.saysSo("/api/settings"))
+    }
+
+    @MainActor
+    func testAPageThatKeepsItselfCurrentAsksByItself() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let asked = expectation(description: "asked again by itself, twice")
+        asked.expectedFulfillmentCount = 2
+        asked.assertForOverFulfill = false
+        var said: [Bool] = []
+        let page = Text(verbatim: "Status")
+            .keepsCurrent(every: 0.05) {
+                said.append(Self.saysSo("/api/selfcheck"))
+                asked.fulfill()
+            }
+            .environment(\.scenePhase, .active)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: page)
+        window.isHidden = false
+        await fulfillment(of: [asked], timeout: 10)
+        window.isHidden = true
+        window.rootViewController = nil
+        XCTAssertFalse(said.contains(false))
     }
 }

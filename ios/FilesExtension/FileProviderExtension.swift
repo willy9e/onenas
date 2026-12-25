@@ -657,7 +657,7 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
         while !Task.isCancelled {
             do {
                 let nas = try await FileProviderExtension.nas()
-                let now = try await FilesItem.children(of: mark, with: nas)
+                let now = try await OneNASClient.byItself { try await FilesItem.children(of: mark, with: nas) }
                 // What had to wait can go on: iOS waits longer each time before it tries again by itself
                 if wasAway || now.hasWaiting { try? await manager.signalErrorResolved(NSFileProviderError(.serverUnreachable)) }
                 (wasAway, hasSaidSo) = (false, false)

@@ -455,9 +455,20 @@ final class OneNASClient: Sendable {
     /// Letters, digits and -._~ only: a + or & in a file's name must not be read as a space or a new field.
     private static let queryValue = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
 
+    /// Whether it's a page that asks just now, as some do again and again while they're open, and not somebody
+    /// who pressed something. Whatever somebody asks holds off what the NAS does in its quiet minutes:
+    /// thumbnails, faces, photo search. A OneNAS that doesn't know the header pays it no heed.
+    @TaskLocal private static var isAskedByItself = false
+
+    /// Whatever `ask` reads from the NAS is asked by the page itself. A change is always somebody's.
+    nonisolated(nonsending) static func byItself<T>(_ ask: nonisolated(nonsending) () async throws -> T) async rethrows -> T {
+        try await $isAskedByItself.withValue(true, operation: ask)
+    }
+
     func request(_ path: String, _ params: [String: String] = [:], method: String = "GET") -> URLRequest {
         var req = authorized(url(path, params))
         req.httpMethod = method
+        if Self.isAskedByItself, method == "GET" { req.setValue("1", forHTTPHeaderField: "X-OneNAS-By-Itself") }
         return req
     }
 

@@ -62,7 +62,7 @@ struct DriveView: View {
             for _ in 0..<12 {
                 try? await Task.sleep(for: .seconds(10))
                 if Task.isCancelled { return }
-                await load()
+                await OneNASClient.byItself(load)
                 if detail.value?.checked != asked.before {
                     self.asked = nil
                     return

@@ -84,7 +84,7 @@ struct LockedFolderView: View {
         // it was locked again from a folder inside this one.
         .onChange(of: FilesExtra.LockedTime.shared.ends) { _, ends in
             guard ends == nil, isOpen else { return }
-            if FilesExtra.LockedTime.shared.isSure { cover(with: .here(.shut)) } else { Task { await load() } }
+            if FilesExtra.LockedTime.shared.isSure { cover(with: .here(.shut)) } else { Task { await OneNASClient.byItself(load) } }
         }
         // Left while a file was on its way: it isn't fetched again when the page comes back
         .onDisappear { wanted = nil }

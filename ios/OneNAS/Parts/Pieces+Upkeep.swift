@@ -364,7 +364,7 @@ extension View {
     /// Asks the NAS again every so many seconds, for as long as `waiting` says there's something to
     /// come. Only while the page is looked at: music keeps the app going behind the lock screen, and
     /// it would ask all the while for a page nobody sees. The web's timer rests in a hidden tab too.
-    /// Back in the app, it asks at once.
+    /// Back in the app, it asks at once. The NAS is told that it's the page that asks (`byItself`).
     func keepsCurrent(every seconds: Double, while waiting: Bool = true, _ load: @escaping () async -> Void) -> some View {
         modifier(KeepsCurrent(seconds: seconds, waiting: waiting, load: load))
     }
@@ -389,7 +389,7 @@ private struct KeepsCurrent: ViewModifier {
             // The page has only just loaded, unless it's the app that was come back to
             if wasLeft { wasLeft = false } else { try? await Task.sleep(for: .seconds(seconds)) }
             while !Task.isCancelled {
-                await load()
+                await OneNASClient.byItself(load)
                 try? await Task.sleep(for: .seconds(seconds))
             }
         }

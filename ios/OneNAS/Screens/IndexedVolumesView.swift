@@ -69,7 +69,7 @@ struct IndexedVolumesView: View {
             for _ in 0..<10 {
                 try? await Task.sleep(for: .seconds(5))
                 if Task.isCancelled { return }
-                await load()
+                await OneNASClient.byItself(load)
                 if layout?.checked != asked.before {
                     self.asked = nil
                     return
