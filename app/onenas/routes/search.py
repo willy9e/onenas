@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from psycopg.types.json import Jsonb
 
 from .. import accounts, config, locked, memo, organize, reading, scanner
-from ..files import _leads
+from ..files import _in_reach, _leads
 from .common import (
     ITEM_COLS,
     SORTS,
@@ -285,7 +285,7 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
             (folder, BROWSE_MAX + 1)).fetchall()          # one more than it lists, to know whether there are more
         _live_pairs(c, files)
         lockd = locked.folders(c)
-    if folder and not accounts.is_owner() and not all(accounts.in_scope(at) and not locked.is_locked(None, at, lockd) for at in (folder, _leads(folder))):
+    if folder and not accounts.is_owner() and not all(_in_reach(at) and not locked.is_locked(None, at, lockd) for at in (folder, _leads(folder, lockd))):
         # To other accounts a locked folder isn't there, nor somebody's private one that a link on the NAS leads to:
         # the answer a folder that never was gets, word for word
         return {"path": folder, "folders": [], "files": [], "missing": True}

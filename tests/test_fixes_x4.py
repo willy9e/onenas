@@ -523,10 +523,10 @@ def test_a_scan_isnt_saved_where_a_file_has_the_folders_name(cl, monkeypatch, tm
 OTHER = "Pa55-word-of-hers"
 
 
-def _account(cl, name, role="editor"):
+def _account(cl, name, role="editor", **more):
     """Somebody else with an account, signed in."""
     from onenas import auth
-    assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": role}).status_code == 200
+    assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": role, **more}).status_code == 200
     auth.reset_limits()
     t = _anon()
     assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
@@ -617,6 +617,69 @@ def test_a_link_leads_where_it_leads(cl, monkeypatch, tmp_path_factory):
     for way, r in _ways_in(cl, "In/Pics", page, doc, pdf).items():
         assert r.status_code == 200, (way, r.text)
     assert _names("Photos") == ["2025.lrdata", "Lease.pdf", "New", "Out.pdf", "a.txt", "b.txt"]
+
+
+def test_a_link_is_no_way_out_of_the_folders_an_account_is_kept_to(cl):
+    """Somebody who may see some folders only could have a phone send into any other one, through a link in one of theirs."""
+    os.makedirs(_full("Kids")); os.makedirs(_full("Papers/Tax"))
+    bo = _account(cl, "Bo", "viewer", folders=["Kids"])
+    os.symlink("../../Papers", _full("Users/Bo/Out"))
+    asked = lambda folder: bo.post("/api/phone", json={"name": "p", "folder": folder})
+    send = lambda h: _anon().post("/api/send", params={"name": "IMG_1.jpg"}, content=JPEG, headers=h)
+    h = _phone(bo, "Users/Bo")
+    _moved_there("Users/Bo/Out")                    # and a key from before the folder became a link
+    for r in (asked("Users/Bo/Out"), asked("Users/Bo/Out/Tax"), send(h)):
+        assert (r.status_code, r.json()) == (404, {"detail": "not found"})
+    assert _names("Papers") == ["Tax"] and bo.get("/api/browse?path=Users/Bo/Out").json()["missing"] is True
+    # whoever runs the NAS has put his own folder on another drive, with a link where it was: that's still his
+    shutil.move(_full("Users/Bo"), _full("Disk 2"))
+    os.symlink("../Disk 2", _full("Users/Bo"))
+    _moved_there("Users/Bo")
+    assert send(h).status_code == 200 and _names("Disk 2") == ["IMG_1.jpg", "Out"]
+    assert asked("Users/Bo/Phone").status_code == 200 and asked("Users/Bo/Out").status_code == 404
+    os.makedirs(_full("Disk 2/Trip"))
+    assert [f["name"] for f in bo.get("/api/browse?path=Users/Bo").json()["folders"]] == ["Trip"]
+
+
+def test_everybodys_private_folders_dont_go_along_with_a_link(cl):
+    """Only the owner may rename, move or delete the folder all private ones are in. Asked for through a link it went, and
+    in its new place everybody read what was in there."""
+    ed, _ = _account(cl, "Ed"), _account(cl, "Ann")
+    _write("Users/Ann/Diary/may.txt")
+    os.symlink("../Users", _full("In/People")); os.symlink("..", _full("In/Top"))
+    was, said = _all_there(), "Everybody's private folders are in Users, so only the owner can do that"
+    for path in ("In/People", "In/Top/Users"):
+        r = ed.post("/api/fs/rename", json={"path": path, "name": "Open"})
+        assert (r.status_code, r.json()) == (400, {"detail": said}), path
+        assert ed.post("/api/fs/move", json={"folders": [path], "to": "In"}).json() == {"moved": 0, "errors": [f"{path}: {said}"]}
+        assert ed.post("/api/fs/trash", json={"folders": [path]}).json() == {"trashed": 0, "errors": [f"{path}: {said}"]}
+    assert _all_there() == was
+
+
+def test_another_spelling_is_no_way_in_either(cl, monkeypatch, tmp_path_factory):
+    """On a disk that doesn't tell capitals from small letters (a share made for Windows, a USB drive) users/ann is
+    Ann's private folder and vault the locked one. Asked for like that, they were folders like all the others."""
+    from onenas import organize
+    monkeypatch.setattr(organize, "_same_file", lambda a, b: a.casefold() == b.casefold())      # whatever disk this runs on
+    ed, _ = _account(cl, "Ed"), _account(cl, "Ann")
+    page, doc, pdf = _page(ed, monkeypatch, tmp_path_factory), _file("In/a.txt"), _file("In/a.pdf", _pdf("one"))
+    _write("Users/Ann/Diary/may.txt")
+    _write("Vault/Taxes/2025.pdf")
+    os.makedirs(_full("_to_delete/In")); os.makedirs(_full("_originals"))
+    assert cl.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    was = _all_there()
+    for folder, said in (("users/ann", (404, {"detail": "not found"})), ("Users/ANN/diary", (404, {"detail": "not found"})),
+                         ("vault", (400, {"detail": "That's in a locked folder"})), ("VAULT/taxes", (400, {"detail": "That's in a locked folder"}))):
+        for way, r in _ways_in(ed, folder, page, doc, pdf).items():
+            assert (r.status_code, r.json()) == said, (way, folder)
+        assert ed.post("/api/fs/move", json={"folders": [folder], "to": "In"}).json() == {"moved": 0, "errors": [f"{folder}: {said[1]['detail']}"]}
+        r = ed.get("/api/browse", params={"path": folder})
+        assert r.status_code == 404 or r.json() == {"path": folder, "folders": [], "files": [], "missing": True}, folder
+    for folder in ("_TO_DELETE/in", "_Originals"):
+        for way, r in _ways_in(cl, folder, page, doc, pdf).items():
+            assert r.status_code == 400 or r.json().get("moved") == 0, (way, folder, r.text)
+    assert ed.post("/api/fs/trash", json={"folders": ["users"]}).json()["errors"] == ["users: Everybody's private folders are in Users, so only the owner can do that"]
+    assert _all_there() == was
 
 
 # ---------------------------------------------------------------- what an answer gives away

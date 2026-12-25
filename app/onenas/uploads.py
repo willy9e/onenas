@@ -136,7 +136,7 @@ def _reaches(conn, link, rel: str) -> bool:
         return True
     shared = conn.execute("SELECT f.path FROM folder_shares f JOIN users u ON u.id = f.user_id WHERE u.name = %s", (link["created_by"],)).fetchall()
     maker = {"role": "editor", "name": link["created_by"], "shared": [r["path"] for r in shared]}
-    return not any(accounts._others_home(posixpath.join(at, "x"), maker) for at in (rel, files._leads(rel)))
+    return not any(accounts._others_home(posixpath.join(at, "x"), maker) for at in (rel, files._leads(rel, who=maker)))
 
 
 @router.put("/u/{token}/file")

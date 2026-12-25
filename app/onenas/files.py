@@ -12,8 +12,9 @@ import posixpath
 import shutil
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timezone
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
@@ -42,10 +43,31 @@ def _root():
     return os.path.realpath(config.DATA_ROOT)
 
 
-def _leads(rel: str) -> str:
+def _leads(rel: str, shut: Iterable[str] = (), who: dict[str, Any] | None = None) -> str:
     """Where a path leads. With a link on the way it's another place than the path says, and what holds for that
-    place (it's locked, it's somebody's own, it's the Trash) holds for the way through the link too."""
-    return os.path.relpath(os.path.realpath(os.path.join(_root(), rel)), _root())
+    place (it's locked, it's somebody's own, it's the Trash) holds for the way through the link too. So does it on a
+    disk that doesn't tell capitals from small letters, where users/ann is Users/Ann: these places come back as OneNAS
+    writes them. `shut` are the locked folders, and `who` is the account when it isn't the one that asks."""
+    at = os.path.relpath(os.path.realpath(os.path.join(_root(), rel)), _root())
+    alike = lambda p: unicodedata.normalize("NFC", p).casefold()
+    for own in (*scanner.ALWAYS_SKIP, config.HOMES_FOLDER, accounts.home_of(who) or "", *shut):
+        parts, n = at.split("/"), own.count("/") + 1
+        head = "/".join(parts[:n])
+        if head != own and alike(head) == alike(own) and organize._same_file(head, own):
+            at = "/".join([own, *parts[n:]])
+    return at
+
+
+def _in_reach(at: str) -> bool:
+    """Whether the account may have what's where a path leads (_leads). One that's kept to some folders comes no further
+    through a link in them. Where such a folder is a link itself (its own one, on another drive), it's what it leads to."""
+    return accounts.in_scope(at) or not accounts._others_home(at, accounts.current()) and accounts._in(at, [_leads(f) for f in accounts.my_folders()])
+
+
+def _whole(rel: str) -> None:
+    """accounts.check_whole for a folder as it's asked for, and for the one that leads to."""
+    accounts.check_whole(rel)
+    accounts.check_whole(_leads(rel))
 
 
 def _abs(rel):
@@ -60,7 +82,7 @@ def _abs(rel):
     if any(p == TRASH or p.startswith(TRASH + "/") for p in (rel, at)):
         raise HTTPException(400, "Use the Trash page for things in the Trash")
     accounts.check_path(rel)
-    if accounts._others_home(at, accounts.current()):
+    if not _in_reach(at):
         raise HTTPException(404, "not found")
     full = os.path.normpath(os.path.join(_root(), at))
     if full != _root() and not full.startswith(_root() + os.sep):
@@ -133,7 +155,7 @@ def _not_ours(rel):
 
 def _guard(conn, rel):
     shut = locked.folders(conn)
-    for at in (rel, _leads(rel)):
+    for at in (rel, _leads(rel, shut)):
         if config.in_library(at):
             raise HTTPException(400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
         if locked.is_locked(conn, at, shut):
@@ -146,7 +168,7 @@ def _into(conn, folder: str) -> str:
     inside = posixpath.join(folder, "x")
     _not_ours(inside)
     _guard(conn, inside)
-    full = there = os.path.realpath(os.path.join(_root(), folder))
+    full = there = os.path.normpath(os.path.join(_root(), _leads(folder)))
     if not full.startswith(_root() + os.sep):
         raise HTTPException(400, "That isn't a place inside OneNAS")
     while not os.path.lexists(there):
@@ -233,7 +255,7 @@ def rename(request: Request, body: dict = Body(...)):
             _guard(c, rel)          # first: the next answer says whether the folder is there
             if not rel or not os.path.isdir(full):
                 raise HTTPException(400, "Pick a folder")
-            accounts.check_whole(rel)
+            _whole(rel)
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
             if os.path.exists(os.path.join(_root(), final)):
@@ -281,7 +303,7 @@ def move(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
-                accounts.check_whole(rel)
+                _whole(rel)
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
@@ -324,7 +346,7 @@ def to_trash(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
-                accounts.check_whole(rel)
+                _whole(rel)
                 dst = organize._unique(os.path.join(_root(), organize.trash_place(c, rel)), folder=True)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _not_drive(c, rel)
