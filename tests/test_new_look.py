@@ -17,3 +17,13 @@ def test_nothing_is_filled_with_the_shade_for_words():
         with open(f, encoding="utf-8") as h:
             wrong += [f"{os.path.relpath(f, ROOT)}: {m[0]}" for m in re.finditer(r"background(-color)?:\s*var\(--accent\)", h.read())]
     assert wrong == []
+
+
+def test_reviews_buttons_dont_push_the_page_wider_than_a_phone():
+    """The new look's buttons are wider. Side by side in Review's list of groups they were wider than what a phone has
+    left beside a folder's name, and the whole page could be pushed sideways, in part off the screen. (Browse's
+    buttons had been put right the same way: test_fixes_x14.)"""
+    with open(os.path.join(ROOT, "app", "onenas", "static", "app.css"), encoding="utf-8") as h:
+        css = h.read()
+    side, under = css.index("\n.rvgroups td .row{gap:6px}\n"), css.index("\n@media (max-width:520px){.rvgroups td .row{flex-wrap:wrap}}")
+    assert side < under

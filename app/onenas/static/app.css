@@ -582,6 +582,8 @@ pre.yaml{font:11.5px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);borde
 .rvgroups tr.on td{background:var(--soft)}
 .rvgroups td .row{gap:6px}
 .rvgroups td.rvact{width:1%;white-space:nowrap}
+/* a phone hasn't the width for Approve and Reject beside each other: they pushed the page wider than its screen */
+@media (max-width:520px){.rvgroups td .row{flex-wrap:wrap}}
 .rvtabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 12px}
 .rvtabs a{padding:8px 14px;border-bottom:2px solid transparent;color:var(--muted);text-decoration:none;display:flex;gap:6px;align-items:center}
 .rvtabs a.on{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
