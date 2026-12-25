@@ -167,9 +167,26 @@ def test_the_history_page_offers_the_older_moves():
         js, "function drawHistory()", "\n}\n")
     acts = js[js.index("export const actions"):]
     assert re.search(r"^  historyOlder: el => guard\(async \(\) => \{[^\n]*await historyPart\(true\);", acts, re.M)
-    assert "viewHistory()" not in acts and acts.count("historyUndone(") == 2
-    assert "historyUndone(m => m.batch === el.dataset.b && !left.has(m.id), here);" in _between(acts, "  undoBatch:", "\n  }),")
-    assert re.search(r"^  undo: el => guard\(async \(\) => \{[^\n]*historyUndone\(m => m\.id === Number\(el\.dataset\.id\), here\);", acts, re.M)
+    many, one = _between(acts, "  undoBatch:", "\n  }),"), _between(acts, "  undo:", "\n  }),")
+    assert "historyUndone(m => m.batch === el.dataset.b && !left.has(m.id), here);" in many and "viewHistory()" not in many
+    assert "historyUndone(m => m.id === Number(el.dataset.id), here);" in one
+
+
+def test_undoing_a_put_back_shows_the_move_that_is(cl):
+    """Undo on something that was put back from the Trash sends it there again as anything goes there: by a move of its
+    own, the newest there is, with an Undo of its own. The page marked the row it was pressed on, and had no row for
+    that one until it was opened again."""
+    letter = _file("Y9/Docs/a.txt", b"a letter")
+    assert cl.post("/api/fs/trash", json={"item_ids": [letter]}).status_code == 200
+    assert cl.post("/api/trash/restore", json={"paths": [cl.get("/api/trash").json()["items"][0]["path"]]}).status_code == 200
+    had, _ = _history(cl)
+    said = cl.post(f"/api/moves/{had[0]['id']}/undo").json()
+    now, _ = _history(cl)
+    assert [m["id"] for m in now[1:]] == [m["id"] for m in had] and now[1]["undone_at"] and not now[0]["undone_at"]
+    assert (now[0]["from_path"], now[0]["to_path"]) == ("Y9/Docs/a.txt", said["path"]) and said["path"].startswith("_to_delete/")
+    # and by where it went the page knows that there's a row it hasn't got
+    one = _between(_page("status.ts"), "  undo: el =>", "\n  }),")
+    assert 'if (here() && r.path.startsWith("_to_delete/")) await viewHistory();' in one
 
 
 # ---------------------------------------------------------------- Duplicates: the folders that never count

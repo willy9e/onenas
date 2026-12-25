@@ -182,6 +182,11 @@ export const actions = {
     const left = new Set(r.skipped.map(x => x.id));
     historyUndone(m => m.batch === el.dataset.b && !left.has(m.id), here);
   }),
-  undo: el => guard(async () => { const here = onPage("history"); await api(`/api/moves/${el.dataset.id}/undo`, { method: "POST" }); toast("Undone"); historyUndone(m => m.id === Number(el.dataset.id), here); }),
+  undo: el => guard(async () => {
+    const here = onPage("history"), r = await api<{ path: string }>(`/api/moves/${el.dataset.id}/undo`, { method: "POST" });
+    toast("Undone"); historyUndone(m => m.id === Number(el.dataset.id), here);
+    // What had been put back from the Trash went there again, which is a move of its own with its own Undo: the newest row, and not on the page yet
+    if (here() && r.path.startsWith("_to_delete/")) await viewHistory();
+  }),
   historyOlder: el => guard(async () => { el.disabled = true; try { await historyPart(true); } finally { el.disabled = false; } }),
 } satisfies Actions;
