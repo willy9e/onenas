@@ -65,6 +65,9 @@ def _in_reach(at: str) -> bool:
     return accounts.in_scope(at) or not accounts._others_home(at, accounts.current()) and accounts._in(at, [_leads(f) for f in accounts.my_folders()])
 
 
+LOCKED_INSIDE = "There's a locked folder inside. Stop locking it first (Settings → Security)"
+
+
 def _whole(conn, rel: str) -> None:
     """For a folder about to go somewhere with everything in it, as it's asked for and as the one that leads to: not one
     with others' private folders in it (accounts.check_whole), not an account's own, and not one with a locked folder
@@ -75,7 +78,7 @@ def _whole(conn, rel: str) -> None:
         if at == accounts.home_of():
             raise HTTPException(400, "That's your own folder: it stays where it is")
         if any(accounts._in(f, [at]) for f in shut):
-            raise HTTPException(400, "There's a locked folder inside. Stop locking it first (Settings → Security)")
+            raise HTTPException(400, LOCKED_INSIDE)
 
 
 def _abs(rel):
@@ -594,13 +597,22 @@ def _was_in(c, rel: str) -> str:
 
 def _was_seen(rel: str) -> None:
     """Refuse something in the Trash that this account couldn't see where it was: for it, it isn't there, as it isn't
-    in the list it gets either (trash_newest)."""
+    in the list it gets either (trash_newest). The same for a folder that holds such a thing: one that didn't go in
+    whole is only where single things lie, each from a place of its own. Nor may it have in it what's a locked folder
+    where it was: that would be open where it lands."""
     if accounts.is_owner():
         return
     with db.connect() as c:
-        was = _was_in(c, rel)
-        if not accounts.in_view(c, was):
+        was, full = _was_in(c, rel), os.path.join(_root(), rel)
+        inside, shut = [], []
+        if os.path.isdir(full):
+            inside = [m["from_path"] for m in c.execute("SELECT from_path, to_path FROM moves WHERE to_path LIKE %s", (_like(rel) + "/%",))
+                      if os.path.lexists(os.path.join(_root(), m["to_path"]))]
+            shut = [f for f in locked.folders(c) if accounts._in(f, [was]) and os.path.lexists(os.path.join(full, *f.split("/")[was.count("/") + 1:]))]
+        if not accounts.in_view(c, was, *inside):
             raise HTTPException(404, "It's not in the Trash any more")
+        if shut:
+            raise HTTPException(400, LOCKED_INSIDE)
     accounts.check_whole(was)
 
 

@@ -409,3 +409,26 @@ def test_undo_in_history_takes_no_folder_along_that_browse_wouldnt(cl):
     assert undo(cl, homes) == 200 and not there("Users")
     assert undo(bob, gone) == 409 and undo(cl, gone) == 200 and there(*kept)
     assert undo(cl, hers) == 200 and undo(bob, hers_gone) == 409 and undo(ann, hers_gone) == 200 and there(*kept)
+
+
+def test_a_folder_guessed_at_in_the_trash_gives_out_nothing_from_out_of_sight(cl):
+    """What was deleted file by file lies in the Trash in folders like the ones it came from. Those aren't in the list, but
+    asked for by its path one was put back as a whole, and what had been deleted from a folder that's locked with it."""
+    _account(cl, "Bob")
+    bob = _signin("Bob")
+    ids = [_file("Apart/Papers/bill.txt"), _file("Apart/Papers/IDs/passport.txt")]
+    _file("Apart/Old/IDs/visa.txt"), _file("Apart/Trip/map.txt")
+    assert cl.post("/api/fs/trash", json={"item_ids": ids, "folders": ["Apart/Old", "Apart/Trip"]}).json()["trashed"] == 4
+    for f in ("Apart/Papers/IDs", "Apart/Old/IDs"):
+        os.makedirs(os.path.join(_root(), f), exist_ok=True)
+        assert cl.post("/api/locked", json={"path": f}).status_code == 200
+
+    def back(who, path):
+        r = who.post("/api/trash/restore", json={"paths": [f"_to_delete/{path}"]})
+        return r.json()["paths"] if r.status_code == 200 else r.status_code
+    assert [back(bob, p) for p in ("Apart/Papers", "Apart/Papers/IDs", "Apart/Papers/IDs/passport.txt", "Apart")] == [404] * 4
+    assert back(bob, "Apart/Old") == 400                                    # one that went in whole, before that was locked
+    assert sorted(os.listdir(os.path.join(_root(), "Apart"))) == ["Old", "Papers"]
+    # what the account may see where it was goes back as before, and the owner puts back everything
+    assert back(bob, "Apart/Papers/bill.txt") == ["Apart/Papers/bill.txt"] and back(bob, "Apart/Trip") == ["Apart/Trip"]
+    assert back(cl, "Apart/Papers/IDs/passport.txt") == ["Apart/Papers/IDs/passport.txt"]
