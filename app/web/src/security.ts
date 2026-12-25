@@ -334,14 +334,14 @@ export const actions = {
   },
   shareItem: el => shareDialog({ item_id: Number(el.dataset.id), label: el.dataset.name ?? "this file" }),
   shareFolder: el => { const path = el.dataset.path ?? ""; shareDialog({ path, label: path.split("/").pop() || path }); },
-  shMake: () => guard(async () => {
-    const t = need(S.shTarget, "The share"), d = $<HTMLInputElement>("#shDays").value;
+  shMake: el => guard(async () => {
+    const t = need(S.shTarget, "The share"), box = el.closest(".modal-bg"), d = $<HTMLInputElement>("#shDays").value;
     const r = await api<Share>("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $<HTMLInputElement>("#shDl").value === "1", note: $<HTMLInputElement>("#shNote").value } });
-    const out = $maybe("#shOut");
+    const out = box?.isConnected ? $maybe("#shOut", box) : null;          // the box it was asked for in: another file's may be open by now, and this isn't the link to that
     if (!out) { toast(`The link was made. ${accounts_owner() ? "You find it" : "The owner finds it"} in Settings → People & sharing.`, 5000); return; }   // the box was closed meanwhile
     out.innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
       <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${fmtDateTime(r.expires_at)}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network" + (accounts_owner() ? ": set OneNAS's public address in Settings → Connections if you have one." : ". For others the owner has to give OneNAS a public address.") : ""}</div></div>`;
-    $maybe('[data-act="shMake"]')?.remove();
+    el.remove();
     if (r.url && navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {});
   }),
   linkEnd: el => guard(async () => { if (!confirm("Turn off this link? It stops working right away.")) return;

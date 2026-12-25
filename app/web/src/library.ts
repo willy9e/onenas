@@ -110,8 +110,8 @@ async function viewOne(tab: Tab, id: number) {
         ${d.overview ? `<p class="libtext">${esc(d.overview)}</p>` : ""}</div></div>
     ${tab === "shows" ? seasonsHTML(d.files) : tab === "audiobooks" ? partsHTML(d.files) : ""}<div id="libch"></div>`;
   if (tab === "audiobooks" && d.files.length === 1) guard(async () => {
-    const p = await api<PlayInfo>(`/api/play/${d.files[0].id}`), box = $maybe("#libch");
-    if (box && p.chapters.length > 1) box.innerHTML = `<h3>Chapters</h3><div class="card libeps">${p.chapters.map(c => `<a href="javascript:void 0" class="libep" data-act="libListen" data-id="${d.files[0].id}" data-at="${c.at}"><span class="grow">${esc(c.label)}</span><span class="muted small">${hms(c.at)}</span></a>`).join("")}</div>`;
+    const box = $("#libch"), p = await api<PlayInfo>(`/api/play/${d.files[0].id}`);         // this page's: another book's or a film's may be open once they come
+    if (p.chapters.length > 1) box.innerHTML = `<h3>Chapters</h3><div class="card libeps">${p.chapters.map(c => `<a href="javascript:void 0" class="libep" data-act="libListen" data-id="${d.files[0].id}" data-at="${c.at}"><span class="grow">${esc(c.label)}</span><span class="muted small">${hms(c.at)}</span></a>`).join("")}</div>`;
   });
 }
 

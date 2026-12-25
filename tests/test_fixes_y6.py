@@ -143,6 +143,21 @@ def test_whats_said_of_a_settings_file_is_of_the_one_load_it_would_load():
     assert "cfgCancel: () => { S.cfgFile = null;" in _page("security.ts") and "body: { file: c.text, replace: c.replace," in _between(_page("security.ts"), "  cfgLoad: () =>", "\n  }),\n")
 
 
+def test_a_slow_answer_is_drawn_where_it_was_asked_for_not_in_what_was_opened_since():
+    """With a NAS that takes a while (its drives were asleep): "Make link" pressed for one folder, the box closed and Share pressed
+    on another, that one's box showed the link to the first folder, and had no "Make link" of its own any more. Duplicates left and
+    opened again listed "Folders with the same files" twice. A book opened after another had the other's chapters under it."""
+    make = _between(_page("security.ts"), "  shMake: el =>", "\n  }),\n")
+    ask, out = make.index('await api<Share>("/api/shares"'), make.index('const out = box?.isConnected ? $maybe("#shOut", box) : null;')
+    assert make.index('box = el.closest(".modal-bg")') < ask < out < make.index("if (!out) { toast(`The link was made.") < make.index("out.innerHTML =")
+    assert make.count("#shOut") == 1 and "el.remove();" in make[out:] and '[data-act="shMake"]' not in make
+    pairs = _between(_page("review.ts"), "async function folderPairs() {", "\n}\n")
+    assert 'const sets = $("#dgroups"), d = await api<FolderPairs>("/api/duplicates/folders")' in pairs and pairs.count("#dgroups") == 1
+    assert pairs.index("if (!d.pairs.length || !sets.isConnected) return;") < pairs.index('sets.insertAdjacentHTML("beforebegin", ')
+    lib = _page("library.ts")
+    assert 'const box = $("#libch"), p = await api<PlayInfo>(`/api/play/${d.files[0].id}`);' in lib and lib.count('"#libch"') == 1
+
+
 # ---------------------------------------------------------------- Browse and Search: what plays under the mouse
 def test_a_files_picture_plays_only_where_the_options_for_photos_and_videos_say_so():
     """In Browse and in Search the mouse on a video's picture played the video, over and over, and a Live Photo played its

@@ -322,8 +322,9 @@ export async function viewDupes() {
 
 /** Folders that hold the same files (a backup copied twice, one phone imported into two places) */
 async function folderPairs() {
-  const d = await api<FolderPairs>("/api/duplicates/folders").catch((): FolderPairs => ({ pairs: [] }));
-  if (!d.pairs.length || !$maybe("#dgroups")) return;
+  // They stand above the sets they were asked for with. The page left and opened again meanwhile asks for its own: with these too it had them twice
+  const sets = $("#dgroups"), d = await api<FolderPairs>("/api/duplicates/folders").catch((): FolderPairs => ({ pairs: [] }));
+  if (!d.pairs.length || !sets.isConnected) return;
   const name = (f: string) => esc(f || "(top folder)");
   const row = (p: FolderPairs["pairs"][number]) => {
     const note = p.a_inside_b && p.b_inside_a ? "The same files in both" : p.a_inside_b ? `Everything in the first is also in the second` : p.b_inside_a ? "Everything in the second is also in the first" : "Some files in both";
@@ -332,7 +333,7 @@ async function folderPairs() {
       <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm" data-act="fpKeep" data-keep="${esc(p.a)}" data-remove="${esc(p.b)}">Keep the first; set aside the second's copies</button>
       <button class="sm" data-act="fpKeep" data-keep="${esc(p.b)}" data-remove="${esc(p.a)}">Keep the second; set aside the first's copies</button></div></div>`;
   };
-  $("#dgroups").insertAdjacentHTML("beforebegin", `<h3>Folders with the same files</h3><p class="muted small">Pairs of folders holding identical files, across drives too. Setting copies aside moves only the files the other folder also has to the Trash; anything only that folder has stays.</p>
+  sets.insertAdjacentHTML("beforebegin", `<h3>Folders with the same files</h3><p class="muted small">Pairs of folders holding identical files, across drives too. Setting copies aside moves only the files the other folder also has to the Trash; anything only that folder has stays.</p>
     <div class="fpairs">${d.pairs.slice(0, 12).map(row).join("")}</div><h3>Each set of copies</h3>`);
 }
 
