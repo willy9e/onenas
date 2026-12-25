@@ -24,6 +24,8 @@ struct LibraryOneView: View {
     @State private var behind = false
     /// A tap to start is waiting to hear where that is.
     @State private var asking = false
+    /// How wide the page's column is.
+    @State private var width: CGFloat = 0
     /// Goes up when something happens that changes what the NAS would say. An answer that was asked
     /// for before that is old news, and isn't shown over what the page knows by now.
     @State private var news = 0
@@ -46,6 +48,7 @@ struct LibraryOneView: View {
                     if let text = one.overview?.nilIfEmpty { about(text) }
                     lists(one)
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 28)
@@ -93,12 +96,17 @@ struct LibraryOneView: View {
 
     // MARK: - The top: cover, name, facts, and what to do
 
+    /// Whether the buttons fit beside the cover, which is larger then. Under it they'd be a bar across
+    /// the whole of a wide screen, with nothing next to the cover but its name.
+    nonisolated static func isWide(_ width: CGFloat) -> Bool { width >= 560 }
+
     private func hero(_ one: LibOne) -> some View {
         // Big type gets the cover above the words: beside it, a name would be a letter or two wide
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
-                                                  : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                                                  : AnyLayout(HStackLayout(alignment: .top, spacing: Self.isWide(width) ? 24 : 16))
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let width: CGFloat = 116
+        let wide = Self.isWide(width) && !typeSize.isAccessibilitySize
+        let width: CGFloat = wide ? 184 : 116
         return VStack(alignment: .leading, spacing: 16) {
             layout {
                 LibCover(url: session.client?.libraryCoverURL(one.cover), icon: Self.icon(for: ref.tab), sensitive: one.sensitive, size: width,
@@ -131,15 +139,16 @@ struct LibraryOneView: View {
                         }
                         .padding(.top, 4)
                     }
+                    if wide { actions(one, wide: true).padding(.top, 12) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            actions(one)
+            if !wide { actions(one, wide: false) }
         }
         .padding(.bottom, 4)
     }
 
-    @ViewBuilder private func actions(_ one: LibOne) -> some View {
+    @ViewBuilder private func actions(_ one: LibOne, wide: Bool) -> some View {
         if let next = Self.next(in: one) {
             let all = one.files.allSatisfy(\.done)
             // Whether it's read here, or opens on its file's page
@@ -147,7 +156,7 @@ struct LibraryOneView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Button { start(next, in: one) } label: {
                     Label(read ? Self.verb(for: next, in: one, tab: ref.tab) : "Open", systemImage: ref.tab == "books" ? "book.fill" : "play.fill")
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: wide ? 280 : .infinity)
                 }
                 .buttonStyle(.primary)
                 .disabled(asking)

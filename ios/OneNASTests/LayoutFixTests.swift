@@ -52,6 +52,13 @@ final class LayoutFixTests: XCTestCase {
         XCTAssertEqual(across(.infinity), 1)
     }
 
+    /// A film's page has its buttons beside the cover where there's room, and under it on a phone.
+    func testATitlesButtonsStandBesideItsCoverOnAWideScreen() {
+        XCTAssertFalse(LibraryOneView.isWide(0))
+        XCTAssertFalse(LibraryOneView.isWide(408))
+        XCTAssertTrue(LibraryOneView.isWide(688))
+    }
+
     /// A list's rows stand in the middle of the room between iOS's bars, whichever side those are at.
     func testAListsRowsStandInTheMiddle() {
         XCTAssertNil(ReadableRoom.margin(in: 390, most: 720, inset: 0))
