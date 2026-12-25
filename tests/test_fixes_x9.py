@@ -186,6 +186,20 @@ def test_a_page_asks_under_the_name_the_menu_opens_it_by():
     assert at == sorted(at)
 
 
+def test_a_film_or_a_book_from_the_library_doesnt_open_over_the_page_opened_since():
+    """The Library asks the NAS where a film or a book was left before it opens it. Where two groups' work met, that first wait
+    wasn't watched: leave the page during it, and the film or the book opened over the next one. (A recording plays on below
+    every page, so listening needs nothing.)"""
+    lib = _src("library.ts")
+
+    def in_turn(part, *lines):               # noted before the wait, and asked after it, before anything is opened
+        at = [part.index(x) for x in lines]
+        assert at == sorted(at), lines
+    in_turn(_part(lib, "export async function playVideo(", "\n}\n"), "here = sameAddress();", 'await ask("movies")', "if (!here()) return;", "await openPlayer(")
+    in_turn(_part(lib, "async function read(", "\n}\n"), "here = sameAddress(),", "await api", "if (!here()) return;", "return openReader(")
+    assert "sameAddress" in _part(lib, "import { onPage,", "\n")
+
+
 def test_what_a_button_brings_late_isnt_put_over_the_page_opened_since():
     """A page drew itself again once what it had been asked to save was saved, and a film or a book opened once it had been read
     in, whatever page was open by then: Scan under the Trash's address, one album or PDF form over another, a film that started

@@ -7,7 +7,7 @@ import { openPlayer } from "./player";
 import { openReader, readable } from "./reader";
 import { pref } from "./prefs";
 import { meRole, parseHash, render } from "./router";
-import { onPage, view } from "./state";
+import { onPage, sameAddress, view } from "./state";
 
 type Tab = "movies" | "shows" | "books" | "audiobooks";
 const TABS: [Tab, string, string][] = [["movies", "Movies", "film"], ["shows", "TV shows", "tv"], ["books", "Books", "book"], ["audiobooks", "Audiobooks", "headphones"]];
@@ -136,7 +136,9 @@ const partsHTML = (fs: LibFile[]) => fs.length < 2 ? "" : `<h3>Parts</h3><div cl
  *  page was drawn, and playing from the old place would have the NAS keep that one again */
 export async function playVideo(id: number, at?: number, next = false) {
   const shown = one?.files.some(f => f.id === id) ? one : null, ask = (tab: Tab) => api<LibOne>(`/api/library/${tab}/one?id=${id}`);
+  const here = sameAddress();
   const d = at != null && shown ? shown : (shown?.kind === "show" ? null : await ask("movies").catch(() => null)) ?? await ask("shows");
+  if (!here()) return;                // another page was opened while the NAS was asked where the film was left: it doesn't start over that one
   if (next) id = d.next ?? id;
   const f = d.files.find(x => x.id === id), show = d.kind === "show";
   await openPlayer({ id, title: show && f ? `${d.title} · ${code(f)} ${f.title}` : d.title ?? "", at: at ?? (f && !f.done ? f.position : 0),
@@ -156,7 +158,8 @@ async function listen(id: number, at?: number, next = false) {
 
 /** Read a book where it was left, by now too */
 async function read(id: number) {
-  const d = await api<LibOne>(`/api/library/books/one?id=${id}`), f = d.files.find(x => x.id === id);
+  const here = sameAddress(), d = await api<LibOne>(`/api/library/books/one?id=${id}`), f = d.files.find(x => x.id === id);
+  if (!here()) return;                // as with a film: not over a page that was opened meanwhile
   return openReader(id, f?.ext ?? "", d.title ?? f?.title ?? "", f?.done ? "" : f?.place ?? "", () => { if (parseHash().route === "library") { one = null; render(); } });
 }
 
