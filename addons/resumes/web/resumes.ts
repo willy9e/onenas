@@ -55,10 +55,11 @@ async function viewApps() {
 }
 
 /** The resumes or cover letters to pick from. The one that's set stays on offer when it isn't on the list: marked "not a resume" since,
- *  or not listed just now. Without it the box said None, and the next Save took it off the application. */
+ *  or not listed just now. Without it the box said None, and the next Save took it off the application. One in the Trash has no name
+ *  here, and is this application's again once it's put back. */
 function docOpts(kind: "resumes" | "covers", sel: number | null, name?: string | null) {
   const all = (R.d?.people ?? []).flatMap(p => p[kind].map(x => [x.item_id, `${p.name}: ${x.title}${x.dated ? ` (${d(x.dated)})` : ""}`] as const));
-  const own = sel && !all.some(([id]) => id === sel) ? `<option value="${sel}" selected>${esc(name || "A file that isn't on the NAS any more")}</option>` : "";
+  const own = sel && !all.some(([id]) => id === sel) ? `<option value="${sel}" selected>${esc(name || "A file that's in the Trash, or gone")}</option>` : "";
   return `<option value="">None</option>${own}${all.map(([id, l]) => `<option value="${id}" ${id === sel ? "selected" : ""}>${esc(l)}</option>`).join("")}`;
 }
 
@@ -132,7 +133,8 @@ export const actions = {
   jaCancel: () => { $("#jaform").innerHTML = ""; },
   jaSave: el => guard(async () => {
     const body = { company: v("jaCo"), role: v("jaRole"), link: v("jaLink"), status: v("jaStatus"), applied_on: v("jaOn") || null, follow_up: v("jaFu") || null,
-      interview_on: v("jaIv") || null, contact: v("jaContact"), resume_id: v("jaRes") || null, cover_id: v("jaCov") || null, notes: ($("#jaNotes") as HTMLTextAreaElement).value };
+      interview_on: v("jaIv") || null, contact: v("jaContact"), resume_id: v("jaRes") || null, cover_id: v("jaCov") || null, notes: ($("#jaNotes") as HTMLTextAreaElement).value,
+      offered: true };              // the ones that are set were among the choices, so None was picked (resumes.py, edit_app)
     const here = sameAddress(); await api(el.dataset.id ? `/api/job-apps/${el.dataset.id}` : "/api/job-apps", { method: el.dataset.id ? "PUT" : "POST", body });
     toast("Saved"); if (here()) go("resumes", { tab: "apps" });
   }),

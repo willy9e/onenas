@@ -80,7 +80,33 @@ def test_an_applications_form_offers_the_resume_thats_set_on_it():
     apps = _part(page, "async function viewApps(", "\n}\n")
     _in_turn(apps, 'const docs = R.d ?? await api<Resumes>("/api/resumes").catch(() => undefined);', "if (!here()) return;", "R.d = docs;")
     assert "people: []" not in page and "R.d ? \"\" : `<div class=\"small muted\">Your resumes couldn't be listed just now." in form
-    assert "A file that isn't on the NAS any more" in _built("resumes") and "couldn't be listed just now" in _built("resumes")
+    assert "A file that's in the Trash, or gone" in _built("resumes") and "couldn't be listed just now" in _built("resumes")
+
+
+def test_none_thats_picked_takes_a_hidden_resume_off_the_application(tmp_path, monkeypatch):
+    """For who hides sensitive files, the list leaves out a resume marked as one. A page from before the form offered the one that's
+    set sends "none" for it, with each Save, and may have been open since before an update: the NAS keeps the resume then
+    (test_fixes_y1.py). The form of today says that it was offered, so that None can be picked for such a one too."""
+    reset_db()
+    from onenas import config
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    ad = client(addons=("resumes",))
+    resume, cover = _file("CV/Pat resume.pdf", sensitive=True), _file("CV/Pat cover letter.pdf", sensitive=True)
+    job = ad.post("/api/job-apps", json={"company": "Acme", "resume_id": resume, "cover_id": cover}).json()["id"]
+    assert ad.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert ad.get("/api/resumes").json()["people"] == []
+    kept = next(a for a in ad.get("/api/job-apps").json()["apps"] if a["id"] == job)           # what the form offers it by
+    assert (kept["resume_name"], kept["cover_name"]) == ("Pat resume.pdf", "Pat cover letter.pdf")
+
+    def save(**what):
+        r = ad.put(f"/api/job-apps/{job}", json={"company": "Acme", **what})
+        assert r.status_code == 200
+        return r.json()["resume_id"], r.json()["cover_id"]
+    assert save(status="interview", resume_id=None, cover_id=None) == (resume, cover)          # a page from before
+    assert save(status="offer", resume_id=resume, cover_id=cover, offered=True) == (resume, cover)
+    assert save(resume_id=resume, cover_id=None, offered=True) == (resume, None)
+    assert save(resume_id=None, cover_id=None, offered=True) == (None, None)
+    assert "offered: true }" in _part(_page("resumes", "resumes"), "  jaSave: ", "  jaDel: ") and "offered:!0}" in _built("resumes")
 
 
 # ---------------------------------------------------------------- Household: receipts that are hidden from an account

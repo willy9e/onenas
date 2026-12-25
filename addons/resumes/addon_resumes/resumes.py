@@ -255,6 +255,16 @@ def edit_app(aid: int, body: dict = Body(...)):
     if not v:
         raise HTTPException(400, "nothing to change")
     with db.connect() as c:
+        # The form offered the resumes of the list, and sent "none" for one that isn't there. One the list leaves out as
+        # sensitive, for who hides such files, stays on the application: each Save took it off, and said nothing. The form of
+        # today offers the one that's set too, and says so ("offered"): its "none" was picked. A page that has been open since
+        # before an update doesn't.
+        had = c.execute("SELECT resume_id, cover_id FROM job_apps WHERE id = %s", (aid,)).fetchone() if sensitive.hiding() and not body.get("offered") else None
+        for k in ("resume_id", "cover_id"):
+            if had and had[k] and k in v and v[k] is None and c.execute("SELECT 1 FROM items WHERE id = %s AND sensitive", (had[k],)).fetchone():
+                del v[k]
+        if not v:
+            raise HTTPException(400, "nothing to change")
         r = c.execute(f"UPDATE job_apps SET {', '.join(f'{k} = %s' for k in v)}, updated_at = now() WHERE id = %s RETURNING *", (*v.values(), aid)).fetchone()
     if not r:
         raise HTTPException(404, "No such application")
