@@ -141,7 +141,10 @@ export const actions = {
       lease_start: $<HTMLInputElement>("#unStart").value || null, lease_end: $<HTMLInputElement>("#unEnd").value || null, notes: $<HTMLInputElement>("#unNotes").value, ...(el.dataset.lease ? { lease_item_id: Number(el.dataset.lease) } : {}) };
     const here = sameAddress();
     if (el.dataset.id) await api(`/api/units/${el.dataset.id}`, { method: "PUT", body }); else await api(`/api/properties/${R.propId}/units`, { method: "POST", body });
-    toast("Saved"); if (el.dataset.lease) $maybe(`#unitfound [data-lease="${el.dataset.lease}"]`)?.remove();        // that one's in now
+    toast("Saved");
+    if (el.dataset.lease) {                    // that one's in now, and with the last of them the card they were listed on goes
+      $maybe(`#unitfound [data-lease="${el.dataset.lease}"]`)?.remove(); if (!$maybe("#unitfound .it")) $maybe("#unitfound")?.replaceChildren();
+    }
     if (here()) unitsLoad(); }),
   unitDelete: el => guard(async () => { if (!confirm("Delete this unit? The lease and rent documents stay where they are.")) return; const here = sameAddress(); await api(`/api/units/${el.dataset.id}`, { method: "DELETE" }); if (here()) unitsLoad(); }),
   unitFind: el => guard(async () => { const pid = R.propId; el.disabled = true; el.textContent = "Reading leases…";

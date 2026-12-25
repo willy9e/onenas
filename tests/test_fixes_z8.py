@@ -184,10 +184,12 @@ def test_what_an_addon_finds_doesnt_take_the_place_of_the_form():
     _in_turn(_part(text, "export async function viewVehicle(", "\n}\n"), 'const typing = V.page?.vehicle.id === id ? $maybe("#vhsvcform") : null;', "V.page = p;", "view().innerHTML = ",
              'if (typing?.firstChild) $("#vhsvcform").replaceWith(typing);')
     _in_turn(_part(text, "  vhSvcSave: ", "\n"), 'form = $("#vhsvcform").firstElementChild;', "await api(", "form?.remove();", "if (here()) reload();")
-    # The leases that were found stay when the units are drawn again, but not the one that was just added
+    # The leases that were found stay when the units are drawn again, but not the one that was just added. With the last one the
+    # card goes: "Found 1 lease" stayed, with nothing on it and no way to be rid of it
     text = _page("rentals", "properties")
     assert '<div id="unitbox"></div><div id="unitfound"></div>' in text and "unitfound" not in _part(text, "export async function unitsLoad(", "\n}\n")
-    _in_turn(_part(text, "  unitSave: ", "  unitDelete: "), "await api(", '$maybe(`#unitfound [data-lease="${el.dataset.lease}"]`)?.remove();', "if (here()) unitsLoad();")
+    _in_turn(_part(text, "  unitSave: ", "  unitDelete: "), "await api(", '$maybe(`#unitfound [data-lease="${el.dataset.lease}"]`)?.remove();',
+             'if (!$maybe("#unitfound .it")) $maybe("#unitfound")?.replaceChildren();', "if (here()) unitsLoad();")
 
 
 def test_a_button_that_waits_can_be_pressed_again_when_no_answer_came():
