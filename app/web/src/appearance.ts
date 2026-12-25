@@ -1,8 +1,10 @@
 import type { Actions } from "./types";
 import { $, ls, tgt } from "./dom";
 
-// Any accent color works: tameAccent keeps its hue, fixes its lightness for the mode and caps its
-// chroma (OKLCH), so a loud pick still reads as calm and passes contrast in light and dark.
+// The ready-made colors: tameAccent keeps the hue, fixes the lightness for the mode and caps the
+// chroma (OKLCH), so each reads as calm and passes contrast in light and dark. A color someone picks
+// themselves is used exactly as it is on buttons, bars and badges (--fill). Words and icons (--accent)
+// use it too, or the nearest shade that can be read on the page.
 export const ACCENTS = [["Indigo", "#4f5bd5"], ["Sage", "#3f7d6b"], ["Ocean", "#2f7fa8"], ["Plum", "#8a5a9e"], ["Clay", "#b86a4b"],
   ["Rose", "#b23a6b"], ["Sand", "#8a6a1f"], ["Nord", "#5e81ac"], ["Graphite", "#3a3a40"]];
 
@@ -12,8 +14,28 @@ export const HEX = /^#[0-9a-f]{6}$/i;
 
 export const accentPick = () => { const a = ls("accent"); return a && HEX.test(a) ? a.toLowerCase() : OLD_THEMES[ls("theme") ?? ""] || ACCENTS[0]![1]; };
 
+const lin = (c: number) => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+const rgbOf = (hex: string) => { const n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+const lum = (c: number[]) => 0.2126 * lin(c[0]!) + 0.7152 * lin(c[1]!) + 0.0722 * lin(c[2]!);
+const contrast = (a: number[], b: number[]) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+const CARD = { light: [255, 255, 255], dark: [22, 22, 25] };          // --card, app.css
+
+/** The colors a pick gives: what's filled with it, what's written on that, and words in it */
+export function accentColors(pick: string, dark: boolean) {
+  if (ACCENTS.some(([, h]) => h === pick)) { const c = tameAccent(pick, dark); return { fill: c, ink: dark ? "#0d0d0f" : "#ffffff", text: c }; }
+  const card = dark ? CARD.dark : CARD.light, own = rgbOf(pick);
+  const inkOn = (c: number[]) => contrast(c, [255, 255, 255]) >= contrast(c, [13, 13, 15]) ? "#ffffff" : "#0d0d0f";
+  // toward white (dark) or black (light) only as far as it takes to be read, on a card and on its own tint (--soft)
+  for (let i = 0; ; i += 0.02) {
+    const c = own.map(v => Math.round(v + ((dark ? 255 : 0) - v) * Math.min(1, i))), soft = card.map((v, k) => v + (c[k]! - v) * 0.12);
+    if (i < 1 && contrast(c, soft) < 4.5) continue;
+    const text = "#" + c.map(v => v.toString(16).padStart(2, "0")).join("");
+    // white on a white page (or black on a black one): a switch that's on couldn't be seen
+    return contrast(own, card) < 1.2 ? { fill: text, ink: inkOn(c), text } : { fill: pick, ink: inkOn(own), text };
+  }
+}
+
 export function tameAccent(hex: string, dark: boolean) {
-  const lin = (c: number) => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   const n = parseInt(hex.slice(1), 16), r = lin(n >> 16 & 255), g = lin(n >> 8 & 255), b = lin(n & 255);
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b),
     m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b),
@@ -34,11 +56,12 @@ export function tameAccent(hex: string, dark: boolean) {
 export function applyTheme() {
   let m = ls("mode") || "auto";
   if (m === "auto") m = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  const pick = accentPick(), light = tameAccent(pick, false), dark = tameAccent(pick, true), d = document.documentElement;
+  const pick = accentPick(), light = accentColors(pick, false), dark = accentColors(pick, true), d = document.documentElement, use = m === "dark" ? dark : light;
   ls("accentCss", JSON.stringify({ light, dark }));      // read before first paint by index.html
   d.dataset.mode = m;
-  d.style.setProperty("--accent", m === "dark" ? dark : light);
-  d.style.setProperty("--accent-ink", m === "dark" ? "#0d0d0f" : "#ffffff");
+  d.style.setProperty("--accent", use.text);
+  d.style.setProperty("--fill", use.fill);
+  d.style.setProperty("--accent-ink", use.ink);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]'); if (meta) meta.content = m === "dark" ? "#0d0d0f" : "#f4f4f2";
 }
 
@@ -46,13 +69,14 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if
 
 export function appearanceHTML(full?: boolean) {
   const mode = ls("mode") || "auto", pick = accentPick(), preset = ACCENTS.some(([, h]) => h === pick), dark = document.documentElement.dataset.mode === "dark";
+  const text = accentColors(pick, dark).text;
   if (full) return `<div class="appear full"><div class="appear-controls">
     <h5>Mode</h5><div class="seg">${[["light", "Light"], ["dark", "Dark"], ["auto", "System"]].map(([m, l]) => `<button data-act="setMode" data-mode="${m}" class="${m === mode ? "on" : ""}">${l}</button>`).join("")}</div>
     <h5>Accent color</h5>
-    <p class="appear-note" style="margin:0 0 12px">Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud pick stays calm.</p>
+    <p class="appear-note" style="margin:0 0 12px">Choose one of these, or Custom for a color of your own. Your own is used exactly as you picked it; only words get a lighter or darker shade, when they couldn't be read otherwise.</p>
     <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
       <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
-    <div class="appear-chips"><span><i style="background:${pick}"></i>You picked ${pick.toUpperCase()}</span><span><i style="background:var(--accent)"></i>OneNAS uses this</span></div>
+    ${preset ? "" : `<div class="appear-chips"><span><i style="background:${pick}"></i>Your color ${pick.toUpperCase()}</span>${text === pick ? "" : `<span><i style="background:${text}"></i>For words</span>`}</div>`}
   </div>
   <div class="appear-preview" aria-hidden="true"><div class="small muted" style="margin-bottom:8px">Preview</div>
     <div class="apv">
@@ -68,8 +92,7 @@ export function appearanceHTML(full?: boolean) {
     <h5>Accent color</h5>
     <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
       <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
-    <p class="appear-note">${full ? "Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud color stays calm. Saved in this browser." : `Any color works; OneNAS keeps it calm. <a href="#/settings/appearance">More in Settings</a>`}</p>
-    ${full ? `<div class="preview"><button class="primary">Approve</button><button>Not now</button><span class="chip">Bills</span><span class="badge" style="background:var(--soft);color:var(--accent);border-radius:99px;padding:1px 8px;font-size:12px;font-weight:600">12</span><a href="javascript:void 0">A link</a></div>` : ""}
+    <p class="appear-note">Custom uses the exact color you pick. <a href="#/settings/appearance">More in Settings</a></p>
   </div>`;
 }
 

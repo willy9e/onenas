@@ -40,6 +40,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
   set aside to make it searchable goes back.
 
 ### Fixed
+- A custom accent color is the exact color you picked, on buttons, bars and badges. It was turned into a paler or
+  darker one. Only words get a shade of it, when the color itself couldn't be read on the page.
 - A move never replaces a file that turns up under the same name at the last moment.
 - The README said nothing is ever deleted, and so did Duplicates. Both now say when the Trash empties itself.
 
