@@ -58,8 +58,9 @@ struct HomeView: View {
     var body: some View {
         LoadedView(state: home, retry: loadAll) { home in
             let cards = prefs.shown.filter { has($0, home) }
-            // Review leads the page while something waits, unless it was moved down among the cards
-            let leads = cards.first == .review && home.review.total > 0
+            // Review leads the page while something waits, unless it was moved down among the cards. That goes by
+            // the order that was chosen: a card that has nothing to show today is still above it.
+            let leads = home.review.total > 0 && prefs.shown.first(where: gets) == .review
             ScrollView {
                 VStack(alignment: .leading, spacing: gap) {
                     header.padding(.bottom, 6)
@@ -131,7 +132,9 @@ struct HomeView: View {
         .opensGoing(desk)
         .said($said)
         .problem($problem)
-        .task(id: dueDays) { await load() }
+        // Files approved in Review can take the NAS minutes, and Home may be back on the screen by then. A
+        // folder's own page, opened from here, leaves word of what was done as it closes.
+        .follows(.of(.review, session), by: String(dueDays), problem: $problem, said: $said) { await load() }
         .task(id: Beside(addons: addons, isOwners: me?.owner == true, mayEdit: me?.canEdit == true, asks: asks,
                          tellsSpace: !prefs.hidden.contains(.storage))) {
             async let held: Void = askAboutHold()
@@ -186,6 +189,19 @@ struct HomeView: View {
         case .recent: prefs.recent > 0
         case .storage: home.sidebar != nil
         case .addons: !addonCards.isEmpty
+        }
+    }
+
+    /// Whether this account gets the card at all, whatever is in it today.
+    private func gets(_ card: HomeCard) -> Bool {
+        switch card {
+        case .review: Page.review.isOpen(to: me)
+        case .due: Page.due.isOpen(to: me)
+        case .going: Page.library.isOffered(by: session.config)
+        case .photos: Page.photos.isOpen(to: me)
+        case .recent: prefs.recent > 0
+        case .storage: me?.isLimited != true
+        case .shortcuts, .addons: true
         }
     }
 
@@ -503,7 +519,7 @@ struct HomeView: View {
             let me = me
             async let recent = c.recent(limit: 30)
             async let due = Self.unless(!Page.due.isOpen(to: me)) { try await c.deadlines(days: days, past: 0) }
-            async let groups = Self.unless(!Page.review.isOpen(to: me)) { try await c.suggestionGroups() }
+            async let groups = Self.unless(!Page.review.isOpen(to: me)) { try await Self.waiting(from: c) }
             async let side = Self.unless(me?.isLimited == true) { try await c.sidebar() }
             async let drives = Self.unless(me?.owner == false) { try await c.drives() }
             async let integrity = Self.unless(me?.owner == false) { try await c.integrity() }
@@ -524,6 +540,16 @@ struct HomeView: View {
     /// What a request brought back, or nothing when it failed or wasn't made.
     private nonisolated static func unless<T: Sendable>(_ skip: Bool, _ ask: @Sendable () async throws -> T) async -> T? {
         skip ? nil : try? await ask()
+    }
+
+    /// What waits for a yes, as far as this account is shown it. Up to 0.23.17 the NAS counts the files in other
+    /// people's own folders too, and names where they'd go, while its list leaves them out: then Review has nothing
+    /// for what Home says is waiting. It's counted from the list there, when that has all of it.
+    nonisolated static func waiting(from c: OneNASClient) async throws -> SuggestionGroups {
+        let counted = try await c.suggestionGroups(), most = 200
+        // Only a newer one says how many match
+        guard counted.matching == nil, counted.total > 0, let rows = try? await c.suggestions(limit: most), rows.count < most else { return counted }
+        return counted.kept(to: rows.filter { $0.status == "pending" })
     }
 
     /// The newest photos, asked for as Photos asks for its first page, so no picture stands here that
@@ -580,11 +606,13 @@ private struct ReviewLead: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("\(review.total.formatted()) \(one ? "file is" : "files are") waiting for your yes")
                     .font(.title2.weight(.bold))
+                    .accessibilityAddTraits(.isHeader)
                 Text("OneNAS worked out where \(one ? "it belongs" : "they belong"). Nothing moves until you approve it.")
                     .font(.subheadline)
                 NavigationLink(value: Page.review.route) {
                     Text("Review \(one ? "it" : "them")").font(.body.weight(.semibold))
-                        .padding(.horizontal, 20).frame(minHeight: 44)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20).padding(.vertical, 8).frame(minHeight: 44)
                         .foregroundStyle(theme.fill)
                         .background(theme.accentInk, in: Capsule())
                         .contentShape(Capsule())
@@ -600,14 +628,18 @@ private struct ReviewLead: View {
                 ForEach(groups, id: \.self) { group in
                     if group != groups.first { theme.accentInk.opacity(0.25).frame(height: 1) }
                     NavigationLink(value: Route.reviewGroup(group.key ?? "")) {
-                        HStack(spacing: 12) {
+                        // With very large text one goes under the other, as on the ordinary card
+                        let stacked = typeSize.isAccessibilitySize
+                        let row = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 12))
+                        row {
                             Text(group.key?.isEmpty == false ? group.key! : "(top folder)")
-                                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1).truncationMode(.middle).multilineTextAlignment(.leading)
-                            Spacer(minLength: 0)
-                            Text(group.n.formatted()).fontWeight(.semibold).monospacedDigit()
+                                .lineLimit(stacked ? 3 : 1).truncationMode(.middle).multilineTextAlignment(.leading)
+                            if !stacked { Spacer(minLength: 0) }
+                            Text(group.n.formatted()).fontWeight(.semibold).monospacedDigit().lineLimit(1).layoutPriority(1)
                         }
                         .font(.subheadline)
-                        .frame(minHeight: 44)
+                        .padding(.vertical, stacked ? 9 : 0)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

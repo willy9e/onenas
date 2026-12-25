@@ -43,6 +43,17 @@ extension Filing.Filter {
     }
 }
 
+extension SuggestionGroups {
+    /// As many as are on the list, for when that has all there are. What's in other people's own folders isn't on it.
+    func kept(to rows: [QueueRow], by filter: Filing.Filter = Filing.Filter()) -> SuggestionGroups {
+        let listed = Dictionary(grouping: rows) { filter.group(of: $0).onDisk }
+        let left = groups.compactMap { one in
+            listed[(one.key ?? "").onDisk].map { SuggestionGroup(key: one.key, n: $0.count, avgConf: one.avgConf, examples: one.examples) }
+        }
+        return SuggestionGroups(total: rows.count, groups: left.sorted { ($1.n, $0.key ?? "") < ($0.n, $1.key ?? "") })
+    }
+}
+
 extension Filing.Lot {
     /// Whether a suggestion on a list can be one of them. What the list doesn't say, whether a file counts
     /// as a document, isn't held against it.

@@ -262,6 +262,34 @@ final class ReviewMoreTests: XCTestCase {
         XCTAssertFalse(Filing.Underway.Many.decided.has(waiting(1)), "taking decisions back is about nothing that waits")
     }
 
+    /// Up to 0.23.17 the NAS counts the files in other people's own folders too, and its list leaves them out: Home
+    /// said that files wait which Review then didn't have.
+    func testHomeCountsWhatThisAccountIsShown() async throws {
+        func row(_ id: Int, _ to: String) -> String {
+            #"{"id": \#(id), "item_id": \#(id), "from_path": "Inbox/\#(id).pdf", "to_path": "\#(to)/\#(id).pdf", "confidence": 0.9, "status": "pending"}"#
+        }
+        let groups = #""groups": ["# + [("Clinic", 3), ("Bills", 2), ("Autos", 2)].map { #"{"key": "\#($0)", "n": \#($1), "avg_conf": 0.9, "examples": []}"# }
+            .joined(separator: ", ") + "]"
+        func counted(_ total: String, _ rows: [String]) async throws -> SuggestionGroups {
+            let list = "[\(rows.joined(separator: ", "))]"
+            return try await HomeView.waiting(from: nas { $0.contains("/groups") ? (200, "{\(total), \(groups)}") : (200, list) })
+        }
+        let mine = try await counted(#""total": 7"#, [row(1, "Bills"), row(2, "Autos"), row(3, "Autos")])
+        XCTAssertEqual(mine.total, 3)
+        XCTAssertEqual(mine.groups.map(\.key), ["Autos", "Bills"])
+        XCTAssertEqual(mine.groups.map(\.n), [2, 1])
+        let none = try await counted(#""total": 7"#, [])
+        XCTAssertEqual(none.total, 0)
+        // More than the list has room for: then it's the NAS's count
+        let many = try await counted(#""total": 900"#, (1...200).map { row($0, "Bills") })
+        XCTAssertEqual(many.total, 900)
+        XCTAssertEqual(many.groups.count, 3)
+        // A newer one counts what this account is shown, and says how many match. It isn't asked for the list
+        let newer = try await counted(#""total": 7, "matching": 7"#, [])
+        XCTAssertEqual(newer.total, 7)
+        XCTAssertEqual(asked.count, 1)
+    }
+
     func testQuestionsSayHowManyAndWhich() {
         XCTAssertEqual(Filing.question(approve: true, 1), "Move 1 file to its suggested location? You can undo the move in History.")
         XCTAssertEqual(Filing.question(approve: true, 40, all: true), "Move all 40 files to their suggested locations? You can undo each move in History.")

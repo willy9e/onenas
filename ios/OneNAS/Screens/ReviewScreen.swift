@@ -103,13 +103,8 @@ struct ReviewScreen: View {
 
         /// The groups on the page, each with as many as are listed of it when those are all.
         func groups(of filter: Filing.Filter) -> [SuggestionGroup] {
-            let all = groups?.groups ?? []
-            guard isWhole(in: nil, of: filter) else { return all }
-            let listed = Dictionary(grouping: rows) { filter.group(of: $0).onDisk }
-            return all.compactMap { one in
-                guard let its = listed[(one.key ?? "").onDisk] else { return nil }
-                return SuggestionGroup(key: one.key, n: its.count, avgConf: one.avgConf, examples: one.examples)
-            }
+            guard let groups else { return [] }
+            return isWhole(in: nil, of: filter) ? groups.kept(to: rows, by: filter).groups : groups.groups
         }
     }
 
