@@ -591,6 +591,15 @@ def _discard(path: str) -> None:
         log.warning("couldn't remove the unfinished copy %s: %s", path, e)
 
 
+def clear_unfinished(conn, found: Iterable[str]) -> None:
+    """Of the hidden folders with a move's copy in them that a scan has met, those that belong to no move any more: the drive
+    was pulled out as the copy was being made, and is back. All that's in there is where it was, too (_transfer)."""
+    for full in found:
+        note = os.path.basename(full)[len(TMP):]
+        if note.isdigit() and not conn.execute("SELECT 1 FROM moving WHERE id = %s", (int(note),)).fetchone():
+            _discard(full)
+
+
 def _sync_dir(path: str) -> None:
     with suppress(OSError):
         fd = os.open(path, os.O_RDONLY)

@@ -70,7 +70,7 @@ def pseudo_mounts() -> frozenset[str]:
     return _pseudo[1]
 
 
-def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=()):
+def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), unfinished=None):
     """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
     locked folders. volumes: the names of the volumes added beside the main folder, in their order.
     twice: a set that is given the places where a folder that's indexed already turns up again: the main
@@ -81,7 +81,9 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=()):
     is as shut as that is: it's given in twice as well.
     unread: a dict that is given what couldn't be read, each with why: a folder that couldn't be listed (its
     rights were changed, a share or a failing disk didn't answer), a file that couldn't be looked at. Passed
-    over without a word, all that's in there would look deleted to whoever asked for the files."""
+    over without a word, all that's in there would look deleted to whoever asked for the files.
+    unfinished: a list that is given the copies of moves that it meets (organize.TMP)."""
+    from . import organize
     base = config.DATA_ROOT
     pseudo = pseudo_mounts()
     first: dict[tuple[int, int], str] = {}          # the folders indexed as what they are, by their numbers on the disk ("": the main one)
@@ -129,6 +131,8 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=()):
             here = "" if dirpath == base else os.path.relpath(dirpath, base).replace(os.sep, "/") + "/"
             if not here or here.split("/")[0] in volumes:
                 dirnames[:] = [d for d in dirnames if not ((here or d in volumes) and again(here + d))]
+        if unfinished is not None:
+            unfinished += [os.path.join(dirpath, d) for d in dirnames if d.startswith(organize.TMP)]
         dirnames[:] = [d for d in dirnames if not excluded(d) and not config.library_dir(d)]
         if dirpath == base or (os.path.dirname(dirpath) == base and os.path.basename(dirpath) in volumes):
             dirnames[:] = [d for d in dirnames if not system_top(d)]
@@ -311,7 +315,7 @@ def scan(conn, sub=None):
     top = os.path.join(root, sub) if sub else root
     batch: list[tuple[str, str, str | None, int, datetime]] = []
     count = 0
-    from . import changes, locked, storage
+    from . import changes, locked, organize, storage
     storage.wait_for_look(conn)          # which disk is in each volume's place: asked when OneNAS has just started
     early = storage.unsure(storage.configured(conn))
     away = storage.offline(conn)
@@ -337,6 +341,7 @@ def scan(conn, sub=None):
         skip |= twice
 
         unread: dict[str, str] = {}
+        unfinished: list[str] = []
         inside = 0                  # files met in the main folder itself, not on a volume added beside it
 
         shut: set[str] = set()      # folders locked since this began
@@ -361,7 +366,7 @@ def scan(conn, sub=None):
             for f in lately():
                 locked.forget(conn, f)
         closed = [v for v in vols if v not in away and locked.is_locked(conn, v)]
-        for full, st in walk(top, skip, vols, twice, unread, closed):
+        for full, st in walk(top, skip, vols, twice, unread, closed, unfinished):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
@@ -374,6 +379,7 @@ def scan(conn, sub=None):
         if batch:
             put()
         cur.execute("ANALYZE scan_seen")
+        organize.clear_unfinished(conn, unfinished)
         roads = still_shut(conn, twice)
         note_locked_roads(conn, roads)
         forget_twice(conn, twice, bool(sub), roads)

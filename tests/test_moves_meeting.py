@@ -315,6 +315,36 @@ def test_a_new_drive_gets_its_first_file(nas, monkeypatch):
     assert (_at(f"{DISK}/x.jpg"), _at(f"{DISK}/Box/a.jpg")) == (x, box)
 
 
+def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch):
+    """The files are where they were. What was copied by then is on that drive, hidden, and in the way of nobody but whoever wonders
+    what the drive is full of: it goes when the drive is back. Not what a move that's still going on is copying there."""
+    from onenas import organize
+    ids = _box("C/Box")
+    known = {i: _about(i) for i in ids}
+    os.makedirs(_full(f"{DISK}/To"))
+    data, n, away = organize._copy_data, [], _full(DISK) + "-away"
+
+    def pulled_out(src, dst):
+        n.append(1)
+        if len(n) == 2:
+            os.rename(_full(DISK), away)
+            os.makedirs(_full(DISK))
+            raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
+        data(src, dst)
+    monkeypatch.setattr(organize, "_copy_data", pulled_out)
+    r = nas.post("/api/fs/move", json={"folders": ["C/Box"], "to": f"{DISK}/To"}).json()
+    assert r["moved"] == 0 and len(r["errors"]) == 1 and _rows("SELECT * FROM moving") == []
+    os.rmdir(_full(DISK))
+    os.rename(away, _full(DISK))
+    [left] = _places()[1]
+    note = _rows("INSERT INTO moving (what, from_path, to_path) VALUES ('folder', 'C/Else', %s) RETURNING id", f"{DISK}/To/Else")[0]["id"]
+    os.makedirs(_full(f"{DISK}/To/{organize.TMP}{note}/Else"))
+    _scan()
+    assert _places()[1] == [f"{organize.TMP}{note}"] and left != f"{organize.TMP}{note}"
+    _settle(monkeypatch)
+    assert _places()[1] == [] and [_at(f"C/Box/{f}.jpg") for f in ("a", "Deep/b", "c")] == ids and {i: _about(i) for i in ids} == known
+
+
 def test_a_private_folder_gets_its_own_name_and_no_other(nas, other, monkeypatch):
     """Ann is Anna now, and OneNAS was stopped before her folder was. As that's finished after the start, she signs in, and for who has
     no folder yet one is made: hers isn't "Anna (2)" for that, which would be nobody's. It has its turn once more."""
