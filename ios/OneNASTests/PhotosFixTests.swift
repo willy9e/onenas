@@ -165,6 +165,53 @@ final class PhotosFixTests: XCTestCase {
         XCTAssertEqual(immich, [])
     }
 
+    /// Right after a big copy from a phone the newest files can all be the short videos of Live Photos,
+    /// which are no pictures of their own: the NAS's first page then has nothing on it and names the
+    /// next. Home asks on for the page it names, as Photos does, and takes the first that has any.
+    func testHomeAsksOnPastAPageWithNothingOnIt() async throws {
+        let page: @Sendable (URLRequest) -> Int = { request in
+            let asked = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems?.first { $0.name == "page" }?.value
+            return asked.flatMap(Int.init) ?? 0
+        }
+        let feed = PhotoFeed(try config(immich: false))
+        var c = nas { request in
+            switch page(request) {
+            case 1: (200, #"{"items": [], "next": 21}"#)
+            case 21: (200, #"{"items": [], "next": 41}"#)
+            case 41: (200, #"{"items": [{"id": 4, "name": "a.heic", "kind": "image", "path": "a.heic", "live_id": 5}, {"id": 6, "name": "b.jpg", "kind": "image", "path": "b.jpg"}], "next": 42}"#)
+            default: (500, #"{"detail": "not this one"}"#)
+            }
+        }
+        var shots = await HomeView.photos(from: c, feed, orItsOwn: false)
+        XCTAssertEqual(shots.map(\.id), ["n4", "n6"], "each once, and no video of a Live Photo as a picture of its own")
+        XCTAssertEqual(shots.first?.liveFile, 5)
+        XCTAssertEqual(Told.asked.value, [1, 21, 41].map { "/api/photos/nas?page=\($0)&screenshots=1" })
+
+        // An older NAS, and any with photos on its first page: that page, and nothing more is asked
+        c = nas { _ in (200, #"{"items": [{"id": 4, "name": "a.jpg", "kind": "image", "path": "a.jpg"}], "next": 2}"#) }
+        shots = await HomeView.photos(from: c, feed, orItsOwn: false)
+        XCTAssertEqual(shots.map(\.id), ["n4"])
+        XCTAssertEqual(Told.asked.value, ["/api/photos/nas?page=1&screenshots=1"])
+
+        // A next page that isn't further on would go round for ever, and so would pages without end
+        c = nas { _ in (200, #"{"items": [], "next": 1}"#) }
+        shots = await HomeView.photos(from: c, feed, orItsOwn: false)
+        XCTAssertEqual(shots, [])
+        XCTAssertEqual(Told.asked.value.count, 1)
+        c = nas { request in (200, #"{"items": [], "next": \#(page(request) + 20)}"#) }
+        shots = await HomeView.photos(from: c, feed, orItsOwn: false)
+        XCTAssertEqual(shots, [])
+        XCTAssertEqual(Told.asked.value.count, HomeView.pagesTried)
+
+        // Immich's page can be all screenshots, which this account leaves out
+        c = nas { request in
+            page(request) == 1 ? (200, #"{"enabled": true, "items": [{"id": "a", "name": "Screenshot_1.png"}], "next": 2}"#)
+                               : (200, #"{"enabled": true, "items": [{"id": "b", "name": "IMG_1.jpg"}], "next": null}"#)
+        }
+        shots = await HomeView.photos(from: c, PhotoFeed(try config(immich: true, #""photos.screenshots": false"#)), orItsOwn: false)
+        XCTAssertEqual(shots.map(\.id), ["ib"])
+    }
+
     // ---------------------------------------------------------------- the timeline
 
     func testAPictureShowsOnceAndAHiddenOneNotAtAll() {

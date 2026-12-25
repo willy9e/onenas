@@ -502,11 +502,30 @@ struct HomeView: View {
         if !feed.nas {
             // The NAS answers at once, with an error, when Immich refuses it: that falls back as a slow one does
             let asked = feed
-            if let page = try? await Session.within(4, { try await c.shots(asked).shots }) { return page }
+            if let page = try? await Session.within(4, { try await Self.newest(from: c, asked) }) { return page }
             guard orItsOwn else { return [] }
             feed.nas = true
         }
-        return (try? await c.shots(feed).shots) ?? []
+        return (try? await newest(from: c, feed)) ?? []
+    }
+
+    /// How many pages Home asks for at most, to find one with photos on it.
+    nonisolated static let pagesTried = 10
+
+    /// The first page that has anything on it. One can come with nothing to show and still name the
+    /// next: all of it left out by this account's options, or, right after a big copy from a phone,
+    /// all of it the short videos of Live Photos, which are no pictures of their own. Photos asks on
+    /// by itself then, and so does Home: for the page the NAS names, so nothing is skipped or comes
+    /// twice, and not for ever, since every other card waits for this one.
+    nonisolated static func newest(from c: OneNASClient, _ feed: PhotoFeed) async throws -> [Shot] {
+        var page = 1
+        for _ in 0..<pagesTried {
+            let got = try await c.shots(feed, page: page)
+            // A next page that isn't further on would go round for ever: that's the end, as in Photos
+            guard got.shots.isEmpty, let next = got.next, next > page else { return got.shots }
+            page = next
+        }
+        return []
     }
 }
 
