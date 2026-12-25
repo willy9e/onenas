@@ -22,6 +22,14 @@ def _owner() -> None:
         raise HTTPException(403, "Only the owner can do that")
 
 
+def _value(key: str, v: Any) -> Any:
+    """A field as it's saved, or a no in the words Settings has for it."""
+    try:
+        return config.SETTINGS[key][1](v)
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"bad value for {key}")
+
+
 @router.get("/api/ai")
 def state():
     _owner()
@@ -36,17 +44,20 @@ def state():
 def save(body: dict = Body(...)):
     """Use Ollama on another computer (or none: an empty address)."""
     _owner()
-    v = {k: body[k] for k in FIELDS if k in body}
+    # Every field is checked before any is saved, as in Settings: when one couldn't be used, the ones before it
+    # were saved already, and the AI on this NAS was turned off.
+    v = {k: _value(k, body[k]) for k in FIELDS if k in body}
     if v.get("ollama_url"):
         try:
-            targets.check(config._url(v["ollama_url"]))
+            targets.check(v["ollama_url"])
         except targets.BadTarget as e:
             raise HTTPException(400, str(e))
     with db.connect() as c:
-        if "ollama_url" in v and config._url(v["ollama_url"]) != local.URL:
+        if "ollama_url" in v and v["ollama_url"] != local.URL:
             local.turn_off(c)
-        for k, x in v.items():
-            setup._save(c, k, config.SETTINGS[k][1](x))
+        with c.transaction():
+            for k, x in v.items():
+                setup._save(c, k, x)
         setup._reload(c)
     return state()
 
@@ -88,7 +99,7 @@ def speed(body: dict = Body(...)):
 
     from . import ollama
     model = str(body.get("model") or "").strip() or ollama.filing_model()
-    many = max(1, min(4, int(body.get("parallel") or 1)))
+    many = _value("ai_parallel", body.get("parallel"))
     with db.connect() as c:
         rows = [dict(r) for r in c.execute(
             """SELECT id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by FROM items
@@ -167,7 +178,7 @@ def _pull(url, model):
 
 @router.post("/api/ai/pull")
 def pull(body: dict = Body(...)):
-    model = (body.get("model") or "").strip()
+    model = str(body.get("model") or "").strip()
     url = config._url(body.get("url") or config.OLLAMA_URL)
     if not model:
         raise HTTPException(400, "model required")

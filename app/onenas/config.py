@@ -370,9 +370,10 @@ SETTINGS = {
     # key: (module attribute, converter, secret?)
     "about": ("ABOUT", lambda v: str(v or "")[:600], False),
     "ollama_url": ("OLLAMA_URL", _url, False),
-    "ollama_model": ("OLLAMA_MODEL", str, False),
-    "embed_model": ("EMBED_MODEL", str, False),
-    "vision_model": ("VISION_MODEL", str, False),
+    # the first two with nothing in them: the usual one, as the AI page has it. Without a name nothing can be asked
+    "ollama_model": ("OLLAMA_MODEL", lambda v: str(v or "").strip() or "gemma4:26b", False),
+    "embed_model": ("EMBED_MODEL", lambda v: str(v or "").strip() or "nomic-embed-text", False),
+    "vision_model": ("VISION_MODEL", lambda v: str(v or "").strip(), False),
     "filing_model": ("FILING_MODEL", lambda v: str(v or "").strip(), False),
     "ai_parallel": ("AI_PARALLEL", lambda v: max(1, min(4, int(v or 1))), False),
     "vision_mode": ("VISION_MODE", lambda v: v if v in ("off", "scans") else "scans", False),

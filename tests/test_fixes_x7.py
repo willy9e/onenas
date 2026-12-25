@@ -573,3 +573,52 @@ def test_a_key_saved_for_an_address_that_isnt_one_goes_nowhere(cl, addresses):
 def test_a_mistyped_mail_server_is_answered_in_words(cl):
     r = _ok(cl.post("/api/setup/test", json={"service": "mail", "host": "imap..example.com", "user": "me", "token": "x"}))
     assert r == {"ok": False, "message": "That isn't an address OneNAS can use. It should look like imap.gmail.com"}
+
+
+# ---------------------------------------------------------------- the AI page: all of it saved, or none
+@pytest.fixture()
+def ai_settings(monkeypatch):
+    """What the AI goes by, put back as it was at the end."""
+    from onenas import config
+    for attr in ("OLLAMA_URL", "OLLAMA_MODEL", "EMBED_MODEL", "VISION_MODEL", "VISION_MODE", "FILING_MODEL", "AI_PARALLEL"):
+        monkeypatch.setattr(config, attr, getattr(config, attr))
+    return config
+
+
+def test_the_ai_page_is_saved_as_a_whole_or_not_at_all(cl, ai_settings):
+    """A field that can't be used was a server error, after the ones before it were saved and this NAS's own AI was turned off."""
+    from addon_ai import local
+    from onenas import db
+    with db.connect() as c:
+        db.set_state(c, "ai_local", json.dumps({"on": True, "before": {}}))
+    was = _ok(cl.get("/api/ai"))["values"]
+    for bad in ("lots", [2], {"n": 2}):
+        r = cl.put("/api/ai", json={"ollama_url": "http://192.168.1.20:11434", "ollama_model": "other", "ai_parallel": bad})
+        assert (r.status_code, r.json()["detail"]) == (400, "bad value for ai_parallel"), bad
+        assert _ok(cl.get("/api/ai"))["values"] == was and _rows("SELECT key FROM settings WHERE key IN ('ollama_url', 'ollama_model', 'ai_parallel')") == []
+        with db.connect() as c:
+            assert local.services(c) == ["local"]
+    now = _ok(cl.put("/api/ai", json={"ollama_url": "http://192.168.1.20:11434", "ollama_model": "other", "ai_parallel": "2"}))["values"]
+    assert (now["ollama_url"], now["ollama_model"], now["ai_parallel"]) == ("http://192.168.1.20:11434", "other", 2)
+    with db.connect() as c:
+        assert local.services(c) == []
+
+
+@pytest.mark.parametrize("path", ["/api/ai", "/api/settings"])
+@pytest.mark.parametrize("empty", [None, "", "  "])
+def test_no_name_for_a_model_is_the_usual_one(cl, ai_settings, path, empty):
+    """null was saved as the word "None", and an emptied field left the AI without a model to ask for."""
+    _ok(cl.put(path, json={"ollama_model": "a", "embed_model": "b", "vision_model": "c", "filing_model": "d"}))
+    now = _ok(cl.put(path, json={"ollama_model": empty, "embed_model": empty, "vision_model": empty, "filing_model": empty}))["values"]
+    assert [now[k] for k in ("ollama_model", "embed_model", "vision_model", "filing_model")] == ["gemma4:26b", "nomic-embed-text", "", ""]
+
+
+def test_what_isnt_a_number_or_a_name_is_no_server_error_on_the_ai_page(cl, ai_settings, monkeypatch):
+    from addon_ai import models
+    pulled: list[tuple] = []
+    monkeypatch.setattr(models, "_pull", lambda url, model: pulled.append((url, model)))
+    r = cl.post("/api/ai/speed", json={"parallel": "lots"})
+    assert (r.status_code, r.json()["detail"]) == (400, "bad value for ai_parallel")
+    assert cl.post("/api/ai/speed", json={"parallel": None}).json()["detail"].startswith("There aren't enough documents")
+    _ok(cl.post("/api/ai/pull", json={"url": "http://127.0.0.1:9", "model": 5}))
+    assert pulled == [("http://127.0.0.1:9", "5")]
