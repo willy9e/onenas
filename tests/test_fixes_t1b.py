@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 
 import pytest
-from test_fixes_t1 import cl, _after_a_wait, _at, _full, _kept, _known, _knows, _restore, _rows, _run, _trash, _write  # noqa: F401 (cl is the fixture)
+from test_fixes_t1 import cl, _after_a_wait, _at, _full, _kept, _known, _knows, _restore, _rows, _run, _scan, _trash, _write  # noqa: F401 (cl is the fixture)
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -442,3 +442,51 @@ def test_locking_a_folder_forgets_what_went_to_the_trash_before_its_account_got_
     # what wasn't in it is still known, and what was comes back as it does for a locked folder: OneNAS knows nothing of it
     assert _restore(cl, "_to_delete/Users/Ann/c.jpg", "_to_delete/Users/Ann/Secret/a.jpg") == ["Users/Bea/c.jpg", "Users/Bea/Secret/a.jpg"]
     assert _at("Users/Bea/c.jpg") == c and _knows(c) == before and _at("Users/Bea/Secret/a.jpg") is None
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_a_folder_on_a_drive_of_its_own_goes_to_the_trash_and_back_with_all_that_belongs_to_it(cl, monkeypatch, root):
+    """From another drive to the Trash and back it's copied both times. It arrives whole each time, with its dates, is
+    still whose it was (organize._same_owner), and OneNAS knows its files as it did (organize.into_trash, put_back). A
+    scan that comes round in between changes nothing about that. One file put back by itself goes the same way, and
+    the folder that's made for it is whose the one around it is (organize.make_dirs)."""
+    a, b = _known("T1/Drive/Box/a.jpg"), _known("T1/Drive/Box/Deep/b.jpg")
+    os.symlink("a.jpg", _full("T1/Drive/Box/link"))
+    for f in ("T1/Drive/Box/a.jpg", "T1/Drive/Box/Deep"):
+        os.utime(_full(f), (1_600_000_000, 1_600_000_000))
+    _run("UPDATE items SET mtime = to_timestamp(1600000000) WHERE id = %s", a)
+    before = {i: _knows(i) for i in (a, b)}
+    real, drive, given = os.rename, os.path.realpath(_full("T1/Drive")) + os.sep, {}
+
+    def rename(src, dst, **k):
+        if len({os.path.realpath(p).startswith(drive) for p in (src, dst)}) == 2:
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+        return real(src, dst, **k)
+
+    def chown(path, uid, gid, **k):
+        given[os.path.basename(path)] = (uid, gid)
+        if not root:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "chown", chown)
+    st = os.stat(_full("T1/Drive"))
+    for back in ("T1/Drive/Box", "T1/Drive/Box/Deep/b.jpg"):
+        given.clear()
+        _trash(cl, folders=["T1/Drive/Box"])
+        assert {given[n] for n in ("a.jpg", "Deep", "b.jpg", "link")} == {(st.st_uid, st.st_gid)}
+        assert not os.path.lexists(_full("T1/Drive/Box")) and _listed(cl) == [("_to_delete/T1/Drive/Box", "T1/Drive/Box", True)]
+        assert _kept() == ["_to_delete/T1/Drive/Box/Deep/b.jpg", "_to_delete/T1/Drive/Box/a.jpg"]
+        _scan()
+        given.clear()
+        assert _restore(cl, f"_to_delete/{back}") == [back]
+        assert set(given.values()) == {(st.st_uid, st.st_gid)} and "b.jpg" in given
+        assert _at("T1/Drive/Box/Deep/b.jpg") == b and _knows(b) == before[b]
+        _scan()
+        assert _at("T1/Drive/Box/Deep/b.jpg") == b and _knows(b) == before[b]
+        if back == "T1/Drive/Box":
+            assert _at("T1/Drive/Box/a.jpg") == a and _knows(a) == before[a] and _kept() == []
+            assert [int(os.stat(_full(f"T1/Drive/Box/{n}")).st_mtime) for n in ("a.jpg", "Deep")] == [1_600_000_000] * 2
+            assert os.readlink(_full("T1/Drive/Box/link")) == "a.jpg"
+    assert _kept() == ["_to_delete/T1/Drive/Box/a.jpg"] and _at("T1/Drive/Box/a.jpg") is None
+    # and no copy that was only half way there is left anywhere, under the name it had until it was whole
+    assert {n for _, ds, fs in os.walk(_full("")) for n in ds + fs if n.startswith(".onenas-")} <= {".onenas-versions"}

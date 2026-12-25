@@ -1268,3 +1268,48 @@ def test_things_in_one_folder_whose_days_are_over_go_in_one_round(cl, monkeypatc
     os.rename(_full("T1/Hand"), _full("_to_delete/T1/Hand"))
     time.sleep(0.5)
     assert files.empty_old() == 3 and not os.path.exists(_full("_to_delete/T1"))
+
+
+def test_what_came_into_the_trash_lately_is_told_from_what_was_there(cl):
+    """What the emptying and "Empty Trash" go by when a thing's turn has come (organize.came_since)."""
+    from onenas import organize
+    before = organize.arrivals()
+    with organize.on_its_way("_to_delete/T1/x"), organize.on_its_way("T1/a", "T1/b"), organize.on_its_way("_to_delete/T1/y", "T1/y"):
+        pass                                                              # deleted for good, moved in Browse, put back
+    assert organize.arrivals() == before
+    with organize.on_its_way("T1/Box", "_to_delete/T1/Box", folder=True):
+        assert not organize.came_since(before, "_to_delete/T1/Box")       # not until it's done
+    for rel, came in (("_to_delete/T1/Box", True), ("_to_delete/T1/Box/a.jpg", True), ("_to_delete/T1", True),
+                      ("_to_delete/T1/Box (2)", False), ("_to_delete/T1/Bo", False), ("_to_delete/T2", False)):
+        assert organize.came_since(before, rel) == came, rel
+        assert not organize.came_since(before + 1, rel)                   # it was there already for one who looked after that
+    # also when the move failed: it can be there all the same, and nothing is lost when it isn't
+    with pytest.raises(organize.MoveError), organize.on_its_way("T1/c.jpg", "_to_delete/T1/c.jpg"):
+        raise organize.MoveError("no")
+    assert organize.came_since(before + 1, "_to_delete/T1/c.jpg")
+    # and when more have come than are remembered, it can't be told, so nothing is deleted
+    for i in range(1000):
+        with organize.on_its_way(f"T1/{i}", f"_to_delete/T3/{i}"):
+            pass
+    assert organize.came_since(before + 1, "_to_delete/T2") and not organize.came_since(before + 2, "_to_delete/T2")
+
+
+def test_what_is_kept_outlasts_a_start_of_onenas(cl):
+    """The database is brought up to date at every start (db.init), also one of a version that kept nothing yet."""
+    from onenas import db
+    a, b = _known("T1/Box/a.jpg"), _known("T1/b.jpg")
+    before = {i: _knows(i) for i in (a, b)}
+    _trash(cl, b, folders=["T1/Box"])
+    kept = _rows("SELECT * FROM trash_kept ORDER BY path")
+    for _ in range(2):
+        db.init()
+    assert len(kept) == 2 and _rows("SELECT * FROM trash_kept ORDER BY path") == kept
+    assert _restore(cl, "_to_delete/T1/Box", "_to_delete/T1/b.jpg") == ["T1/Box", "T1/b.jpg"] and {i: _knows(i) for i in (a, b)} == before
+    _run("DROP TABLE trash_kept")
+    _trash(cl, b)                                                         # as if it had gone there with that older version
+    db.init()
+    assert _kept() == [] and _restore(cl, "_to_delete/T1/b.jpg") == ["T1/b.jpg"]
+    _scan()
+    assert _at("T1/b.jpg") not in (None, b)                               # comes back as a new file, as it did then
+    _trash(cl, _known("T1/c.jpg"))
+    assert _kept() == ["_to_delete/T1/c.jpg"]
