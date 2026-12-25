@@ -296,3 +296,70 @@ def test_a_live_photo_is_one_pin_on_the_map(cl):
     assert pins() == {**shown, hidden: "IMG_0072.HEIC"}
     assert cl.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
     assert pins() == shown
+
+
+def test_an_album_says_which_of_its_photos_is_a_live_photo(cl):
+    """In Browse, Search and Photos a Live Photo plays its few seconds; put in an album it was a still like any other."""
+    photo, clip = _live(place=False)
+    plain = _file("Y9/Trip/IMG_0100.JPG", b"a photo")
+    aid = cl.post("/api/albums", json={"name": "Trip", "items": [photo, plain]}).json()["id"]
+    in_album = lambda who, a: {i["id"]: i.get("live_id") for i in who.get(f"/api/albums/{a}").json()["items"]}
+    assert {f["id"]: f.get("live_id") for f in cl.get("/api/browse", params={"path": "Y9/Trip"}).json()["files"]}[photo] == clip      # Browse does
+    assert in_album(cl, aid) == {photo: clip, plain: None}
+    # a smart album is a search, and Search says it too
+    smart = cl.post("/api/albums", json={"name": "From the trip", "smart": {"folder": "Y9/Trip", "kind": "image"}}).json()["id"]
+    assert in_album(cl, smart) == {photo: clip, plain: None}
+
+    # An album shared with somebody lends them the files that were put in it, and no others: where they can't open
+    # the video themselves the photo is a still, not one that says LIVE and plays nothing.
+    mom = _account(cl, "Mom")
+    _account(cl, "Dad")
+    his, film = _live(place=False, folder="Users/Dad/Trip")
+    as_dad, as_mom = _signin("Dad"), _signin("Mom")
+    shared = as_dad.post("/api/albums", json={"name": "Dad's trip", "items": [his]}).json()["id"]
+    assert as_dad.put(f"/api/albums/{shared}/share", json={"users": [mom]}).status_code == 200
+    assert in_album(as_dad, shared) == {his: film}
+    assert in_album(as_mom, shared) == {his: None} and as_mom.get(f"/api/file/{film}").status_code == 404
+    assert as_mom.get(f"/api/albums/{shared}/file/{his}").status_code == 200          # the photo itself is lent to her
+
+
+def test_a_persons_page_says_which_of_their_photos_is_a_live_photo(cl):
+    """...and so it was on a person's page in People."""
+    photo, clip = _live(place=False)
+    pid = _rows("INSERT INTO people (name) VALUES ('Bob') RETURNING id")[0]["id"]
+    _rows("INSERT INTO faces (item_id, box, score, embedding, person_id) VALUES (%s, %s, 0.9, %s::vector, %s) RETURNING id",
+          photo, [0.2, 0.2, 0.3, 0.3], str([0.1] * 128), pid)
+    assert [(p["id"], p.get("live_id")) for p in cl.get(f"/api/people/{pid}").json()["photos"]] == [(photo, clip)]
+    # the page draws them with the tile Photos has, which shows LIVE and plays the video
+    js = _page("people.ts")
+    assert "(P.page?.photos ?? []).map(ph => nasTile(ph))" in js and "live_id?: number" in _between(_page("photos.ts"), "export const nasTile = (", ") =>")
+
+
+def _alike(rel, look, sharp, **cols):
+    """A photo OneNAS has looked at: the ones with the same `look` look alike."""
+    return _file(rel, os.urandom(40), phash=look, sharp=sharp, px=12_000_000, hash=os.path.basename(rel), mtime="2026-05-01T10:00:00+00:00", **cols)
+
+
+def test_similar_photos_says_which_is_a_live_photo(cl):
+    """Among look-alikes a Live Photo was a still too, though its few seconds are what tells two takes apart."""
+    live = _alike("Y9/Trip/IMG_0068.HEIC", 77, 9.0)
+    clip = _file("Y9/Trip/IMG_0068.MOV", b"three seconds", meta=Jsonb({"Length": "0:03"}))
+    still = _alike("Y9/Trip/IMG_0069.HEIC", 77, 5.0)
+    got = cl.get("/api/similar").json()
+    assert got["total"] == 1 and {p["id"]: p.get("live_id") for p in got["groups"][0]["photos"]} == {live: clip, still: None}
+
+
+def test_albums_and_similar_photos_draw_a_live_photo_as_photos_does():
+    """What the pages do with it: the tile says LIVE and carries the video's address, which is all the playing needs
+    (photos.ts plays whatever is marked so, on a hover or a long press)."""
+    album = _page("albums.ts")
+    tile = _between(album, "function tileFor(", "\n}\n")
+    assert 'const live = it.live_id && pref("photos.live") && !S.selecting ? it.live_id : null;' in tile      # the tick box sits where LIVE does
+    assert '${live ? " islive" : ""}' in tile and '${live ? `data-live-src="/api/file/${live}"` : ""}' in tile
+    assert '${live ? `<span class="livebadge">LIVE</span>` : ""}' in tile
+    big = _between(album, "function lightbox(", "\n}\n")
+    assert '<div class="lbmedia islive" data-live-src="/api/file/${live}" style="display:block">${still}<span class="livebadge">LIVE</span></div>' in big
+    shot = _between(_page("similar.ts"), "const shot = (", "\n};\n")
+    assert 'p.live_id && pref("photos.live")' in shot and 'data-live-src="/api/file/${p.live_id}"' in shot and '<span class="livebadge">LIVE</span>' in shot
+    assert "live_id?: number" in _between(_page("types.ts"), "export interface SimilarGroup {", "\n")
+    assert re.search(r"document\.addEventListener\(\"pointerdown\", e => \{\s*const el = \(e\.target as Element\)\.closest<HTMLElement>\(\"\.islive, \.hoverplay\"\);", _page("photos.ts"))

@@ -919,6 +919,7 @@ class PersonPhoto(TypedDict):
     kind: str | None
     sensitive: bool | None              # as for any file (sensitive.py); None: not checked yet
     face: int
+    live_id: NotRequired[int]           # for a Live Photo: the id of its video half
 
 
 class PersonInfo(TypedDict):

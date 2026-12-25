@@ -39,9 +39,11 @@ function tileFor(a: AlbumPage["album"], it: Item) {
   // A sensitive picture is blurred until tapped, for an account that blurs them, as in Photos. While choosing
   // files a tap ticks it, so there it's blurred and nothing more.
   const blur = !!it.sensitive && pref("photos.sensitive") === "blur";
-  return `<a href="javascript:void 0" data-act="albumOpen" data-id="${it.id}" class="${it.kind === "video" ? "isvid" : ""}${blur && !S.selecting ? " sens" : ""}" aria-label="${esc(it.name)}">
+  // A Live Photo says so and plays its few seconds, as in Photos. Not while files are chosen: the tick box sits where LIVE does
+  const live = it.live_id && pref("photos.live") && !S.selecting ? it.live_id : null;
+  return `<a href="javascript:void 0" data-act="albumOpen" data-id="${it.id}" class="${it.kind === "video" ? "isvid" : ""}${live ? " islive" : ""}${blur && !S.selecting ? " sens" : ""}" ${live ? `data-live-src="/api/file/${live}"` : ""} aria-label="${esc(it.name)}">
     ${S.selecting ? `<input type="checkbox" class="ck" data-act="albumPick" data-id="${it.id}" ${S.sel.has(it.id) ? "checked" : ""}>` : ""}
-    <img loading="lazy" decoding="async" src="${src}" alt=""${blur && S.selecting ? ' class="blurred"' : ""} onerror="this.parentNode.classList.add('nothumb');this.remove()">${it.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`;
+    <img loading="lazy" decoding="async" src="${src}" alt=""${blur && S.selecting ? ' class="blurred"' : ""} onerror="this.parentNode.classList.add('nothumb');this.remove()">${it.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}${live ? `<span class="livebadge">LIVE</span>` : ""}</a>`;
 }
 
 async function viewAlbum(id: number, more = false) {
@@ -71,9 +73,11 @@ const again = (id: number) => { if (parseHash().rest === String(id)) viewAlbum(i
 function lightbox(a: AlbumPage["album"], it: Item) {
   const big = a.mine ? `/api/thumb/${it.id}?size=large` : `/api/albums/${a.id}/thumb/${it.id}?size=large`;
   const file = a.mine ? `/api/file/${it.id}` : `/api/albums/${a.id}/file/${it.id}`;
+  const still = `<img src="${big}" alt="" style="width:100%;max-height:75vh;object-fit:contain">`, live = it.live_id && pref("photos.live") ? it.live_id : null;
   const bg = document.createElement("div"); bg.className = "modal-bg";
   bg.innerHTML = `<div class="modal" style="max-width:min(92vw,1100px)">
-      ${it.kind === "video" ? `<video controls src="${file}" style="width:100%;max-height:75vh"></video>` : `<img src="${big}" alt="" style="width:100%;max-height:75vh;object-fit:contain">`}
+      ${it.kind === "video" ? `<video controls src="${file}" style="width:100%;max-height:75vh"></video>`
+        : live ? `<div class="lbmedia islive" data-live-src="/api/file/${live}" style="display:block">${still}<span class="livebadge">LIVE</span></div><div class="muted small">Live Photo: press and hold to play.</div>` : still}
       <div class="row" style="margin-top:10px"><b class="grow">${esc(it.name)}</b><span class="muted small">${it.mtime ? fmtDate(it.mtime) : ""}</span>
       <a href="${file}" target="_blank" rel="noopener"><button class="sm">Open</button></a><a href="${file}?download=true"><button class="sm">Download</button></a><button class="sm" data-act="closeModal">Close</button></div></div>`;
   bg.onclick = e => { if (e.target === bg) bg.remove(); };

@@ -14,7 +14,7 @@ from typing import Any, Collection, Sequence
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from . import accounts, activity, config, db, organize, tasks
-from .routes.common import _id, _ids
+from .routes.common import _id, _ids, _live_pairs
 
 router = APIRouter()
 WINDOW = 10 * 60          # seconds
@@ -176,6 +176,9 @@ def similar(limit: int = Query(60, ge=1, le=500)):
         p = prefs.effective(c)
         g, total = groups(c, limit, p["dupes.strict"], p["dupes.exclude"])
         left = c.execute("SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL").fetchone()["n"]
+        # A Live Photo plays its few seconds here too, as in Photos: they tell two takes apart. (Of the groups that
+        # are sent only: clean-up reads all of them.)
+        _live_pairs(c, [ph for x in g for ph in x["photos"]])
     return {"groups": g, "total": total, "still_checking": left}
 
 

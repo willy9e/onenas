@@ -58,7 +58,7 @@ export interface Share { id: number; url: string | null; path: string; is_dir: b
 export interface Passkey { id: number; name: string; rp_id: string; created_at: ISOTime; last_used: ISOTime | null }
 export interface Session { id: string; ip: string | null; agent: string | null; created: ISOTime; last_seen: ISOTime; current: boolean; who?: string }
 export interface ActivityRow { id: number; at: ISOTime; kind: string; detail: string; ip: string | null; agent: string | null; who: string }
-export interface SimilarGroup { best: number; bytes_saved: number; photos: { id: number; path: string; name: string; sharp: number; px: number | null; size: number; sensitive?: boolean }[] }
+export interface SimilarGroup { best: number; bytes_saved: number; photos: { id: number; path: string; name: string; sharp: number; px: number | null; size: number; sensitive?: boolean; live_id?: number }[] }
 /** `folder`: the one a question was asked about, with "Only in <folder>" */
 export interface ChatMsg { role: "user" | "assistant"; content: string; folder?: string; pending?: boolean; error?: string; action?: AskAction; request?: string; applied?: AskApplied; undone?: boolean; sources?: { n: number; id: number; title: string; path: string; amount?: number | null; date?: string | null }[]; totals?: AskTotals }
 export interface AskTotals { words: string[]; years: number[]; days?: [string, string][]; n: number; sum: number; by_year: Record<string, number>; capped: boolean; items: { id: number; title: string; amount: number; date: string | null; n?: number }[] }

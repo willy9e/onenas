@@ -21,7 +21,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from . import accounts, config, db, sensitive, tasks
-from .routes.common import _id
+from .routes.common import _id, _live_pairs
 
 log = logging.getLogger("onenas.faces")
 router = APIRouter()
@@ -214,6 +214,7 @@ def person(pid: int, offset: int = Query(0, ge=0), limit: int = Query(120, ge=1,
                            [pid, *sp, limit, offset]).fetchall()
         total = c.execute(f"SELECT count(DISTINCT f.item_id) AS n FROM faces f JOIN items i ON i.id = f.item_id "
                           f"WHERE f.person_id = %s AND NOT f.rejected {sc}", [pid, *sp]).fetchone()["n"]
+        _live_pairs(c, photos)              # a Live Photo plays its few seconds here too, as in Photos
     return {"person": dict(p), "photos": [dict(r) for r in photos], "total": total}
 
 

@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 
 from . import accounts, db, delivery, organize, sensitive, thumbs
-from .routes.common import _ids
+from .routes.common import _ids, _live_pairs
 
 router = APIRouter()
 # The parts of a search an album can go by: every filter the Search page can set, and its order. A part that is missing
@@ -194,6 +194,11 @@ def get_album(aid: int, offset: int = Query(0, ge=0, le=100_000), limit: int = Q
             total = c.execute(f"SELECT count(*) AS n FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s{hide}", (aid,)).fetchone()["n"]
         else:
             items, total = _smart(a, limit, offset)
+        # A Live Photo plays its few seconds here too, where the account may open that video itself: an album shared
+        # with it lends it the files that were put in it, and no others.
+        for it in _live_pairs(c, items):
+            if "live_id" in it and not accounts.in_scope(it["path"]):
+                del it["live_id"]
         names = _owner_names(c)
         cover = c.execute(f"SELECT {_cover_for(sensitive.sql('i.'))} AS cover FROM albums a WHERE a.id = %s", (aid,)).fetchone()["cover"]
     return {"album": {"id": a["id"], "name": a["name"], "smart": a["smart"], "mine": a["owner"] == me(), "others_add": a["others_add"],

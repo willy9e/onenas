@@ -937,6 +937,7 @@ export interface PersonPhoto {
   kind: string | null;
   sensitive: boolean | null;
   face: number;
+  live_id?: number;
 }
 
 export interface PersonInfo {

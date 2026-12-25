@@ -3,10 +3,12 @@ import { api, esc, fmtBytes, guard, need, toast } from "./dom";
 import { pref } from "./prefs";
 import { S, onPage, view } from "./state";
 
-// A sensitive photo is blurred for an account that blurs them, as in Photos: the first tap shows it, the next picks it
+// A sensitive photo is blurred for an account that blurs them, as in Photos: the first tap shows it, the next picks it.
+// A Live Photo says so and plays its few seconds, as there: they can be what tells two takes apart.
 const shot = (p: SimilarGroup["photos"][number]) => {
   const img = `<img src="/api/thumb/${p.id}?size=large" alt="" loading="lazy">`;
-  return p.sensitive && pref("photos.sensitive") === "blur" ? `<span class="sens" style="display:flex;border-radius:8px">${img}</span>` : img;
+  const pic = p.sensitive && pref("photos.sensitive") === "blur" ? `<span class="sens" style="display:flex;border-radius:8px">${img}</span>` : img;
+  return p.live_id && pref("photos.live") ? `<span class="islive" data-live-src="/api/file/${p.live_id}" style="position:relative;display:flex;border-radius:8px;overflow:hidden">${pic}<span class="livebadge">LIVE</span></span>` : pic;
 };
 
 /** What a card's button frees: every photo that's on it by now, but the one that's kept */
