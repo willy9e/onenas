@@ -290,7 +290,8 @@ def put_settings(request: Request, body: dict = Body(...)):
             raise HTTPException(400, "%s isn't one OneNAS can use. It should look like %s" % ADDRESSES[key])
         if key == "homes_folder":
             from . import accounts
-            value = accounts.spelled(new)       # it may be there already, and the disk may take USERS for Users
+            if (there := accounts.spelled(new)) != new:
+                value = there                   # the disk takes USERS for Users, and that's what the folder is called
         changes.append((key, value))
     with db.connect() as c:
         lines = [n for n, (key, value) in enumerate(changes) if key in FOLDER_LINES and isinstance(value, str) and "," in value]

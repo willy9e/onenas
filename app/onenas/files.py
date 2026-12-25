@@ -314,9 +314,9 @@ def rename(request: Request, body: dict = Body(...)):
             if not rel or not os.path.isdir(full):
                 raise HTTPException(400, "Pick a folder")
             _whole(c, rel)
-            _not_a_home(c, rel)
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
+            _not_a_home(c, rel)
             _not_drive(c, rel)
             _renamed(c, rel, final, "Pick a folder", what="folder", check=partial(_still, c, rel, full))
     activity.log("move", f"Renamed {rel} to {name}", request)
@@ -357,12 +357,12 @@ def move(request: Request, body: dict = Body(...)):
                 if not rel or not os.path.isdir(full):
                     continue
                 _whole(c, rel)
-                _not_a_home(c, rel)
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
                     continue
                 _not_ours(posixpath.join(to, posixpath.basename(rel)))
+                _not_a_home(c, rel)
                 _not_drive(c, rel)
                 organize.move(c, rel, os.path.relpath(os.path.join(to_full, posixpath.basename(rel)), _root()), "folder",
                               check=partial(_still, c, rel, full, to))
