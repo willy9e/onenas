@@ -211,11 +211,10 @@ def test_a_name_that_cant_be_given_back_yet_is_given_back_later(nas, tmp_path):
             time.sleep(0.1)
         nas.script()
         assert _both(nas) == ("", "abc")
-    finally:
+    finally:                                # ended by Postgres: it would go on sleeping when only the one who asked is gone
+        pg(f"SELECT pg_terminate_backend(pid, 60000) FROM pg_stat_activity WHERE datname = '{before}'")
         held.kill()
         held.wait()
-    while pg(f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{before}'") != "0":
-        time.sleep(0.1)
     nas.script()
     assert _both(nas) == ("abc", "")
 
@@ -553,6 +552,25 @@ def test_the_page_goes_on_asking_how_a_restore_ends():
     drawn = re.findall(r"return `<div ([^>]*)>", js[js.index("export function moveHTML("):js.index("async function redraw(")])
     assert len(drawn) == 2 and all('id="mvbox"' in d for d in drawn), drawn
     assert '(mv === null && $maybe("#mvbox"))) timer = setTimeout(redraw' in js
+
+
+def test_no_answer_isnt_taken_for_no_files():
+    """When the NAS didn't answer just as "They're here" was pressed, the page asked "Only about undefined% of the files
+    are here. Go on?", and yes sent `anyway`: every file that isn't here is forgotten then, with its tags."""
+    js = _page("movein.ts")
+    ready = js[js.index("mvReady:"):js.index("} satisfies Actions")]
+    # asked for in a way that stops everything after it when there's no answer (loadMove() makes nothing of it, and goes on)
+    look = ready.index('mv = await api<MoveState>("/api/move"); const low = mv.waiting && mv.found < 95;')
+    assert look < ready.index("if (low && !confirm(") < ready.index('"/api/move/ready"') and "anyway: low" in ready
+    assert "loadMove" not in ready and "mv?." not in ready and ".catch(" not in ready
+
+
+def test_one_backup_file_is_picked_at_a_time():
+    """A second one was turned down by the NAS, which the page showed for only a moment, under the first one's progress."""
+    js = _page("movein.ts")
+    pick, send = js[js.index("mvPick:"):js.index("mvPut:")], js[js.index("function send("):]
+    assert pick.index("if (sending) { toast(") < pick.index("return; }") < pick.index("f.click()")
+    assert "sending = true; x.onloadend = () => { sending = false; };" in send        # over also when it didn't go through
 
 
 def test_folders_that_arent_here_come_first_after_a_restore(cl):
