@@ -1164,6 +1164,80 @@ def test_a_file_that_cant_be_moved_doesnt_hold_up_the_other_sure_ones(cl, monkey
         assert intake.auto_file(c) == 0
 
 
+def test_a_scan_that_cant_be_opened_doesnt_hold_up_the_inbox(cl, monkeypatch):
+    """A drawing scanned in one piece, with more dots than the imaging library opens, ended the intake's round each time,
+    for good: nothing else in the inbox was looked at, and no mail came in."""
+    from PIL import Image
+    from onenas import db, intake
+    scanned, drawing = _scanner(monkeypatch), io.BytesIO()
+    Image.new("1", (400, 400)).save(drawing, "TIFF", compression="group4")
+    scanned("Inbox/a drawing.tif", drawing.getvalue())
+    scanned("Inbox/b.pdf", b"%PDF-1.7 a picture of a page")
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    with db.connect() as c:
+        assert intake.process_inbox(c) == 2 and _read("Inbox/a drawing.tif") == drawing.getvalue()
+        assert _read("Inbox/b.pdf").startswith(b"%PDF-1.7 with text") and _names("Inbox") == ["a drawing.tif", "b.pdf"]
+        assert c.execute("SELECT result FROM intake_seen WHERE path = 'Inbox/a drawing.tif'").fetchone()["result"].startswith("ocr failed: Image size")
+        assert intake.process_inbox(c) == 0
+        # the same for one that's asked for on its page
+        doc = c.execute("SELECT id, path FROM items WHERE path = 'Inbox/a drawing.tif'").fetchone()
+        assert intake.convert_item(c, doc) is False
+        assert c.execute("SELECT ocr_state FROM items WHERE id = %s", (doc["id"],)).fetchone()["ocr_state"] == "failed"
+
+
+def test_an_email_that_cant_be_saved_doesnt_hold_up_the_ones_after_it(cl, monkeypatch, caplog):
+    """An attachment with a long name in Cyrillic or Japanese letters got one the disk doesn't take, and each check of the
+    mailbox ended at that email: nothing that came after it was imported any more. One of more than 120 letters lost its ending."""
+    from onenas import config, db, intake, mail, organize
+    from test_intake import FakeIMAP, _mail
+    for k, v in {"INBOX_FOLDER": "Inbox", "MAIL_ENABLED": True, "MAIL_HOST": "imap.test", "MAIL_USER": "u", "MAIL_PASSWORD": "p", "MAIL_FOLDER": "INBOX",
+                 "MAIL_ONLY_UNREAD": True, "MAIL_FROM": [], "MAIL_AFTER": "read"}.items():
+        monkeypatch.setattr(config, k, v)
+    sent = lambda who, subject, name: _mail(f'"{who}" <pat@example.com>', subject, [(name, b"%PDF-1.7 " + subject.encode(), "application/pdf")])
+    long, link = "\u0434\u043e\u0433\u043e\u0432\u043e\u0440 " * 14, os.link
+
+    def linux(src, dst, **k):               # where a name has 255 bytes at most. Here it may be 255 letters
+        if len(os.fsencode(os.path.basename(dst))) > 255:
+            raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), dst)
+        return link(src, dst, **k)
+    monkeypatch.setattr(os, "link", linux)
+    monkeypatch.setattr(os, "rename", linux)
+    with db.connect() as c:
+        assert mail.run(c, client=FakeIMAP([sent("\u041f\u0435\u0442\u0440", "one", f"{long}.pdf"), sent("Pat", "two", "b.pdf")])) == 2
+        assert db.get_state(c, "mail_error") == ""
+    one, two = sorted(_names("Inbox"), key=len, reverse=True)
+    assert two == "2026-12-15 Pat - b.pdf" and one.startswith("2026-12-15 \u041f\u0435\u0442\u0440 - \u0434\u043e\u0433\u043e\u0432\u043e\u0440 ") and one.endswith("\u0440.pdf")
+    assert len(one.encode()) <= 240 and _read(f"Inbox/{one}") == b"%PDF-1.7 one"
+    # One there's no room for says so on the Status page, and comes in with a later check. All of it: the attachment that
+    # did fit was stored again each time
+    owner, tries = organize.match_owner, []
+    box = [_mail("Pat <pat@example.com>", "Lease", [("plan.pdf", b"%PDF-1.7 a plan", "application/pdf"), ("lease.pdf", b"%PDF-1.7 Lease", "application/pdf")]),
+           sent("Pat", "Bill", "bill.pdf")]
+
+    def full(path, ref):
+        if _read(os.path.relpath(path, _root())) == b"%PDF-1.7 Lease":
+            tries.append(path)
+            _no(errno.ENOSPC)()
+        owner(path, ref)
+    with monkeypatch.context() as m, db.connect() as c:
+        m.setattr(intake, "match_owner", full)
+        for _ in range(2):
+            mail.run(c, client=FakeIMAP(box))
+            assert sorted(set(_names("Inbox")) - {one, two}) == ["2026-12-15 Pat - bill.pdf"]
+            assert db.get_state(c, "mail_error") == "An email couldn't be imported: No space left on device"
+        assert len(tries) == 2
+        m.undo()
+        assert mail.run(c, client=FakeIMAP(box)) == 2 and db.get_state(c, "mail_error") == ""
+    assert sorted(set(_names("Inbox")) - {one, two}) == [f"2026-12-15 Pat - {n}.pdf" for n in ("bill", "lease", "plan")]
+    # and one that can't even be read: Python's reader of senders gives up on some that aren't written as they should be
+    box, wanted = [sent("Odd", "odd", "odd.pdf"), sent("Pat", "Last", "last.pdf")], mail.wanted
+    monkeypatch.setattr(mail, "wanted", lambda msg: [][0] if msg["Subject"] == "odd" else wanted(msg))
+    with db.connect() as c:
+        mail.run(c, client=FakeIMAP(box))
+        assert "couldn't import the email \u201codd\u201d" in caplog.text            # which one it was is only in the log
+        assert "2026-12-15 Pat - last.pdf" in _names("Inbox") and db.get_state(c, "mail_error") == "An email couldn't be imported: list index out of range"
+
+
 # ---------------------------------------------------------------- the copy off-site
 def _left_out(rel, patterns):
     """Whether rclone's --exclude leaves this file out, as its manual has it: ** is anything, * is anything up to a slash,

@@ -190,12 +190,14 @@ def attachments(msg):
         if ctype.startswith("image/") and (len(data) < MIN_IMAGE_BYTES or part.get("Content-ID") and
                                            part.get_content_disposition() == "inline"):
             continue
-        if data:
-            yield clean_name(fname, 120) or "attachment" + ext, data
+        if data:                            # a name that's too long is cut before its ending
+            stem, end = os.path.splitext(fname)
+            yield (clean_name(stem, 120) or "attachment") + end, data
 
 
 def save(msg, files):
-    """Write attachments into the inbox. Returns relative paths."""
+    """Write attachments into the inbox: all of an email's, or none of them. Returns relative paths."""
+    from .phone import _longest
     inbox = intake.inbox_rel()
     folder = intake._full(inbox)
     intake.organize.make_dirs(folder)
@@ -204,19 +206,49 @@ def save(msg, files):
     except (TypeError, ValueError):
         day = date.today().isoformat()
     who = sender_label(msg.get("From"))
-    out = []
-    for fname, data in files:
-        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".onenas-mail-")
-        try:
+    ready, most = [], _longest(folder)
+    try:
+        # The first gets its name when the last one is written. An email that's too big for what's left on the disk is
+        # tried again with every check, and would leave its smaller attachments there each time
+        for fname, data in files:
+            stem, end = os.path.splitext(f"{day} {who} - {fname}")
+            fd, tmp = tempfile.mkstemp(dir=folder, prefix=".onenas-mail-")
+            ready.append((tmp, intake.organize.cut(stem, most - len(end)).rstrip(" .") + end))
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
             intake.match_owner(tmp, folder)
-            out.append(intake._rel(intake.organize.place(tmp, os.path.join(folder, f"{day} {who} - {fname}"))))
-        except BaseException:
+        return [intake._rel(intake.organize.place(tmp, os.path.join(folder, name))) for tmp, name in ready]
+    except BaseException:
+        for tmp, _ in ready:
             with suppress(OSError):
                 os.unlink(tmp)
-            raise
-    return out
+        raise
+
+
+def _take(conn, raw):
+    """Save what one email brings. Where it is; nothing when it brings nothing, or did before."""
+    msg = email.message_from_bytes(raw, policy=policy.default)
+    mid = (msg.get("Message-ID") or "").strip() or "sha:" + hashlib.sha1(raw).hexdigest()
+    if conn.execute("SELECT 1 FROM mail_imports WHERE message_id=%s", (mid,)).fetchone():
+        return []
+    if not wanted(msg):
+        return []
+    files = list(attachments(msg))
+    if not files:
+        return []
+    paths = save(msg, files)
+    conn.execute("INSERT INTO mail_imports (message_id, sender, subject, files) VALUES (%s, %s, %s, %s) "
+                 "ON CONFLICT DO NOTHING",
+                 (mid, (msg.get("From") or "")[:300], (msg.get("Subject") or "")[:300], Jsonb(paths)))
+    log.info("imported %d attachment(s) from %s", len(paths), msg.get("From"))
+    return paths
+
+
+def _subject(raw):
+    """What an email that couldn't be imported is about, as far as it can be read, for whoever looks for it."""
+    with suppress(Exception):
+        return (email.message_from_bytes(raw, policy=policy.default).get("Subject") or "")[:100]
+    return "?"
 
 
 def fetch(conn, client):
@@ -228,28 +260,25 @@ def fetch(conn, client):
     crit = ["UNSEEN"] if config.MAIL_ONLY_UNREAD else ["SINCE", since]
     typ, data = client.uid("SEARCH", None, *crit)
     uids = (data[0] or b"").split()[-MAX_PER_RUN:] if typ == "OK" else []
-    saved = 0
+    saved, failed = 0, ""
     moved_folder_ready = False
     for uid in uids:
         typ, parts = client.uid("FETCH", uid, "(BODY.PEEK[])")
         raw = next((p[1] for p in parts or [] if isinstance(p, tuple)), None)
         if typ != "OK" or not raw:
             continue
-        msg = email.message_from_bytes(raw, policy=policy.default)
-        mid = (msg.get("Message-ID") or "").strip() or "sha:" + hashlib.sha1(raw).hexdigest()
-        if conn.execute("SELECT 1 FROM mail_imports WHERE message_id=%s", (mid,)).fetchone():
+        try:
+            paths = _take(conn, raw)
+        except Exception as e:
+            # No room for it, or a sender's line that Python's own reader trips over. The emails after this one go on: it's
+            # met again with every check, and they'd never have their turn. What it's about is only for the log, which is
+            # the owner's; what's said on the Status page is for every account
+            log.warning("couldn't import the email “%s”: %s", _subject(raw), e, exc_info=not isinstance(e, OSError))
+            failed = f"An email couldn't be imported: {getattr(e, 'strerror', None) or e}"
             continue
-        if not wanted(msg):
+        if not paths:
             continue
-        files = list(attachments(msg))
-        if not files:
-            continue
-        paths = save(msg, files)
         saved += len(paths)
-        conn.execute("INSERT INTO mail_imports (message_id, sender, subject, files) VALUES (%s, %s, %s, %s) "
-                     "ON CONFLICT DO NOTHING",
-                     (mid, (msg.get("From") or "")[:300], (msg.get("Subject") or "")[:300], Jsonb(paths)))
-        log.info("imported %d attachment(s) from %s", len(paths), msg.get("From"))
         if config.MAIL_AFTER == "move":
             if not moved_folder_ready:
                 client.create(_q(config.MAIL_MOVE_TO))     # fails harmlessly if it exists
@@ -259,6 +288,8 @@ def fetch(conn, client):
                 client.uid("STORE", uid, "+FLAGS", "(\\Seen)")
         elif config.MAIL_AFTER == "read":
             client.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+    if failed:
+        raise MailError(failed)
     return saved
 
 

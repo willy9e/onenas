@@ -151,7 +151,7 @@ def convert_item(conn, item):
     """Make one indexed NAS file searchable and update its index entry."""
     try:
         new_rel, original = make_searchable(item["path"])
-    except (OcrError, OSError) as e:
+    except Exception as e:              # whatever it is (see process_inbox)
         conn.execute("UPDATE items SET ocr_state='failed', ocr_error=%s WHERE id=%s", (str(e)[:300], item["id"]))
         log.warning("couldn't make %s searchable: %s", item["path"], e)
         return False
@@ -262,7 +262,9 @@ def process_inbox(conn, limit=5):
                     rel, result = new_rel, "converted"
                 else:
                     result = "has text"
-            except (OcrError, OSError) as e:
+            except Exception as e:
+                # Whatever it is: a picture too large to be opened isn't an OSError. Left out of here it would end the round
+                # with this file not remembered, and so the next one, and mail and the rest of the inbox would never have their turn
                 log.warning("inbox: couldn't make %s searchable: %s", rel, e)
                 result = f"ocr failed: {e}"[:200]
         _remember(conn, rel, result)
