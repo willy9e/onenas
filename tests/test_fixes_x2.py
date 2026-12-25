@@ -866,3 +866,47 @@ def test_the_note_about_an_original_follows_an_account_to_its_new_name(cl):
     _scan()
     assert cl.post(f"/api/conversions/{ids['Users/Papa/lost.pdf']}/restore").json() == {"ok": True, "path": "Users/Papa/lost.pdf"}
     assert open(_full("Users/Papa/lost.pdf"), "rb").read() == b"%PDF as it was" and told(papa) is None
+
+
+# ---------------------------------------------------------------- cured already, and held here
+def test_the_links_of_an_account_thats_kept_to_some_folders_now(cl):
+    """What an account shared went on being open to anybody with the link after the owner had kept the account to other folders.
+    v0.23.18 cured it (accounts.link_stands): such a link stands for as long as the account may open the folder itself."""
+    uid = _account(cl, "Ed")
+    passport = _file("Family/Trip/passport.txt")
+    _file("Other/x.txt")
+    his, theirs = _links(cl, "Family/Trip"), _links(_signin("Ed"), "Family/Trip")
+    assert _opens(*theirs) == [True] * 3
+    assert cl.put(f"/api/accounts/{uid}", json={"folders": ["Other"]}).status_code == 200
+    assert _signin("Ed").get("/api/browse", params={"path": "Family"}).status_code == 404
+    assert _opens(*theirs) == [False] * 3 and _opens(*his) == [True] * 3
+    assert [_anyone().get(f"{share}/f/{passport}").status_code for share in (theirs[0], his[0])] == [404, 200]
+    assert cl.put(f"/api/accounts/{uid}", json={"folders": []}).status_code == 200 and _opens(*theirs) == [True] * 3
+
+
+def test_only_the_owner_puts_things_right_into_the_folder_of_the_private_ones(cl):
+    """An account could put a file or a folder right into Users, beside the private folders, and lost sight of it there; a new
+    folder would have been somebody's private one, some day. Cured by files._not_ours, which refuses it with a sentence."""
+    _account(cl, "Ed")
+    ed, plan, own = _signin("Ed"), _file("Shared/plan.txt"), _file("Users/Ed/own.txt")
+    why = "Everybody's private folders are in Users, so only the owner can do that"
+    r = ed.post("/api/fs/upload", params={"path": "Users", "name": "b.txt"}, content=b"b")
+    assert (r.status_code, r.json()) == (400, {"detail": why})
+    r = ed.post("/api/fs/folder", json={"path": "Users", "name": "New"})
+    assert (r.status_code, r.json()) == (400, {"detail": why})
+    assert ed.post("/api/fs/move", json={"item_ids": [plan], "to": "Users"}).json() == {"moved": 0, "errors": [f"Shared/plan.txt: {why}"]}
+    assert os.listdir(_full("Users")) == ["Ed"]
+    # The owner may, and Ed in his own
+    assert cl.post("/api/fs/upload", params={"path": "Users", "name": "b.txt"}, content=b"b").json()["path"] == "Users/b.txt"
+    assert ed.post("/api/fs/upload", params={"path": "Users/Ed", "name": "b.txt"}, content=b"b").json()["path"] == "Users/Ed/b.txt"
+    assert ed.post("/api/fs/folder", json={"path": "Users/Ed", "name": "New"}).status_code == 200
+    assert ed.post("/api/fs/move", json={"item_ids": [own], "to": "Users/Ed/New"}).json() == {"moved": 1, "errors": []}
+
+
+def test_the_first_answer_after_a_start_knows_that_there_is_a_password(cl, monkeypatch):
+    """Whoever opened the sign-in page right after a start would be asked to create a password, as on a new NAS, it was noted.
+    That can't happen: the settings are read before the first page is answered (api.Guard)."""
+    from onenas import config
+    monkeypatch.setitem(config.AUTH, "hash", None)
+    monkeypatch.setattr(config, "_refreshed", 0.0)
+    assert _anyone().get("/api/auth/state").json()["needs_password"] is False
