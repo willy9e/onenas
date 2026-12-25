@@ -115,6 +115,15 @@ def _clean(body, kept=()):        # kept: the folders the property has already
     return {"name": name, "address": address, "folders": folders, "keywords": keywords}
 
 
+def _told(c, p):
+    """The property as this account is given it. Its page says where its documents come from, folder by folder: one
+    that isn't there for the account, in a locked folder or in somebody else's private one, isn't named to it. To be
+    asked after where(), which goes by all of them."""
+    sees = accounts.sight(c)
+    p["folders"] = [f for f in p["folders"] or [] if sees(f)]
+    return p
+
+
 @router.get("/api/properties")
 def list_properties():
     with db.connect() as c:
@@ -126,7 +135,7 @@ def list_properties():
                                      coalesce(sum(amount) FILTER (WHERE extract(year FROM coalesce(doc_date, mtime::date)) = %s), 0)::float AS year_total,
                                      min(expires) FILTER (WHERE expires >= current_date) AS next_date
                               FROM items WHERE {w}""", (y, *params)).fetchone()
-            p.update(s, year=y)
+            _told(c, p).update(s, year=y)
     return props
 
 
@@ -176,6 +185,7 @@ def property_page(pid: int, year: int | None = Query(None, ge=1900, le=2200)):
         w, params = where(p)
         rows = c.execute(f"SELECT {COLS} FROM items WHERE {w} ORDER BY coalesce(doc_date, mtime::date) DESC LIMIT 5000",
                          params).fetchall()
+        _told(c, p)
     years: dict[int, dict[str, Any]] = {}
     buckets: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -323,6 +333,7 @@ def report(pid: int, year: int = Query(..., ge=1900, le=2200), format: str = "js
     with db.connect() as c:
         p = _get(c, pid)
         rep = report_rows(c, p, year)
+        _told(c, p)
     if format != "csv":
         return rep
     buf = io.StringIO()

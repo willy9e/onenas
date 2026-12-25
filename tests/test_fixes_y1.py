@@ -744,6 +744,24 @@ def test_a_propertys_page_export_report_and_leases_hold_only_what_the_account_ma
     assert [s["document"] for s in ad.post(at + "/units/find").json()["suggestions"]] == ["Lease 12 Oak St", "Lease 12 Oak St Unit B"]
 
 
+def test_a_propertys_folders_that_arent_there_for_an_account_arent_named_to_it(ad):
+    """A property's page says where its documents come from, folder by folder, and the list and the report carry the
+    same. A folder in Mom's private folder, or in a locked one, was named to every account that way."""
+    folders = ["Rentals/Oak", "Users/Mom/House", "Vault/Deeds"]
+    for rel in folders:
+        _folder(rel)
+    pid = ad.post("/api/properties", json={"name": "Oak", "folders": folders, "keywords": ["12 Oak St"]}).json()["id"]
+    assert ad.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    at = f"/api/properties/{pid}"
+    told = lambda who: [who.get("/api/properties").json()[0]["folders"], who.get(at).json()["property"]["folders"],
+                        who.get(at + "/report", params={"year": YEAR}).json()["property"]["folders"]]
+    assert told(_signin("Kid")) == [["Rentals/Oak"]] * 3
+    assert told(_signin("Mom")) == [["Rentals/Oak", "Users/Mom/House"]] * 3
+    # the owner is told all of them, and the form, which sends them back, keeps them
+    assert told(ad) == [folders] * 3
+    assert ad.put(at, json={"name": "Oak house", "folders": ", ".join(told(ad)[1]), "keywords": ["12 Oak St"]}).json()["folders"] == folders
+
+
 def test_the_inventory_gives_and_takes_only_files_the_account_may_see(ad):
     """A thing in the inventory has its receipts and photos by their numbers. Whatever the number named was given to
     every account: the file's folder and name in the list, the file itself in the claim pack, and what's read off
