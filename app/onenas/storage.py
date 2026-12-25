@@ -22,7 +22,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, config, db
+from . import accounts, activity, config, db, scanner
 
 log = logging.getLogger("onenas.storage")
 router = APIRouter()
@@ -155,6 +155,13 @@ def _within(path: str, top: str) -> bool:
     return top == "/" or path == top or path.startswith(top.rstrip("/") + "/")
 
 
+def _passed_by(rel: str) -> bool:
+    """Whether scans go past this place in the main folder: it's left out in Settings, or in a folder they never go into."""
+    names = rel.split("/")
+    return (any(_within(f"/{rel}", f"/{e}") for e in config.EXCLUDE_FOLDERS if e) or scanner.system_top(names[0])
+            or any(scanner.excluded(n) or config.library_dir(n) for n in names))
+
+
 def _one_folder(a: str, b: str) -> bool:
     """Whether these two folders of the main folder are one and the same to OneNAS, as a disk that's mounted on both is."""
     try:
@@ -200,6 +207,7 @@ def overview(conn=None) -> dict[str, Any]:
     other, since = another(drives), changed_since(drives)
     vols: dict[str, dict[str, Any]] = {}
     inside: dict[str, str] = {}         # the volumes that are mounted somewhere inside the main folder as well, and where in it
+    unseen: dict[str, str] = {}         # and those that are only at a place there where OneNAS doesn't look
     cands: dict[str, list[tuple[dict[str, str], dict[str, Any] | None]]] = {}
     for m in parse_mountinfo(_file("mountinfo") or ""):
         mp = m["mp"]
@@ -236,10 +244,12 @@ def overview(conn=None) -> dict[str, Any]:
                     vols[mp]["main_inside"] = os.path.normpath(os.path.join(x["root"].lstrip("/"), os.path.relpath(main, x["mp"])))
         # Or the other way round: all that it shows is mounted somewhere inside the main folder too (the disk at /volume2
         # is at /volume1/data/media as well). Its files are indexed there then: added, each would be in OneNAS twice.
+        # Unless that place is left out: then they're indexed nowhere, and adding it is the way to have them.
         if not _within(mp, main):
             for x, _b in lst:
                 if x["mp"] != main and _within(x["mp"], main) and _within(m["root"], x["root"]):
-                    inside.setdefault(mp, os.path.normpath(os.path.join(os.path.relpath(x["mp"], main), os.path.relpath(m["root"], x["root"]))))
+                    place = os.path.normpath(os.path.join(os.path.relpath(x["mp"], main), os.path.relpath(m["root"], x["root"])))
+                    (unseen if _passed_by(place) else inside).setdefault(mp, place)
     # nested mounts (a USB drive mounted inside /volume1) stay separate volumes
     volumes = []
     for mp, v in sorted(vols.items()):
@@ -259,13 +269,13 @@ def overview(conn=None) -> dict[str, Any]:
                 v["how"] += ". It was connected after OneNAS had started, and OneNAS sees it when it's started again: Settings → Updates → Restart OneNAS"
             # One that was added before OneNAS noticed: which of its two places is to go is for you to say, the tags are on
             # the files of each. (Said only where OneNAS sees the two as one folder, and neither is left out already.)
-            elif mp in inside and _one_folder(added[mp], inside[mp]) and not any(_within(f"/{f}", f"/{e}") for f in (added[mp], inside[mp]) for e in config.EXCLUDE_FOLDERS if e):
+            elif mp in inside and _one_folder(added[mp], inside[mp]) and not _passed_by(added[mp]):
                 v["how"] += (f". It's inside the main folder too, as {inside[mp]}, so every file on it is in OneNAS twice. To have them once, untick it here, "
                              f"or leave {inside[mp]} out")
         elif mp in inside:
             v["indexed"], v["how"] = "inside", f"Inside the main folder already, as {inside[mp]}"
         else:
-            v["indexed"], v["how"] = "no", "Not indexed"
+            v["indexed"], v["how"] = "no", "Not indexed" + (f". It's inside the main folder too, as {unseen[mp]}, where OneNAS doesn't look" if mp in unseen else "")
         if v["main_inside"] and v["indexed"] in ("no", "added"):
             v["how"] += f". The main folder is inside it ({v['main_inside']}); that part isn't indexed twice"
         v["system"] = "" if v["indexed"] != "no" else system_volume(v)

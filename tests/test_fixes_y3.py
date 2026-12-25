@@ -565,10 +565,33 @@ def test_a_disk_thats_inside_the_main_folder_too_isnt_offered_a_second_time(cl, 
         assert _volume(cl, "/volume2")["how"] == "Indexed as the folder “Y3Vol”"
         assert cl.post("/api/storage/drives", json={"drives": [{"path": "/volume2", "name": "Y3Vol"}]}).status_code == 200
         assert cl.post("/api/storage/drives", json={"drives": []}).status_code == 200
+        assert _volume(cl, "/volume2")["indexed"] == "no"       # media is still left out, so it's indexed nowhere now
+        monkeypatch.setattr(config, "EXCLUDE_FOLDERS", [])
         assert _volume(cl, "/volume2")["indexed"] == "inside"
     finally:
         for d in ("media", "Y3Vol", "Y3Part"):
             os.unlink(f"{NAS}/{d}") if os.path.islink(f"{NAS}/{d}") else shutil.rmtree(f"{NAS}/{d}", ignore_errors=True)
+
+
+@pytest.mark.parametrize("place, left_out", [("media", ["media"]), ("Disks/two", ["Disks"]), ("@disks/two", []), ("Disks/#recycle", [])])
+def test_a_disk_thats_in_the_main_folder_where_onenas_doesnt_look_can_be_added(cl, monkeypatch, tmp_path, place, left_out):
+    """Its place in the main folder is left out in Settings, which is how the page says to have the files once, or it's one that
+    scans never go into. It was refused all the same, as "its files are indexed there": then they were indexed nowhere."""
+    from onenas import config
+    monkeypatch.setenv("NAS_ROOT", "/volume1/data")
+    _mounts(tmp_path / "state", "40 22 8:17 / /volume2 rw - ext4 /dev/sdb1 rw", f"41 30 8:17 / /volume1/data/{place} rw - ext4 /dev/sdb1 rw")
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", left_out)
+    v = _volume(cl, "/volume2")
+    assert (v["indexed"], v["rel"], v["name"]) == ("no", None, "Volume2"), v
+    assert v["how"] == f"Not indexed. It's inside the main folder too, as {place}, where OneNAS doesn't look"
+    try:
+        assert cl.post("/api/storage/drives", json={"drives": [{"path": "/volume2", "name": "Y3Vol"}]}).status_code == 200
+        assert _volume(cl, "/volume2")["how"] == "Indexed as the folder “Y3Vol”"
+        monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["other", f"{place}/films"])          # and only a part of it left out doesn't count
+        assert _volume(cl, "/volume2")["indexed"] == "added" and cl.post("/api/storage/drives", json={"drives": []}).status_code == 200
+        assert _volume(cl, "/volume2")["indexed"] == ("inside" if left_out else "no")
+    finally:
+        shutil.rmtree(f"{NAS}/Y3Vol", ignore_errors=True)
 
 
 def test_the_main_folder_inside_a_volume_is_still_that(cl, monkeypatch, tmp_path):
