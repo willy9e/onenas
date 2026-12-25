@@ -153,6 +153,12 @@ def intake_status():
         recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall()
         mail_total = c.execute("SELECT count(*) AS n, coalesce(sum(jsonb_array_length(files)),0) AS files "
                                "FROM mail_imports").fetchone()
+        # Why the ones that couldn't be made searchable couldn't. A locked PDF you've since typed the password of
+        # has its words in the index, so it's no longer something that went wrong.
+        sc, sp = accounts.scope_sql()
+        failed = c.execute(f"""SELECT id, name, path, pdf_lock AS lock, coalesce(ocr_error, '') AS why FROM items
+                               WHERE ocr_state = 'failed' AND pdf_lock IS DISTINCT FROM 'open' {sc}
+                               ORDER BY pdf_lock IS NULL, name, id LIMIT 200""", sp).fetchall()
         inbox = intake.inbox_rel()
         waiting = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s",
                             ((inbox or "\0") + "/%",)).fetchone()["n"] if inbox else 0
@@ -160,7 +166,7 @@ def intake_status():
     return {"online": bool(alive), "inbox": inbox, "in_inbox": waiting, "auto_file": config.AUTO_FILE,
             "mail_enabled": config.MAIL_ENABLED, "mail_last": st["mail_last"], "mail_error": st["mail_error"],
             "mail_recent": recent, "mail_emails": mail_total["n"], "mail_files": int(mail_total["files"]),
-            "ocr": q, "pdf_unchecked": unchecked}
+            "ocr": q, "ocr_failed": failed, "pdf_unchecked": unchecked}
 
 
 @router.post("/api/mail/check")

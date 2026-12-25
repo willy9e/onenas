@@ -1,3 +1,4 @@
+import { canManage } from "./browse";
 import { hasAddon } from "./addons";
 import { integrityCard } from "./safety";
 import type { Integrity, Storage } from "./api-types";
@@ -103,9 +104,23 @@ export function intakeCard(ib: Intake) {
   const inbox = ib.inbox ? `<a href="#/browse/${ib.inbox.split("/").map(encodeURIComponent).join("/")}">${esc(ib.inbox)}</a>: ${ib.in_inbox.toLocaleString()} file${ib.in_inbox === 1 ? "" : "s"} waiting${ib.auto_file ? " · auto-filing on" : ""}` : '<span class="muted">Inbox off</span>';
   const mail = !ib.mail_enabled ? '<span class="muted">Email import off</span>'
     : `Email: ${ib.mail_files.toLocaleString()} attachment${ib.mail_files === 1 ? "" : "s"} from ${ib.mail_emails.toLocaleString()} email${ib.mail_emails === 1 ? "" : "s"} · ${ib.mail_last ? "checked " + fmtDateTime(ib.mail_last) : "not checked yet"} <button class="sm" data-act="mailCheck">Check now</button>${ib.mail_error ? `<div class="err small">${esc(ib.mail_error)}</div>` : ""}`;
-  const pdf = `Searchable PDFs: ${(o.done || 0).toLocaleString()} made${o.queued ? ` · ${o.queued.toLocaleString()} in line` : ""}${o.failed ? ` · <span class="err">${o.failed} failed</span>` : ""}${ib.pdf_unchecked ? ` · <button class="sm" data-act="searchableAll">Check ${ib.pdf_unchecked.toLocaleString()} PDFs for scans</button>` : ""}`;
+  const pdf = `Searchable PDFs: ${(o.done || 0).toLocaleString()} made${o.queued ? ` · ${o.queued.toLocaleString()} in line` : ""}${ocrFailedLine(ib)}${ib.pdf_unchecked ? ` · <button class="sm" data-act="searchableAll">Check ${ib.pdf_unchecked.toLocaleString()} PDFs for scans</button>` : ""}`;
   return `<div class="card"><b>Inbox</b> ${ib.online ? "" : '<span class="err small">· intake container not running</span>'}
-    <div class="small" style="margin-top:4px;line-height:1.9">${inbox}<br>${mail}<br>${pdf}</div></div>`;
+    <div class="small" style="margin-top:4px;line-height:1.9">${inbox}<br>${mail}<br>${pdf}</div>${ocrFailedList(ib)}</div>`;
+}
+
+// PDFs that couldn't be made searchable: how many and why, then which ones
+const ocrWhy = (f: Intake["ocr_failed"][number]) => f.lock ? "You skipped its password" : `Couldn't be converted: ${f.why || "no reason given"}`;
+function ocrFailedLine(ib: Intake) {
+  const locked = ib.ocr_failed.filter(f => f.lock).length, other = ib.ocr_failed.length - locked;
+  return `${locked ? ` · ${locked} need${locked === 1 ? "s" : ""} a password` : ""}${other ? ` · <span class="err">${other} couldn't be converted</span>` : ""}`;
+}
+function ocrFailedList(ib: Intake) {
+  const fs = ib.ocr_failed, locked = fs.filter(f => f.lock).length;
+  if (!fs.length) return "";
+  return `<details class="small" style="margin-top:4px"><summary>${fs.length === 1 ? "Which one, and why" : "Which ones, and why"}</summary>
+    ${locked ? `<div class="muted" style="margin:6px 0">These are locked with a password, so OneNAS can't open them to add searchable text. The files themselves are fine.${canManage() ? " Click one to type its password, or to skip it." : ""}</div>` : ""}
+    ${fs.map(f => `<div style="margin:6px 0"><a href="javascript:void 0" data-act="open" data-id="${f.id}" title="${esc(f.path)}">${esc(f.name)}</a>${f.lock === "ask" ? "" : `<div class="${f.lock ? "muted" : "err"}">${esc(ocrWhy(f))}</div>`}</div>`).join("")}</details>`;
 }
 
 // What this page's buttons and links do (see events.ts)
