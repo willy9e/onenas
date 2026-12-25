@@ -456,12 +456,12 @@ def run(conn, force=False) -> bool | None:
         what = f"{n} of {chosen} folders" if n < chosen else f"{n} folder{'s' if n != 1 else ''}"
         msg = f"Copied {what} in {max(1, int(time.time() - t0))} s"
         if not check["ok"]:
-            msg += f", but {len(check['bad'])} file(s) read back differently: {', '.join(check['bad'][:3])}"
+            msg += f", but {len(check['bad'])} file{'s' if len(check['bad']) != 1 else ''} read back differently: {', '.join(check['bad'][:3])}"
         if links:                        # or "Copied 1 folder" reads as if all that's in it were there now
             msg += (f". {len(links)} link{'s' if len(links) != 1 else ''} in {'it' if n == 1 else 'them'} lead{'s' if len(links) == 1 else ''} to what isn't in a "
                     f"chosen folder, and that isn't copied: {', '.join(links[:3])}{f' and {len(links) - 3} more' if len(links) > 3 else ''}")
         _status(conn, state="done" if check["ok"] else "failed", message=msg, folders=done, versions_removed=gone, check=check)
-        activity.log("system", f"Copied {n} folder(s) off-site", who="")
+        activity.log("system", f"Copied {n} folder{'s' if n != 1 else ''} off-site", who="")
         if not check["ok"]:
             alert = "Off-site copy of your files didn't read back the same"
     except Exception as e:

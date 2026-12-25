@@ -481,7 +481,7 @@ def test_a_file_that_didnt_change_here_and_reads_back_differently_is_still_calle
             _saved_again("a.txt")
     went, st, alerts = _read_back(cl, there, monkeypatch, meanwhile)
     assert (went, st["state"]) == (False, "failed") and st["check"] == {"ok": False, "checked": 3, "bad": ["X15/Docs/b.txt"]}
-    assert st["message"].startswith("Copied 1 folder in ") and st["message"].endswith(", but 1 file(s) read back differently: X15/Docs/b.txt")
+    assert st["message"].startswith("Copied 1 folder in ") and st["message"].endswith(", but 1 file read back differently: X15/Docs/b.txt")
     assert alerts == ["Off-site copy of your files didn't read back the same"]
 
 
@@ -643,3 +643,26 @@ def test_what_an_older_onenas_wrote_down_of_a_folder_put_back_is_listed_too(cl, 
         db.set_state(c, "files_offsite_status", json.dumps({"restored": older, "at": "2026-12-19T03:00:00+00:00"}))
     o = cl.get("/api/offsite/files").json()
     assert o["put_back"] == [{**older, "at": "2026-12-19T03:00:00+00:00"}] == [o["status"]["restored"]]
+
+
+# ---------------------------------------------------------------- one file, two files
+def test_what_a_copy_says_has_the_number_with_the_right_word(cl, there, monkeypatch):
+    """"1 file(s) read back differently" on the page, and "Copied 1 folder(s) off-site" in History: the number was known."""
+    from onenas import offsite_files
+    monkeypatch.setattr(offsite_files, "CHECK_FILES", 20)            # all of them are read back
+    differ = ["b.txt"]
+
+    def meanwhile(what):
+        if what == "copied":
+            for n in differ:
+                with open(there.path(f"files:current/X15/Docs/{n}"), "w") as f:
+                    f.write("what the storage gives back tonight")
+    said = _read_back(cl, there, monkeypatch, meanwhile)[1]["message"]
+    assert said.startswith("Copied 1 folder in ") and said.endswith(" s, but 1 file read back differently: X15/Docs/b.txt"), said
+    assert _history(cl, "Copied")[0] == "Copied 1 folder off-site"
+    differ.append("c.txt")
+    _file("X15/Pics/p.jpg")
+    _choose(cl, "X15/Docs", "X15/Pics")
+    said = _read_back(cl, there, monkeypatch, meanwhile)[1]["message"]
+    assert said.startswith("Copied 2 folders in ") and " s, but 2 files read back differently: X15/Docs/" in said, said
+    assert _history(cl, "Copied")[0] == "Copied 2 folders off-site"
