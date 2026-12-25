@@ -105,6 +105,20 @@ final class LayoutFixTests: XCTestCase {
         XCTAssertNil(Fold.across(CGRect(x: 0, y: 930, width: 650, height: 20), in: tall))
     }
 
+    /// The strips over the tab bar make way for a keyboard that's on the screen, not for one that's put
+    /// away and only turned along with the iPhone.
+    func testAKeyboardBelowTheScreenIsNotTypedOn() {
+        let screen = CGRect(x: 0, y: 0, width: 930, height: 650)
+        func typing(_ top: CGFloat, _ height: CGFloat) -> Bool {
+            Strips.isTyping(keyboard: CGRect(x: 0, y: top, width: 930, height: height), on: screen)
+        }
+        XCTAssertTrue(typing(400, 250))
+        XCTAssertFalse(typing(670, 260))
+        XCTAssertFalse(typing(650, 0))
+        // Not told where it is: it comes, as iOS says
+        XCTAssertTrue(Strips.isTyping(keyboard: nil, on: screen))
+    }
+
     /// A film's page has its buttons beside the cover where there's room, and under it on a phone.
     func testATitlesButtonsStandBesideItsCoverOnAWideScreen() {
         XCTAssertFalse(LibraryOneView.isWide(0))

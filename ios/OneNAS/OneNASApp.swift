@@ -226,8 +226,15 @@ enum Route: Hashable {
 /// The strips above the tab bar: that the NAS isn't answering, what's being sent, what's being kept on
 /// this iPhone, and the song that's playing. They make way for the keyboard: riding on it, they'd take
 /// the few rows there are to see while typing.
-private struct Strips: View {
+struct Strips: View {
     @State private var typing = false
+
+    /// iOS says "the keyboard comes" also when it only turns one that's put away along with the
+    /// iPhone: that one stands below the screen it's told for, and nobody is typing.
+    nonisolated static func isTyping(keyboard: CGRect?, on screen: CGRect?) -> Bool {
+        guard let keyboard, let screen else { return true }
+        return keyboard.minY < screen.maxY
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -241,7 +248,10 @@ private struct Strips: View {
         .opacity(typing ? 0 : 1)
         .allowsHitTesting(!typing)
         .accessibilityHidden(typing)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+            typing = Self.isTyping(keyboard: note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                                   on: (note.object as? UIScreen)?.bounds)
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
     }
 }
