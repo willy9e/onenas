@@ -5,6 +5,15 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.26.0 - 2026-12-25
+
+### Added
+- **See what's in the NAS's recycle bin.** Analytics → Recycle bin lists each recycle folder on the volume it
+  measures, with its size and its largest and oldest files. In your main folder and the drives you've added, you can
+  look through a whole recycle folder and open what's in it. Nothing can be put back or emptied from there.
+  Only the owner sees it, and files that were in a locked folder aren't shown. The list fills in at the next
+  measurement.
+
 ## 0.25.0 - 2026-12-25
 
 ### Added
@@ -24,11 +33,6 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ### Added
 - Install OneNAS by pasting one YAML file into your NAS's Docker app (UGREEN, Synology, Portainer…), without
   SSH: `onenas-install.yml`, explained in the README under Install.
-- **See what's in the NAS's recycle bin.** Analytics → Recycle bin lists each recycle folder on the volume it
-  measures, with its size and its largest and oldest files. In your main folder and the drives you've added, you can
-  look through a whole recycle folder and open what's in it. Nothing can be put back or emptied from there.
-  Only the owner sees it, and files that were in a locked folder aren't shown. The list fills in at the next
-  measurement.
 - Shipping labels are recognized: UPS, FedEx, USPS, DHL, Amazon, Canada Post, Royal Mail, DPD, GLS and about
   thirty more. A label gets a clear title, who it's from and to, its tracking number, and tags for the carrier
   and the addresses. Labels already on the NAS are gone over once; details you edited yourself stay.
