@@ -3,6 +3,7 @@ answered when there was nothing to do. Each test here failed before its fix."""
 import os
 import posixpath
 import threading
+import time
 from urllib.parse import urlparse
 
 import pytest
@@ -459,20 +460,39 @@ def test_a_change_made_by_asking_undone_twice_at_once_is_undone_for_both(cl, mon
     assert [x["detail"] for x in _rows("SELECT detail FROM activity WHERE detail LIKE 'Undid%%'")] == ["Undid an Ask change (3 files)"]
 
 
-def test_decisions_in_review_undone_twice_at_once_are_undone_for_both(cl, monkeypatch):
-    """Review's History has an "Undo all" of its own. The second was told "3 skipped (nothing to undo: this suggestion is
-    already waiting in Review)"."""
+def _decided(cl):
+    """Five suggestions that were decided in Review, oldest first: the first one rejected, the others' files are in Bills."""
     _folder("Bills")
     ids = [_rows("INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason) VALUES (%s, %s, %s, 0.9, 'A bill') RETURNING id",
                  _file(f"In/{n}.pdf", n.encode()), f"In/{n}.pdf", f"Bills/{n}.pdf")[0]["id"] for n in ("a", "b", "c", "d", "e")]
     for i in ids:
         assert cl.post(f"/api/suggestions/{i}/{'reject' if i == ids[0] else 'approve'}", json={}).status_code == 200
+    return ids
+
+
+def test_decisions_in_review_undone_twice_at_once_are_undone_for_both(cl, monkeypatch):
+    """Review's History has an "Undo all" of its own. The second was told "3 skipped (nothing to undo: this suggestion is
+    already waiting in Review)"."""
+    ids = _decided(cl)
     os.remove(_full("Bills/b.pdf"))                 # one that can't be put back is skipped for both
     said = _twice(monkeypatch, lambda: cl.post("/api/suggestions/undo", json={"filter": {}}).json())
     assert [(r["done"], r["moved_back"], r["skipped"], [w["id"] for w in r["why"]]) for r in said] == [(4, 3, 1, ids[1:2])] * 2, said
     assert _here("In") == ["a.pdf", "c.pdf", "d.pdf", "e.pdf"] and _here("Bills") == []
     assert _rows("SELECT id FROM suggestions WHERE status <> 'pending'") == [{"id": ids[1]}]
     assert [x["detail"] for x in _rows("SELECT detail FROM activity WHERE detail LIKE 'Undid%%'")] == ["Undid 4 Review decisions"]
+
+
+def test_a_file_thats_on_its_way_back_isnt_in_the_way_of_the_second_undo(cl, monkeypatch):
+    """The file is back a moment before that's written down, and the second said of it "something already exists at the
+    original location". And what both undid at the same moment was in the activity log twice."""
+    _decided(cl)
+    rename = os.rename
+    monkeypatch.setattr(os, "rename", lambda src, dst: (rename(src, dst), time.sleep(0.2))[0])
+    said = _twice(monkeypatch, lambda: cl.post("/api/suggestions/undo", json={"filter": {}}).json(), each=0)
+    assert [(r["done"], r["moved_back"], r["skipped"]) for r in said] == [(5, 4, 0)] * 2, said
+    assert len(_here("In")) == 5 and _here("Bills") == []
+    lines = [x["detail"] for x in _rows("SELECT detail FROM activity WHERE detail LIKE 'Undid%%'")]
+    assert sum(int(x.split()[1]) for x in lines) == 5, lines
 
 
 def test_nobody_waits_for_hours_for_somebody_elses_undo(cl, monkeypatch):

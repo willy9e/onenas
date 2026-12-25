@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from .. import accounts, activity, config, db, files, organize, rules
+from .. import accounts, activity, config, db, files, organize, rename, rules
 from .common import conn
 from .filing_rules import check_folder, sees_typed
 
@@ -493,7 +493,6 @@ def suggestion_history(status: str = "", q: str = Query("", max_length=300),
 
 
 BULK_UNDO_MAX = 5000
-UNDONE = "(SELECT undone_at FROM moves WHERE suggestion_id = s.id ORDER BY id DESC LIMIT 1) AS undone_at"
 
 
 @router.post("/api/suggestions/undo")
@@ -513,20 +512,29 @@ def undo_decisions(request: Request, body: dict = Body(...)):
         else:
             raise HTTPException(400, "send ids or a filter")
         now, np = accounts.view_sql(c, "i.path")          # nor of a file that has gone where this account can't see it
-        order = c.execute(f"""SELECT s.id, {UNDONE} FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where}{now}
+        # `away`: its file is where the yes put it, going by its last move, as organize.reopen does. All in one go: looked up for
+        # one after the other, that's every move there ever was, once for each that was rejected
+        order = c.execute(f"""SELECT s.id, m.id IS NOT NULL AND m.undone_at IS NULL AS away
+                              FROM suggestions s JOIN items i ON i.id = s.item_id
+                              LEFT JOIN (SELECT DISTINCT ON (suggestion_id) suggestion_id, id, undone_at FROM moves
+                                         WHERE suggestion_id IS NOT NULL ORDER BY suggestion_id, id DESC) m ON m.suggestion_id = s.id
+                              WHERE {where}{now}
                               ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s""", (*params, *np, BULK_UNDO_MAX)).fetchall()
         done = moved = theirs = 0
         skipped = []
         for r in order:
             try:
-                if organize.reopen(c, r["id"]).startswith("moved back"):
-                    moved += 1
-                done += 1
+                # By turns for each: a file is back a moment before that's written down, and would be in the other's way
+                with rename._one_at_a_time(c, f"review {r['id']}") as free:
+                    if not free:
+                        raise organize.MoveError(organize.BUSY)
+                    if organize.reopen(c, r["id"]).startswith("moved back"):
+                        moved += 1
+                    done += 1
             except (organize.MoveError, OSError) as e:
-                by_now = c.execute(f"SELECT status, {UNDONE} FROM suggestions s WHERE id = %s", (r["id"],)).fetchone()
-                if by_now and (by_now["status"] == "pending" or by_now["undone_at"] != r["undone_at"]):
+                if c.execute("SELECT 1 FROM suggestions WHERE id = %s AND status = 'pending'", (r["id"],)).fetchone():
                     theirs += 1
-                    moved += by_now["undone_at"] != r["undone_at"]
+                    moved += r["away"]
                 else:
                     skipped.append({"id": r["id"], "reason": str(e)})
     if done:

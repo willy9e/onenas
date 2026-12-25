@@ -141,7 +141,7 @@ UNDOING = 770234                # with the batch's own number: one undo of it at
 def _one_at_a_time(conn, batch: str) -> Iterator[bool]:
     """Around the undo of a batch: a second one waits until the first is through, though not for hours, as nobody does
     (organize.on_its_way). False when that one still isn't. Nothing is left behind if this stops half way: the
-    database lets go of the lock when the connection ends."""
+    database lets go of the lock when the connection ends. (Review's undo of many takes turns this way for each decision.)"""
     key, until = (UNDOING, zlib.crc32(batch.encode()) % 2 ** 31), time.monotonic() + organize.TURN
     while not (mine := conn.execute("SELECT pg_try_advisory_lock(%s::int, %s::int) AS mine", key).fetchone()["mine"]) and time.monotonic() < until:
         time.sleep(0.1)
