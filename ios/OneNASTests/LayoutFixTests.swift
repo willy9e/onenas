@@ -108,15 +108,17 @@ final class LayoutFixTests: XCTestCase {
     /// The strips over the tab bar make way for a keyboard that's on the screen, not for one that's put
     /// away and only turned along with the iPhone.
     func testAKeyboardBelowTheScreenIsNotTypedOn() {
-        let screen = CGRect(x: 0, y: 0, width: 930, height: 650)
-        func typing(_ top: CGFloat, _ height: CGFloat) -> Bool {
-            Strips.isTyping(keyboard: CGRect(x: 0, y: top, width: 930, height: height), on: screen)
+        func typing(_ top: CGFloat, _ height: CGFloat, foot: CGFloat = 650) -> Bool {
+            Strips.isTyping(keyboard: CGRect(x: 0, y: top, width: 930, height: height), foot: foot)
         }
         XCTAssertTrue(typing(400, 250))
         XCTAssertFalse(typing(670, 260))
         XCTAssertFalse(typing(650, 0))
-        // Not told where it is: it comes, as iOS says
-        XCTAssertTrue(Strips.isTyping(keyboard: nil, on: screen))
+        XCTAssertFalse(Strips.isTyping(keyboard: nil, foot: 650))
+        // Unfolded or folded, while the page still has the other screen's height
+        XCTAssertFalse(typing(670, 260, foot: 675))
+        XCTAssertFalse(typing(670, 0, foot: 675))
+        XCTAssertTrue(typing(375, 300, foot: 650))
     }
 
     /// A film's page has its buttons beside the cover where there's room, and under it on a phone.

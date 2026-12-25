@@ -180,6 +180,8 @@ struct TabPages<Root: View>: View {
     @ViewBuilder var root: Root
     /// How high the strips stand right now.
     @State private var strips: CGFloat = 0
+    /// Where the screen ends, under the bars and the keyboard.
+    @State private var foot: CGFloat = 0
 
     var body: some View {
         @Bindable var pages = router ?? own
@@ -189,7 +191,13 @@ struct TabPages<Root: View>: View {
             // on to its pages what's inset around it, and the last rows stayed under the strips.
             .environment(\.stripsRoom, strips)
             .overlay(alignment: .bottom) {
-                Strips().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { strips = $0 }
+                Strips(foot: foot).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { strips = $0 }
+            }
+            .background {
+                // Measured inside what ignores the bars: around it, it's the room they leave
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
+                    .ignoresSafeArea()
             }
     }
 }
@@ -234,16 +242,21 @@ enum Route: Hashable {
 /// this iPhone, and the song that's playing. They make way for the keyboard: riding on it, they'd take
 /// the few rows there are to see while typing.
 struct Strips: View {
-    @State private var typing = false
+    /// Where the screen ends, whatever stands at its foot.
+    var foot: CGFloat
+    /// Where the keyboard is, or is about to be. Nil while there's none.
+    @State private var keyboard: CGRect?
 
     /// iOS says "the keyboard comes" also when it only turns one that's put away along with the
-    /// iPhone: that one stands below the screen it's told for, and nobody is typing.
-    nonisolated static func isTyping(keyboard: CGRect?, on screen: CGRect?) -> Bool {
-        guard let keyboard, let screen else { return true }
-        return keyboard.minY < screen.maxY
+    /// iPhone: that one stands below the screen, and nobody is typing. It's most of a keyboard that
+    /// counts: while an iPhone is unfolded the page may have its old height for a moment longer.
+    nonisolated static func isTyping(keyboard: CGRect?, foot: CGFloat) -> Bool {
+        guard let keyboard else { return false }
+        return min(keyboard.maxY, foot) - keyboard.minY > keyboard.height / 2
     }
 
     var body: some View {
+        let typing = Self.isTyping(keyboard: keyboard, foot: foot)
         VStack(spacing: 0) {
             BehindBar()
             UploadBar()
@@ -256,10 +269,9 @@ struct Strips: View {
         .allowsHitTesting(!typing)
         .accessibilityHidden(typing)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
-            typing = Self.isTyping(keyboard: note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-                                   on: (note.object as? UIScreen)?.bounds)
+            keyboard = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = nil }
     }
 }
 
