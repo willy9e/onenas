@@ -197,3 +197,20 @@ def test_duplicates_tells_only_the_owner_to_empty_the_trash():
     assert _page("review.ts").count("until you empty the Trash") == 1
     # and a drive of its own, which can't be moved or deleted like a folder: the owner is named there too
     assert "That's a drive of its own. The owner can change or remove it in Settings → Drives & folders" in inspect.getsource(files._not_drive)
+
+
+# ---------------------------------------------------------------- History: the way to "What changed"
+def test_history_offers_what_changed_only_to_who_can_open_it():
+    """History's button "What changed on the NAS" was there for an editor too. That page is the owner's in the web app, so
+    the press took the editor to Home, without a word."""
+    router = _page("router.ts")
+    pages = re.search(r'export const ROLE_NAV: [^\n]*\n\s*editor: \[([^\]]*)\]', router)[1]
+    assert '"history"' in pages and '"changes"' not in pages                    # an editor has History, and not What changed
+    assert "export const mayOpen = (r: string) => opens(meRole(), r);" in router
+    hist = _between(_page("status.ts"), "export async function viewHistory() {", "\n}\n")
+    button = '<a class="btn sm" href="#/changes">What changed on the NAS</a>'
+    assert hist.count(button) == 1
+    assert '${mayOpen("changes") ? `<span class="right">' + button + '</span>` : ""}' in hist, "the button is there for everybody"
+    assert re.search(r'^import \{ [^}]*\bmayOpen\b[^}]* \} from "\./router";$', _page("status.ts"), re.M)
+    # the page that's opened from there has its own way back, for whoever got there
+    assert '<a class="btn sm" href="#/history">Moves and approvals</a>' in _page("changes.ts")
