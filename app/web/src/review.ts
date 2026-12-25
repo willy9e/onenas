@@ -19,16 +19,23 @@ export const RV_STATUS: Record<string, string> = { approved: "Approved", rejecte
 /** Goes up each time one of Review's lists is asked for anew: by a filter, a tab, a group, or once files were decided. The
  *  page stays open through all of these, so onPage can't tell an answer that's still on its way from before. The NAS may
  *  take longer over that one: drawn when it came, it stood under the filters pressed since, the first press's files with
- *  buttons that take them. Only the newest answer is drawn. "Show more" adds to the list that's there, for as long as it is */
+ *  buttons that take them. Only the newest answer is drawn */
 let rvAsked = 0;
+/** The one of them that's on History's page: what "Show more" there adds to */
+let rvShown = 0;
 
+/** What was decided, the newest 100 first. "Show more" sets `offset` to how many are on the page: the 100 after them are added.
+ *  That goes for one time: opened again, or with another filter, the list starts with the newest */
 export async function viewReviewHistory() {
-  const here = onPage("review"), h = S.rvh ??= { status: "", q: "", rows: [], offset: 0 }, n = h.offset ? rvAsked : ++rvAsked;
-  const sel = !h.offset || !h.sel ? (h.sel = new Set<number>()) : h.sel;
-  const d = await api<{ rows: HistoryRow[]; counts: Record<string, number>; total: number }>(`/api/suggestions/history?status=${h.status}&q=${encodeURIComponent(h.q || "")}&limit=100&offset=${h.offset}`);
+  const here = onPage("review"), h = S.rvh ??= { status: "", q: "", rows: [], offset: 0 }, from = h.offset, n = from ? rvAsked : ++rvAsked;
+  h.offset = 0;
+  const d = await api<{ rows: HistoryRow[]; counts: Record<string, number>; total: number }>(`/api/suggestions/history?status=${h.status}&q=${encodeURIComponent(h.q || "")}&limit=100&offset=${from}`);
   if (!here()) return;
   if (n !== rvAsked) return;              // asked for anew meanwhile: that answer is the one to show
-  h.rows = h.offset ? h.rows.concat(d.rows) : d.rows;
+  if (from && h.rows.length !== from) return;          // pressed twice: they're there already
+  rvShown = n;
+  const sel = from && h.sel ? h.sel : (h.sel = new Set<number>());
+  h.rows = from ? h.rows.concat(d.rows) : d.rows;
   h.total = d.total;
   const c = d.counts, all = Object.values(c).reduce((t, n) => t + n, 0);
   const undoable = h.rows.filter(r => r.can_undo), filtered = h.status || h.q;
@@ -77,7 +84,8 @@ export function rvhBulk(body: { ids: number[] } | { filter: { status: string; q:
     const r = await api<{ done: number; moved_back: number; skipped: number; why: { id: number; reason: string }[] }>("/api/suggestions/undo", { method: "POST", body: JSON.stringify(body) });
     toast(`${r.done.toLocaleString()} back in Review${r.moved_back ? `, ${r.moved_back.toLocaleString()} moved back` : ""}${r.skipped ? `. ${r.skipped.toLocaleString()} skipped (${r.why[0]?.reason ?? ""})` : ""}.`);
     S.pending = (S.pending || 0) + r.done; renderNav("review");
-    if (S.rvh) { S.rvh.offset = 0; S.rvh.sel = new Set(); } viewReviewHistory();
+    if (S.rvh) S.rvh.sel = new Set();
+    viewReview();                       // the tab that's open by now: many files take a while
   });
 }
 
@@ -412,19 +420,20 @@ export const actions = {
   }),
   addExclude: el => { const t = $<HTMLInputElement>("#excl"), v = el.dataset.v ?? ""; const cur = t.value.split(",").map(x => x.trim()).filter(Boolean); if (!cur.includes(v)) cur.push(v); t.value = cur.join(", "); el.remove(); },
   rvAll: () => $$<HTMLInputElement>(".rvck").forEach(c => { c.checked = true; }),
-  rvTab: el => { S.rv.tab = el.dataset.v === "history" ? "history" : "queue"; if (S.rvh) S.rvh.offset = 0; viewReview(); },
-  rvhMore: () => { if (S.rvh) S.rvh.offset += 100; viewReviewHistory(); },
+  rvTab: el => { S.rv.tab = el.dataset.v === "history" ? "history" : "queue"; return guard(viewReview); },
+  // While another list is on its way, "Show more" and "Undo all" still stand on the one before it: they bring that other one then
+  rvhMore: () => guard(() => { if (S.rvh && rvShown === rvAsked) S.rvh.offset = S.rvh.rows.length; return viewReview(); }),
   rvhUndoSel: () => { const h = S.rvh, sel = h?.sel; if (!h || !sel) return; return rvhBulk({ ids: [...sel] }, sel.size, h.rows.filter(r => sel.has(r.id))); },
-  rvhUndoAll: () => S.rvh && rvhBulk({ filter: { status: S.rvh.status, q: S.rvh.q || "" } }, S.rvh.total, null),
+  rvhUndoAll: () => rvShown !== rvAsked ? guard(viewReview) : S.rvh && rvhBulk({ filter: { status: S.rvh.status, q: S.rvh.q || "" } }, S.rvh.total, null),
   rvUndo: el => guard(async () => {
     const moved = el.dataset.moved === "1";
     if (moved && !confirm("Move this file back where it was and put the suggestion back in Review?")) return;
     const r = await api<{ result: string }>(`/api/suggestions/${el.dataset.id}/undo`, { method: "POST" });
     toast(r.result === "moved back and back in Review" ? "Moved back. It's waiting in Review again." : "It's waiting in Review again.");
     S.pending = (S.pending || 0) + 1; renderNav("review");
-    if (S.rvh) S.rvh.offset = 0; viewReviewHistory();
+    viewReview();
   }),
-  rvShow: el => { const k = el.dataset.k ?? ""; S.rv.key = k === "__all__" || S.rv.key === k ? null : k; viewReview(); },
+  rvShow: el => { const k = el.dataset.k ?? ""; S.rv.key = k === "__all__" || S.rv.key === k ? null : k; return guard(viewReview); },
   rvGroup: async el => {
     const v = el.dataset.v, n = Number(el.dataset.n), k = el.dataset.k ?? "";
     const what = `${rvSome(n)} file${n === 1 ? "" : "s"} in "${rvKeyLabel(k)}"${rvFiltered() ? " (matching your filters)" : ""}`;
@@ -471,7 +480,7 @@ export const actions = {
   rvView: el => {
     const i = Number(el.dataset.i), v: ReviewView = (i < 0 ? undefined : S.rvViews?.[i]) ?? { name: "" };
     S.rv = { ...S.rv, by: v.by || "to", min: v.min || 0, max: v.max ?? 1, kind: v.kind || "", src: v.src || "", q: v.q || "", key: null };
-    viewReview();
+    return guard(viewReview);
   },
   rvViewSave: () => guard(async () => {
     const name = (prompt("Name this view", [RV_KIND.find(k => k[0] === S.rv.kind && k[0])?.[1], S.rv.src && `in ${S.rv.src}`, S.rv.max < 1 && `under ${Math.round(S.rv.max * 100)}%`, S.rv.min > 0 && `${Math.round(S.rv.min * 100)}%+`, S.rv.q && `"${S.rv.q}"`].filter(Boolean).join(" ") || "My view") || "").trim();

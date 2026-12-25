@@ -50,7 +50,7 @@ import { itemsHTML, layoutButtons } from "./items";
 import { closePalette, openPalette, paletteKey } from "./palette";
 import { applyTileSize } from "./photos";
 import { closePreview } from "./preview";
-import { rvhBar, viewReview, viewReviewHistory } from "./review";
+import { rvhBar, viewReview } from "./review";
 import { go, hrefOf, meRole, more, parseHash, setParams } from "./router";
 import { XA, addonChange } from "./addons";
 import { scanUpload } from "./scan";
@@ -95,10 +95,10 @@ document.addEventListener("change", e => {
   if (act === "mode") setParams({ mode: el.value === usualMode(S.params) ? "" : el.value });
   if (act === "fin" && el.dataset.k) setParams({ [el.dataset.k]: el.dataset.k.startsWith("size_") ? megabytes(el.value.trim()) : el.value.trim() });
   if (act === "ddays") go("deadlines", { days: el.value });
-  if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; viewReview(); }
+  if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; guard(viewReview); }
   if (act === "accentPick") refreshAppearance();
-  if (act === "rvhStatus" && S.rvh) { S.rvh.status = el.value; S.rvh.offset = 0; viewReviewHistory(); }
-  if (act === "rvhQ" && S.rvh) { S.rvh.q = el.value.trim(); S.rvh.offset = 0; viewReviewHistory(); }
+  if (act === "rvhStatus" && S.rvh) { S.rvh.status = el.value; guard(viewReview); }
+  if (act === "rvhQ" && S.rvh) { S.rvh.q = el.value.trim(); guard(viewReview); }
   if (act === "rvhPick" && S.rvh) { const sel = S.rvh.sel ??= new Set(), id = Number(el.dataset.id); el.checked ? sel.add(id) : sel.delete(id); rvhBar(); }
   if (act === "rvhAll" && S.rvh) { const sel = S.rvh.sel ??= new Set(); S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? sel.add(r.id) : sel.delete(r.id)); $$<HTMLInputElement>(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
   if (act === "muQ") { const p = parseHash().params; go("music", { tab: p.tab || "albums", q: el.value.trim() }); }
@@ -115,10 +115,10 @@ document.addEventListener("change", e => {
     f.text().then((text: string) => { S.cfgFile = { text, name: f.name, replace: false }; cfgPreview(); });
   }
   if (el.name === "cfgMode" && S.cfgFile) { S.cfgFile.replace = el.value === "replace"; cfgPreview(); }
-  if (act === "actKind" || act === "actQ") { S.act[act === "actKind" ? "kind" : "q"] = el.value.trim(); S.act.offset = 0; guard(() => actReload()); }
-  if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; viewReview(); }
-  if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; viewReview(); }
-  if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; viewReview(); }
+  if (act === "actKind" || act === "actQ") { S.act[act === "actKind" ? "kind" : "q"] = el.value.trim(); guard(() => actReload()); }
+  if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; guard(viewReview); }
+  if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; guard(viewReview); }
+  if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; guard(viewReview); }
   if (act === "bsort") { const { rest } = parseHash(); go("browse", { sort: el.value }, rest); }
   if (act === "chDays" || act === "chKind") changesChange[act](el);
   if (act) addonChange(act, el);

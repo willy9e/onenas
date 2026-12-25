@@ -68,8 +68,8 @@ def test_reviews_lists_show_the_answer_asked_for_last():
     assert queue.index('if (S.rv.tab === "history") return viewReviewHistory();') < queue.index("n = ++rvAsked")
     hist = _between(rv, "export async function viewReviewHistory() {", "\n}\n")
     # "Show more" adds to the list that's there, so it isn't a new one: asked for anew meanwhile, its rows aren't put in that list
-    assert "n = h.offset ? rvAsked : ++rvAsked" in hist
-    assert hist.index("await api<") < hist.index("if (n !== rvAsked) return;") < hist.index("h.rows = h.offset ?") < hist.index("view().innerHTML =")
+    assert "from = h.offset, n = from ? rvAsked : ++rvAsked;" in hist
+    assert hist.index("await api<") < hist.index("if (n !== rvAsked) return;") < hist.index("h.rows = from ?") < hist.index("view().innerHTML =")
     # the page is still drawn again after Approve, Reject and a rule: each of those asks, and is the newest when it does
     acts = rv[rv.index("export const actions = {"):]
     for act in ("rvGroup", "rvEverything", "rvMakeRule", "rvBulk", "rvViewSave"):
@@ -77,7 +77,51 @@ def test_reviews_lists_show_the_answer_asked_for_last():
     assert "await viewReview();" in _between(rv, "async function rvGone(", "\n}\n")
     log = _between(_page("security.ts"), "export async function actReload(", "\n}\n")
     assert "n = more ? actAsked : ++actAsked" in log, "the activity log shows whichever answer came last"
-    assert log.index("await api<") < log.index("if (n !== actAsked) return;") < log.index("S.act.d =")
+    assert log.index("await api<") < log.index("if (n !== actAsked) return;") < log.index("S.act.d = more ?")
+
+
+def test_show_more_adds_to_the_list_it_stands_under_and_to_no_other(cl):
+    """In Review's History a filter picked and "Show more" pressed before its answer was in put a hundred of its decisions
+    under the hundred of the filter before. Pressed twice, the list had its second hundred after its third; left and
+    opened again, its first hundred twice. "Undo all 200 matching" pressed in that moment undid what the new filter
+    lets in. The activity log's "Show older" did the first two, and went away before the last events were shown."""
+    from onenas import db
+    rv, sec = _page("review.ts"), _page("security.ts")
+    hist = _between(rv, "export async function viewReviewHistory() {", "\n}\n")
+    # how many are on the page is where the next hundred starts, for one time: opened again, the list starts anew
+    assert hist.index("from = h.offset") < hist.index("h.offset = 0;") < hist.index("&offset=${from}`") < hist.index("if (from && h.rows.length !== from) return;")
+    assert hist.index("if (from && h.rows.length !== from) return;") < hist.index("rvShown = n;") < hist.index("h.rows = from ? h.rows.concat(d.rows) : d.rows;")
+    # what was ticked goes with the list it was ticked in, not when the next is asked for
+    assert hist.index("rvShown = n;") < hist.index("const sel = from && h.sel ? h.sel : (h.sel = new Set<number>());")
+    acts = rv[rv.index("export const actions = {"):]
+    assert "rvhMore: () => guard(() => { if (S.rvh && rvShown === rvAsked) S.rvh.offset = S.rvh.rows.length; return viewReview(); })," in acts
+    assert "rvhUndoAll: () => rvShown !== rvAsked ? guard(viewReview) : S.rvh && rvhBulk(" in acts
+    # what changes the list asks for the tab that's open by then: an Undo's answer drew History over what waits
+    for part in (_between(rv, "export function rvhBulk(", "\n}\n"), _between(acts, "\n  rvUndo: ", "\n  }),\n")):
+        assert "viewReview();" in part and "viewReviewHistory" not in part
+    # a filter, a tab or a group whose list doesn't come says so: what's on the page is still the one before
+    events = _page("events.ts")
+    asks = re.findall(r'^  if \(act === "(rv(?:By|hStatus|hQ|Sure|Kind|Src))".* guard\(viewReview\); \}$', events, re.M)
+    assert asks == ["rvBy", "rvhStatus", "rvhQ", "rvSure", "rvKind", "rvSrc"] and events.count("viewReview") == 7 and ".offset" not in events
+    for act, end in (("rvTab", " },\n"), ("rvShow", " },\n"), ("rvView", "\n  },\n")):
+        assert "return guard(viewReview);" in _between(acts, f"\n  {act}: el => {{", end)
+    log = _between(sec, "export async function actReload(", "\n}\n")
+    assert log.index("if (actShown !== actAsked) more = false;") < log.index("const from = S.act.offset = more ? S.act.d?.rows.length ?? 0 : 0, n = more ? actAsked : ++actAsked")
+    assert log.index("if (more && S.act.d?.rows.length !== from) return;") < log.index("actShown = n;") < log.index("S.act.d = more ?")
+    # the button is there for as long as there are more than those on the page, which are all of them so far
+    assert '${d.total > d.rows.length ? `<div class="row" style="justify-content:center"><button class="sm" data-act="actMore">' in sec
+    assert "actMore: () => guard(() => actReload(true))," in sec
+
+    # what that leans on at the NAS: from there on, what comes is the rest, also of what was decided or logged in one moment
+    with db.connect() as c:
+        c.execute("INSERT INTO items (path, name, ext, size, mtime, status) SELECT 'Y6/' || g || '.pdf', g || '.pdf', 'pdf', 1, now(), 'done' FROM generate_series(1, 7) g")
+        c.execute("INSERT INTO suggestions (item_id, from_path, to_path, status, decided_at) SELECT id, path, 'Y6/Bills/' || name, 'rejected', now() FROM items WHERE path LIKE 'Y6/%'")
+        c.execute("DELETE FROM activity")
+        c.execute("INSERT INTO activity (kind, detail, at) SELECT 'move', 'Moved ' || g, now() FROM generate_series(1, 7) g")
+    for path, name in (("/api/suggestions/history?status=rejected", "id"), ("/api/activity?kind=move", "detail")):
+        parts = [cl.get(f"{path}&limit=3&offset={at}").json() for at in (0, 3, 6)]
+        assert [len(p["rows"]) for p in parts] == [3, 3, 1] and {p["total"] for p in parts} == {7}
+        assert len({r[name] for p in parts for r in p["rows"]}) == 7, path
 
 
 # ---------------------------------------------------------------- Browse and Search: what plays under the mouse

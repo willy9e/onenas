@@ -26,17 +26,22 @@ export function actHTML() {
       <span class="muted small right">${d.total.toLocaleString()} event${d.total === 1 ? "" : "s"} · kept for a year</span></div>
     ${d.rows.length ? `<div class="card tablewrap acttab"><table class="small">${d.rows.map(r => `<tr class="${r.kind === "signin_failed" ? "bad" : ""}"><td class="nowrap">${fmtDateTime(r.at)}</td>
       <td><span class="chip ${r.kind === "signin_failed" ? "due over" : ""}">${ACT_LABEL[r.kind] || esc(r.kind)}</span></td><td class="wrap">${esc(r.detail)}</td><td class="muted nowrap">${esc(r.agent || "")}<br>${esc(r.ip || "")}</td></tr>`).join("")}</table></div>
-      ${d.total > S.act.offset + d.rows.length ? `<div class="row" style="justify-content:center"><button class="sm" data-act="actMore">Show older</button></div>` : ""}`
+      ${d.total > d.rows.length ? `<div class="row" style="justify-content:center"><button class="sm" data-act="actMore">Show older</button></div>` : ""}`
       : `<div class="empty small">Nothing yet.</div>`}</div>`;
 }
 
 /** Goes up each time the log is asked for anew, as Review's lists are (rvAsked in review.ts): two filters set one after the
- *  other ask twice, and the answer that came last was shown, which may be the first one's. "Show older" adds to what's there */
+ *  other ask twice, and the answer that came last was shown, which may be the first one's */
 let actAsked = 0;
+/** The one of them that's on the page: what "Show older" adds to */
+let actShown = 0;
 
 export async function actReload(more = false) {
-  const n = more ? actAsked : ++actAsked, d = await api<NonNullable<ActivityState["d"]>>(actURL());
+  if (actShown !== actAsked) more = false;         // while another list is on its way "Show older" still stands under the one before it: that other one is asked for then
+  const from = S.act.offset = more ? S.act.d?.rows.length ?? 0 : 0, n = more ? actAsked : ++actAsked, d = await api<NonNullable<ActivityState["d"]>>(actURL());
   if (n !== actAsked) return;
+  if (more && S.act.d?.rows.length !== from) return;            // pressed twice: they're there already
+  actShown = n;
   S.act.d = more ? { ...d, rows: [...(S.act.d?.rows ?? []), ...d.rows] } : d;
   const b = $("#actbox"); if (b) b.outerHTML = actHTML();
 }
@@ -431,6 +436,6 @@ export const actions = {
   sesEnd: el => guard(async () => { await api(`/api/security/sessions/${el.dataset.id}/end`, { method: "POST" }); toast("Signed out"); secReload(); actReload(); }),
   sesOthers: () => guard(async () => { if (!confirm(`Sign out every other browser and phone?${S.sec?.sessions.some(x => x.who) ? " That signs out the other accounts too." : ""} They'll need the password again.`)) return;
     const r = await api<{ ended: number }>("/api/security/sessions/others/end", { method: "POST" }); toast(`Signed out ${r.ended}`); secReload(); actReload(); }),
-  actMore: () => guard(async () => { S.act.offset += 100; await actReload(true); }),
-  actFails: () => guard(async () => { S.act.kind = "signin_failed"; S.act.offset = 0; await actReload(); }),
+  actMore: () => guard(() => actReload(true)),
+  actFails: () => guard(async () => { S.act.kind = "signin_failed"; await actReload(); }),
 } satisfies Actions;
