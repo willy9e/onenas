@@ -1,0 +1,147 @@
+"""Faults noted in passing by the ones who fixed the others, in importing a Google or Apple export (importer.py).
+Each test failed before its fix."""
+import json
+import os
+import shutil
+import time
+import zipfile
+from datetime import datetime
+
+import pytest
+
+from conftest import client, reset_db
+
+NAS = "/tmp/nas2"
+AT = datetime(2019, 7, 4, 12)
+YEAR = "Takeout/Google Photos/Photos from 2019"
+
+
+@pytest.fixture()
+def imp():
+    reset_db()
+    for n in os.listdir(NAS) if os.path.isdir(NAS) else []:
+        if n.startswith(("Y2", "Photos", "Imports")):
+            shutil.rmtree(os.path.join(NAS, n), ignore_errors=True)
+    os.makedirs(os.path.join(NAS, "Y2"), exist_ok=True)
+    return client(addons=())
+
+
+def _run(c, paths, wait=600):
+    r = c.post("/api/import", json={"paths": paths})
+    assert r.status_code == 200, r.text
+    for _ in range(wait):
+        st = c.get("/api/import").json()["status"]
+        if st and st["state"] != "running":
+            return st
+        time.sleep(0.1)
+    raise AssertionError("import didn't finish")
+
+
+def _tree(*top):
+    return sorted(os.path.relpath(os.path.join(dp, n), NAS) for t in top for dp, _, names in os.walk(os.path.join(NAS, t)) for n in names)
+
+
+def _put(rel, body):
+    full = os.path.join(NAS, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "wb") as f:
+        f.write(body.encode() if isinstance(body, str) else body)
+    return full
+
+
+def _pack(name, files):
+    """An export as it comes: an archive in Y2/."""
+    with zipfile.ZipFile(os.path.join(NAS, "Y2", name), "w") as zf:
+        for path, body in files.items():
+            zf.writestr(path, body)
+    return f"Y2/{name}"
+
+
+def _unpack(folder, files):
+    """The same, unpacked into a folder in Y2/."""
+    for path, body in files.items():
+        _put(f"Y2/{folder}/{path}", body)
+    return f"Y2/{folder}"
+
+
+def _jpeg(color=(200, 10, 10)):
+    from io import BytesIO
+    from PIL import Image
+    b = BytesIO()
+    Image.new("RGB", (8, 8), color).save(b, "JPEG")
+    return b.getvalue()
+
+
+def _record(at=AT):
+    return json.dumps({"photoTakenTime": {"timestamp": str(int(at.timestamp()))}})
+
+
+def _read():
+    """What the worker does in the hours after files arrive: found by a scan, and known by their contents."""
+    from onenas import db, extract, scanner
+    with db.connect() as conn:
+        scanner.scan(conn)
+        for r in conn.execute("SELECT id, path, size FROM items WHERE hash IS NULL").fetchall():
+            conn.execute("UPDATE items SET hash = %s, status = 'done' WHERE id = %s", (extract.file_hash(os.path.join(NAS, r["path"]), r["size"]), r["id"]))
+
+
+# ---------------------------------------------------------------- a big file that only looks like one that's here
+def test_another_big_file_of_the_same_size_is_imported(imp):
+    """Over 64 MB a file is known by its size and three pieces of it. Another one with those in common (an image of the
+    same memory card, a year later) was "already on the NAS", and who deleted the export after that had lost it."""
+    from onenas import extract
+    c, size = imp, extract.FULL_HASH_LIMIT + (1 << 20)      # 65 MB
+    block = os.urandom(1 << 20)
+    one = os.path.join(NAS, "Y2/Disks/card-2023.img")
+    os.makedirs(os.path.dirname(one))
+    with open(one, "wb") as f:
+        for _ in range(size >> 20):
+            f.write(block)
+    _read()
+    # the one in the export: as big, and the same at its start, middle and end
+    two = os.path.join(NAS, "Y2/card-2024.img")
+    shutil.copyfile(one, two)
+    with open(two, "r+b") as f:
+        f.seek(10 << 20)
+        f.write(b"another year's pictures " * 40000)
+    assert extract.file_hash(one, size) == extract.file_hash(two, size)
+    with zipfile.ZipFile(os.path.join(NAS, "Y2/takeout-20261201T000000Z-001.zip"), "w", zipfile.ZIP_STORED) as z:
+        z.write(two, "Takeout/Drive/Disks/card-2024.img")
+        z.write(one, "Takeout/Drive/Disks/card-2023.img")           # and the one that is here
+    st = _run(c, ["Y2/takeout-20261201T000000Z-001.zip"], wait=1200)
+    assert st["state"] == "done" and not st["errors"], st
+    assert (st["imported"], st["duplicates"]) == (1, 1), f"a different file was taken for one that's here: {st['message']!r}"
+    assert _tree("Imports") == ["Imports/Google Drive/Disks/card-2024.img"]
+    with open(os.path.join(NAS, "Imports/Google Drive/Disks/card-2024.img"), "rb") as a, open(two, "rb") as b:
+        assert a.read() == b.read()
+
+
+def test_big_files_that_only_look_alike_are_each_imported_once(imp, monkeypatch):
+    """The same with the limit lowered, to try more of it: several in one export, the same name on the NAS, and again."""
+    from onenas import extract
+    monkeypatch.setattr(extract, "FULL_HASH_LIMIT", 1 << 20)
+    monkeypatch.setattr(extract, "CHUNK", 1 << 16)
+    c, base = imp, os.urandom(2 << 20)
+
+    def other(n):                                   # different in a place that the checksum doesn't look at
+        return base[:300_000] + f"another one, number {n}".encode().ljust(64) + base[300_064:]
+    assert len({extract.file_hash(_put(f"Y2/tmp/{n}", other(n)), len(base)) for n in range(3)}) == 1 and len(other(1)) == len(base)
+    shutil.rmtree(os.path.join(NAS, "Y2/tmp"))
+    _put("Y2/Disks/here.img", base)
+    _read()
+    disks = {"Takeout/Drive/a/one.img": other(1), "Takeout/Drive/b/two.img": other(2), "Takeout/Drive/c/one again.img": other(1), "Takeout/Drive/d/here.img": base}
+    want = ["Imports/Google Drive/a/one.img", "Imports/Google Drive/b/two.img"]
+    export = _pack("takeout-20261201T000000Z-001.zip", disks)
+    st = _run(c, [export])
+    assert (st["state"], st["imported"], st["duplicates"], st["errors"]) == ("done", 2, 2, []) and _tree("Imports") == want, (st, _tree("Imports"))
+    # again, before the worker has read what that brought and after: nothing comes twice
+    for _ in range(2):
+        st = _run(c, [export])
+        assert (st["imported"], st["duplicates"]) == (0, 4) and _tree("Imports") == want, (st, _tree("Imports"))
+        _read()
+    # one of the same name that isn't the same file gets a name of its own, and what's there stays as it is
+    st = _run(c, [_pack("takeout-20261202T000000Z-001.zip", {"Takeout/Drive/a/one.img": other(3)})])
+    assert (st["imported"], st["duplicates"]) == (1, 0) and _tree("Imports") == ["Imports/Google Drive/a/one (2).img", *want], (st, _tree("Imports"))
+    for name, body in (("one", other(1)), ("one (2)", other(3))):
+        with open(os.path.join(NAS, f"Imports/Google Drive/a/{name}.img"), "rb") as f:
+            assert f.read() == body

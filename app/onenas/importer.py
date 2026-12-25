@@ -403,6 +403,20 @@ def _together(other: str, tmp: str, ext: str, when: float | None) -> bool:
     return bool(mine and its and abs(mine - its) < 5)
 
 
+def _alike(a: str, b: str) -> bool:
+    """Are two files the same all the way through? One that can't be read is no copy to count on."""
+    try:
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            while True:
+                x, y = fa.read(1 << 20), fb.read(1 << 20)
+                if x != y:
+                    return False
+                if not x:
+                    return True
+    except OSError:
+        return False
+
+
 def _spot(full: str, tmp: str, size: int, h: str, when: float | None, half: bool) -> tuple[str, bool]:
     """Where a file (unpacked as tmp) goes that's bound for `full`: there, or under a numbered name when that's taken
     ("name (2).jpg", as organize._unique names them). And whether this very file is at one of those already. The list of
@@ -417,7 +431,7 @@ def _spot(full: str, tmp: str, size: int, h: str, when: float | None, half: bool
     free, p, n = "", full, 1
     while True:
         if os.path.lexists(p):                  # a link whose file is away has the name too
-            if os.path.isfile(p) and os.path.getsize(p) == size and extract.file_hash(p, size) == h:
+            if os.path.isfile(p) and os.path.getsize(p) == size and extract.file_hash(p, size) == h and (size <= extract.FULL_HASH_LIMIT or _alike(p, tmp)):
                 return p, True
         else:
             stem = os.path.splitext(p)[0]
@@ -430,14 +444,28 @@ def _spot(full: str, tmp: str, size: int, h: str, when: float | None, half: bool
         p = f"{base} ({n}){ext}"
 
 
+# For a query on items: not what's only in an unpacked export (see _present; it takes the ones that are being imported)
+NOT_IN_EXPORT = f"""(path ~ '^Imports/(Google|iCloud) Drive/' OR path !~ '{UNPACKED}')
+                    AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[]) AS f WHERE starts_with(path, f || '/'))"""
+
+
 def _present(conn, unpacked: list[str]) -> set[str]:
     """What's on the NAS already, by its contents: a file that is one of these isn't imported. An unpacked export
     is read like any folder, and then all of it was "already on the NAS", in the export itself: nothing was
     imported, and who deleted the export after that, as the page says to, had lost it. So what's only in an
     unpacked export isn't among them: one of these folders, or one that's known by its name (UNPACKED). An old
     Takeout in somebody's Drive has come along with that, and is a folder of theirs."""
-    return {r["hash"] for r in conn.execute(f"""SELECT hash FROM items WHERE hash IS NOT NULL AND (path ~ '^Imports/(Google|iCloud) Drive/' OR path !~ '{UNPACKED}')
-                                                AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[]) AS f WHERE starts_with(path, f || '/'))""", (unpacked,))}
+    return {r["hash"] for r in conn.execute(f"SELECT hash FROM items WHERE hash IS NOT NULL AND {NOT_IN_EXPORT}", (unpacked,))}
+
+
+def _on_nas(conn, tmp: str, h: str, unpacked: list[str], brought: list[str]) -> bool:
+    """Is a file of over 64 MB (unpacked as tmp) really one of those on the NAS that have its checksum? Such a file's
+    checksum is of its size and of three pieces of it, the start, the middle and the end (extract.file_hash), and two
+    images of one memory card or disk, taken a year apart, can have all of those in common. The second one was
+    "already on the NAS", and who deleted the export after that had lost it. So they're compared all the way through:
+    with what this import has brought so far (brought), which no scan has found yet, and with what was here before."""
+    rows = conn.execute(f"SELECT path FROM items WHERE hash = %s AND {NOT_IN_EXPORT}", (h, unpacked)).fetchall()
+    return any(_alike(tmp, p) for p in (*brought, *(os.path.join(config.DATA_ROOT, r["path"]) for r in rows)))
 
 
 def _begun(sources: list[str]) -> dict[str, Any]:
@@ -455,6 +483,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     unpacked += [ARCHIVE.sub("", s) for s in sources if re.match(EXPORT, posixpath.basename(s).lower())]
     unpacked = [s for s in unpacked if not FILLED.match(f"{s}/") and not any(d.startswith(f"{s}/") for d in INTO)]
     have = _present(conn, unpacked)
+    big: dict[str, list[str]] = {}      # where the files of over 64 MB that this import brought are, by their checksum
     folders: set[str] = set()
     left_out = stay = 0
     unread: dict[str, str] = {}         # the exports that can't be read, and why
@@ -564,14 +593,16 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             shutil.copyfileobj(fi, fo, 1 << 20)
                         size = os.path.getsize(tmp)
                         h = extract.file_hash(tmp, size)
-                        if media and not when and (h not in have or stem in live):
+                        large = size > extract.FULL_HASH_LIMIT       # known by three pieces of it: is it the one that's here?
+                        elsewhere = h in have and (not large or _on_nas(conn, tmp, h, unpacked, big.get(h, [])))
+                        if media and not when and (not elsewhere or stem in live):
                             inside = None if stem in live and ext in VIDEO else _inside(tmp, ext)
                             when = inside or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" else None)
                             if undated:
                                 dest_rel = _place(e.path, kind, when or e.when)
                         if stem in live and _half(plain, STILL):
                             live[stem] = when or live[stem]
-                        dest, known = os.path.join(root, dest_rel), h in have or h in there
+                        dest, known = os.path.join(root, dest_rel), elsewhere or h in there
                         half = _half(dest_rel, STILL + CLIP)
                         if not known or half and not when:
                             dest, here = _spot(dest, tmp, size, h, when, half)
@@ -600,6 +631,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             st["imported"] += 1
                             st["bytes"] += e.size
                             folders.add(dest_rel.split("/")[0] + "/" + dest_rel.split("/")[1] if "/" in dest_rel else dest_rel)
+                        if large and not elsewhere:
+                            big.setdefault(h, []).append(dest)
                     except Exception as ex:
                         if tmp and os.path.exists(tmp):
                             os.unlink(tmp)
