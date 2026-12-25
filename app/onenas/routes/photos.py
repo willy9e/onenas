@@ -8,9 +8,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from .. import accounts, extract, media_text, thumbs
+from .. import accounts, extract, media_text, prefs, thumbs
 from ..connectors import immich
-from .common import _live_halves, _live_pairs, _taken_sql, conn
+from .common import _csv, _like_prefix, _live_halves, _live_pairs, _taken_sql, conn
 
 log = logging.getLogger("onenas.api")
 
@@ -177,6 +177,14 @@ def photo_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = ""):
 NAS_READS, NAS_SECONDS = (2400, 24_000), 5.0
 
 
+def _left_out(sent: str) -> list[str]:
+    """The folders Photos is to leave out. Both apps send the account's own list of them (its option photos.exclude) as
+    one text, with commas between them, and a folder can have a comma in its name. Sent just as that list is, it's taken
+    from there. Otherwise it was changed on another device since, and is read the way the apps join such names (_csv)."""
+    mine = prefs.mine("photos.exclude") if "," in sent else []
+    return mine if sent == ",".join(mine) else _csv(sent, names=True)
+
+
 @router.get("/api/photos/nas")
 def nas_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = "", screenshots: int = 1, exclude: str = ""):
     """Photos and videos on the NAS itself, newest first by when they were taken: for Photos without
@@ -189,9 +197,9 @@ def nas_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = "", screensh
     if not screenshots:
         where.append("NOT (lower(name) ~ %s OR lower(path) ~ '(^|/)screen ?shots?/')")
         params.append(r"^(screenshot|screen shot|scr_)")
-    for f in [x for x in exclude.split(",") if x.strip()][:50]:
+    for f in _left_out(exclude)[:50]:
         where.append("path NOT LIKE %s")
-        params.append(f.strip().strip("/").replace("%", "\\%").replace("_", "\\_") + "/%")
+        params.append(_like_prefix(f.strip("/")))
     sc, sp = accounts.scope_sql()
     sql = f"""SELECT id, name, kind, path, size, sensitive, {_taken_sql()} AS taken
               FROM items WHERE {' AND '.join(where)}{sc}{sensitive.sql()}

@@ -98,3 +98,38 @@ def test_a_scan_gets_the_name_the_ai_gave_it_though_theres_a_dot_in_it(cl, monke
     assert tidy.tidy_name(paper) == "St. Mary Hospital bill.pdf"
     assert tidy.tidy_name({**paper, "correspondent": None, "doc_type": None, "title": "Dr. Smith referral"}) == "Dr. Smith referral.pdf"
     assert tidy.tidy_name({**paper, "correspondent": None, "doc_type": None, "title": "Scan 3"}) is None
+
+
+# ---------------------------------------------------------------- folders by their names
+def test_photos_leaves_out_a_folder_with_a_comma_in_its_name(cl):
+    """Both apps send the folders that Photos' options leave out as one text, with commas between them. A folder with a
+    comma of its own was read as two that aren't there, and its photos were shown."""
+    for rel in ("Photos/Smith, John/a.jpg", "Photos/Rome,Italy/b.jpg", "Photos/Smith/c.jpg", "Photos/Old/d.jpg", "Photos/Old 2/e.jpg", "Italy/f.jpg"):
+        _file(rel)
+
+    def shown(sent):
+        return "".join(sorted(p["name"][0] for p in cl.get("/api/photos/nas", params={"exclude": sent}).json()["items"]))
+
+    def chosen(*folders):                   # in Photos' options, one on each line
+        assert cl.put("/api/prefs", json={"photos.exclude": list(folders)}).json()["prefs"]["photos.exclude"] == list(folders)
+        return ",".join(folders)            # as the web app and the iPhone app send them
+    assert shown("") == "abcdef"
+    assert shown(chosen("Photos/Smith, John")) == "bcdef"
+    assert shown(chosen("Photos/Old", "Photos/Smith, John", "Photos/Smith")) == "bef"
+    assert shown(chosen("Photos/Rome,Italy")) == "acdef"                    # not the folder Italy, which nobody named
+    assert shown(chosen("Photos/Rome,Italy", "/Photos/Old/")) == "acef"
+    # Changed on another device since this page asked for its options: the list is read as it's written, with a comma and a
+    # space for a part of the name
+    chosen()
+    assert shown("Photos/Smith, John,Photos/Old") == "bcef" and shown("Photos/Old,Photos/Smith") == "abef"
+
+
+def test_photos_leaves_out_a_folder_with_a_backslash_in_its_name_and_not_another(cl):
+    """A backslash is an ordinary character in a folder's name on a NAS, and one that says "take the next character as it
+    is" in the pattern the database looks with."""
+    for rel in ("Photos/Old\\New/a.jpg", "Photos/OldNew/b.jpg", "Photos/Old_New/c.jpg"):
+        _file(rel)
+
+    def shown(sent):
+        return "".join(sorted(p["name"][0] for p in cl.get("/api/photos/nas", params={"exclude": sent}).json()["items"]))
+    assert (shown("Photos/Old\\New"), shown("Photos/OldNew"), shown("Photos/Old_New")) == ("bc", "ac", "ab")
