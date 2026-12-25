@@ -283,6 +283,23 @@ function putBack(box: HTMLInputElement, refused: unknown, t: typeof S.prefTarget
 
 let pend: ReturnType<typeof setTimeout> | undefined;
 const changed = new Map<PrefKey, HTMLInputElement>();        // the boxes the next save takes
+const ticked = new Map<HTMLInputElement, boolean>();         // and, of a list of ticks, each box that was ticked or unticked, with what it was set to
+
+/** What is sent for the lists of ticks among the options to save: each as the NAS has it now, with only the boxes that were ticked or
+ *  unticked changed in it. What the boxes show is the list from when the page was drawn: sent whole, it took back a tick made since in
+ *  another tab or on the phone, as the menu's lists did (changeList in menu-settings.ts). */
+async function withTicks(patch: Record<string, unknown>, ticks: [HTMLInputElement, boolean][], t: typeof S.prefTarget) {
+  if (!ticks.length) return patch;
+  const now = (await api<PrefsReply>(t ? `/api/accounts/${t.id}/prefs` : "/api/prefs")).prefs, out: Record<string, unknown> = { ...patch };
+  for (const [box] of ticks) { const k = box.dataset.pref as PrefKey; out[k] = now[k]; }
+  for (const [box, on] of ticks) {
+    const k = box.dataset.pref as PrefKey, v = box.dataset.listv ?? "";
+    const rest = (out[k] as string[]).filter(x => x !== v);
+    out[k] = on ? [...rest, v] : rest;
+  }
+  return out;
+}
+
 document.addEventListener("change", e => {
   const el = e.target as HTMLInputElement;
   if (!el.dataset?.pref) return;
@@ -290,14 +307,17 @@ document.addEventListener("change", e => {
   const whose = S.prefTarget ?? null;
   // Or it ticks the next box: then two change within a moment, and both are saved.
   changed.set(el.dataset.pref as PrefKey, el);
+  if (el.dataset.listv !== undefined) ticked.set(el, el.checked);
   clearTimeout(pend);
   pend = setTimeout(() => guard(async () => {
+    const ticks = [...ticked].filter(([box]) => changed.has(box.dataset.pref as PrefKey));
+    ticked.clear();
     if (!changed.size) return;                                // put back to the defaults meanwhile (prefReset)
     const boxes = [...changed.values()], patch = Object.fromEntries([...changed].map(([k, box]) => [k, valueOf(box)]));
     changed.clear();
     // In line with the menu's own changes: each answer brings all the options, and one that's late would show them as they were before the next change
     await inTurn(async () => {
-      try { await setPrefs(patch as Partial<PrefValues>, whose); }
+      try { await setPrefs(await withTicks(patch, ticks, whose) as Partial<PrefValues>, whose); }
       catch (e) { boxes.forEach(b => putBack(b, patch[b.dataset.pref ?? ""], whose)); throw e; }
     });
     toast("Saved", 1200);

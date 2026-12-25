@@ -1,9 +1,10 @@
 // One line the first time a page is opened, about what's easy to miss there. Shown for that visit,
 // then never again (tips.seen, per account). Settings → Appearance turns them off or starts them over.
 import type { Actions } from "./types";
+import type { PrefValues } from "./prefs-types";
 import { canManage } from "./browse";
 import { $, api, esc, guard, icon, toast } from "./dom";
-import { pref, setPrefs } from "./prefs";
+import { inTurn, pref, setPrefs } from "./prefs";
 import { meRole } from "./router";
 import { S } from "./state";
 
@@ -40,9 +41,15 @@ export function showTip(route: string) {
   if (!canManage() && ["ask", "browse", "people"].includes(route)) return;          // these are about changing things, which this account can't
   el.innerHTML = `${icon("bulb")}<span class="grow">${esc(t)}${meRole() === "owner" && OWNER_TIPS[route] ? ` ${esc(OWNER_TIPS[route])}` : ""}</span><button class="iconbtn" data-act="tipClose" aria-label="Got it">${icon("x")}</button>`;
   el.hidden = false;
-  const list = [...seen, route];
-  if (S.cfg.ui) S.cfg.ui["tips.seen"] = list;
-  api("/api/prefs", { method: "PUT", body: { "tips.seen": list } }).catch(() => {});
+  if (S.cfg.ui) S.cfg.ui["tips.seen"] = [...seen, route];
+  // Only this page is added, to the list as the NAS has it now and in line with the other saves, as a folded heading of the menu is (main.ts).
+  // This tab's list is from when it was opened: sent whole, it brought back the tips shown since in another tab or on the phone. Those are
+  // known here too from now on.
+  inTurn(async () => {
+    const seenNow = (await api<{ prefs: PrefValues }>("/api/prefs")).prefs["tips.seen"];
+    if (!seenNow.includes(route)) await api("/api/prefs", { method: "PUT", body: { "tips.seen": [...seenNow, route] } });
+    if (S.cfg.ui) S.cfg.ui["tips.seen"] = [...new Set([...seenNow, route])];
+  }).catch(() => {});
 }
 
 export const actions = {

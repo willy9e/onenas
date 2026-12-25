@@ -361,7 +361,8 @@ def test_after_another_accounts_options_changes_are_the_owners_own_again(cl):
     # A number typed there and left by a click on the menu, or by Back, is still that account's: whose it is, is noted
     # as the box changes, not as it is saved a moment later
     save = _part(_src("prefs.ts"), 'document.addEventListener("change", e => {', "\n});")
-    assert save.index("const whose = S.prefTarget ?? null;") < save.index("setTimeout(") < save.index("await setPrefs(patch as Partial<PrefValues>, whose);")
+    # (a list of ticks goes as the NAS has it now, with the boxes that changed: withTicks, since test_fixes_x14.py)
+    assert save.index("const whose = S.prefTarget ?? null;") < save.index("setTimeout(") < save.index("await setPrefs(await withTicks(patch, ticks, whose) as Partial<PrefValues>, whose);")
     leave = _part(_src("menu-settings.ts"), "export function leaveTarget(", "\n}")
     # (leaving the box is what saves it, so that comes before the account is let go of) and the old form, which stays
     # on the screen until the next page has loaded, takes no more changes: they would be the owner's own

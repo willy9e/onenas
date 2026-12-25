@@ -429,3 +429,57 @@ def test_what_was_typed_in_a_part_of_settings_stays_when_the_part_is_drawn_again
     assert 'if (conn && $<HTMLInputElement>("#cdName").value.trim() === name) settle("#cdName, #cdType, #cdFolder, #cdDest, #cdTok");' in add
     assert add.index("settle(") < add.index('if (conn) drawPart("cloud", cloudHTML);')
     assert "const settle = (boxes: string) => $$<Box>(boxes).forEach(b => { b.value = drawnWith(b); });" in st
+
+
+# ---------------------------------------------------------------- options that are a list of ticks
+def test_a_tick_is_saved_into_the_list_as_the_nas_has_it_now(cl):
+    """An option that is a list of ticks (Coming up's kinds to leave out, Home's cards to hide), and the list of tips
+    already shown, were saved whole as the tab had them. With OneNAS open in two tabs, or on the phone too, the next
+    tick in one took back a tick made in the other since, and a tip closed there came back."""
+    from fastapi.testclient import TestClient
+    from conftest import TEST_PASSWORD
+    from onenas import api, auth
+    auth.reset_limits()
+    phone = TestClient(api.app)                                  # the same account, on another device
+    assert phone.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+    now = lambda k: cl.get("/api/prefs").json()["prefs"][k]
+    for key, there, here in (("due.hidden_sources", "document", "lease"), ("tips.seen", "albums", "browse")):
+        shown = now(key)                                         # what both have on the screen
+        assert shown == []
+        assert phone.put("/api/prefs", json={key: [*shown, there]}).status_code == 200           # a tick on the phone
+        # The whole list, made from what this tab shows, is taken as it comes: the phone's tick is gone
+        assert cl.put("/api/prefs", json={key: [*shown, here]}).json()["prefs"][key] == [here]
+        assert phone.put("/api/prefs", json={key: [there]}).status_code == 200                   # (the phone's tick once more)
+        # So the page asks first, and changes only its own box in what it is told
+        asked = now(key)
+        assert cl.put("/api/prefs", json={key: [*(x for x in asked if x != here), here]}).json()["prefs"][key] == [there, here]
+
+    web = _src("prefs.ts")
+    save = _part(web, 'document.addEventListener("change", e => {', "\n});")
+    # each box of such a list that was ticked or unticked is written down, with what it was set to
+    assert 'if (el.dataset.listv !== undefined) ticked.set(el, el.checked);' in save
+    assert save.index("changed.set(el.dataset.pref as PrefKey, el);") < save.index("ticked.set(el, el.checked);") < save.index("pend = setTimeout(")
+    # (not those of a box put back to the defaults meanwhile)
+    assert "ticks = [...ticked].filter(([box]) => changed.has(box.dataset.pref as PrefKey));" in save
+    assert save.index("ticks = [...ticked]") < save.index("ticked.clear();") < save.index("if (!changed.size) return;") < save.index("await inTurn(async () => {")
+    # and what is sent is the NAS's list of now with those boxes changed in it, in line with the other saves
+    assert "try { await setPrefs(await withTicks(patch, ticks, whose) as Partial<PrefValues>, whose); }" in save
+    ticks = _part(web, "async function withTicks(", "\n}\n")
+    assert "if (!ticks.length) return patch;" in ticks
+    assert "const now = (await api<PrefsReply>(t ? `/api/accounts/${t.id}/prefs` : \"/api/prefs\")).prefs" in ticks
+    assert "const rest = (out[k] as string[]).filter(x => x !== v);" in ticks and "out[k] = on ? [...rest, v] : rest;" in ticks
+    # a save that's refused still puts the ticks back: by what the boxes showed, which is what the page goes on comparing with
+    assert 'catch (e) { boxes.forEach(b => putBack(b, patch[b.dataset.pref ?? ""], whose)); throw e; }' in save
+    assert "if (JSON.stringify(valueOf(box)) !== JSON.stringify(refused)) return;" in _part(web, "function putBack(", "\n}\n")
+    again = _part(web, "  prefReset: el => guard(async () => {", "\n  }),")
+    assert again.index("changed.delete(f.k)") < again.index("await setPrefs(")
+
+    # the tips: only the page that was opened is added, to the list as the NAS has it now
+    tip = _part(_src("tips.ts"), "export function showTip(", "\n}\n")
+    assert 'body: { "tips.seen": list }' not in tip
+    assert "inTurn(async () => {" in tip and 'const seenNow = (await api<{ prefs: PrefValues }>("/api/prefs")).prefs["tips.seen"];' in tip
+    assert 'if (!seenNow.includes(route)) await api("/api/prefs", { method: "PUT", body: { "tips.seen": [...seenNow, route] } });' in tip
+    assert tip.rstrip().endswith("}).catch(() => {});")                         # a tip is not worth a line about the connection
+    # as folding a heading of the menu is saved (main.ts)
+    fold = _part(_src("main.ts"), "  navGroup: el => guard(async () => {", "\n  }),")
+    assert "await inTurn(async () => {" in fold and '(await api<{ prefs: PrefValues }>("/api/prefs")).prefs["menu.collapsed"]' in fold
