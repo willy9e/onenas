@@ -68,6 +68,16 @@ def _in_reach(at: str) -> bool:
     return accounts.in_scope(at) or not accounts._others_home(at, accounts.current()) and accounts._in(at, [_leads(f) for f in accounts.my_folders()])
 
 
+def check_shared(conn, rel: str) -> None:
+    """For a folder that's to be shared, besides what's asked of the path itself: where it leads (_leads). Through a link that
+    can be in a locked folder, in somebody's private one, or among what's put away."""
+    at = _leads(rel)
+    if not _in_reach(at) or accounts.put_away(at):
+        raise HTTPException(404, "not found")
+    if locked.is_locked(conn, at):
+        raise HTTPException(400, "Locked folders can't be shared")
+
+
 def _locked_inside(inside: list[str], done: str) -> HTTPException:
     """Why a folder stays where it is that has these locked ones in it. The owner is told which they are, and what to do.
     To anybody else a locked folder isn't there: that it can't be `done` from their account is all they're told."""

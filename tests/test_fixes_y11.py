@@ -387,6 +387,32 @@ def test_no_answer_says_what_is_in_a_folder_that_onenas_or_the_nas_keeps_for_its
     assert os.listdir(_full("docker/paperless/consume")) == ["a.txt"]
 
 
+def test_sharing_by_the_address_of_a_link_tells_and_gives_no_more_than_by_the_folders_own(cl):
+    """Share asked whose folder it is, and whether it's locked, of the path it was given alone. Through a link on the NAS it
+    said of a folder in a locked one, in somebody's private one or among the kept originals whether it's there, and made a
+    link to it, or let another account into it."""
+    ed, kept = _account(cl, "Ed"), _account(cl, "Kim", folders=["In"])
+    _account(cl, "Dad")
+    inside = {"Short": "Taxes", "Dads": "Private", "Kept": "Shared", "Open": "Trip"}
+    for name, to in (("Short", "Vault"), ("Dads", "Users/Dad"), ("Kept", "_originals"), ("Open", "Docs")):
+        _write(f"{to}/{inside[name]}/a.txt"), os.makedirs(_full("In/Mine"), exist_ok=True)
+        os.symlink(f"../{to}", _full(f"In/{name}"))
+    _lock(cl, "Vault")
+    dad = _rows("SELECT id FROM users WHERE name = 'Dad'")[0]["id"]
+    ways = {"by a link": lambda who, f: who.post("/api/shares", json={"path": f}),
+            "with an account": lambda who, f: who.post("/api/shared/folders", json={"path": f, "users": [dad]})}
+    locked, none = (400, "Locked folders can't be shared"), (404, "not found")
+    asked = [(way, *no) for way in ways for no in ((cl, "Short", locked), (ed, "Short", locked), (ed, "Dads", none), (ed, "Kept", none))]
+    for way, who, name, no in [*asked, *(("with an account", kept, name, none) for name in inside)]:        # one kept to some folders makes no links
+        for path in (f"In/{name}", f"In/{name}/{inside[name]}", f"In/{name}/Nothing"):
+            r = ways[way](who, path)
+            assert (r.status_code, r.json().get("detail")) == no, (way, path)
+    assert _rows("SELECT path FROM shares") == _rows("SELECT path FROM folder_shares") == []
+    # what one may share is shared as before
+    for way, who, path in (("by a link", ed, "In/Open/Trip"), ("by a link", cl, "In/Dads"), ("with an account", ed, "In/Open"), ("with an account", kept, "In/Mine")):
+        assert ways[way](who, path).status_code == 200, (way, path)
+
+
 # ---------------------------------------------------------------- what the owner sees of a locked folder
 def test_browse_says_to_the_owner_that_a_folder_is_locked(cl):
     """A page that was open before the folder was locked (on the phone, say), or that a link leads into it, showed it as

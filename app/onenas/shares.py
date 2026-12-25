@@ -14,7 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
-from . import accounts, activity, config, db, delivery, locked, organize, scanner, sensitive, thumbs
+from . import accounts, activity, config, db, delivery, files, locked, organize, scanner, sensitive, thumbs
 
 router = APIRouter()
 MAX_DAYS = 365
@@ -72,8 +72,10 @@ def make(request: Request, body: dict = Body(...)):
         accounts.check_own(path)
         if locked.is_locked(c, path):
             raise HTTPException(400, "Locked folders can't be shared")
-        if is_dir and not os.path.isdir(os.path.join(config.DATA_ROOT, path)):       # last: it would tell of folders this account may not see
-            raise HTTPException(400, "Pick a folder inside OneNAS")
+        if is_dir:
+            files.check_shared(c, path)
+            if not os.path.isdir(os.path.join(config.DATA_ROOT, path)):       # last: it would tell of folders this account may not see
+                raise HTTPException(400, "Pick a folder inside OneNAS")
         days = body.get("days", 7)
         if days is not None:
             try:

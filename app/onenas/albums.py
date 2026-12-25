@@ -17,7 +17,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 
-from . import accounts, db, delivery, locked, organize, scanner, sensitive, thumbs
+from . import accounts, db, delivery, files, locked, organize, scanner, sensitive, thumbs
 from .routes.common import _ids, _live_pairs
 
 router = APIRouter()
@@ -392,6 +392,7 @@ def share_folder(body: dict = Body(...)):
     with db.connect() as c:
         if locked.is_locked(c, path):
             raise HTTPException(400, "Locked folders can't be shared")
+        files.check_shared(c, path)
         valid = {r["id"] for r in c.execute("SELECT id FROM users WHERE id = ANY(%s) AND NOT disabled", (list(users),))}
         valid.discard(uid if uid is not None else -1)
         for u in valid:
