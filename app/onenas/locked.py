@@ -60,12 +60,23 @@ def _meant(path: str) -> str | None:
     return _spelled(at)
 
 
+def _moved_to(conn, f: str) -> str:
+    """Where the folder is by now that was locked at `f`: there, or where a link in its place leads. That can be some other
+    folder too, one that took in its files, say. A folder of another name that OneNAS knows files in is taken for that:
+    nobody locked it, and with its files all that's known about them would be forgotten."""
+    at = _meant(f) or f
+    was, now = (accounts._alike(posixpath.basename(p)) for p in (f, at))
+    if now != was and conn.execute("SELECT 1 FROM items WHERE path LIKE %s LIMIT 1", (_like(at),)).fetchone():
+        return f
+    return at
+
+
 def follow(conn) -> None:
     """Keeps each lock on its folder, by the path that scans meet that one by (_meant). It's another path since somebody gave
     the folder other capitals, on a disk that takes both for one name, or put it elsewhere and left a link in its place. A
     scan asks for this before it begins, or it would read what's in there. Not over a lock put or ended at this moment."""
     kept, lst = db.get_state(conn, "locked_folders"), folders(conn)
-    now = sorted({_meant(f) or f for f in lst})
+    now = sorted({_moved_to(conn, f) for f in lst})
     if now != sorted(lst):
         conn.execute("UPDATE state SET value = %s WHERE key = 'locked_folders' AND value = %s", (json.dumps(now), kept))
 

@@ -262,8 +262,7 @@ def test_browse_shows_a_locked_folder_the_same_by_the_address_of_a_link_to_the_o
 
 def test_a_locked_folder_thats_moved_elsewhere_with_a_link_left_in_its_place_stays_locked(cl):
     """As people do when a disk is full, in the NAS's own file manager. Scans don't follow links: the lock was on the link's
-    name, and everything in the folder was in everybody's search. The same for one that was locked by a link's address
-    before OneNAS knew better."""
+    name, and everything in the folder was in everybody's search."""
     ed = _account(cl, "Ed")
     _file("Vault/plans.txt"), _file("In/note.txt"), os.makedirs(_full("Big disk"))
     _lock(cl, "Vault")
@@ -277,6 +276,35 @@ def test_a_locked_folder_thats_moved_elsewhere_with_a_link_left_in_its_place_sta
     os.rename(_full("Big disk"), _full("Away"))
     _scan()
     assert cl.get("/api/locked").json()["folders"] == ["Big disk/Vault"]
+
+
+def test_a_lock_doesnt_go_over_to_some_other_folder_that_a_link_in_its_place_leads_to(cl):
+    """What was in the locked folder was put with other files, and a link left that leads there. At the next scan the lock was
+    on that folder, which nobody had locked: all that was known about its files was forgotten, with their tags and albums,
+    and the other accounts didn't find it any more."""
+    from onenas import db
+    known = {rel: _file(rel) for rel in ("Documents/letter.txt", "Box/note.txt")}
+    with db.connect() as c:
+        c.execute("UPDATE items SET tags = ARRAY['mine']")
+    _write("Box/Vault/plans.txt"), os.makedirs(_full("Big disk"))
+    _lock(cl, "Box/Vault")
+    os.rename(_full("Box/Vault/plans.txt"), _full("Documents/plans.txt")), os.rmdir(_full("Box/Vault"))
+    for there in ("../Documents", "../Box"):                    # the second is the one it was in
+        os.symlink(there, _full("Box/Vault"))
+        _scan()
+        assert {r["path"]: r["id"] for r in _rows("SELECT id, path FROM items WHERE tags = ARRAY['mine']")} == known, there
+        assert cl.get("/api/locked").json()["folders"] == ["Box/Vault"]
+        os.unlink(_full("Box/Vault"))
+    # moved elsewhere it's the same one still: by its name, though a scan had come by before the link was there, and also by
+    # another name, when nothing is known of what's in there
+    _write("Big disk/Vault/plans.txt"), _scan()
+    assert "Big disk/Vault/plans.txt" in _listed()
+    os.symlink("../Big disk/Vault", _full("Box/Vault"))
+    _scan()
+    assert _listed() == ["Box/note.txt", "Documents/letter.txt", "Documents/plans.txt"] and cl.get("/api/locked").json()["folders"] == ["Big disk/Vault"]
+    os.rename(_full("Big disk/Vault"), _full("Big disk/Private things")), os.symlink("Private things", _full("Big disk/Vault"))
+    _scan()
+    assert len(_listed()) == 3 and cl.get("/api/locked").json()["folders"] == ["Big disk/Private things"]
 
 
 def test_a_folder_locked_by_another_spelling_of_its_name_is_locked(cl):
