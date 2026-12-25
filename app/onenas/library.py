@@ -423,10 +423,13 @@ def look_up(conn, n: int = 5) -> int:
                 if not os.path.exists(os.path.join(CACHE, cover)):
                     os.makedirs(CACHE, exist_ok=True)
                     img = requests.get(IMG + str(hit["poster_path"]), timeout=30)
-                    img.raise_for_status()
-                    with open(os.path.join(CACHE, cover + ".tmp"), "wb") as f:
-                        f.write(img.content)
-                    os.replace(os.path.join(CACHE, cover + ".tmp"), os.path.join(CACHE, cover))
+                    if img.status_code in (404, 410):
+                        cover = None        # named, but not there any more. That's about this film alone: stopping here kept all those after it waiting for good
+                    else:
+                        img.raise_for_status()
+                        with open(os.path.join(CACHE, cover + ".tmp"), "wb") as f:
+                            f.write(img.content)
+                        os.replace(os.path.join(CACHE, cover + ".tmp"), os.path.join(CACHE, cover))
             if hit:
                 gs = [_genres[what][g] for g in hit.get("genre_ids") or [] if g in _genres[what]]
                 y = str(hit.get("release_date") or hit.get("first_air_date") or "")[:4]

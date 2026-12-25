@@ -1085,7 +1085,7 @@ def tmdb(cl, monkeypatch, tmp_path):
     from urllib.parse import parse_qs, urlparse
     from onenas import config, library
     asked: list[str] = []
-    mood = {"status": 0}
+    mood = {"status": 0, "poster": None}
 
     class Fake(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -1097,10 +1097,12 @@ def tmdb(cl, monkeypatch, tmp_path):
             status, said = 200, {"genres": [{"id": 1, "name": "Animation"}]}
             if mood["status"]:
                 status, said = mood["status"], {"success": False}
+            elif u.path.startswith("/img/"):
+                status, said = 404 if "gone" in u.path else 503, {}
             elif parse_qs(u.query).get("api_key") != [GOOD_KEY]:
                 status, said = 401, {"status_code": 7, "status_message": "Invalid API key: You must be granted a valid key.", "success": False}
             elif "search" in u.path:
-                said = {"results": [{"id": 7, "title": "Up", "release_date": "2009-05-28", "overview": "Balloons.", "genre_ids": [1], "poster_path": None}]}
+                said = {"results": [{"id": 7, "title": "Up", "release_date": "2009-05-28", "overview": "Balloons.", "genre_ids": [1], "poster_path": mood["poster"]}]}
             body = json.dumps(said).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -1185,6 +1187,23 @@ def test_the_library_says_that_themoviedb_didnt_answer(cl, tmdb, monkeypatch):
     assert _looked_up() == 0
     assert _said(cl) == "themoviedb.org couldn't be reached, so posters and descriptions wait. It's asked again within half an hour."
     assert _rows("SELECT value FROM state WHERE value LIKE %s", f"%{GOOD_KEY}%") == []         # the key itself is kept in Settings only
+
+
+def test_a_poster_that_isnt_there_any_more_doesnt_hold_up_the_other_films(cl, tmdb, monkeypatch):
+    """themoviedb.org can name a poster it no longer has. The newest film is asked about first, so with one of those the
+    same film was asked about every half hour, that was the end of it each time, and no other film ever had its turn."""
+    from onenas import config, library
+    _film("Movies/Heat (1995).mkv")
+    up = _film()
+    monkeypatch.setattr(config, "TMDB_KEY", GOOD_KEY)
+    tmdb.mood["poster"] = "/busy.jpg"                           # one that can't be had right now is waited for, as before
+    assert _looked_up() == 0 and _said(cl).startswith("themoviedb.org didn't answer as expected")
+    assert [r["title"] for r in _rows("SELECT title FROM library WHERE looked_up IS NULL ORDER BY title")] == ["Heat", "Up"]
+    monkeypatch.setattr(library, "_wait_until", 0.0)
+    tmdb.mood["poster"] = "/gone.jpg"
+    assert _looked_up() == 2 and _said(cl) is None and "/img/gone.jpg" in tmdb.asked
+    assert cl.get(f"/api/library/movies/one?id={up}").json()["overview"] == "Balloons."          # the rest is there all the same
+    assert _rows("SELECT title FROM library WHERE looked_up IS NULL OR cover IS NOT NULL") == []
 
 
 def test_nothing_is_said_of_themoviedb_when_nothing_waits_for_it(cl, tmdb, monkeypatch):
