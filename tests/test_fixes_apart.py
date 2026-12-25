@@ -511,3 +511,18 @@ def test_whats_left_to_look_through_is_counted_of_what_the_account_may_see(cl, m
     everybodys = {"queued": 3, "unchecked": 3, "faces": 3, "left": 3, "similar": 3, "pictures": 3, "recipes": 9}
     assert told(cl) == told(_signin("Ann")) == everybodys
     assert told(_signin("Bob")) == {**dict.fromkeys(everybodys, 2), "recipes": 6}
+
+
+def test_the_list_of_rules_names_no_private_folder_that_one_goes_by(cl):
+    """The rules may be read by every account. One that files into a folder that isn't there for the account was left out,
+    but not one for what is in such a folder, which has the folder's path for its pattern."""
+    _account(cl, "Ann"), _account(cl, "Bob", "viewer")
+    _file("Apart/IDs/passport.txt")
+    by = [("path", "Users/Ann/Bills/"), ("path", "Apart/IDs/"), ("path", "Apart/Bills/"), ("path", "/Bills/"), ("any", "Users/Ann")]
+    for field, pattern in by:
+        assert cl.post("/api/rules", json={"name": "r", "field": field, "pattern": pattern, "add_tags": ["apart"]}).status_code == 200
+    assert cl.post("/api/locked", json={"path": "Apart/IDs"}).status_code == 200
+
+    def told(who):
+        return [(r["field"], r["pattern"]) for r in who.get("/api/rules").json()]
+    assert told(cl) == by and told(_signin("Ann")) == [by[0], *by[2:]] and told(_signin("Bob")) == by[2:]

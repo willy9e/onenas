@@ -61,10 +61,11 @@ def _rule_body(body, kept=""):        # kept: the folder it has already
 @router.get("/api/rules")
 def list_rules():
     with conn() as c:
-        # A rule names the folder it files into. One that isn't there for this account, being locked or somebody
-        # else's own, isn't told by this list either.
+        # A rule names the folder it files into, and one that goes by where a file is may name that folder too. One that
+        # isn't there for this account, being locked or somebody else's own, isn't told by this list either.
         sees = accounts.sight(c)
-        return [r for r in c.execute("SELECT * FROM rules ORDER BY priority, id") if sees(r["target_folder"])]
+        return [r for r in c.execute("SELECT * FROM rules ORDER BY priority, id")
+                if sees(r["target_folder"], r["pattern"].strip("/") if r["field"] == "path" else None)]
 
 
 @router.post("/api/rules")
