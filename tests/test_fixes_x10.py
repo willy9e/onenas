@@ -464,7 +464,7 @@ def test_history_doesnt_call_a_move_a_rename():
     told = re.search(r"const (\w+) = all\.some\(x => dirOf\(x\.from_path\) !== dirOf\(x\.to_path\)\);", js)
     assert told, "whatever was done in one go is called a rename"
     row, moved = _between(js, "function batchRow(", "\n}\n"), told[1]
-    assert told[0] in row and "batchRow(" in _between(js, "export async function viewHistory()", "\n}\n")
+    assert told[0] in row and "batchRow(" in _between(js, "function drawHistory()", "\n}\n")
     assert f'${{{moved} ? "Moved" : "Renamed"}}' in row
     assert f"→ ${{{moved} ? place(m.to_path) : name(m.to_path)}}" in row               # e.g. a.pdf → Taxes
     assert f"→ ${{{moved} ? esc(x.to_path) : name(x.to_path)}}" in row                 # "show all": where each of them went
@@ -476,21 +476,24 @@ def test_history_doesnt_call_a_move_a_rename():
 
 
 def test_history_doesnt_give_a_number_it_cant_know(cl):
-    """The page gets the newest 300 moves. Of 305 files renamed in one go it said "Renamed 300 files" and offered "Undo all 300",
-    and Undo takes all of them back."""
+    """The page got the newest 300 moves. Of 305 files renamed in one go it said "Renamed 300 files" and offered "Undo all 300",
+    and Undo takes all of them back. It asks for what was done in one go whole now, however many files that was, so the
+    number it names is the rename's own."""
     from onenas import db
     with db.connect() as c:
         for i in range(305):
             c.execute("INSERT INTO moves (from_path, to_path, batch) VALUES (%s, %s, 'rename-x10')", (f"X10/{i}.txt", f"X10/{i} b.txt"))
-    got = cl.get("/api/moves", params={"days": 90}).json()                 # as the page asks
     js = _page("status.ts")
-    most = re.search(r"^const (\w+) = (\d+);", js, re.M)
-    assert most and len(got) == int(most[2]) == 300
-    page, row = _between(js, "export async function viewHistory()", "\n}\n"), _between(js, "function batchRow(", "\n}\n")
-    # one that reaches the end of a full list may go on after it, as in the iPhone app
-    assert f"const cut = rows.length >= {most[1]} ? rows[rows.length - 1].batch : null;" in page and "m.batch === cut" in page
-    assert '${cut ? " or more" : ""}' in row and re.search(r'>Undo\$\{[^<]*cut[^<]*</button>', row) and 'data-n="${cut ? "" : open}"' in row
-    assert '"all the "' in _between(js, "  undoBatch:", "await api")
+    asks = re.search(r'api<Move\[\]>\(`/api/moves\?days=\$\{pref\("history\.days"\)\}&whole=1&limit=\$\{(\w+) \+ 1\}', js)
+    most = asks and re.search(rf"^const {asks[1]} = (\d+);", js, re.M)
+    assert asks and most and int(most[1]) == 300
+    got = cl.get("/api/moves", params={"days": 90, "whole": 1, "limit": int(most[1]) + 1}).json()             # as the page asks
+    assert len(got) == 305 and {m["batch"] for m in got} == {"rename-x10"}
+    # asked for move by move, as the iPhone app asks, the list ends in the middle of it: that app knows a full list may, and asks for more
+    assert len(cl.get("/api/moves", params={"days": 90, "limit": 300}).json()) == 300
+    row = _between(js, "function batchRow(", "\n}\n")
+    assert "${all.length.toLocaleString()} file" in row and 'data-n="${open}"' in row
+    assert '>Undo${open > 1 ? ` all ${open.toLocaleString()}` : ""}</button>' in row
 
 
 # ---------------------------------------------------------------- Browse: into the Trash, or not

@@ -488,11 +488,34 @@ def undo_decision(sid: int):
 
 
 @router.get("/api/moves")
-def moves(limit: int = Query(300, ge=1, le=2000), days: int = Query(3650, ge=1, le=3650)):
+def moves(limit: int = Query(300, ge=1, le=2000), days: int = Query(3650, ge=1, le=3650),
+          before: int | None = Query(None, ge=1), whole: bool = False):
+    """The moves of the last `days` days, the newest first, `limit` at most. With `before`, the ones older than that
+    move: how History asks for its next part, however many moves are made meanwhile. With `whole`, what was renamed
+    or moved in one go (the moves that share a batch) counts as one towards `limit`, where its newest move is, and
+    comes with every one of its moves: History shows it as one row. Counted move by move, one big rename was all
+    of the list, and every move before it was out of reach."""
     with conn() as c:
         sc, sp = accounts.view_sql(c, "from_path", "to_path")
-        return c.execute(f"SELECT * FROM moves WHERE moved_at > now() - make_interval(days => %s){sc} ORDER BY moved_at DESC LIMIT %s",
-                         (days, *sp, limit)).fetchall()
+        since, older, op = "moved_at > now() - make_interval(days => %s)", "", []
+        if before is not None:
+            at = c.execute("SELECT moved_at FROM moves WHERE id = %s", (before,)).fetchone()
+            # two moves can be of the same moment: then the one made later comes first. (One that's gone: by number alone.)
+            older, op = (" AND (moved_at, id) < (%s, %s)", [at["moved_at"], before]) if at else (" AND id < %s", [before])
+        if not whole:
+            return c.execute(f"SELECT * FROM moves WHERE {since}{sc}{older} ORDER BY moved_at DESC, id DESC LIMIT %s",
+                             (days, *sp, *op, limit)).fetchall()
+        # The newest move of each row, of the moves this account may see: its place in the list, and what `before` names
+        rows = c.execute(f"""
+            WITH seen AS (SELECT id, batch, moved_at FROM moves WHERE {since}{sc}),
+                 newest AS (SELECT id, batch, moved_at FROM seen WHERE batch IS NULL
+                            UNION ALL
+                            (SELECT DISTINCT ON (batch) id, batch, moved_at FROM seen WHERE batch IS NOT NULL
+                             ORDER BY batch, moved_at DESC, id DESC))
+            SELECT id, batch FROM newest WHERE true{older} ORDER BY moved_at DESC, id DESC LIMIT %s""",
+                         (days, *sp, *op, limit)).fetchall()
+        return c.execute(f"SELECT * FROM moves WHERE (id = ANY(%s) OR batch = ANY(%s)){sc} ORDER BY moved_at DESC, id DESC",
+                         ([r["id"] for r in rows], [r["batch"] for r in rows if r["batch"]], *sp)).fetchall()
 
 
 @router.post("/api/moves/{mid}/undo")
