@@ -459,6 +459,22 @@ def test_a_change_made_by_asking_undone_twice_at_once_is_undone_for_both(cl, mon
     assert [x["detail"] for x in _rows("SELECT detail FROM activity WHERE detail LIKE 'Undid%%'")] == ["Undid an Ask change (3 files)"]
 
 
+def test_decisions_in_review_undone_twice_at_once_are_undone_for_both(cl, monkeypatch):
+    """Review's History has an "Undo all" of its own. The second was told "3 skipped (nothing to undo: this suggestion is
+    already waiting in Review)"."""
+    _folder("Bills")
+    ids = [_rows("INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason) VALUES (%s, %s, %s, 0.9, 'A bill') RETURNING id",
+                 _file(f"In/{n}.pdf", n.encode()), f"In/{n}.pdf", f"Bills/{n}.pdf")[0]["id"] for n in ("a", "b", "c", "d", "e")]
+    for i in ids:
+        assert cl.post(f"/api/suggestions/{i}/{'reject' if i == ids[0] else 'approve'}", json={}).status_code == 200
+    os.remove(_full("Bills/b.pdf"))                 # one that can't be put back is skipped for both
+    said = _twice(monkeypatch, lambda: cl.post("/api/suggestions/undo", json={"filter": {}}).json())
+    assert [(r["done"], r["moved_back"], r["skipped"], [w["id"] for w in r["why"]]) for r in said] == [(4, 3, 1, ids[1:2])] * 2, said
+    assert _here("In") == ["a.pdf", "c.pdf", "d.pdf", "e.pdf"] and _here("Bills") == []
+    assert _rows("SELECT id FROM suggestions WHERE status <> 'pending'") == [{"id": ids[1]}]
+    assert [x["detail"] for x in _rows("SELECT detail FROM activity WHERE detail LIKE 'Undid%%'")] == ["Undid 4 Review decisions"]
+
+
 def test_nobody_waits_for_hours_for_somebody_elses_undo(cl, monkeypatch):
     """Files that go back to another drive are copied, which can take that long. What's back by then counts all the same."""
     from onenas import organize

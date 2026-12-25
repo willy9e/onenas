@@ -493,12 +493,14 @@ def suggestion_history(status: str = "", q: str = Query("", max_length=300),
 
 
 BULK_UNDO_MAX = 5000
+UNDONE = "(SELECT undone_at FROM moves WHERE suggestion_id = s.id ORDER BY id DESC LIMIT 1) AS undone_at"
 
 
 @router.post("/api/suggestions/undo")
 def undo_decisions(request: Request, body: dict = Body(...)):
     """Undo many Review decisions: {"ids": [...]} or {"filter": {"status", "q"}} (everything History
-    shows for that filter). Newest first; one that can't be undone is skipped, not fatal."""
+    shows for that filter). Newest first; one that can't be undone is skipped, not fatal. One that somebody else has
+    undone meanwhile (pressed on two devices at once, or again because the answer was slow) is undone, not skipped."""
     ids, flt = body.get("ids"), body.get("filter")
     with conn() as c:
         if isinstance(ids, list) and ids and not flt:
@@ -511,9 +513,9 @@ def undo_decisions(request: Request, body: dict = Body(...)):
         else:
             raise HTTPException(400, "send ids or a filter")
         now, np = accounts.view_sql(c, "i.path")          # nor of a file that has gone where this account can't see it
-        order = c.execute(f"""SELECT s.id FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where}{now}
+        order = c.execute(f"""SELECT s.id, {UNDONE} FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where}{now}
                               ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s""", (*params, *np, BULK_UNDO_MAX)).fetchall()
-        done = moved = 0
+        done = moved = theirs = 0
         skipped = []
         for r in order:
             try:
@@ -521,10 +523,15 @@ def undo_decisions(request: Request, body: dict = Body(...)):
                     moved += 1
                 done += 1
             except (organize.MoveError, OSError) as e:
-                skipped.append({"id": r["id"], "reason": str(e)})
+                by_now = c.execute(f"SELECT status, {UNDONE} FROM suggestions s WHERE id = %s", (r["id"],)).fetchone()
+                if by_now and (by_now["status"] == "pending" or by_now["undone_at"] != r["undone_at"]):
+                    theirs += 1
+                    moved += by_now["undone_at"] != r["undone_at"]
+                else:
+                    skipped.append({"id": r["id"], "reason": str(e)})
     if done:
         activity.log("move", f"Undid {done:,} Review decision{'s' if done != 1 else ''}", request)
-    return {"ok": True, "done": done, "moved_back": moved, "skipped": len(skipped), "why": skipped[:5]}
+    return {"ok": True, "done": done + theirs, "moved_back": moved, "skipped": len(skipped), "why": skipped[:5]}
 
 
 @router.post("/api/suggestions/{sid}/undo")
