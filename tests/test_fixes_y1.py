@@ -610,14 +610,21 @@ def test_the_list_of_rules_leaves_out_one_that_files_from_a_folder_the_account_c
     rule("Dad's, small", "users/dad/clinic")
     rule("Locked, small", "vault/papers")
     rule("Mom's own, small", "users/mom/scans/")
+    # as the form has it when nobody picks where to look, and as a regex may write it
+    rule("Clinic, any", "Users/Dad/Clinic letters/", field="any")
+    rule("Clinic, escaped", r"^Users\/Dad\/Clinic\ letters\/", how="regex")
+    rule("Clinic, wherever", r"\bUsers/Dad/(Clinic|Bank)", field="any", how="regex")
+    rule("Locked, one of two", "^(Scans|Vault/Papers)/", how="regex")
+    rule("Night and day", "24/7", field="any")                  # words with a slash are words
+    rule("Energy", r"\b(power|energy) (co|company)\b.*20\d\d/", field="any", how="regex")
     names = lambda who: sorted(r["name"] for r in who.get("/api/rules").json())
-    plain = ["Acme", "Letters", "PDFs", "Receipts"]
-    dads, moms = ["Clinic", "Dad's", "Dad's, small", "Users/Dad/Clinic letters → Bills"], ["Mom's own", "Mom's own, small"]
+    plain = ["Acme", "Energy", "Letters", "Night and day", "PDFs", "Receipts"]
+    dads, moms = ["Clinic", "Clinic, any", "Clinic, escaped", "Clinic, wherever", "Dad's", "Dad's, small", "Users/Dad/Clinic letters → Bills"], ["Mom's own", "Mom's own, small"]
     mom, dad = _signin("Mom"), _signin("Dad")
     for disk in ("this one", "one that tells capitals apart"):
         assert names(mom) == sorted([*plain, *moms]), disk
         assert names(dad) == sorted([*plain, *dads]), disk
-        assert names(cl) == sorted([*plain, *dads, *moms, "Locked papers", "Locked, small"]), disk
+        assert names(cl) == sorted([*plain, *dads, *moms, "Locked papers", "Locked, small", "Locked, one of two"]), disk
         _a_disk_that_tells_capitals_apart(monkeypatch)
 
 

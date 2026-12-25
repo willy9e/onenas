@@ -79,10 +79,16 @@ def check_folder(c, folder):
 
 
 def _from(r):
-    """The folder a rule files from, when it matches on one: "Users/Dad/Clinic letters/", as Review's "Always file files
-    like this" writes it, or as it was typed in Rules, a regex's ^ before it. "" for a rule on words."""
-    on_folder = r["field"] == "path" and r["match_type"] != "ext"
-    return r["pattern"].lstrip("^").strip("/") if on_folder else ""
+    """The folders a rule files from, when it matches on one: "Users/Dad/Clinic letters/", as Review's "Always file files
+    like this" writes it, or as it was typed in Rules. The form there looks in "Name, path or text" unless somebody
+    picks another: a slash says that a folder is meant, as no file's name has one. What a regex has around a folder is
+    none of its name: "^(Users\\/Dad|Scans)\\/". None for a rule on words."""
+    said = r["pattern"]
+    if r["match_type"] == "ext" or not (r["field"] == "path" or r["field"] == "any" and "/" in said):
+        return []
+    if r["match_type"] == "regex":
+        said = re.sub(r"\\(\W)|\\\w|[\^$|()\[\]{}*+?]", lambda m: m[1] or "\n", said)
+    return said.split("\n")
 
 
 def sees_typed(c):
@@ -108,10 +114,10 @@ def sees_typed(c):
 def list_rules():
     with conn() as c:
         # A rule names the folder it files into. One that isn't there for this account, being locked or somebody
-        # else's own, isn't told by this list either. Nor is the folder a rule files from: it's the rule's pattern,
+        # else's own, isn't told by this list either. Nor is a folder that a rule files from: it's the rule's pattern,
         # and the one made from Review has it in its name too.
         sees, typed = accounts.sight(c), sees_typed(c)
-        return [r for r in c.execute("SELECT * FROM rules ORDER BY priority, id") if sees(r["target_folder"]) and typed(_from(r))]
+        return [r for r in c.execute("SELECT * FROM rules ORDER BY priority, id") if sees(r["target_folder"]) and all(map(typed, _from(r)))]
 
 
 @router.post("/api/rules")
