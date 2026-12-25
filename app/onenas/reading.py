@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import accounts, addons, automations, config, db, facts, locked, meaning, organize, rules, scanner, tasks, tidy
+from . import accounts, addons, automations, config, db, facts, locked, meaning, organize, rules, scanner, shipping, tasks, tidy
 
 log = logging.getLogger("onenas.reading")
 DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
@@ -74,8 +74,8 @@ class Locked(Exception):
     """A PDF that only opens with a password: nothing in it can be read, by anyone here."""
 
 
-def page_images(path, ext, pages=3):
-    """JPEG bytes for up to `pages` pages (PDF) or the image itself, max 1600px."""
+def page_images(path, ext, pages=3, size=1600):
+    """JPEG bytes for up to `pages` pages (PDF) or the image itself, at most `size` pixels."""
     import io
     import subprocess
     import tempfile
@@ -84,7 +84,7 @@ def page_images(path, ext, pages=3):
     out = []
     if ext == ".pdf":
         with tempfile.TemporaryDirectory() as td:
-            r = subprocess.run(["pdftoppm", "-jpeg", "-r", "150", "-scale-to", "1600", "-f", "1", "-l", str(pages),
+            r = subprocess.run(["pdftoppm", "-jpeg", "-r", "150", "-scale-to", str(size), "-f", "1", "-l", str(pages),
                                 path, os.path.join(td, "p")], timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             if r.returncode:
                 said = r.stderr.decode(errors="replace").strip()
@@ -105,7 +105,7 @@ def page_images(path, ext, pages=3):
         pass
     with Image.open(path) as opened:
         im: Image.Image = ImageOps.exif_transpose(opened)
-        im.thumbnail((1600, 1600))
+        im.thumbnail((size, size))
         if im.mode not in ("RGB", "L"):
             im = im.convert("RGB")
         buf = io.BytesIO()
@@ -179,6 +179,8 @@ def _filled(result: dict[str, Any], plain: dict[str, Any]) -> dict[str, Any]:
     for f in ("title", "correspondent", "amount", "doc_date", "expires"):
         if result.get(f) in (None, "") and plain.get(f) not in (None, ""):
             result[f] = plain[f]
+    if result.get("doc_type") in (None, "other") and plain.get("doc_type") not in (None, "other"):
+        result["doc_type"] = plain["doc_type"]
     return result
 
 
@@ -314,6 +316,8 @@ def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
             item = {**item, "text_content": out["vision"]}
         if _nothing(item, out["locked"]):
             return out
+    if shipping.is_label(item):
+        return out                                      # the rules know these for certain (shipping.py)
     out["result"] = a.classify(item, folders)
     return out
 
@@ -351,7 +355,7 @@ def _batch(conn, rows, folders, a) -> int:
 
 def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None = None) -> None:
     """asked: what the AI already said of it (_ask), when several were asked at once."""
-    locked = False
+    locked, had_ai = False, a is not None
     if a and _needs_vision(item):
         looked = asked if asked is not None else _look(item, a)
         text, locked = looked["vision"], looked["locked"]
@@ -363,7 +367,15 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
         if locked:
             item["pdf_lock"] = "ask"
             conn.execute("UPDATE items SET pdf_lock = 'ask' WHERE id = %s", (item["id"],))
-    plain = facts.read(item, _senders(conn))
+    before = item.get("text_content")
+    ship = shipping.look(item)
+    shipping.save(conn, item["id"], ship)
+    label = bool(ship and ship["label"])
+    if label:
+        a = None                                        # its tracking number fits its carrier: nothing to ask
+        if item.get("text_content") != before:          # it was sideways, and has been read the right way up
+            conn.execute("UPDATE items SET text_content = %s WHERE id = %s", (item["text_content"], item["id"]))
+    plain = shipping.details(ship) if ship and label else facts.read(item, _senders(conn))
     if item.get("pdf_lock") in ("ask", "skip") and not a:
         plain["summary"] = "This PDF needs a password to open, so it's filed by its name."
     result = _filled(asked["result"] if asked is not None else a.classify(item, folders), plain) if a else plain
@@ -391,7 +403,7 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
     sets = ", ".join(f"{f}=coalesce({f}, %s)" if item["locked"] else f"{f}=%s" for f in DETAIL_FIELDS)
     conn.execute(f"UPDATE items SET summary=%s, category=%s, tags=%s, embedding=%s::vector, {sets}, read_by=%s, status='done', error=NULL, updated_at=now() WHERE id=%s",
                  (result["summary"], result["category"], result["tags"], str(vec) if vec else None,
-                  *[result.get(f) for f in DETAIL_FIELDS], "ai" if a else "rules", item["id"]))
+                  *[result.get(f) for f in DETAIL_FIELDS], "ai" if a or (label and had_ai) else "rules", item["id"]))
     seen = {**item, **{f: result.get(f) for f in ("doc_date", "correspondent", "doc_type", "title")}}
     if tidy.wanted(seen) and tidy.is_junk(result.get("suggested_name") or item["name"]):
         result["suggested_name"] = tidy.tidy_name(seen) or ""     # a move keeps a tidy name too

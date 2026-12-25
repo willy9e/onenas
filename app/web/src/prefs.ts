@@ -185,10 +185,11 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
     { k: "status.hidden", label: "Cards to hide", list: "check", choices: () => STATUS_CARDS },
     { k: "status.refresh", label: "Refresh by itself every", unit: "seconds (0: never)" },
   ]],
-  ["me", "PDF forms: your details", [
-    { k: "me.name", label: "Full name", help: "Kept on the NAS for this account. “Use my details” puts them in the matching boxes of a form." },
+  ["me", "Your details and addresses", [
+    { k: "me.name", label: "Full name", help: "Kept on the NAS for this account. “Use my details” puts them in the matching boxes of a PDF form." },
     { k: "me.email", label: "Email" }, { k: "me.phone", label: "Phone" }, { k: "me.street", label: "Street address" },
     { k: "me.city", label: "City" }, { k: "me.state", label: "State (2 letters works best)" }, { k: "me.zip", label: "ZIP code" },
+    { k: "me.addresses", label: "Other addresses of yours (one per line)", list: "lines", help: "A shop, a warehouse, an old home: “12 Main St, Reno, NV 89501”. Packages from any of your addresses count as sent, and to them as received." },
   ]],
   ["apps", "Apps", [
     { k: "apps.hide_stopped", label: "Stopped apps", opts: yes("Hide them", "Show them") },

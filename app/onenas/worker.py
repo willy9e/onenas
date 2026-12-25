@@ -28,6 +28,7 @@ from . import (
     reading,
     scanner,
     sensitive,
+    shipping,
     similar,
     spell,
     tasks,
@@ -81,6 +82,7 @@ def connections_loop():
             worked += min(1, tasks.run_rested("small", spell.index_words, conn))
             worked += min(1, tasks.run_rested("small", expiry.backfill, conn))
             worked += min(1, tasks.run_rested("small", tidy.backfill, conn))
+            worked += min(1, tasks.run_rested("small", shipping.older, conn))
             if time.time() >= next_drives:
                 next_drives = time.time() + 3600
                 health.record(conn)                  # each drive's readings, day by day

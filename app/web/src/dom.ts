@@ -192,6 +192,9 @@ export const icon = (n: string) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n
 
 export const KIND_LABEL: Record<string, string> = { image: "Images", video: "Videos", audio: "Audio", pdf: "PDFs", document: "Documents", spreadsheet: "Spreadsheets", presentation: "Presentations", archive: "Archives", code: "Code & config", email: "Email", model3d: "3D & CAD", design: "Design files", ebook: "E-books", calendar: "Calendars", contact: "Contacts", track: "GPS tracks", finance: "Bank exports", sidecar: "Photo sidecars", other: "Other" };
 
+/** A document type as it's shown: "other" isn't a file format, so it says what it means. */
+export const typeName = (t: string) => t === "other" ? "Uncategorized" : t;
+
 export const SORT_LABEL: Record<string, string> = { relevance: "Best match", newest: "Newest", oldest: "Oldest", largest: "Largest", smallest: "Smallest", name: "Name" };
 
 /** The element an event happened on (clicks and changes in OneNAS always land on elements). */

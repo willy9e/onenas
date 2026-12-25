@@ -4,6 +4,8 @@ import os
 import re
 from typing import Any
 
+from . import doctypes
+
 
 def env(key, default=None):
     v = os.environ.get(key)
@@ -33,6 +35,10 @@ READER_RESTS = env("READER_RESTS", "true").lower() != "false"     # stop the doc
 MAX_EXTRACT_MB = int(env("MAX_EXTRACT_MB", "200"))
 OCR_IMAGES = env("OCR_IMAGES", "false").lower() == "true"
 MAX_TEXT_CHARS = int(env("MAX_TEXT_CHARS", "200000"))
+
+# Leave programs' own files (a Mac's Library in a backup, app data) out of the index: appfiles.py
+APP_FILES = env("APP_FILES", "skip").lower() != "index"
+APP_FILES_KEEP: list[str] = []
 
 # Ollama on this NAS or another computer (reach it over your LAN or a VPN like Tailscale)
 OLLAMA_URL = env("OLLAMA_URL", "").rstrip("/")             # empty = no AI (everything else still works)
@@ -136,8 +142,7 @@ ABOUT = env("ABOUT", "")
 VISION_MODE = env("VISION_MODE", "scans")
 VISION_MODEL = env("VISION_MODEL", "")          # empty = use OLLAMA_MODEL (Gemma 4 can read images)
 PHOTO_FOLDERS = _list("PHOTO_FOLDERS", "Photos,Immich,DCIM,Pictures,Camera Roll,iCloud Photos")
-DOC_TYPES = ["invoice", "receipt", "bill", "statement", "lease", "contract", "insurance", "tax",
-             "bank", "medical", "warranty", "manual", "letter", "id", "report", "resume", "other"]
+DOC_TYPES = doctypes.DOC_TYPES
 
 
 # Updates from GitHub (Settings > Updates). The source is set here in .env only, never from the
@@ -392,6 +397,8 @@ SETTINGS = {
     "suggest_min_confidence": ("SUGGEST_MIN_CONFIDENCE", lambda v: min(1.0, max(0.0, float(v))), False),
     "exclude_patterns": ("EXCLUDE", _as_list, False),
     "exclude_folders": ("EXCLUDE_FOLDERS", _folders, False),
+    "app_files": ("APP_FILES", _bool, False),
+    "app_files_keep": ("APP_FILES_KEEP", _folders, False),
     "scan_interval_min": ("SCAN_INTERVAL_MIN", lambda v: max(5, int(v)), False),
     "extract_workers": ("EXTRACT_WORKERS", lambda v: max(1, min(16, int(v))), False),
     "reader_rests": ("READER_RESTS", _bool, False),

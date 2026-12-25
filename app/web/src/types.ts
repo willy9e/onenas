@@ -19,6 +19,7 @@ export interface Config {
   setup_done?: boolean;
   has_password?: boolean;
   doc_types?: string[];
+  doc_type_groups?: { label: string; types: string[] }[];
   vision_mode?: string;
   categories: string[];
   immich?: boolean;

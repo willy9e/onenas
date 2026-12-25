@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from onenas import accounts, activity, db
+from onenas import accounts, activity, db, prefs, shipping
 from onenas.addon_kit import day, money, number, text
 
 router = APIRouter()
@@ -125,11 +125,13 @@ def overview(year: int = Query(0, ge=0, le=2200)):
         trips = c.execute("SELECT *, miles::float AS miles FROM biz_mileage WHERE extract(year FROM day) = %s ORDER BY day DESC", (year,)).fetchall()
         nxt = next_number(c)
         st = settings(c)
+        sent = [p for p in shipping.packages(c, shipping.mine(prefs.effective(c))) if p["date"].year == year]
     today = date.today()
     for i in unpaid:
         i["overdue"] = bool(i["due"] and i["due"] < today)
     return {**out, "unpaid": unpaid, "owed": round(sum(i["amount"] for i in unpaid), 2), "overdue": round(sum(i["amount"] for i in unpaid if i["overdue"]), 2),
-            "clients": clients, "trips": trips, "next_number": nxt, "settings": st}
+            "clients": clients, "trips": trips, "next_number": nxt, "settings": st,
+            "packages": {"sent": sum(p["direction"] == "sent" for p in sent), "received": sum(p["direction"] == "received" for p in sent), "all": len(sent)}}
 
 
 def next_number(c) -> str:

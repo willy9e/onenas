@@ -42,6 +42,7 @@ export interface Item {
   suggestion?: Suggestion | null;
   has_thumb?: boolean;
   versions?: number;
+  shipping?: ShippingInfo | null;
   damaged?: boolean;
   bucket?: string;
   artist?: string | null;
@@ -94,6 +95,7 @@ export interface Due {
   suggestion?: Suggestion | null;
   has_thumb?: boolean;
   versions?: number;
+  shipping?: ShippingInfo | null;
   damaged?: boolean;
   bucket?: string;
   artist?: string | null;
@@ -121,6 +123,33 @@ export interface Due {
   file_id?: number | null;
   link?: string;
   icon?: string;
+}
+
+/** A postal address read off a label; what it doesn't say is left out. */
+export interface Address {
+  name?: string;
+  company?: string;
+  street?: string;
+  city?: string;
+  state?: string;
+  zip?: string;
+  country?: string;
+}
+
+export interface ShippingInfo {
+  carrier: string;
+  carrier_name: string;
+  number: string;
+  url: string | null;
+  direct: boolean;
+  label: boolean;
+  direction: string;
+  service?: string;
+  weight?: string;
+  postage?: number;
+  shipped?: string;
+  from?: Address;
+  to?: Address;
 }
 
 export interface Copy {
@@ -545,6 +574,7 @@ export interface Stats {
   due_30: number;
   due_counts: Record<string, number>;
   missing_details: number;
+  uncategorized: number;
 }
 
 export interface MailImport {
@@ -792,6 +822,18 @@ export interface DriveChoice {
   name: string;
 }
 
+export interface AppFolder {
+  path: string;
+  why: string;
+}
+
+/** What the last scan left out of the index as programs' own (appfiles.py) */
+export interface AppFiles {
+  folders: AppFolder[];
+  count: number;
+  files: number;
+}
+
 export interface Storage {
   checked: string | null;
   available: boolean;
@@ -806,6 +848,7 @@ export interface Storage {
   error: string | null;
   offline: string[];
   exclude_folders: string[];
+  app_files: AppFiles | null;
   updater: boolean;
 }
 

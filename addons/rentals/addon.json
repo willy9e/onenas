@@ -1,13 +1,13 @@
 {
   "id": "rentals",
-  "version": "0.23.19",
+  "version": "0.24.0",
   "name": "Rentals",
   "icon": "house",
   "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
   "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
   "files": {
     "addon_rentals/__init__.py": "dfc1a3e5c233ea5dd39e66ac1c8c7794b275511495448a1c28b678e674545524",
-    "addon_rentals/bank.py": "ccee15bb5fa0512b865ba71e532b55035b9e7de15f25c2b4ae8051c0d34d9d7e",
+    "addon_rentals/bank.py": "214ab58e94a8f8d619a087df060382553a63431a47af29aff54eafb337add743",
     "addon_rentals/properties.py": "6cf9969605a67a47e22cbb6d8b4d62229ad9b8a6ec660f1caee115af153a286b",
     "addon_rentals/schema.sql": "c47803926b1171bb42c8849f517313e979ccc00e6c69bfcd4ad6c65d646ecba2",
     "addon_rentals/schemas.py": "32502905a86c2742143875bf427b8540ebbf3c73e4873273e40657e0485681ac",

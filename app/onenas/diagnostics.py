@@ -19,7 +19,7 @@ from . import __version__, accounts, addons, changes, compact, config, db, keepl
 router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
 # Settings worth knowing that say nothing private (never the "about you" text, addresses of mail servers, or anything secret)
-SAFE = ("scan_interval_min", "extract_workers", "reader_rests", "ollama_model", "vision_model", "filing_model", "ai_parallel", "embed_model", "vision_mode", "exclude_folders")
+SAFE = ("scan_interval_min", "extract_workers", "reader_rests", "ollama_model", "vision_model", "filing_model", "ai_parallel", "embed_model", "vision_mode", "exclude_folders", "app_files", "app_files_keep")
 STATES = ("last_scan", "scan_running", "ai_ok", "ai_adopted", "ai_threads", "system_dirs", "changes_since", "reader_wanted", "reader_rested", "reader_woken", "reader_resting")
 
 _SECRET = re.compile(r"(?i)\b(pass(?:word|wd)?|token|secret|api[_-]?key|authorization|bearer|cookie|session)\b(\s*[=:]\s*|\s+)(\S+)")
@@ -174,6 +174,17 @@ def build() -> str:
             lines.append("biggest folders, two levels down: " + ", ".join(f"{r['top']} {r['n']:,}" for r in c.execute(
                 """SELECT CASE WHEN path LIKE '%%/%%/%%' THEN split_part(path, '/', 1) || '/' || split_part(path, '/', 2) WHEN path LIKE '%%/%%' THEN split_part(path, '/', 1)
                           ELSE '(not in a folder)' END AS top, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 12""")))
+            lines.append("files of no known kind, by type: " + (", ".join(f"{r['e']} {r['n']:,}" for r in c.execute(
+                "SELECT coalesce(nullif(lower(ext), ''), '(none)') AS e, count(*) AS n FROM items WHERE kind = 'other' GROUP BY 1 ORDER BY 2 DESC LIMIT 25")) or "none"))
+            lines.append("files of no known kind, by folder: " + (", ".join(f"{r['f']} {r['n']:,}" for r in c.execute(
+                """SELECT array_to_string((string_to_array(path, '/'))[1:least(4, array_length(string_to_array(path, '/'), 1) - 1)], '/') AS f, count(*) AS n
+                   FROM items WHERE kind = 'other' GROUP BY 1 ORDER BY 2 DESC LIMIT 25""")) or "none"))
+            left = json.loads(db.get_state(c, "app_files") or "null")
+            if left:
+                why: dict[str, int] = {}
+                for x in left["folders"]:
+                    why[x["why"]] = why.get(x["why"], 0) + 1
+                lines.append(f"left out as programs' files: {left['count']:,} folders ({', '.join(f'{k} {n}' for k, n in why.items())}{' in the first ' + str(len(left['folders'])) if left['count'] > len(left['folders']) else ''}) and {left['files']:,} single files")
             return lines
         part("what's indexed", index)
 

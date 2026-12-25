@@ -1,5 +1,5 @@
 import type { Actions, FacetRow, Facets, Params, PersonPage, PhotoSearch, PictureHits, SearchResult, Suggestions } from "./types";
-import { $, $maybe, KIND_LABEL, SORT_LABEL, api, errText, esc, guard, icon, ls, qs } from "./dom";
+import { $, $maybe, KIND_LABEL, SORT_LABEL, api, errText, esc, guard, icon, ls, qs, typeName } from "./dom";
 import { pref } from "./prefs";
 import { itemsHTML, layoutButtons, thumbHTML } from "./items";
 import { nasTile, photoTile } from "./photos";
@@ -135,6 +135,7 @@ export function renderActiveFilters() {
       let label = v;
       if (k === "person") label = `Photos of ${whose.get(v) || "one person"}`;
       if (k === "kind") label = KIND_LABEL[v] || v;
+      if (k === "doc_type") label = typeName(v);
       if (k === "category" && v === "__none__") label = "Uncategorized";
       if (k === "date_from") label = "From " + v; if (k === "date_to") label = "To " + v;
       if (k === "size_min") label = "≥ " + v + " MB"; if (k === "size_max") label = "≤ " + v + " MB";
@@ -168,15 +169,22 @@ export async function loadFacets() {
   const f = await api<Facets>("/api/facets?" + qs(p)).catch((): Facets => ({ kind: [], category: [], doc_type: [], correspondent: [], tag: [], year: [] }));
   if (!here()) return;
   const P = S.params, has = (k: string, v: string) => csvValues(P[k]).includes(v);
-  const list = (key: string, rows: FacetRow[], label: string) => rows.length ? `<div class="facet"><h5>${label}</h5>${rows.map(r =>
-    `<div class="fv ${has(key, String(r.v)) ? "on" : ""}" data-act="facet" data-k="${key}" data-v="${esc(r.v)}">${esc(key === "kind" ? (KIND_LABEL[r.v] || r.v) : key === "category" && r.v === "__none__" ? "Uncategorized" : r.v)}<span class="n">${r.n.toLocaleString()}</span></div>`).join("")}</div>` : "";
+  const values = (key: string, rows: FacetRow[]) => rows.map(r =>
+    `<div class="fv ${has(key, String(r.v)) ? "on" : ""}" data-act="facet" data-k="${key}" data-v="${esc(r.v)}">${esc(key === "kind" ? (KIND_LABEL[r.v] || r.v) : key === "category" && r.v === "__none__" ? "Uncategorized" : key === "doc_type" ? typeName(r.v) : r.v)}<span class="n">${r.n.toLocaleString()}</span></div>`).join("");
+  const list = (key: string, rows: FacetRow[], label: string) => rows.length ? `<div class="facet"><h5>${label}</h5>${values(key, rows)}</div>` : "";
+  // Document types stand under their headings, and only the ones some file has
+  const types = (rows: FacetRow[]) => {
+    const groups = S.cfg.doc_type_groups ?? [], had = new Set(groups.flatMap(g => g.types)), rest = rows.filter(r => !had.has(r.v));
+    const parts = groups.map(g => ({ label: g.label, rows: rows.filter(r => g.types.includes(r.v)) })).filter(g => g.rows.length);
+    return rows.length ? `<div class="facet"><h5>Document type</h5>${parts.map(g => `<h6>${esc(g.label)}</h6>${values("doc_type", g.rows)}`).join("")}${parts.length && rest.length ? "<h6>Not sorted</h6>" : ""}${values("doc_type", rest)}</div>` : "";
+  };
   const years = f.year.length ? `<div class="facet"><h5>Year</h5>${f.year.slice(0, 12).map(r => {
     const on = P.date_from === `${r.v}-01-01` && P.date_to === `${r.v}-12-31`;
     return `<div class="fv ${on ? "on" : ""}" data-act="year" data-v="${r.v}">${r.v}<span class="n">${r.n.toLocaleString()}</span></div>`;
   }).join("")}</div>` : "";
   $("#facets").innerHTML = `
     <div class="row mobile-only" style="margin-bottom:10px"><strong class="grow">Filters</strong><button class="ghost" data-act="toggleFacets">${icon("x")}</button></div>
-    ${list("kind", f.kind, "File type")}${list("doc_type", f.doc_type || [], "Document type")}${list("correspondent", f.correspondent || [], "From")}${list("category", f.category, "Category")}
+    ${list("kind", f.kind, "File type")}${types(f.doc_type || [])}${list("correspondent", f.correspondent || [], "From")}${list("category", f.category, "Category")}
     ${f.tag.length ? `<div class="facet"><h5>Tags</h5><div class="chips">${f.tag.map(r => `<span class="chip" style="cursor:pointer;${has("tag", r.v) ? "background:var(--fill);color:var(--accent-ink)" : ""}" data-act="facet" data-k="tag" data-v="${esc(r.v)}">${esc(r.v)} <span${has("tag", r.v) ? "" : ' class="muted"'}>${r.n}</span></span>`).join("")}</div></div>` : ""}
     ${years}
     <div class="facet"><h5>Date</h5><div class="two"><input type="date" data-act="fin" data-k="date_from" value="${esc(P.date_from || "")}" aria-label="From"><input type="date" data-act="fin" data-k="date_to" value="${esc(P.date_to || "")}" aria-label="To"></div></div>

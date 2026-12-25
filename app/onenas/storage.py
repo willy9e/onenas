@@ -778,6 +778,7 @@ def get_storage():
         info["error"] = why_not() if info["pending"] else None
         info["offline"] = offline(c) if not info["pending"] else []
         info["exclude_folders"] = list(config.EXCLUDE_FOLDERS)
+        info["app_files"] = json.loads(db.get_state(c, "app_files") or "null")
         info["updater"] = _updater()
         return info
 

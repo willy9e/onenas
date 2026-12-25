@@ -1,6 +1,6 @@
 {
   "id": "ai",
-  "version": "0.23.19",
+  "version": "0.24.0",
   "name": "AI",
   "icon": "ask",
   "summary": "Summaries, better details and filing, hard scans read, and Ask: questions answered from your own files. Runs on this NAS or another computer; nothing leaves your network.",
@@ -11,7 +11,7 @@
     "addon_ai/check.py": "5c5777c06f70e4ebb7805d5d1c7ff002f6f5c20cd2c5d837d57c8ea661f7910b",
     "addon_ai/local.py": "00a77e49a82fedf217fb79f47d141a21a770abf1ba3ad0093a98712e169aa8cc",
     "addon_ai/models.py": "8db646f03862afb33342c11e4ec7640e6ea5716af21f4abbd1ac2a605eb150d2",
-    "addon_ai/ollama.py": "9b2799905e40f8cd6d26838fd3c38aed09088a063dc70048ed377ce9069d505b",
+    "addon_ai/ollama.py": "219b1537622fe7ddb50d4aee05dca0025a3fc9ccf4e5a230fb666d5d814a929f",
     "web.js": "93f5978808ccecf5ccc3889c1bc2ea6c0e40092dfba246a9e244e2bc5305eb2f"
   }
 }

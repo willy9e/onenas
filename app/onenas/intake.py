@@ -86,6 +86,7 @@ def pdf_needs_ocr(full):
 def _ocrmypdf(src, dst, image=False):
     cmd = ["ocrmypdf", "-q", "--output-type", "pdf", "-l", config.OCR_LANG, "--optimize", "1"]
     cmd += ["--image-dpi", "300"] if image else ["--skip-text"]
+    cmd += ["--rotate-pages"]           # a page scanned sideways or upside down is turned, or its words come out as nonsense
     try:
         r = subprocess.run(cmd + [src, dst], capture_output=True, text=True, timeout=OCR_TIMEOUT)
     except subprocess.TimeoutExpired:

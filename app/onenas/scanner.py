@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
 
-from . import config, tasks
+from . import appfiles, config, tasks
 
 log = logging.getLogger("onenas.scanner")
 
@@ -70,7 +70,8 @@ def pseudo_mounts() -> frozenset[str]:
     return _pseudo[1]
 
 
-def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), unfinished=None):
+def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), unfinished=None,
+         sorter: appfiles.Sorter | None = None):
     """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
     locked folders. volumes: the names of the volumes added beside the main folder, in their order.
     twice: a set that is given the places where a folder that's indexed already turns up again: the main
@@ -82,7 +83,8 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), un
     unread: a dict that is given what couldn't be read, each with why: a folder that couldn't be listed (its
     rights were changed, a share or a failing disk didn't answer), a file that couldn't be looked at. Passed
     over without a word, all that's in there would look deleted to whoever asked for the files.
-    unfinished: a list that is given the copies of moves that it meets (organize.TMP)."""
+    unfinished: a list that is given the copies of moves that it meets (organize.TMP).
+    sorter: takes out programs' own folders and files (appfiles.py)."""
     from . import organize
     base = config.DATA_ROOT
     pseudo = pseudo_mounts()
@@ -124,6 +126,7 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), un
         return
     for dirpath, dirnames, filenames in os.walk(root, onerror=missed):
         tasks.beat()                        # a long first scan is still work getting done
+        there = set(dirnames)
         if skip_paths:                      # first of all: a volume that's locked or unplugged is left out for that, not for being met again
             rel = os.path.relpath(dirpath, base)
             dirnames[:] = [d for d in dirnames if os.path.normpath(os.path.join(rel, d)).replace(os.sep, "/") not in skip_paths]
@@ -141,6 +144,9 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), un
             filenames = [f for f in filenames if f not in ALWAYS_SKIP]
         if pseudo:
             dirnames[:] = [d for d in dirnames if os.path.join(dirpath, d) not in pseudo]
+        if sorter:
+            rel = os.path.relpath(dirpath, base).replace(os.sep, "/")
+            dirnames[:], filenames = sorter.sort("" if rel == "." else rel, dirnames, filenames, there)
         for f in filenames:
             if excluded(f):
                 continue
@@ -306,6 +312,38 @@ def index_one(conn, rel: str) -> int | None:
     return row["id"] if row else None
 
 
+def _keep_yours(cur, where: str, args: list, skip, volumes) -> None:
+    """Files the sorter took for a program's stay when you've done something with them: edited their
+    details, or put them in an album or playlist. (`where`: what this scan is about to forget.)"""
+    cur.execute(f"""SELECT i.path FROM items i WHERE (i.locked OR EXISTS (SELECT 1 FROM album_items a WHERE a.item_id = i.id)
+                      OR EXISTS (SELECT 1 FROM playlist_items p WHERE p.item_id = i.id)) AND {where}""", args)
+    keep = []
+    for r in cur.fetchall():
+        p = r["path"] if isinstance(r, dict) else r[0]
+        parts = p.split("/")
+        if any(excluded(x) for x in parts) or config.in_library(p) or any(p.startswith(s + "/") for s in skip) \
+                or any(system_here("/".join(parts[:i]), parts[i], volumes) for i in range(len(parts) - 1)):
+            continue                    # left out for another reason
+        if os.path.lexists(os.path.join(config.DATA_ROOT, p)):
+            keep.append(p)
+    if keep:
+        cur.execute("INSERT INTO scan_seen SELECT unnest(%s::text[])", (keep,))
+
+
+def _left_out(conn, cur, where: str, args: list) -> None:
+    """Of what this scan is about to forget (`where`), some is on the disk all the same, and only left out now: programs'
+    files, or what's left out in Settings. It leaves the index, but it isn't deleted: it's not in What changed, no part of
+    the mass-change alarm, and no sign that the main folder isn't there (main_empty), which the first scan that leaves out
+    a big backup would take it for."""
+    from . import db
+    cur.execute(f"SELECT i.path FROM items i WHERE {where}", args)
+    left = [p for r in cur.fetchall() if os.path.lexists(os.path.join(config.DATA_ROOT, p := (r["path"] if isinstance(r, dict) else r[0])))]
+    if left:
+        db.delete_many(conn, "items", "path = ANY(%s)", (left,))
+        db.delete_many(conn, "file_events", "path = ANY(%s)", (left,))
+        log.info("left %d files out of the index that are still on the disk (programs' files, or left out in Settings)", len(left))
+
+
 def scan(conn, sub=None):
     """Pass over DATA_ROOT, or just the folder `sub` inside it. Returns number of files seen."""
     start = datetime.now(timezone.utc)
@@ -315,7 +353,7 @@ def scan(conn, sub=None):
     top = os.path.join(root, sub) if sub else root
     batch: list[tuple[str, str, str | None, int, datetime]] = []
     count = 0
-    from . import changes, locked, organize, storage
+    from . import changes, db, locked, organize, storage
     storage.wait_for_look(conn)          # which disk is in each volume's place: asked when OneNAS has just started
     early = storage.unsure(storage.configured(conn))
     away = storage.offline(conn)
@@ -328,6 +366,9 @@ def scan(conn, sub=None):
     music.leave_audiobooks(conn)
     skip = set(locked.folders(conn)) | left_out | set(away) | set(storage.removed(conn))
     if sub and (locked.is_locked(conn, sub, skip) or any(sub == p or sub.startswith(p + "/") for p in left_out | set(away))):
+        return 0
+    sorter = appfiles.Sorter(vols) if config.APP_FILES else None
+    if sub and sorter and not sorter.start(sub):
         return 0
     with conn.cursor() as cur:
         cur.execute("CREATE TEMP TABLE IF NOT EXISTS scan_seen (path text)")
@@ -366,7 +407,7 @@ def scan(conn, sub=None):
             for f in lately():
                 locked.forget(conn, f)
         closed = [v for v in vols if v not in away and locked.is_locked(conn, v)]
-        for full, st in walk(top, skip, vols, twice, unread, closed, unfinished):
+        for full, st in walk(top, skip, vols, twice, unread, closed, unfinished, sorter):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
@@ -417,6 +458,9 @@ def scan(conn, sub=None):
         if "" not in unread and not (sub and sub.split("/")[0] not in vols and (main_away(conn) or not main_there(conn))):
             if unread:
                 _spare(cur, where, args, unread)
+            if sorter:
+                _keep_yours(cur, where, args, skip, vols)
+            _left_out(conn, cur, where, args)           # before anybody counts what's missing: these are all there
             if not sub:             # a main folder with next to nothing in it, where OneNAS knows many files, may not be there: the volumes are read as ever
                 note, met = main_away(conn), inside
                 if note and not note.get("look"):
@@ -441,8 +485,8 @@ def scan(conn, sub=None):
         storage.read_in(conn, away)
         note_scan(conn, count, removed, took)
         if early:            # they were passed by, and may well be there: again as soon as that's known, not in an hour
-            from . import db
             db.set_state(conn, "scan_requested", "1")
+        db.set_state(conn, "app_files", json.dumps(sorter.report()) if sorter else None)
     return count
 
 

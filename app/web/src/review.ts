@@ -1,6 +1,6 @@
 import { hasAddon } from "./addons";
 import type { ActEl, Actions, BulkResult, DupeGroup, Duplicates, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroup, SuggestionGroups, HistoryRow } from "./types";
-import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, tgtEl, toast } from "./dom";
+import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, tgtEl, toast, typeName } from "./dom";
 import { thumbHTML } from "./items";
 import { mayOpen, meRole, renderNav } from "./router";
 import { ensureFolderList } from "./search";
@@ -104,7 +104,7 @@ export const rvViewMatch = (v: ReviewView) => (v.by || "to") === S.rv.by && (v.m
 
 export function rvWhy(s: QueueRow) {
   const rule = /^Rule: /.test(s.reason || ""), like = /files like this one are in/.test(s.reason || "");
-  const facts = [s.correspondent, s.doc_type].filter(Boolean).map(esc).join(" · "), name = esc((s.reason ?? "").slice(6));
+  const facts = [s.correspondent, s.doc_type && typeName(s.doc_type)].filter(Boolean).map(esc).join(" · "), name = esc((s.reason ?? "").slice(6));
   return `<div class="rvwhy"><span class="rvsrc ${rule ? "rule" : ""}">${rule ? "Rule" : like ? "Match" : hasAddon("ai") ? "AI" : "Read"}</span>
     ${pref("review.reasons") ? `<span>${rule ? `Matched rule ${mayOpen("rules") ? `<a href="#/rules">${name}</a>` : `<b>${name}</b>`}` : esc(s.reason || "No reason given")}${!rule && facts ? ` <span class="muted">(${facts})</span>` : ""}</span>` : `<span class="grow"></span>`}
     <span class="rvconf ${s.confidence < 0.7 ? "low" : ""}">${(s.confidence * 100).toFixed(0)}% sure</span></div>`;

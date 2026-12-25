@@ -113,6 +113,7 @@ export interface PrefValues {
   "me.city": string;
   "me.state": string;
   "me.zip": string;
+  "me.addresses": string[];
 }
 
 export type PrefKey = keyof PrefValues;
@@ -240,7 +241,8 @@ export const PREF_DEFAULTS: PrefValues = {
   "me.street": "",
   "me.city": "",
   "me.state": "",
-  "me.zip": ""
+  "me.zip": "",
+  "me.addresses": []
 };
 
 /** The limits of each number option [lowest, highest] */
