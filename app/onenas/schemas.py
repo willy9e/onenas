@@ -826,7 +826,8 @@ class ImportStatus(TypedDict):
     duplicates: int
     dated: int
     bytes: int
-    errors: list[str]
+    errors: list[str]          # the first 50 files that couldn't be imported, and why
+    failed: NotRequired[int]   # how many there were (an import that an older OneNAS did doesn't say)
     folders: list[str]
     message: str
     at: str

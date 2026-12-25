@@ -14,6 +14,7 @@ export async function viewImport() {
   if (!here()) return;
   const st = d.status, running = st?.state === "running";
   const pct = st && st.total ? Math.min(100, st.done / st.total * 100) : 0;
+  const failed = st?.failed ?? st?.errors.length ?? 0;      // fifty of them are listed (an older OneNAS didn't say how many there were)
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Import from Google or iCloud</h2></div>
     <div class="card small">
       <p style="margin-top:0">Get your export: Google at <a href="https://takeout.google.com" target="_blank" rel="noopener">takeout.google.com</a> (choose .zip files), Apple at <a href="https://privacy.apple.com" target="_blank" rel="noopener">privacy.apple.com</a> → Request a copy of your data, or iCloud Photos' download. Put the files anywhere on the NAS (Browse → Upload works too), then pick them here.</p>
@@ -23,7 +24,7 @@ export async function viewImport() {
       ${running ? `<div class="sfbar" style="margin-top:8px"><i style="width:${pct.toFixed(1)}%"></i></div>` : ""}
       <div class="small muted" style="margin-top:6px">${st.done.toLocaleString()} of ${st.total.toLocaleString()} files looked at · ${st.imported.toLocaleString()} imported (${fmtBytes(st.bytes)}) · ${st.duplicates.toLocaleString()} already here · ${st.dated.toLocaleString()} photo dates set</div>
       ${st.folders.length ? `<div class="small" style="margin-top:6px">Into: ${st.folders.map(f => `<a href="#/browse/${f.split("/").map(encodeURIComponent).join("/")}">${esc(f)}</a>`).join(", ")}</div>` : ""}
-      ${st.errors.length ? `<details style="margin-top:6px"><summary class="small err">${st.errors.length} file${st.errors.length === 1 ? "" : "s"} couldn't be imported</summary><pre class="small">${st.errors.map(esc).join("\n")}</pre></details>` : ""}</div>` : ""}
+      ${st.errors.length ? `<details style="margin-top:6px"><summary class="small err">${failed.toLocaleString()} file${failed === 1 ? "" : "s"} couldn't be imported${failed > st.errors.length ? ` (the first ${st.errors.length} are listed)` : ""}</summary><pre class="small">${st.errors.map(esc).join("\n")}</pre></details>` : ""}</div>` : ""}
     ${running ? "" : `<div class="card"><b>Exports on the NAS</b>
       ${d.candidates.length ? `<div class="list" style="margin-top:8px">${d.candidates.map(c => `<label class="it">${`<input type="checkbox" data-imp="${esc(c.path)}" checked>`}<div class="tn">${icon(c.folder ? "folder" : "box")}</div><div class="grow"><div class="name">${esc(c.path)}</div><div class="path">${c.folder ? "Unpacked folder" : fmtBytes(c.size)}</div></div></label>`).join("")}</div>
         <div class="row wrap" style="margin-top:10px"><button class="primary" data-act="impStart">Import the ticked ones</button><span class="small muted">Takes a while for a big export; you can leave this page.</span></div>`

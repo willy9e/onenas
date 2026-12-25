@@ -847,6 +847,7 @@ export interface ImportStatus {
   dated: number;
   bytes: number;
   errors: string[];
+  failed?: number;
   folders: string[];
   message: string;
   at: string;

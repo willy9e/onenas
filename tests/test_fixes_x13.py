@@ -507,6 +507,25 @@ def test_unpacked_icloud_exports_are_offered_too(imp):
     assert (st["imported"], st["duplicates"]) == (1, 0) and os.path.exists(os.path.join(NAS, "Imports/iCloud Drive/mine.txt")), st
 
 
+def test_the_page_counts_every_file_that_failed(imp):
+    """Fifty of them are listed, and the line above the list counted those: "50 files couldn't be imported", right under
+    a message that said sixty."""
+    from onenas import db, importer
+    c = imp
+    st = _run(c, [_pack("takeout-20261201T000000Z-001.zip", {f"Takeout/Drive/../no {n}.txt": str(n) for n in range(60)})])
+    assert (st["failed"], len(st["errors"])) == (60, 50) and "60 couldn't be imported (the first 50 are listed)" in st["message"], st
+    _pack("takeout-20261202T000000Z-001.zip", {"Takeout/Drive/a.txt": "a" * 1000})
+    st = _run(c, [_cut("takeout-20261202T000000Z-001.zip")])       # an export that can't be read is one of them
+    assert (st["failed"], len(st["errors"])) == (1, 1), st
+    # an import that an older OneNAS did has no such number: then it's the ones that are listed, as before
+    with db.connect() as conn:
+        importer._save(conn, {k: v for k, v in st.items() if k != "failed"})
+    assert "failed" not in c.get("/api/import").json()["status"]
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "web", "src", "import.ts"), encoding="utf-8") as f:
+        js = f.read()
+    assert "st?.failed ?? st?.errors.length" in js and "st.errors.length === 1" not in js
+
+
 # ---------------------------------------------------------------- a drive's self-test
 def test_a_second_drives_self_test_waits_for_the_first_to_be_taken(drives, monkeypatch):  # noqa: F811
     """The health container takes one request file now and then, an older one every thirty seconds. A test asked for on

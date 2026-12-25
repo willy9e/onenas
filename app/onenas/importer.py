@@ -408,7 +408,7 @@ def _present(conn, picked: list[str]) -> set[str]:
 
 def _begun(sources: list[str]) -> dict[str, Any]:
     return {"state": "running", "sources": sources, "done": 0, "total": 0, "imported": 0, "duplicates": 0, "dated": 0,
-            "bytes": 0, "errors": [], "folders": [], "message": "Reading the exports"}
+            "bytes": 0, "errors": [], "failed": 0, "folders": [], "message": "Reading the exports"}
 
 
 def run(conn, sources: list[str]) -> dict[str, Any]:
@@ -420,7 +420,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 and not any(f"{s}/".startswith(d) or d.startswith(f"{s}/") for d in INTO)]
     have = _present(conn, unpacked)
     folders: set[str] = set()
-    failed = left_out = stay = 0
+    left_out = stay = 0
     unread: dict[str, str] = {}         # the exports that can't be read, and why
 
     def stopped() -> bool:
@@ -469,7 +469,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 # it was. The others are imported all the same.
                 log.info("couldn't read %s: %s", src, ex)
                 unread[src] = _why(ex)
-                failed += 1
+                st["failed"] += 1
                 st["errors"].insert(0, f"{src}: can't be read: {unread[src]}"[:300])
                 continue
             try:
@@ -564,7 +564,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                     except Exception as ex:
                         if tmp and os.path.exists(tmp):
                             os.unlink(tmp)
-                        failed += 1
+                        st["failed"] += 1
                         if len(st["errors"]) < 50:
                             st["errors"].append(f"{e.path}: {ex}"[:300])
                     st["done"] += 1
@@ -577,8 +577,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
             st["message"] += f" ({stay:,} of them only in the folder you picked: keep that)"
         if left_out:
             st["message"] += f"; {left_out:,} of Google's own records (of the photos, the albums and the export) were left out"
-        if failed > len(st["errors"]):       # the page counts the ones that are listed, and "50" was all it ever said
-            st["message"] += f"; {failed:,} couldn't be imported (the first {len(st['errors'])} are listed)"
+        if st["failed"] > len(st["errors"]):       # "50" was all it ever said
+            st["message"] += f"; {st['failed']:,} couldn't be imported (the first {len(st['errors'])} are listed)"
         names = list(unread)
         if len(names) == 1:
             st["message"] += f". Nothing in {names[0]} was imported, because it can't be read: {unread[names[0]]}"
