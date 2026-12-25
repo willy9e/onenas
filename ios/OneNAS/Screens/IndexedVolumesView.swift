@@ -133,15 +133,30 @@ struct IndexedVolumesView: View {
     /// The volumes on the NAS's list that it can't see right now: unplugged, or not mounted. They
     /// have no row among the volumes to say so on.
     nonisolated static func unplugged(_ s: Volumes.Layout) -> [Volumes.Choice] {
-        let here = Set(s.volumes.filter(\.canBeChosen).map(\.path))
+        let here = Set(s.volumes.map(\.path))
         return s.drives.filter { !here.contains($0.path) }
     }
 
-    /// The NAS's list without them.
+    /// Those on it that can't be a folder of their own any more: the main folder was moved since they were
+    /// added, and is around them now, or on them. The NAS takes no list that one of them is on.
+    nonisolated static func stuck(_ s: Volumes.Layout) -> [Volumes.Choice] {
+        let there = Set(s.volumes.filter { !$0.canBeChosen }.map(\.path))
+        return s.drives.filter { there.contains($0.path) }
+    }
+
+    nonisolated static func about(stuck: [Volumes.Choice]) -> String {
+        "\(listed(stuck.map(\.name))) \(stuck.count == 1 ? "is" : "are") on the list since before the main folder was moved, "
+            + "and can't be indexed as \(stuck.count == 1 ? "a folder of its own" : "folders of their own") any more."
+    }
+
+    /// The NAS's list without either.
     nonisolated static func connected(_ s: Volumes.Layout) -> [Volumes.Choice] {
-        let away = Set(unplugged(s))
+        let away = Set(unplugged(s) + stuck(s))
         return s.drives.filter { !away.contains($0) }
     }
+
+    /// Everything that goes off the list when these do, by name.
+    nonisolated static func leaving(with away: [Volumes.Choice], from s: Volumes.Layout) -> [String] { (away + stuck(s)).map(\.name) }
 
     @ViewBuilder private func notices(_ s: Volumes.Layout) -> some View {
         if s.pending, let error = s.error {
@@ -153,14 +168,29 @@ struct IndexedVolumesView: View {
             Upkeep.Notice(icon: "arrow.triangle.2.circlepath", title: "Applying your choice of drives",
                           text: Self.applying(updater: s.updater, looking: wait.isOn(for: session.client)), warn: !s.updater)
         }
-        let away = Self.unplugged(s).map(\.name)
+        let stuck = Self.stuck(s), away = Self.unplugged(s).map(\.name)
+        if !stuck.isEmpty {
+            Upkeep.Notice(icon: "externaldrive.badge.exclamationmark", title: "Not a folder of its own any more", text: Self.about(stuck: stuck), warn: true) {
+                // It has no box to untick among the volumes below
+                AskingButton("Take \(stuck.count == 1 ? "it" : "them") off the list", question: "Stop indexing \(Self.listed(stuck.map(\.name)))?",
+                             detail: "\(Self.forgetting(stuck.count)) OneNAS restarts for a moment.", yes: "Stop indexing", role: .destructive) {
+                    let left = Self.connected(s)
+                    send(Change(want: left, staying: Self.staying(beside: left, from: s)), from: s, keepsEdits: true)
+                }
+                .buttonStyle(.quiet)
+                .controlSize(.small)
+                .disabled(sending)
+                .accessibilityIdentifier("volumesStopStuck")
+            }
+        }
         if !away.isEmpty {
+            let leaving = Self.leaving(with: Self.unplugged(s), from: s)
             Upkeep.Notice(icon: "externaldrive.badge.xmark", title: "Not connected",
                           text: "Added to OneNAS, but not there right now: \(away.joined(separator: ", ")). The files on \(away.count == 1 ? "it" : "them") stay in search instead of counting as deleted.",
                           warn: true) {
                 // The rows below are the drives that are there: this is the way to take one off that isn't
-                AskingButton("Stop indexing \(Self.listed(away))", question: "Stop indexing \(Self.listed(away))?",
-                             detail: "\(Self.forgetting(away.count)) OneNAS restarts for a moment.", yes: "Stop indexing", role: .destructive) {
+                AskingButton("Stop indexing \(Self.listed(leaving))", question: "Stop indexing \(Self.listed(leaving))?",
+                             detail: "\(Self.forgetting(leaving.count)) OneNAS restarts for a moment.", yes: "Stop indexing", role: .destructive) {
                     send(Change(want: Self.connected(s)), from: s, keepsEdits: true)
                 }
                 .buttonStyle(.quiet)
@@ -471,7 +501,7 @@ struct IndexedVolumesView: View {
                 if now.name != drive.name { change.renamed.append(Renamed(from: drive.name, to: now.name)) }
             } else if let other = list.first(where: { $0.name == drive.name }) {
                 change.moved.append(Moved(name: drive.name, from: drive.path, to: other.path))
-            } else if rows[drive.path]?.canBeChosen == true {
+            } else if rows[drive.path] != nil {
                 change.removed.append(drive.name)
             } else {
                 change.unplugged.append(drive.name)

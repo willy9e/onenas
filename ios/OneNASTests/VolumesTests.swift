@@ -623,6 +623,28 @@ final class VolumesTests: XCTestCase {
         XCTAssertEqual(question.yes, "Index only the ticked volumes")
     }
 
+    /// The main folder was moved (NAS_ROOT), and a volume added before that is inside it now. It isn't
+    /// unplugged, and sent along with a change the NAS would refuse the whole list for it.
+    func testAVolumeInsideTheMainFolderSinceItMovedIsntTakenForUnplugged() throws {
+        let media = Volumes.Choice(path: "/volume1/onenas/Media", name: "Shows"), old = Volumes.Choice(path: "/mnt/gone", name: "Old")
+        var s = try layout(Self.storage)
+        s.drives.insert(media, at: 0)
+        XCTAssertEqual(IndexedVolumesView.unplugged(s), [old])
+        XCTAssertEqual(IndexedVolumesView.stuck(s), [media])
+        XCTAssertEqual(IndexedVolumesView.connected(s), [usb])
+        XCTAssertFalse(IndexedVolumesView.isChanged([usb], from: s), "That's not a change somebody made either")
+        XCTAssertEqual(IndexedVolumesView.staying(beside: [usb, films], from: s), [old])
+        // Whatever else is changed, it goes off the list, and that's asked about
+        let change = IndexedVolumesView.change(to: [usb, films], staying: [old], from: s)
+        XCTAssertEqual(change, IndexedVolumesView.Change(want: [usb, films], staying: [old], added: ["/mnt/films"], removed: ["Shows"]))
+        XCTAssertEqual(IndexedVolumesView.question(for: change)?.title, "Stop indexing Shows?")
+        XCTAssertEqual(IndexedVolumesView.about(stuck: [media]),
+                       "Shows is on the list since before the main folder was moved, and can't be indexed as a folder of its own any more.")
+        // The one that's unplugged is taken off by itself, and this one goes with it: both are named
+        XCTAssertEqual(IndexedVolumesView.leaving(with: [old], from: s), ["Old", "Shows"])
+        XCTAssertEqual(IndexedVolumesView.leaving(with: [old], from: try layout(Self.storage)), ["Old"])
+    }
+
     func testADriveThatsUnpluggedStaysOnTheList() throws {
         let s = try layout(Self.storage), old = Volumes.Choice(path: "/mnt/gone", name: "Old")
         // One more volume is ticked: the drive that isn't there goes along, and nothing is forgotten, so nothing is asked
