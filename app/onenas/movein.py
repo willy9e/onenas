@@ -294,8 +294,12 @@ def restore(request: Request, body: dict = Body(...)):
         except Exception as e:      # but never in the way of going back from a backup that can't be used here
             log.warning("finishing the restore before this one: %s", e)
         _say({"state": "running", "message": "Waiting for the backup service", "items": 0, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-        with open(_p("restore-request"), "w") as f:
+        # Under another name first, like the status: the backup service looks every few seconds and takes what it finds
+        # for the whole request. One it met in the instant before the name was in it was no backup's, and was dropped
+        tmp = _p("restore-request.tmp2")
+        with open(tmp, "w") as f:
             f.write(what)
+        os.replace(tmp, _p("restore-request"))
     activity.log("security", "Undid a restore" if what == "undo" else "Started restoring a backup", request)
     return {"ok": True}
 

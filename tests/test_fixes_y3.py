@@ -411,18 +411,21 @@ def test_the_emergency_binder_belongs_to_who_the_main_folder_does(own, monkeypat
 
 # ---------------------------------------------------------------- putting a backup back, and moving in
 def _service(tmp_path, monkeypatch):
-    """The backup service is there, and what it and the pages say to each other is in this folder."""
+    """The backup service is there. The folder in which it and the pages say things to each other."""
     from onenas import backups
-    monkeypatch.setattr(backups, "STATE_DIR", str(tmp_path))
-    (tmp_path / "backup-alive").write_text(str(int(time.time())))
-    return tmp_path / "restore-status.json"
+    st = tmp_path / "said"
+    st.mkdir()
+    monkeypatch.setattr(backups, "STATE_DIR", str(st))
+    (st / "backup-alive").write_text(str(int(time.time())))
+    return st
 
 
 def test_a_backup_that_cant_be_brought_up_to_date_says_why_and_lets_you_go_back(own, tmp_path, monkeypatch):
     """One from a newer OneNAS, say: bringing it up to this version failed every four seconds, with a line in the log and
     nothing else. The pages showed "Restored…" with the spinner for ever, every button off and no "Go back to it"."""
     from onenas import db, movein
-    said = _service(tmp_path, monkeypatch)
+    st = _service(tmp_path, monkeypatch)
+    said = st / "restore-status.json"
     in_place = {"state": "swapped", "message": "Restored", "items": 2, "at": "2026-12-24T03:00:00Z"}
     said.write_text(json.dumps(in_place))
     shown = lambda: own.get("/api/move").json()["status"]
@@ -451,9 +454,41 @@ def test_a_backup_that_cant_be_brought_up_to_date_says_why_and_lets_you_go_back(
     tried(5)
     assert shown()["state"] == "failed"
     assert own.post("/api/move/restore", json={"file": "undo", "password": TEST_PASSWORD}).json() == {"ok": True}
-    assert shown()["state"] == "running" and (tmp_path / "restore-request").read_text() == "undo"
+    assert shown()["state"] == "running" and (st / "restore-request").read_text() == "undo"
     # where the status can't be written (the pages run as another user, on a folder that's the service's): as before
     said.write_text(json.dumps(in_place))
     monkeypatch.setattr(movein, "_say", lambda st: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
     with pytest.raises(ZeroDivisionError):
         movein._finish()
+
+
+def test_the_request_for_a_restore_is_never_there_half_written(own, tmp_path, monkeypatch):
+    """It was written straight into the file the backup service looks for every five seconds. Found in the instant between
+    the file being made and the name going into it, the request was empty: the service took it away, and the page said that
+    this isn't a OneNAS backup."""
+    import builtins
+    from onenas import movein
+    st = _service(tmp_path, monkeypatch)
+    said, asked, found = st / "restore-status.json", st / "restore-request", []
+
+    def looks():                        # what the service would find just now: [ -f restore-request ], then head -c 200
+        if asked.exists():
+            found.append((asked.read_text(), json.loads(said.read_text())["state"]))
+
+    def opened(path, *a, **k):
+        f = builtins.open(path, *a, **k)
+        looks()
+        return f
+
+    def replaced(src, dst, real=os.replace):
+        looks()
+        real(src, dst)
+        looks()
+    monkeypatch.setattr(movein, "open", opened, raising=False)
+    monkeypatch.setattr(os, "replace", replaced)
+    assert own.post("/api/move/restore", json={"file": "undo", "password": TEST_PASSWORD}).json() == {"ok": True}
+    # all of it whenever it's there, and after the status says that one is on its way
+    assert found and set(found) == {("undo", "running")} and asked.read_text() == "undo"
+    # nothing of the writing stays beside it, and it's new: the service drops a request that's a quarter of an hour old
+    assert sorted(f.name for f in st.iterdir()) == ["backup-alive", "restore-request", "restore-status.json"]
+    assert time.time() - asked.stat().st_mtime < 60
