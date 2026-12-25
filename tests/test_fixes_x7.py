@@ -414,3 +414,17 @@ def test_ask_counts_files_in_words(cl):
     os.remove(_full("In/0.pdf"))
     r = _apply(cl, texts["move"], [ids[1]])
     assert (r["done"], r["failed"], r["message"]) == (0, 1, "Moved 0 files into Taxes") and len(_log()) == 8
+
+
+@pytest.mark.parametrize("ids", ["x", "12", ["x"], [None], [[1]], [{}], 5, {"a": 1}, True, [0], [-1], [2 ** 63], ["1e3"]], ids=str)
+def test_file_numbers_that_arent_are_refused(cl, ids):
+    """They were a server error."""
+    a = _file("In/a.pdf", title="State Farm")
+    text = "tag everything from State Farm as insurance"
+    r = cl.post("/api/ask/apply", json={"text": text, "ids": ids})
+    assert (r.status_code, r.json()["detail"]) == (400, "“ids” is a list of file numbers")
+    assert not _tags(a)[a] and _log() == []
+    # no files at all is a list too, and a number may be written as text
+    for none in ([], None):
+        assert _apply(cl, text, none)["done"] == 0
+    assert _apply(cl, text, [str(a)])["done"] == 1 and _tags(a)[a] == ["insurance"]

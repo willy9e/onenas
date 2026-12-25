@@ -88,6 +88,19 @@ def _folder(body: dict) -> str | None:
     return folder
 
 
+def _ids(said: Any) -> set[int]:
+    """The files on a change's list, by their numbers."""
+    try:
+        if not isinstance(said, list):
+            raise TypeError
+        ids = {int(i) for i in said[:LIMIT]}
+        if not all(0 < i < 2 ** 63 for i in ids):       # no file has one like that
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, "“ids” is a list of file numbers")
+    return ids
+
+
 def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> list[dict[str, Any]]:
     """The files a phrase like "2024 Duke bills" or "everything from State Farm" means: all of them,
     or those in one folder (and below). More than LIMIT of them when there are more than that. Those that
@@ -227,7 +240,7 @@ def apply(request: Request, body: dict = Body(...)):
     p = parse(str(body.get("text") or "")[:500])
     if not p:
         raise HTTPException(400, "That isn't a request OneNAS can carry out")
-    want = {int(i) for i in (body.get("ids") or [])[:LIMIT]}
+    want = _ids(body.get("ids") or [])
     folder = _folder(body)
     with db.connect() as c:
         target = _target(c, p["kind"], p["target"])
