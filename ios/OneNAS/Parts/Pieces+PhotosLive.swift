@@ -16,6 +16,8 @@ final class LivePlayer {
     private(set) var isWaiting = false
     /// The clips of pictures in the NAS's own folders, by the pictures: see `learn`.
     private(set) var found: [String: URL] = [:]
+    /// The days pictures were taken that came with only the day their file has.
+    private(set) var taken: [String: Date] = [:]
     /// Why one couldn't be played that somebody asked for.
     var problem: String?
 
@@ -42,11 +44,14 @@ final class LivePlayer {
     }
 
     /// Asks the NAS whether a picture in its own folders is a Live Photo: whether there's a short video of
-    /// the same name beside it. Once for each, and only for the kinds of picture that can be one.
+    /// the same name beside it. And when it was taken, where that isn't known. Once for each, and only for
+    /// those that leave something to ask.
     func learn(_ shot: Shot, from client: OneNASClient) async {
-        guard case .nas(let id) = shot.home, !shot.isLive, Self.canMove(shot), !asked.contains(shot.id), let facts = try? await client.photoFacts(id) else { return }
+        let mayMove = !shot.isLive && Self.canMove(shot)
+        guard case .nas(let id) = shot.home, mayMove || shot.hasFileDay, !asked.contains(shot.id), let facts = try? await client.photoFacts(id) else { return }
         asked.insert(shot.id)
-        found[shot.id] = facts.liveId.map(client.fileURL)
+        if mayMove { found[shot.id] = facts.liveId.map(client.fileURL) }
+        if shot.hasFileDay { taken[shot.id] = facts.taken }
     }
 
     /// The kinds the NAS looks for a clip beside (`LIVE_STILL` in common.py): what a phone takes photos in.

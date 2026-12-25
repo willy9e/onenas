@@ -380,7 +380,7 @@ struct PhotoAlbumView: View {
                 }
             }
             if page.album.mine, let with = page.sharedWith?.map(\.name) ?? album.sharedWith, !with.isEmpty {
-                Text("Shared with \(with.joined(separator: ", ")).\(page.album.takesFiles && page.album.othersAdd == true ? " They can add and take out files." : "")")
+                Text("Shared with \(with.joined(separator: ", ")).\(page.album.takesFiles && page.album.othersAdd == true ? " They can \(FilesExtra.othersMay(on: session.config))." : "")")
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
             }

@@ -12,6 +12,8 @@ struct Shot: Identifiable, Hashable {
     var home: Home
     var name: String
     var taken: Date?
+    /// That's the day its file has. When it was taken can be another day: see `LivePlayer.learn`.
+    var hasFileDay = false
     var isVideo: Bool
     var length: String?
     var thumb: URL
@@ -142,6 +144,7 @@ extension OneNASClient {
         s.liveFile = video ? nil : item.liveId
         s.bytes = item.size
         s.file = item
+        s.hasFileDay = true
         return s
     }
 
@@ -973,7 +976,7 @@ struct PhotoViewer: View {
                         .accessibilityLabel("Close")
                         // Both ends as wide as each other, so the day stands in the middle
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if let d = shot?.taken {
+                    if let shot, let d = live.taken[shot.id] ?? shot.taken {
                         VStack(spacing: 0) {
                             Text(d.asDay).font(.subheadline.weight(.semibold))
                             Text(d.asTime).font(.caption)
@@ -1086,8 +1089,9 @@ struct PhotoViewer: View {
     /// A Live Photo that's come to moves once, quietly, as on the web: but not for someone who wants less of
     /// that, nor while the iPhone is saving its battery.
     private func land() async {
-        guard showsLive, let shot = shots.first(where: { $0.id == settled }), !isVeiled(shot), let client = session.client else { return }
+        guard let shot = shots.first(where: { $0.id == settled }), let client = session.client else { return }
         async let known: Void = live.learn(shot, from: client)
+        guard showsLive, !isVeiled(shot) else { return await known }
         // Swiping on from picture to picture fetches no clips
         try? await Task.sleep(for: .milliseconds(350))
         await known

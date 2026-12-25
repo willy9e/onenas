@@ -156,6 +156,7 @@ extension OneNASClient {
                 do {
                     let reply: SimilarResult = try await patiently("/api/similar/keep", body: ["keep": .i(kept[0].id), "remove": .ints(ids)])
                     went = reply.trashed
+                    left += (reply.failed ?? []).map { said in "“\(looks.same.first { $0.id == said.id }?.name ?? "One of them")”: \(said.error)" }
                 } catch {
                     trouble = error
                     went = await whereabouts(of: ids).count
@@ -546,6 +547,8 @@ struct SimilarPhotos: Codable, Sendable {
 
 private struct SimilarResult: Decodable {
     var trashed: Int
+    /// The ones that couldn't be moved, with why. An older NAS doesn't say.
+    var failed: [BulkResult.Failure]?
 }
 
 /// Files that could go for the same reason: extra copies, old installers.

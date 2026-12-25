@@ -85,7 +85,7 @@ struct AskView: View {
         .opens($cited) { Route.item($0) }
         .modifier(Asking.LooksAtPictures(desk: desk))
         // What was tapped to be seen was for the conversation that's over
-        .onChange(of: talk.exchanges.isEmpty) { if talk.exchanges.isEmpty { desk = Asking.PictureDesk() } }
+        .onChange(of: talk.starts) { desk = Asking.PictureDesk() }
         .problem($problem)
         .onChange(of: who, initial: true) { open() }
         .task { await look() }

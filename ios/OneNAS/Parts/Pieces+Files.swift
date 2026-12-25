@@ -99,6 +99,22 @@ extension FilesExtra {
         return result
     }
 
+    /// What those an album is shared with may do in it, once its owner lets them.
+    static func othersMay(on nas: ServerConfig?) -> String {
+        nas?.isAtLeast("0.23.18") == false ? "add and take out files" : "add files, and take out their own"
+    }
+
+    /// What to say of files that were taken out of an album. How many it had before and after is known for one
+    /// that somebody else shared: there, what others put in stays.
+    static func takenOut(_ n: Int, before: Int?, after: Int?) -> BulkResult {
+        guard let before, let after, case let out = min(n, max(0, before - after)), out < n else {
+            return BulkResult(words: "Took out \(n.formatted())")
+        }
+        let stay = n - out
+        return BulkResult(words: out == 0 ? "Nothing was taken out" : "Took out \(out.formatted())",
+                          why: "\(files(stay)) \(stay == 1 ? "stays" : "stay") in the album: only the album's owner, or whoever put it there, can take a file out.")
+    }
+
     /// The NAS passes over what isn't there without a word: it went already, from here or from
     /// another device. When that's all there was, this is what to say, and not "Moved 0".
     private static let gone = APIError.notFound("That isn't there any more.")

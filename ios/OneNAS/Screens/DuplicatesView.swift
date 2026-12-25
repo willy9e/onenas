@@ -197,7 +197,7 @@ struct DuplicatesView: View {
     nonisolated static func note(trashDays days: Int?, owner: Bool) -> String {
         let back = "Extra copies go to the Trash, a _to_delete folder in your share. Put them back from there, or undo from History."
         guard let days else { return "\(back) How long they stay there is on the Trash's page." }
-        guard days > 0 else { return "\(back) Nothing is deleted until you empty the Trash." }
+        guard days > 0 else { return "\(back) Nothing is deleted until \(owner ? "you empty" : "the owner empties") the Trash." }
         return "\(back) Each is deleted for good \(Upkeep.count(days, "day", "days")) after it went in\(owner ? " (change it in \(TrashView.place))" : "")."
     }
 
@@ -353,6 +353,8 @@ struct DuplicatesView: View {
         // When none would move the set stays, to be tried again
         if let result, !result.moved.isEmpty || result.failed.isEmpty, var now = found.value {
             changes += 1
+            let stays = Set([kept(copies)] + result.failed.map(\.id))
+            Asking.Talk.shared.drop(Set(copies.group.files.map(\.id)).subtracting(stays))
             now.sets.removeAll { $0.id == copies.id }
             now.wasted = max(0, now.wasted - Int64(result.moved.count) * copies.group.size)
             // Copies in folders that don't count are still copies to the NAS

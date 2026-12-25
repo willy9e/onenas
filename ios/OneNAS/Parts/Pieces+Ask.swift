@@ -135,6 +135,8 @@ extension Asking {
         static let shared = Talk()
 
         private(set) var exchanges: [Exchange] = []
+        /// How often the conversation has begun anew.
+        private(set) var starts = 0
         /// The last change that can still be taken back, for when its card has gone from the conversation.
         private(set) var made: Exchange?
         /// The folder chosen here to keep the questions to ("" is everything). Nil until one is:
@@ -214,6 +216,7 @@ extension Asking {
         /// Clears the conversation, but for a change to files that's being made this moment: how it
         /// went, and the way to take it back, are told in its place.
         func startOver() {
+            starts += 1
             task?.cancel()
             exchanges.removeAll { !$0.working }
             held = nil

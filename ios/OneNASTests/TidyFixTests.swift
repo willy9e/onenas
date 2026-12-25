@@ -410,6 +410,14 @@ final class TidyFixTests: XCTestCase {
         XCTAssertEqual(changes, ["/api/scan"])
     }
 
+    func testTheNASSaysWhyAPhotoCouldNotGo() async {
+        let client = nas(files: [7: 5, 8: 5, 9: 5]) { _ in (200, #"{"trashed": 1, "failed": [{"id": 9, "error": "Read-only file system"}]}"#) }
+        let (trashed, left, trouble) = await client.keepSimilar(7, of: shot([7, 8, 9]))
+        XCTAssertNil(trouble)
+        XCTAssertEqual(trashed, 1)
+        XCTAssertEqual(left, ["“9.jpg”: Read-only file system"])
+    }
+
     func testThePhotoToKeepIsLookedAtBeforeAndAfterEachLot() async {
         let ids = Array(100..<350)
         let client = nas(files: Dictionary(uniqueKeysWithValues: ([7] + ids).map { ($0, 5) })) { _ in (200, #"{"trashed": 125}"#) }

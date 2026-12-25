@@ -175,6 +175,7 @@ struct SimilarPhotosView: View {
                     + (all.left.first.map { ": \($0)" } ?? ". They may be gone already, or part of an app's library.")
             }
             if wentWell {
+                Asking.Talk.shared.drop(Set(group.photos.map(\.id)).subtracting([kept]))
                 take(group)
                 await next()
             } else {

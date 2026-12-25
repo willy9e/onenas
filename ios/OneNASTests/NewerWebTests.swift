@@ -508,6 +508,7 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(DuplicatesView.note(trashDays: 1, owner: true),
                        back + " Each is deleted for good 1 day after it went in (change it in Settings, NAS settings, Rules, Organizing).")
         XCTAssertEqual(DuplicatesView.note(trashDays: 0, owner: true), back + " Nothing is deleted until you empty the Trash.")
+        XCTAssertEqual(DuplicatesView.note(trashDays: 0, owner: false), back + " Nothing is deleted until the owner empties the Trash.")
         XCTAssertEqual(DuplicatesView.note(trashDays: nil, owner: true), back + " How long they stay there is on the Trash's page.")
     }
 

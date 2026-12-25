@@ -73,7 +73,7 @@ struct AlbumShareSheet: View {
                         // A smart album fills itself
                         if !album.smart, !chosen.isEmpty {
                             Section {
-                                Toggle("They can add and take out files", isOn: $othersAdd).accessibilityIdentifier("albumOthersAdd")
+                                Toggle("They can \(FilesExtra.othersMay(on: session.config))", isOn: $othersAdd).accessibilityIdentifier("albumOthersAdd")
                             }
                         }
                     }

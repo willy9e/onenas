@@ -370,6 +370,30 @@ final class PhotosMoreTests: XCTestCase {
         XCTAssertEqual(PhotoAlbumView.rules(["correspondent": "Acme, Inc.,Roofers"]), ["from: Acme, Inc., Roofers"])
     }
 
+    /// From 0.23.18 on, what others put into an album that isn't one's own stays there, and the NAS doesn't say so.
+    func testWhatOthersPutInAnAlbumStaysInIt() throws {
+        func nas(_ version: String, owner: Bool) throws -> ServerConfig {
+            try OneNASClient.decode(Data(#"{"version": "\#(version)", "me": {"name": "Sam", "role": "\#(owner ? "owner" : "editor")", "owner": \#(owner)}, "immich": false, "inbox": "", "categories": [], "thumb_exts": []}"#.utf8))
+        }
+        let theirs = AlbumPage.Info(id: 12, name: "Trip", mine: false, othersAdd: true), own = AlbumPage.Info(id: 13, name: "Trip", mine: true)
+        XCTAssertFalse(theirs.mayTakeOutAll(on: try nas("0.23.18", owner: false)))
+        XCTAssertTrue(theirs.mayTakeOutAll(on: try nas("0.23.17", owner: false)))
+        XCTAssertTrue(theirs.mayTakeOutAll(on: try nas("0.23.18", owner: true)))
+        XCTAssertTrue(own.mayTakeOutAll(on: try nas("0.23.18", owner: false)))
+        XCTAssertEqual(FilesExtra.othersMay(on: try nas("0.23.18", owner: true)), "add files, and take out their own")
+        XCTAssertEqual(FilesExtra.othersMay(on: try nas("0.23.17", owner: true)), "add and take out files")
+
+        XCTAssertEqual(FilesExtra.takenOut(3, before: nil, after: nil), .init(words: "Took out 3"))
+        XCTAssertEqual(FilesExtra.takenOut(3, before: 10, after: 7), .init(words: "Took out 3"))
+        let some = FilesExtra.takenOut(3, before: 10, after: 8), none = FilesExtra.takenOut(1, before: 10, after: 10)
+        XCTAssertEqual(some.words, "Took out 2")
+        XCTAssertEqual(some.why, "1 file stays in the album: only the album's owner, or whoever put it there, can take a file out.")
+        XCTAssertEqual(none.words, "Nothing was taken out")
+        XCTAssertNotNil(none.why)
+        // Somebody put more in meanwhile
+        XCTAssertEqual(FilesExtra.takenOut(1, before: 10, after: 12).words, "Nothing was taken out")
+    }
+
     func testAnAlbumIsMadeChangedAndSharedAsTheNASTakesIt() async throws {
         let c = nas { request in request.httpMethod == "POST" ? (200, #"{"ok": true, "id": 12}"#) : (200, #"{"ok": true, "added": 0}"#) }
         var rule = AlbumRule()
@@ -440,7 +464,28 @@ final class PhotosMoreTests: XCTestCase {
         XCTAssertEqual(live.clip(of: page.shots[1], on: c), c.fileURL(12))
         let found = c.shot(Item(id: 6, path: "Pictures/c.heic", name: "c.heic", kind: "image", liveId: 13))
         XCTAssertEqual(found.liveFile, 13)
+        XCTAssertNil(live.taken[page.shots[1].id], "the timeline goes by the day itself")
         XCTAssertNil(c.shot(Item(id: 7, path: "Pictures/c.mov", name: "c.mov", kind: "video", liveId: 13)).liveFile)
+    }
+
+    /// A photo that a phone sent to the NAS has a file from that day. One that a search found, or that's in an
+    /// album, comes with that day: the one over the picture is asked for.
+    @MainActor func testTheDayOverAPhotoIsTheOneItWasTaken() async throws {
+        let c = nas { _ in (200, #"{"id": 5, "meta": {"exif:DateTimeOriginal": "2019-05-03T18:20:00"}, "live_id": 12}"#) }
+        let sent = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-24T10:00:00Z"))
+        let live = LivePlayer(), shot = c.shot(Item(id: 5, path: "Pictures/b.heic", name: "b.heic", kind: "image", mtime: sent))
+        XCTAssertEqual(shot.taken, sent)
+        await live.learn(shot, from: c)
+        XCTAssertEqual(live.taken[shot.id], Dates.parse("2019-05-03T18:20:00"))
+        XCTAssertEqual(live.clip(of: shot, on: c), c.fileURL(12))
+        await live.learn(shot, from: c)
+        XCTAssertEqual(Told.asked.value.count, 1)
+        // A Live Photo and a video have a day to ask for as well, and nothing else
+        let moving = c.shot(Item(id: 6, path: "a.heic", name: "a.heic", kind: "image", mtime: sent, liveId: 9)), film = c.shot(Item(id: 7, path: "a.mov", name: "a.mov", kind: "video", mtime: sent))
+        await live.learn(moving, from: c)
+        await live.learn(film, from: c)
+        XCTAssertEqual([moving, film].compactMap { live.taken[$0.id] }.count, 2)
+        XCTAssertEqual(live.clip(of: moving, on: c), c.fileURL(9))
     }
 
     func testAHeldVideoIsPlayedFromWhereItCanBeHad() {

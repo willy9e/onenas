@@ -341,9 +341,13 @@ final class ShotDeeds {
 
     /// Takes them out of an album they were put in by hand. The files stay where they are, so it isn't asked.
     func takeOut(_ shots: [Shot], of album: AlbumPage.Info, with session: Session, _ tell: @escaping Teller) {
+        let all = album.mayTakeOutAll(on: session.config)
         change(shots, "Taking out \(FilesExtra.files(shots.count))…", means: .gone, with: session, tell) { client, ids in
-            try await client.takeOut(ids, of: album.id, cover: album.cover)
-            return FilesExtra.BulkResult(words: "Took out \(ids.count.formatted())")
+            let before = all ? nil : try await client.albumFacts(album.id).total
+            try await client.takeOut(ids, of: album.id, cover: all ? album.cover : nil)
+            // The NAS doesn't say that it left some in
+            let after = before == nil ? nil : try? await client.albumFacts(album.id).total
+            return FilesExtra.takenOut(ids.count, before: before, after: after)
         }
     }
 

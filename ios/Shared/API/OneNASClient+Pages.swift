@@ -446,6 +446,10 @@ struct AlbumPage: Codable, Sendable {
         /// Whether this account may take files out and put them in: its own album, or one shared
         /// with it that lets others add. Never a smart album.
         var takesFiles: Bool { smart == nil && (mine || othersAdd == true) }
+
+        /// Whether it may take out what others put in as well. From 0.23.18 on that's for the album's owner and
+        /// the NAS's.
+        func mayTakeOutAll(on nas: ServerConfig?) -> Bool { mine || nas?.me.owner == true || nas?.isAtLeast("0.23.18") == false }
     }
     struct Person: Codable, Sendable, Hashable { var id: Int; var name: String }
     var album: Info
@@ -510,7 +514,16 @@ struct Drive: Codable, Sendable, Identifiable, Hashable {
     var device: String?
     /// The end of its serial number.
     var serial: String?
+    /// Connected by USB. Nil when the NAS can't tell, and from one before 0.23.16.
+    var usb: Bool?
     var id: String { key }
+
+    /// Drives as the web app's card tells them apart: under headings, once one of them is on USB.
+    static func parts(_ drives: [Drive]) -> [(title: String?, drives: [Drive])] {
+        let cable = drives.filter { $0.usb == true }, rest = drives.filter { $0.usb != true }
+        guard !cable.isEmpty else { return [(nil, drives)] }
+        return [(rest.allSatisfy { $0.usb == false } ? "Inside the NAS" : "Other drives", rest), ("Connected by USB", cable)].filter { !$0.1.isEmpty }
+    }
 }
 
 struct DriveHealth: Codable, Sendable {
