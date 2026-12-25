@@ -512,6 +512,15 @@ export interface MailImport {
   at: string;
 }
 
+/** A PDF that couldn't be made searchable, and why. */
+export interface OcrFailed {
+  id: number;
+  name: string;
+  path: string;
+  lock: string | null;
+  why: string;
+}
+
 export interface Intake {
   online: boolean;
   inbox: string;
@@ -524,6 +533,7 @@ export interface Intake {
   mail_emails: number;
   mail_files: number;
   ocr: Record<string, number>;
+  ocr_failed: OcrFailed[];
   pdf_unchecked: number;
 }
 

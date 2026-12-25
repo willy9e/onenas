@@ -99,6 +99,48 @@ def test_password_asked_used_and_skipped(monkeypatch, tmp_path, caplog):
     assert api.post("/api/locked-pdfs/skip").json() == {"skipped": 1}
 
 
+def test_status_says_which_pdfs_need_a_password(monkeypatch, tmp_path):
+    """Not "7 failed": which files, and that it's their password."""
+    import subprocess
+    reset_db()
+    api = client()
+    from onenas import accounts, config, db, intake
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(intake, "pdf_needs_ocr", lambda full: True)
+    codes = {"locked.pdf": 8, "typed.pdf": 8, "skipped.pdf": 8, "broken.pdf": 2}
+    monkeypatch.setattr(intake.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, codes[os.path.basename(cmd[-2])], "", ""))
+    os.makedirs(tmp_path / "Users" / "someone")
+    with db.connect() as c:
+        for n in codes:
+            (tmp_path / "Users" / "someone" / n).write_bytes(b"%PDF-1.4")
+            c.execute("INSERT INTO items (path, name, ext, size, status, ocr_state) VALUES (%s, %s, '.pdf', 8, 'done', 'queued')", (f"Users/someone/{n}", n))
+        while intake.process_queue(c):
+            pass
+        lock = {r["name"]: r["pdf_lock"] for r in c.execute("SELECT name, pdf_lock FROM items").fetchall()}
+        assert lock == {"locked.pdf": "ask", "typed.pdf": "ask", "skipped.pdf": "ask", "broken.pdf": None}      # asked for from here on
+        c.execute("UPDATE items SET pdf_lock = 'open' WHERE name = 'typed.pdf'")
+        c.execute("UPDATE items SET pdf_lock = 'skip' WHERE name = 'skipped.pdf'")
+    got = [(f["name"], f["lock"], f["why"]) for f in api.get("/api/intake").json()["ocr_failed"]]
+    assert got == [("locked.pdf", "ask", "the PDF is password protected"), ("skipped.pdf", "skip", "the PDF is password protected"),
+                   ("broken.pdf", None, "not a valid PDF")]                                                      # typed: its words are in the index
+    # a file in someone's own folder isn't named to another account
+    token = accounts.CURRENT.set({"id": 99, "name": "guest", "role": "viewer", "folders": []})
+    try:
+        from onenas.routes import items
+        assert items.intake_status()["ocr_failed"] == []
+    finally:
+        accounts.CURRENT.reset(token)
+    # failed before OneNAS asked for passwords: asked once, when it's updated, and not again after you've answered
+    with db.connect() as c:
+        c.execute("UPDATE items SET pdf_lock = NULL")
+        c.execute("DELETE FROM state WHERE key = 'ocr_locked_asked'")
+        db.init()
+        assert {r["name"] for r in c.execute("SELECT name FROM items WHERE pdf_lock = 'ask'").fetchall()} == {"locked.pdf", "typed.pdf", "skipped.pdf"}
+        c.execute("UPDATE items SET pdf_lock = NULL")
+        db.init()
+        assert c.execute("SELECT count(*) AS n FROM items WHERE pdf_lock IS NOT NULL").fetchone()["n"] == 0
+
+
 def test_who_may_answer():
     from onenas import accounts
     ed, vw, lim = ({"role": r, "folders": f} for r, f in (("editor", []), ("viewer", []), ("editor", ["Docs"])))
