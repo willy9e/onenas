@@ -252,6 +252,27 @@ def test_a_rule_from_before_its_folder_was_locked_is_still_listed_and_can_be_cha
     assert cl.put(f"/api/rules/{old['id']}", json={**old, "target_folder": "Vault/Inner"}).status_code == 400
 
 
+def test_a_rule_whose_folder_leads_out_of_the_nas_isnt_saved_without_one(cl):
+    """".." for its folder, or "../Bills": nothing is left of that once it's tidied, and the rule was saved with no
+    folder and not a word. It then only tagged, and filed nothing."""
+    _folder("Bills")
+    said = lambda r: (r.status_code, r.json().get("detail"))
+    no = (400, "The folder must be inside OneNAS")          # as an automation says it
+    for typed in ("..", "../Bills", "../..", " ../ ", "."):
+        assert said(cl.post("/api/rules", json=_rule(typed))) == no, typed
+        assert said(cl.post("/api/rules/test", json=_rule(typed))) == no, typed
+    assert _rows("SELECT 1 FROM rules") == []
+    # an empty box still means a rule that files nowhere, and only tags
+    for empty in ("", " ", "/", " / ", None):
+        r = cl.post("/api/rules", json={**_rule(empty), "name": f"Tags only {empty!r}", "add_tags": ["flyer"]})
+        assert r.status_code == 200 and r.json()["target_folder"] is None, empty
+    # a rule that has a folder isn't left without one that way either
+    rid = cl.post("/api/rules", json=_rule("Bills")).json()["id"]
+    assert said(cl.put(f"/api/rules/{rid}", json=_rule(".."))) == no
+    assert _rows("SELECT target_folder FROM rules WHERE id = %s", rid) == [{"target_folder": "Bills"}]
+    assert cl.put(f"/api/rules/{rid}", json=_rule("")).json()["target_folder"] is None       # emptied on purpose
+
+
 # ---------------------------------------------------------------- people
 def _person(name, *photos):
     """Somebody the faces in these photos belong to. Their number, and the faces'."""

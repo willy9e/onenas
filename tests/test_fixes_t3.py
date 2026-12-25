@@ -340,8 +340,9 @@ def test_a_rule_and_an_automation_file_into_the_folder_picked_or_else_as_typed(c
         assert made(typed) == "T3/Docs", typed
         aid = _ok(cl.post("/api/automations", json=_auto(typed, "nothing at all")))["id"]
         assert next(x["actions"]["folder"] for x in _ok(cl.get("/api/automations")) if x["id"] == aid) == "T3/Docs", typed
-    # nothing is nowhere, and what leads out of the NAS is no folder
-    assert made(" / ") is None and made("../T3") is None
+    # nothing is nowhere, and what leads out of the NAS is no folder: a rule says so too, where it was saved without one
+    assert made(" / ") is None
+    assert cl.post("/api/rules", json=_rule("../T3", "nothing at all")).status_code == 400
     assert cl.post("/api/automations", json=_auto("../T3")).status_code == 400
 
 

@@ -39,6 +39,7 @@ def _priority(v):
 
 
 def _rule_body(c, body, kept=""):        # kept: the folder it has already
+    said = str(body.get("target_folder") or "")
     r = {
         "name": (body.get("name") or "").strip()[:100] or "Untitled rule",
         "enabled": bool(body.get("enabled", True)),
@@ -47,9 +48,13 @@ def _rule_body(c, body, kept=""):        # kept: the folder it has already
         "pattern": (body.get("pattern") or "").strip(),
         "set_category": body.get("set_category") or None,
         "add_tags": [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()],
-        "target_folder": organize.picked(body.get("target_folder") or "", (kept,)),
+        "target_folder": organize.picked(said, (kept,)),
         "priority": _priority(body.get("priority")),
     }
+    # "..", "../Bills": something was typed and nothing is left of it. Saved without a folder, and without a word, the
+    # rule only tagged and filed nothing. An empty box, or just a slash, still means that it files nowhere.
+    if not r["target_folder"] and said.replace("\\", "/").strip(organize.ENDS):
+        raise HTTPException(400, "The folder must be inside OneNAS")
     if r["set_category"] and r["set_category"] not in config.CATEGORIES:
         raise HTTPException(400, "unknown category")
     try:
