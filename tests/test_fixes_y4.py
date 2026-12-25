@@ -300,3 +300,58 @@ def test_the_known_files_arent_asked_about_names_that_were_saved_before(cl, monk
     assert _line(cl, photo_folders=", ".join(usual)) == usual and asked == []
     # with a name typed behind them, the files are asked about what ends with that name, and nothing else
     assert _line(cl, photo_folders=", ".join([*usual, "Scans"])) == [*usual, "Scans"] and sum(asked) == len(usual) < len(asked)
+
+
+# ---------------------------------------------------------------- settings that are gone from the table
+def test_a_setting_the_restored_backup_doesnt_have_isnt_used_any_more(cl, monkeypatch, tmp_path):
+    """A place for alerts and an inbox that were set up on this NAS went on being used after a backup from before them was
+    restored, and Settings went on showing them, until OneNAS was next started: what's in the table was read again, and
+    what was gone from it stayed as it was. Then it was gone without a word."""
+    from onenas import backups, config, db, movein
+    _put_back(monkeypatch, "NTFY_URL", "MAIL_HOST", "OLLAMA_URL")
+    monkeypatch.setattr(backups, "STATE_DIR", str(tmp_path))
+    start = [config.NTFY_URL, config.MAIL_HOST, config.OLLAMA_URL]                 # what .env says, or nothing
+    here = {"ntfy_url": "http://127.0.0.1:9/set-up-on-this-nas", "mail_host": "mail.set-up-on-this-nas.lan"}
+    assert cl.put("/api/settings", json=here).status_code == 200 and [config.NTFY_URL, config.MAIL_HOST] == list(here.values())
+    with db.connect() as c:                                 # the restored database takes this one's place: it has neither
+        c.execute("DELETE FROM settings WHERE key = ANY(%s)", (list(here),))
+    movein._say({"state": "swapped", "message": "Restored", "items": 0})
+    movein._finish()
+    assert movein.status()["state"] == "done"
+    shown = cl.get("/api/settings").json()["values"]
+    assert [config.NTFY_URL, config.MAIL_HOST, config.OLLAMA_URL] == start == [shown["ntfy_url"], shown["mail_host"], shown["ollama_url"]]
+    assert start[2]                                         # the AI's address is in .env here, never saved: it stays
+
+
+def test_the_look_every_few_seconds_drops_what_is_gone_too(cl, monkeypatch):
+    """The other container knows nothing of a restore: it reads the settings every few seconds, and went on sending alerts
+    to the place that was set up here. The password and the setup state go the same way. What a test or a tool has set
+    straight in memory is nobody's row, and is left alone."""
+    from onenas import config, db
+    _put_back(monkeypatch, "NTFY_URL", "NOTIFY_EVENTS", "MEDIA_TABS", "TRASH_DAYS", "SETUP_DONE")
+    monkeypatch.setitem(config.AUTH, "hash", config.AUTH["hash"])
+    start = (config.NTFY_URL, list(config.NOTIFY_EVENTS), config.TRASH_DAYS)
+
+    def look(*gone):
+        with db.connect() as c:
+            c.execute("DELETE FROM settings WHERE key = ANY(%s)", (list(gone),))
+            config.invalidate()
+            config.refresh(c)
+
+    for n in range(2):                                      # twice: what it goes back to is the same each time
+        r = cl.put("/api/settings", json={"ntfy_url": "http://127.0.0.1:9/set-up-on-this-nas", "notify_events": ["storage"], "trash_days": 7})
+        assert r.status_code == 200 and (config.NTFY_URL, config.NOTIFY_EVENTS, config.TRASH_DAYS) == ("http://127.0.0.1:9/set-up-on-this-nas", ["storage"], 7)
+        look("ntfy_url", "notify_events", "trash_days")
+        assert (config.NTFY_URL, config.NOTIFY_EVENTS, config.TRASH_DAYS) == start
+        config.NOTIFY_EVENTS.append("changed in place")
+    # set straight in memory: not from the table, so not put back; nor is one that was changed there since it was read
+    monkeypatch.setattr(config, "MEDIA_TABS", "separate" if config.MEDIA_TABS != "separate" else "together")
+    assert cl.put("/api/settings", json={"trash_days": 7}).status_code == 200
+    monkeypatch.setattr(config, "TRASH_DAYS", 3)
+    was = config.MEDIA_TABS
+    look("trash_days")
+    assert (config.MEDIA_TABS, config.TRASH_DAYS) == (was, 3)
+    # the password and the setup state
+    assert config.AUTH["hash"] and cl.post("/api/setup/complete").status_code == 200 and config.SETUP_DONE is True
+    look("password_hash", "setup_done")
+    assert config.AUTH["hash"] is None and config.SETUP_DONE is False

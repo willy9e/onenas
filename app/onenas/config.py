@@ -1,4 +1,5 @@
 """All settings come from environment variables (see .env.example)."""
+import copy
 import os
 import re
 from typing import Any
@@ -486,11 +487,23 @@ SETTINGS = {
 AUTH: dict[str, Any] = {"hash": None, "secret": None, "totp": None, "recovery": []}
 SETUP_DONE = False
 _refreshed = 0.0
+IN_AUTH = {"password_hash": "hash", "secret_key": "secret", "totp_secret": "totp", "totp_recovery": "recovery"}
+# What everything is when OneNAS starts, from .env or the usual, and what was last read from the table for each key:
+# a setting whose row is gone goes back to its start (_gone)
+_START: dict[str, Any] = copy.deepcopy({**{attr: globals()[attr] for attr, _, _ in SETTINGS.values()}, **AUTH, "SETUP_DONE": SETUP_DONE})
+_read: dict[str, Any] = {}
 
 
 def current(key):
     attr, _, _ = SETTINGS[key]
     return globals()[attr]
+
+
+def _name(key):
+    """Where a key of the settings table is kept here: (AUTH or this module's names, its name in there)."""
+    if key in IN_AUTH:
+        return AUTH, IN_AUTH[key]
+    return globals(), "SETUP_DONE" if key == "setup_done" else SETTINGS[key][0]
 
 
 def apply(rows):
@@ -502,7 +515,7 @@ def apply(rows):
             try:
                 globals()[attr] = conv(value)
             except (TypeError, ValueError):
-                pass
+                continue
         elif key == "password_hash":
             AUTH["hash"] = value or None
         elif key == "secret_key":
@@ -513,6 +526,21 @@ def apply(rows):
             AUTH["recovery"] = list(value or [])
         elif key == "setup_done":
             SETUP_DONE = bool(value)
+        else:
+            continue
+        where, name = _name(key)
+        _read[key] = where[name]
+
+
+def _gone(keys):
+    """Settings that were read from the table and aren't in it any more are put back to what they are at a start, the
+    password and the setup state too. A backup from before they were made has been restored, say: a place for alerts
+    or an inbox that was set up on this NAS went on being used, and shown in Settings, until OneNAS was next started.
+    One that has been changed here since it was read (by a test, or a tool) is left as it is."""
+    for key in keys:
+        (where, name), was = _name(key), _read.pop(key)
+        if name in _START and where[name] == was:
+            where[name] = copy.deepcopy(_START[name])
 
 
 def refresh(conn, max_age=10):
@@ -521,6 +549,7 @@ def refresh(conn, max_age=10):
     if time.time() - _refreshed < max_age:
         return
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    _gone(set(_read) - {r["key"] for r in rows})
     apply((r["key"], r["value"]) for r in rows)
     _refreshed = time.time()
 
