@@ -275,6 +275,7 @@ def _copy(src: str, copies: str, name: str, item: int, mine: dict[str, list[Any]
     os.close(fd)
     try:
         shutil.copy2(src, tmp)
+        organize.match_owner(tmp, copies)
         for n in [*(n for n, w in mine.items() if w[0] == item and named.fullmatch(n)), name]:
             full, w = os.path.join(copies, n), mine.get(n)
             if n not in used and (w and w[0] == item and _its_own(full, w) or _same(full, src)):
@@ -341,7 +342,7 @@ def _save(request: Request) -> dict[str, Any]:
         d = gather(c)
         docs: dict[int, str] = {}
         copies = os.path.join(top, "Documents")
-        os.makedirs(copies, exist_ok=True)
+        organize.make_dirs(copies)              # the folders, the copies and the page are whose the main folder is, not OneNAS's own user's
         linked = {r["item_id"]: r["path"] for s in d["sections"] for r in s["entries"] if r["item_id"]}
         mine = _wrote(c, copies, root, linked)
         used: set[str] = set()                  # the copies this save wrote, or keeps
@@ -372,10 +373,11 @@ def _save(request: Request) -> dict[str, Any]:
             gone += _clear(c, root, mine, [n for n in mine if n not in used], [*there, *(f"{FOLDER}/{p}" for p in docs.values())])
         finally:
             db.set_state(c, "binder_copies", json.dumps(mine))          # also when a copy couldn't be written: the ones before it were
-        tmp = os.path.join(top, f".{FOLDER}.html.tmp")
+        tmp, page = os.path.join(top, f".{FOLDER}.html.tmp"), os.path.join(top, f"{FOLDER}.html")
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(render(d, docs))
-        os.replace(tmp, os.path.join(top, f"{FOLDER}.html"))
+        organize.match_owner(tmp, page if os.path.exists(page) else top)        # it stays whose it was
+        os.replace(tmp, page)
         db.set_state(c, "scan_requested", "1")
     activity.log("settings", f"Saved the emergency binder with {len(docs)} document{'s' if len(docs) != 1 else ''} into {FOLDER}/"
                  + (f". {gone} earlier cop{'y' if gone == 1 else 'ies'} went to the Trash" if gone else ""), request)

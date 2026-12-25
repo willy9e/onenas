@@ -261,6 +261,11 @@ def make_dirs(full, exist_ok=True):
         raise
     if _trashed(os.path.relpath(full, config.DATA_ROOT) + "/"):
         return
+    _as_above(full, above)
+
+
+def _as_above(full, above):
+    """A folder that has just been made gets the owner and the permissions of the one it's in."""
     with suppress(OSError):
         st = os.stat(above)
         with suppress(OSError):                 # not running as root
@@ -269,6 +274,51 @@ def make_dirs(full, exist_ok=True):
         # one it's in, setting them could end that. (None at all is what such a list looks like from here.)
         if (rights := stat.S_IMODE(st.st_mode)) and rights != stat.S_IMODE(os.stat(full).st_mode):
             os.chmod(full, rights)
+
+
+def _listed(top):
+    """Each folder in `top`, and `top` itself first, with what's in it. A link isn't followed, and a folder that can't be
+    read is passed by."""
+    todo = [top]
+    while todo:
+        folder = todo.pop()
+        try:
+            with os.scandir(folder) as found:
+                entries = list(found)
+        except OSError:
+            continue
+        yield folder, entries
+        todo += [e.path for e in entries if e.is_dir(follow_symlinks=False)]
+
+
+def inside(top):
+    """What's in a folder, however deep, before another program (rclone) brings things there: `hand_over` is told by it
+    what that program has made. Each file and folder is known by where it is and the disk's own number for it, which a file
+    written anew under its old name no longer has. (Kept as one number each: the names of a drive's half a million files
+    would be a hundred megabytes.)"""
+    return {hash((e.path, e.inode())) for _, entries in _listed(top) for e in entries}
+
+
+def hand_over(top, was=frozenset()):
+    """What another program has made in a folder since `was` was taken there (see `inside`) gets the owner and the
+    permissions of the folder it lies in, as make_dirs and match_owner give them to what OneNAS writes itself. rclone
+    leaves it as the user's that OneNAS runs as, root on most: nobody could change it, rename it or delete it over SMB.
+    What was there before stays whose it is, and so does what somebody else has put there meanwhile. (And what's in the
+    Trash stays OneNAS's, as in make_dirs.)"""
+    if _trashed(os.path.relpath(top, config.DATA_ROOT) + "/"):
+        return
+    me = os.geteuid()
+    for folder, entries in _listed(top):            # a folder before what's in it, which is given what the folder has by then
+        for e in entries:
+            try:
+                if hash((e.path, e.inode())) in was or e.is_symlink() or e.stat(follow_symlinks=False).st_uid != me:
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    _as_above(e.path, folder)
+                else:
+                    match_owner(e.path, folder)
+            except OSError:                         # gone again by now
+                continue
 
 
 def _same_file(a_rel, b_rel):

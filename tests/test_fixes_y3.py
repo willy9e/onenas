@@ -3,10 +3,13 @@ brings onto the NAS, and what the backup service says of itself. Each test faile
 import json
 import os
 import shutil
+import subprocess
 import time
 
 import pytest
 
+from conftest import add_addons
+from test_fixes_x4 import _file as _indexed, _full, _mode, _whose, _write, cl as own  # noqa: F401  (own is a fixture: the owner, on a NAS folder of its own)
 from test_fixes_x15 import NAS, Rclone, Volume, _choose, _file, _night, cl, there  # noqa: F401  (cl and there are fixtures)
 
 USB = "/volumeUSB1/usbshare"
@@ -269,3 +272,138 @@ def _wait(done, why, seconds=20.0):
     while not done():
         assert time.time() < until, why
         time.sleep(0.05)
+
+
+# ---------------------------------------------------------------- whose it is, what another program brings onto the NAS
+TOKEN = json.dumps({"access_token": "a made-up token", "refresh_token": "r"})
+
+
+def _copied(monkeypatch, brings):
+    """A copy of the cloud drives, with a stand-in for rclone: `brings` is given the folder it copies into, and makes there what
+    the copy brings. Like rclone it makes it as the user OneNAS runs as, with that user's rights."""
+    from onenas import cloud, db
+
+    def rclone(args, conf, timeout):
+        brings(args[2])
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(cloud, "_rclone", rclone)
+    with db.connect() as c:
+        cloud.sync_all(c)
+
+
+def _put(folder, rel, body=b"x"):
+    os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+    with open(os.path.join(folder, rel), "wb") as f:
+        f.write(body)
+
+
+def _rights(*rels):
+    return [oct(_mode(rel)) for rel in rels]
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_what_a_cloud_drive_brings_belongs_to_who_its_folder_does(own, monkeypatch, root):
+    """rclone makes folders and files as the user OneNAS runs as, root on most, and for that one alone to change. What came from
+    a cloud drive could be opened over the NAS's own file sharing, and not changed, renamed or deleted; the drive's folder was
+    made that way too."""
+    os.makedirs(_full("Shared"))
+    os.chmod(_full("Shared"), 0o770)                          # the family's share: its members may change what's in it
+    assert own.post("/api/cloud", json={"name": "GDrive", "type": "drive", "token": TOKEN, "dest": "Shared/GDrive"}).status_code == 200
+    given, share = _whose(monkeypatch, refused=not root), os.stat(_full("Shared"))
+    theirs = (share.st_uid, share.st_gid)
+    _copied(monkeypatch, lambda dest: [_put(dest, f"Trip/{name}") for name in ("a.jpg", "b.jpg")])
+    made = ["Shared/GDrive", "Shared/GDrive/Trip", "Shared/GDrive/Trip/a.jpg", "Shared/GDrive/Trip/b.jpg"]
+    assert given == dict.fromkeys(made, theirs) and _rights(*made) == ["0o770", "0o770", "0o660", "0o660"]
+
+    # the next copy: what was there before it stays whose it is, and as it has been set since
+    os.chmod(_full("Shared/GDrive/Trip"), 0o750)
+    os.chmod(_full("Shared/GDrive/Trip/b.jpg"), 0o600)
+    _write("Shared/GDrive/Trip/mine.txt")                     # somebody's own, put there from their computer
+    given.clear()
+
+    def changed(dest):
+        _put(dest, "Trip/a.jpg.partial", b"changed in the cloud")                # as rclone writes one that has changed: anew, then under its name
+        os.replace(os.path.join(dest, "Trip/a.jpg.partial"), os.path.join(dest, "Trip/a.jpg"))
+        with open(os.path.join(dest, "Trip/b.jpg"), "r+b") as f:                 # and as older ones did: into the file that's there
+            f.write(b"changed too")
+        _put(dest, "Trip/c.jpg")
+        _put(dest, "New/d.jpg")
+    _copied(monkeypatch, changed)
+    new = ["Shared/GDrive/New", "Shared/GDrive/New/d.jpg", "Shared/GDrive/Trip/a.jpg", "Shared/GDrive/Trip/c.jpg"]
+    assert given == dict.fromkeys(new, theirs) and _rights(*new) == ["0o770", "0o660", "0o640", "0o640"]
+    assert _rights("Shared/GDrive/Trip", "Shared/GDrive/Trip/b.jpg", "Shared/GDrive/Trip/mine.txt") == ["0o750", "0o600", "0o644"]
+
+    # what had come when the copy was stopped after its six hours is the folder's too
+    given.clear()
+
+    def stopped(dest):
+        _put(dest, "Late/e.jpg")
+        raise subprocess.TimeoutExpired("rclone", 6 * 3600)
+    _copied(monkeypatch, stopped)
+    assert sorted(given) == ["Shared/GDrive/Late", "Shared/GDrive/Late/e.jpg"]
+
+    # and what isn't OneNAS's own user's is left alone: somebody has put it there while the copy ran
+    given.clear()
+    with monkeypatch.context() as m:
+        m.setattr(os, "geteuid", lambda: share.st_uid + 1)
+        _copied(m, lambda dest: _put(dest, "Theirs/f.jpg"))
+    assert given == {} and _rights("Shared/GDrive/Theirs", "Shared/GDrive/Theirs/f.jpg") == ["0o755", "0o644"]
+
+
+def _put_back(cl, folder):
+    """Puts a folder back from the off-site copy. Where to, and how it went."""
+    r = cl.post("/api/offsite/files/restore", json={"folder": folder, "night": "current"})
+    assert r.status_code == 200, r.text
+    _wait(lambda: not cl.get("/api/offsite/files").json()["putting_back"], "the folder was never put back")
+    return r.json()["to"], cl.get("/api/offsite/files").json()["status"]["restored"]
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_what_is_put_back_from_off_site_belongs_to_who_the_main_folder_does(cl, there, monkeypatch, root):
+    """A folder put back from the off-site copy is made by rclone too, _restored and the folder for that time with it: it
+    could be looked at from a computer, and the files not moved back to where they belong."""
+    _file("X15/Docs/2026/will.pdf")
+    assert _night(cl)[0]
+    given, top = _whose(monkeypatch, refused=not root), os.stat(NAS)
+
+    def came(to):
+        time_of_it = os.path.dirname(os.path.dirname(to))           # _restored/2026-12-24 101500 current
+        return [time_of_it, f"{time_of_it}/X15", to, f"{to}/2026", f"{to}/2026/will.pdf", f"{to}/a.txt"]
+    to, went = _put_back(cl, "X15/Docs")
+    assert went["ok"] and given == dict.fromkeys(["_restored", *came(to)], (top.st_uid, top.st_gid))
+    # _restored is there from then on, and stays whose it is: here it's the family's since
+    os.chmod(f"{NAS}/_restored", 0o770)
+    given.clear()
+    time.sleep(1.1)                                                 # each try has a folder of its own, named to the second
+    again, went = _put_back(cl, "X15/Docs")
+    assert went["ok"] and again != to and given == dict.fromkeys(came(again), (top.st_uid, top.st_gid))
+    assert _rights(*came(again)) == ["0o770", "0o770", "0o770", "0o770", "0o660", "0o660"]
+    # nothing of a folder there: the one made for it doesn't stay behind, empty
+    os.makedirs(f"{NAS}/X15/Later")
+    _choose(cl, "X15/Docs", "X15/Later")
+    was = sorted(os.listdir(f"{NAS}/_restored"))
+    _, went = _put_back(cl, "X15/Later")
+    assert not went["ok"] and "nothing of it" in went["error"] and sorted(os.listdir(f"{NAS}/_restored")) == was
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_the_emergency_binder_belongs_to_who_the_main_folder_does(own, monkeypatch, root):
+    """Its folder, the copies of the documents in it and the page itself were OneNAS's own user's: the folder is made to be
+    shared, and nobody could rename it, tidy it or put a newer copy into it from a computer."""
+    add_addons(("binder",))
+    will = _indexed("In/Last will.pdf", b"%PDF will")
+    assert own.post("/api/binder", json={"section": "wishes", "title": "The will", "item_id": will}).status_code == 200
+    os.chmod(_full(""), 0o770)                                # the main folder is the family's share
+    given, top = _whose(monkeypatch, refused=not root), os.stat(_full(""))
+    assert own.post("/api/binder/save").json()["documents"] == 1
+    b = "Emergency binder"
+    there_now = [b, f"{b}/Documents", f"{b}/Documents/Wishes - Last will.pdf", f"{b}/{b}.html"]
+    # the page is given away under its hidden name, before it takes its place: nobody meets it as somebody else's
+    assert given == dict.fromkeys([*there_now[:3], f"{b}/.{b}.html.tmp"], (top.st_uid, top.st_gid))
+    assert _rights(*there_now) == ["0o770", "0o770", "0o660", "0o660"]
+    # saved again: the folder and the page stay whose they are, and as they've been set since
+    os.chmod(_full(b), 0o750)
+    os.chmod(_full(f"{b}/{b}.html"), 0o600)
+    given.clear()
+    assert own.post("/api/binder/save").json()["documents"] == 1
+    assert sorted(given) == [f"{b}/.{b}.html.tmp", *there_now[1:3]] and _rights(*there_now) == ["0o750", "0o750", "0o640", "0o600"]

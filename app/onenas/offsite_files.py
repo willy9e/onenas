@@ -22,12 +22,13 @@ import re
 import stat
 import threading
 import time
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, config, db, offsite
+from . import accounts, activity, config, db, offsite, organize
 
 log = logging.getLogger("onenas.offsite_files")
 router = APIRouter()
@@ -795,9 +796,24 @@ def restore(request: Request, body: dict = Body(...)):
         return {"ok": True, "to": at_it["to"]}
 
     def go():
-        error = ""
+        error, around = "", os.path.dirname(dest)
+        made = [f for f in (around, os.path.dirname(around)) if not os.path.lexists(f)]
         try:
-            offsite._rclone(["copy", src, dest], timeout=24 * 3600)
+            # rclone would make the folders as the user OneNAS runs as, and leaves what it brings as that one's: nobody
+            # could move the files back to where they belong from a computer. They're whose the main folder is, like all
+            # that OneNAS makes there
+            try:
+                organize.make_dirs(around)
+            except OSError as e:
+                raise RuntimeError(f"its folder couldn't be made on the NAS ({e.strerror})") from None
+            was = organize.inside(around)
+            try:
+                offsite._rclone(["copy", src, dest], timeout=24 * 3600)
+            finally:
+                organize.hand_over(around, was)
+                for f in made:                     # nothing came: what was made for it a moment ago isn't left there, empty
+                    with suppress(OSError):
+                        os.rmdir(f)
             if not os.path.isdir(dest):            # storage by buckets knows no folders: it has none to miss
                 raise offsite.NotThere()
         except offsite.NotThere:

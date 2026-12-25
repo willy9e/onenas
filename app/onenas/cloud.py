@@ -232,9 +232,13 @@ def sync_all(conn):
                 dest = os.path.join(config.DATA_ROOT, r["dest"])
                 t0 = time.time()
                 try:
-                    os.makedirs(dest, exist_ok=True)
-                    res = _rclone(["copy", f"{_rid(r['name'])}:{r['folder']}", dest, "--transfers", "4", "--checkers", "8",
-                                   "--stats-one-line", "--stats", "0", "-v", "--drive-acknowledge-abuse"], conf, 6 * 3600)
+                    organize.make_dirs(dest)
+                    was = organize.inside(dest)
+                    try:
+                        res = _rclone(["copy", f"{_rid(r['name'])}:{r['folder']}", dest, "--transfers", "4", "--checkers", "8",
+                                       "--stats-one-line", "--stats", "0", "-v", "--drive-acknowledge-abuse"], conf, 6 * 3600)
+                    finally:
+                        organize.hand_over(dest, was)       # what it brought is whose the folder is, however the copy ended
                     out = res.stderr
                     copied = len(re.findall(r": (Copied|Updated)", out))
                     st = {"at": datetime.now(timezone.utc).isoformat(), "ok": res.returncode == 0, "copied": copied,
