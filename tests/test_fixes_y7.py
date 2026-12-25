@@ -1181,3 +1181,82 @@ def test_a_copy_that_cant_be_removed_either_is_named_in_the_log(cl, monkeypatch,
     assert r.status_code == 500 and r.json()["detail"].endswith("The file is as it was.") and _read("Papers/lease.txt") == b"the lease as it is now"
     left = [n for n in os.listdir(_full("Papers")) if n != "lease.txt"]
     assert len(left) == 1 and left[0].startswith(".onenas-restore-") and f"still beside it: {left[0]}" in caplog.text and doc
+
+
+def _two_versions(cl, rel="Papers/lease.txt"):
+    """A document that was read, kept, changed and read and kept again. Its id, and its first version's."""
+    from onenas import db, versions
+    with db.connect() as c:
+        _file(rel, b"the first lease", days=60)
+        assert versions.run_batch(c) == 1
+        doc = _file(rel, b"the lease as it was signed", days=60)
+        assert versions.run_batch(c) == 1
+    now, first = cl.get(f"/api/items/{doc}/versions").json()
+    assert now["current"] and not first["current"]
+    return doc, first["id"]
+
+
+def test_a_version_goes_back_over_a_file_that_cant_be_read_and_wasnt_found_yet(cl, monkeypatch):
+    """What a file holds now is kept before a version is written over it. One the disk doesn't give back can't be kept:
+    the answer was that it couldn't, and no more. Only once the check for damaged files had come by, weeks later
+    perhaps, did the version go back."""
+    doc, first = _two_versions(cl)
+    _file("Papers/list.txt", b"a shopping list", days=60)       # the rest of the drive reads
+    _cant_read(monkeypatch, "Papers/lease.txt")
+    r = cl.post(f"/api/items/{doc}/versions/{first}/restore")
+    assert r.status_code == 200 and r.json() == {"ok": True, "path": "Papers/lease.txt"}, r.text
+    assert _read("Papers/lease.txt") == b"the first lease"
+    # the check looked at this one file then and there: what it found is on record, and settled by the version
+    assert [(g["found"], g["resolved"]) for g in _rows("SELECT found, resolved FROM integrity_issues")] == [("", "restored")]
+    st = cl.get("/api/integrity").json()
+    assert st["issues"] == [] and st["resolved"] == 1 and not _alerts("A file can't be read")
+    assert cl.get(f"/api/items/{doc}").json()["damaged"] is False
+    vs = cl.get(f"/api/items/{doc}/versions").json()
+    assert len(vs) == 2 and [v["current"] for v in vs] == [True, False] and vs[0]["id"] == first      # and the newer one is still there to put back
+
+
+def test_a_file_that_may_be_somebodys_work_isnt_written_over_when_it_cant_be_kept(cl, monkeypatch):
+    """Saved since OneNAS last read it, or not OneNAS's to read, or no room for the copy: the check for damaged files
+    doesn't say it's damaged, so it stays, and the answer says what can be done instead."""
+    from onenas import versions
+    doc, first = _two_versions(cl)
+    put_back = lambda: cl.post(f"/api/items/{doc}/versions/{first}/restore")
+    advice = "You can still open the earlier version and save it under another name"
+
+    def refused(why):
+        r = put_back()
+        assert r.status_code == 409 and why in r.json()["detail"] and "so it wasn't changed" in r.json()["detail"] and advice in r.json()["detail"], r.text
+        assert _rows("SELECT 1 FROM integrity_issues") == [] and len(cl.get(f"/api/items/{doc}/versions").json()) == 2
+
+    # no room in the store for what it holds now, which reads
+    with monkeypatch.context() as m:
+        m.setattr(versions, "_save_object", lambda *a: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left on device")))
+        _write("Papers/lease.txt", b"the lease with what I wrote in today")
+        refused("No space left on device")
+        assert _read("Papers/lease.txt") == b"the lease with what I wrote in today"
+    # saved since OneNAS last read it, and the disk doesn't give it back right now
+    with monkeypatch.context() as m:
+        _cant_read(m, "Papers/lease.txt")
+        refused("Input/output error")
+        assert _read("Papers/lease.txt") == b"the lease with what I wrote in today"
+    # as OneNAS last read it, but not OneNAS's to read any more
+    _file("Papers/lease.txt", b"the lease with what I wrote in today", days=60)
+    with monkeypatch.context() as m:
+        from onenas import extract
+        real = extract.file_hash
+        m.setattr(extract, "file_hash", lambda p, n: (_ for _ in ()).throw(PermissionError(errno.EACCES, "Permission denied")) if str(p).endswith("lease.txt") else real(p, n))
+        refused("Permission denied")
+    assert _read("Papers/lease.txt") == b"the lease with what I wrote in today"
+    # and one that reads is kept first, as ever, and then written over
+    assert put_back().json()["ok"] and _read("Papers/lease.txt") == b"the first lease"
+    assert len(cl.get(f"/api/items/{doc}/versions").json()) == 3
+
+
+def test_a_version_put_back_settles_the_problem_the_file_had(cl, monkeypatch):
+    """From the list of earlier versions, as from Status: the file is a version OneNAS kept, and nothing is wrong with it."""
+    doc, first = _two_versions(cl)
+    _rot("Papers/lease.txt", b"the lease as it was singed")
+    assert _check() == [1] and len(cl.get("/api/integrity").json()["issues"]) == 1
+    assert cl.post(f"/api/items/{doc}/versions/{first}/restore").json()["ok"]
+    assert cl.get("/api/integrity").json()["issues"] == [] and cl.get(f"/api/items/{doc}").json()["damaged"] is False
+    assert [g["resolved"] for g in _rows("SELECT resolved FROM integrity_issues")] == ["restored"]

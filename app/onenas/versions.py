@@ -164,7 +164,8 @@ def restore_version(conn, item_id: int, vid: int) -> str:
     """Write version vid over the file. The file as it is now is kept as a version first, so putting
     a version back can be undone: whatever it holds, also what was written since OneNAS last read it
     (the index's checksum is an hour old at times). Only what the bit-rot check found damaged isn't
-    kept (it isn't worth keeping). A file that can't be kept isn't written over."""
+    kept (it isn't worth keeping): one that can't be read is looked at by that check then and there.
+    A file that can't be kept isn't written over."""
     it = conn.execute("SELECT id, path, ext, hash, size, mtime FROM items WHERE id = %s", (item_id,)).fetchone()
     v = conn.execute("SELECT * FROM file_versions WHERE id = %s AND item_id = %s", (vid, item_id)).fetchone()
     if not it or not v:
@@ -173,13 +174,17 @@ def restore_version(conn, item_id: int, vid: int) -> str:
     if not os.path.isfile(src):
         raise HTTPException(410, "That version's copy is missing from .onenas-versions")
     full = os.path.join(config.DATA_ROOT, it["path"])
+    why = ""
     try:
         kept = _keep_now(conn, it)
     except OSError as e:
         log.info("couldn't keep %s as it is now: %s", it["path"], e)
-        kept = False
+        why = f" ({e.strerror or e})"
+        kept = _unreadable(conn, it)
     if not kept:
-        raise HTTPException(409, "The file as it is now couldn't be kept as a version, so it wasn't changed")
+        # In words that say what can be done: the version itself opens whatever became of the file.
+        raise HTTPException(409, f"The file as it is now couldn't be kept as a version first{why}, so it wasn't changed. "
+                                 "You can still open the earlier version and save it under another name")
     from . import intake
     tmp = ""
     try:
@@ -197,6 +202,9 @@ def restore_version(conn, item_id: int, vid: int) -> str:
         log.warning("couldn't put a version of %s back: %s%s", it["path"], e, f" (what was written of it is still beside it: {left})" if left else "")
         raise HTTPException(500, f"Couldn't put that version back: {e.strerror or e}. The file is as it was.") from e
     st = os.stat(full)
+    # It's a version OneNAS kept now: whatever the bit-rot check had found in the file is over. (Before the file's own
+    # row: the lists it was left out of, Duplicates', are kept until that changes.)
+    conn.execute("UPDATE integrity_issues SET resolved = 'restored', resolved_at = now() WHERE item_id = %s AND resolved IS NULL", (item_id,))
     conn.execute("UPDATE items SET hash = %s, size = %s, mtime = %s, status = 'new' WHERE id = %s",
                  (v["hash"], st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), item_id))
     conn.execute("UPDATE file_versions SET saved_at = now() WHERE id = %s", (vid,))     # it's the newest again
@@ -222,6 +230,20 @@ def _set_aside(tmp: str, store: str) -> str:
     except OSError:
         return name
     return ""
+
+
+def _unreadable(conn, it) -> bool:
+    """The file couldn't be kept as it is now. Is that because the disk doesn't give it back? Then there's nothing in it
+    to keep, and no reason to wait until the bit-rot check comes by in its turn, weeks from now perhaps: it looks at
+    this one file now, and what it finds is on Status like anything it finds. Not so a file that was saved since
+    OneNAS last read it, one OneNAS may not read, or one whose drive is away: those may be somebody's work."""
+    from . import integrity
+    if not it["hash"]:
+        return False                # never read as it is now: there's nothing to check it against
+    try:
+        return integrity.check_one(conn, it) == "unreadable"
+    except OSError:
+        return False
 
 
 def _keep_now(conn, it) -> bool:
