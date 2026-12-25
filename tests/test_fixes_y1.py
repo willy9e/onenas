@@ -747,6 +747,18 @@ def test_the_owner_undoes_all_of_a_change_made_by_asking_sensitive_pictures_too(
     assert cl.post(f"/api/ask/actions/{tagged['action_id']}/undo").json() == {"undone": 2, "skipped": []}
     assert _labels(night, bill) == {night: ([], None), bill: ([], None)}
     assert cl.post(f"/api/ask/actions/{tagged['action_id']}/undo").status_code == 404
+    # also while they hide such pictures by an option of their own, and so does anybody else who does: the change was theirs,
+    # and the page offers its Undo once. Left out, the tag stayed on the picture, and was there when they had it shown again
+    _account(cl, "Mom")
+    for who in (cl, _signin("Mom")):
+        assert cl.post(f"/api/items/{night}/sensitive", json={"on": False}).status_code == 200
+        tagged = _ask(who, "tag everything from Duke as power")
+        assert tagged["done"] == 2 and cl.post(f"/api/items/{night}/sensitive", json={"on": True}).status_code == 200
+        assert who.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+        assert who.get(f"/api/file/{night}").status_code == 404
+        assert who.post(f"/api/ask/actions/{tagged['action_id']}/undo").json() == {"undone": 2, "skipped": []}
+        assert _labels(night, bill) == {night: ([], None), bill: ([], None)}
+        assert who.post(f"/api/ask/actions/{tagged['action_id']}/undo").status_code == 404
 
 
 # ---------------------------------------------------------------- the add-ons' lists and zip files

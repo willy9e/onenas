@@ -430,8 +430,11 @@ def undo(aid: int, request: Request):
             mark = ("locked = CASE WHEN updated_at <= %s THEN %s ELSE locked END, "
                     "updated_at = CASE WHEN updated_at <= %s THEN coalesce(%s::timestamptz, updated_at) ELSE updated_at END")
             items = a["items"] if isinstance(a["items"], list) else json.loads(a["items"])
-            there = [r["id"] for r in c.execute("SELECT id FROM items WHERE id = ANY(%s)", ([x["id"] for x in items],))]
-            hidden = set(there) - set(accounts.seen(c, there))       # in somebody's private folder, or a sensitive picture it hides
+            there = c.execute("SELECT id, path, sensitive FROM items WHERE id = ANY(%s)", ([x["id"] for x in items],)).fetchall()
+            # In somebody's private folder, or a sensitive picture that the account is made to hide. Who hides those by an option
+            # of their own, the owner too, takes back all of it: they can have them shown again, and are offered the Undo once
+            kept = sensitive.made_to_hide(c)
+            hidden = {r["id"] for r in there} - {r["id"] for r in accounts.visible(there) if not (kept and r["sensitive"])}
             left = bool(hidden)
             rest, items = [x for x in items if x["id"] in hidden], [x for x in items if x["id"] not in hidden]
             for x in items:
