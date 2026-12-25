@@ -516,7 +516,8 @@ def _entries() -> Iterator[dict[str, Any]]:
             moved[r["to_path"]] = r
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = os.path.relpath(dirpath, _root())
-        dirnames[:] = [d for d in dirnames if not d.startswith(organize.TMP)]          # still being copied in
+        links = [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]       # to a folder: that's not in here
+        dirnames[:] = [d for d in dirnames if d not in links and not d.startswith(organize.TMP)]          # still being copied in
         for d in list(dirnames):
             rel = posixpath.join(rel_dir, d)
             if rel in moved and not _came_singly(rel, moved):      # a folder trashed whole: one entry
@@ -527,16 +528,16 @@ def _entries() -> Iterator[dict[str, Any]]:
                     for f in fs:
                         n += 1
                         try:
-                            b += os.path.getsize(os.path.join(dp, f))
+                            b += os.lstat(os.path.join(dp, f)).st_size
                         except OSError:
                             pass
                 yield {"path": rel, "from": moved[rel]["from_path"], "folder": True, "files": n, "bytes": b, "at": at}
                 dirnames.remove(d)
-        for f in filenames:
+        for f in filenames + links:
             full = os.path.join(dirpath, f)
             rel = posixpath.join(rel_dir, f)
             try:
-                size = os.path.getsize(full)
+                size = os.lstat(full).st_size               # a link's own
             except OSError:
                 continue
             was = moved[rel]["from_path"] if rel in moved else rel[len(TRASH) + 1:]
@@ -677,8 +678,9 @@ def _in_trash(rel):
     rel = organize.safe_rel(rel or "", exact=True)
     if not rel or not rel.startswith(TRASH + "/"):
         raise HTTPException(400, "That isn't in the Trash")
-    full = os.path.realpath(os.path.join(_root(), rel))
-    if not full.startswith(_trash_root() + os.sep) or not os.path.exists(full):
+    # (Not where a link leads to, when it is one: that's something else, or nothing)
+    full = os.path.join(os.path.realpath(os.path.join(_root(), posixpath.dirname(rel))), posixpath.basename(rel))
+    if not full.startswith(_trash_root() + os.sep) or not os.path.lexists(full):
         raise HTTPException(404, NOT_IN_TRASH)
     _was_seen(rel)
     return rel, full
@@ -782,9 +784,20 @@ def _delete(conn, full):
     _drop_empty(conn, full)
 
 
+def _size(full) -> int:
+    """The room that something in the Trash takes."""
+    inside = (os.path.join(dp, f) for dp, _, fs in os.walk(full) for f in fs)
+    size = 0
+    for f in [full] if os.path.islink(full) or not os.path.isdir(full) else inside:
+        with contextlib.suppress(OSError):
+            size += os.lstat(f).st_size
+    return size
+
+
 @router.post("/api/trash/delete")
 def delete_forever(request: Request, body: dict = Body(...)):
-    """Delete for good: {"paths": [...]} or {"all": true}. Owner only; the page asks first."""
+    """Delete for good: {"paths": [...]} or {"all": true}. Owner only; the page asks first. One that can't be deleted doesn't
+    stop the others: it's named in "errors", as in what's put back. Only when nothing could be is the answer why not."""
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can empty the Trash")
     before = organize.arrivals()
@@ -793,6 +806,8 @@ def delete_forever(request: Request, body: dict = Body(...)):
     else:
         paths = [str(p) for p in (body.get("paths") or [])][:5000]
     n, size = 0, 0
+    errors: list[str] = []
+    first: OSError | None = None
     with db.connect() as c:
         for p in paths:
             try:
@@ -802,15 +817,21 @@ def delete_forever(request: Request, body: dict = Body(...)):
                     # OneNAS was stopped: what goes first is settled first (organize.recover)
                     if organize.came_since(before, rel) or organize.noted(c)(rel):
                         continue
-                    size += sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(full) for f in fs) if os.path.isdir(full) else os.path.getsize(full)
+                    takes = _size(full)
                     _delete(c, full)
                     organize.forget_kept(c, rel)
-            except (HTTPException, organize.MoveError):
+            except HTTPException:                                   # it isn't in there any more
                 continue
-            n += 1
+            except (organize.MoveError, OSError) as e:
+                first = first or (e if isinstance(e, OSError) else None)
+                errors.append(f"{p}: {getattr(e, 'strerror', None) or e}")
+                continue
+            n, size = n + 1, size + takes
     if n:
         activity.log("delete", f"Deleted {n} item{'s' if n != 1 else ''} from the Trash for good ({size / 1e6:.1f} MB)", request)
-    return {"deleted": n, "bytes": size}
+    elif first:
+        raise HTTPException(500, f"The NAS couldn't delete that ({first.strerror or first}).")
+    return {"deleted": n, "bytes": size, "errors": errors[:20]}
 
 
 _not_there: set[str] = set()      # in trash_kept, and the file wasn't there when empty_old last looked

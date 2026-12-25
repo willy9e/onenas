@@ -1,4 +1,4 @@
-import type { Actions, PutBack, TrashEntry, TrashList } from "./types";
+import type { Actions, DeletedForGood, PutBack, TrashEntry, TrashList } from "./types";
 import { $$, api, esc, fmtBytes, fmtDate, guard, icon, need, toast } from "./dom";
 import { meRole } from "./router";
 import { pref } from "./prefs";
@@ -27,6 +27,14 @@ export const trPaths = () => [...S.trashSel].map(i => S.trash[i].path);
 
 export function trButtons() { const n = S.trashSel.size; $$<HTMLButtonElement>('[data-act="trRestoreSel"],[data-act="trDelSel"]').forEach((b) => { b.disabled = !n; b.textContent = b.dataset.act === "trRestoreSel" ? (n ? `Put back ${n}` : "Put back") : (n ? `Delete ${n} for good` : "Delete for good"); }); }
 
+/** Deletes some of it for good, or all, and says what went and what couldn't (and why the first of that couldn't) */
+async function forGood(body: { paths: string[] } | { all: true }) {
+  const r = await api<DeletedForGood>("/api/trash/delete", { method: "POST", body }), n = r.errors.length;
+  toast(!n && "all" in body ? `Emptied: ${fmtBytes(r.bytes)} freed`
+    : `Deleted ${r.deleted} (${fmtBytes(r.bytes)})${n ? `; ${n < 20 ? n : "20 or more"} couldn't be deleted: ${pathText(r.errors[0])}` : ""}`, n ? 6000 : undefined);
+  viewTrash();
+}
+
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   trPick: (el, e) => { e.stopPropagation(); const i = Number(el.dataset.i); el.checked ? S.trashSel.add(i) : S.trashSel.delete(i); trButtons(); },
@@ -34,7 +42,7 @@ export const actions = {
   trRestoreSel: () => guard(async () => { const paths = trPaths(), r = await api<PutBack>("/api/trash/restore", { method: "POST", body: { paths } }), left = paths.length - r.restored;
     toast(`Put back ${r.restored}${left > 0 ? `; ${left} couldn't be put back` : ""}`, left > 0 ? 4000 : undefined); viewTrash(); }),
   trDelSel: () => guard(async () => { const n = S.trashSel.size; if (!confirm(`Delete ${n} item${n === 1 ? "" : "s"} for good? This can't be undone.`)) return;
-    const r = await api<{ deleted: number; bytes: number }>("/api/trash/delete", { method: "POST", body: { paths: trPaths() } }); toast(`Deleted ${r.deleted} (${fmtBytes(r.bytes)})`); viewTrash(); }),
+    await forGood({ paths: trPaths() }); }),
   trEmpty: () => guard(async () => { if (pref("trash.confirm") && !confirm(`Empty the Trash? Everything in it (${total.toLocaleString()} item${total === 1 ? "" : "s"}) is deleted for good. This can't be undone.`)) return;
-    const r = await api<{ deleted: number; bytes: number }>("/api/trash/delete", { method: "POST", body: { all: true } }); toast(`Emptied: ${fmtBytes(r.bytes)} freed`); viewTrash(); }),
+    await forGood({ all: true }); }),
 } satisfies Actions;

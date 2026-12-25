@@ -1,7 +1,9 @@
 """The Trash: what's in it and since when, putting things back, and emptying it."""
+import errno
 import os
 import stat
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -430,3 +432,97 @@ def test_the_original_of_a_searchable_copy_is_no_more_open_than_it_was(cl):
             f.write(b"its searchable copy")
     assert _here("_originals/Users/Ann/scan.pdf")
     assert _rights("_originals", "_originals/Users", "_originals/Users/Ann") == ["0o775", *_rights("Users"), "0o700"]
+
+
+# ---------------------------------------------------------------- deleting for good
+def _stuck(monkeypatch, *names):
+    """The disk says no when one of these is to be deleted."""
+    from onenas import files
+    delete = files._delete
+
+    def _delete(*a):
+        if os.path.basename(a[-1]) in names:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), a[-1])
+        delete(*a)
+    monkeypatch.setattr(files, "_delete", _delete)
+
+
+def _said():
+    return [r["detail"] for r in _rows("SELECT detail FROM activity WHERE kind = 'delete' AND detail LIKE %s ORDER BY id", "Deleted%")]
+
+
+def test_one_thing_that_cant_be_deleted_doesnt_keep_the_rest_in_the_trash(cl, monkeypatch):
+    """Empty Trash stopped there with a server error: what had gone before it was in no list of what was done, the rest stayed,
+    and every new try stopped at the same thing."""
+    _trash(cl, _file("Docs/a.txt", b"12345"))
+    _trash(cl, _file("stuck.txt"))
+    _trash(cl, _file("b.txt", b"123"))
+    _stuck(monkeypatch, "stuck.txt")
+    r = cl.post("/api/trash/delete", json={"all": True})
+    assert (r.status_code, r.json()) == (200, {"deleted": 2, "bytes": 8, "errors": ["_to_delete/stuck.txt: Permission denied"]})
+    assert os.listdir(_full("_to_delete")) == ["stuck.txt"] and _said() == ["Deleted 2 items from the Trash for good (0.0 MB)"]
+    # when nothing could be deleted, that's the answer: "0 deleted" would be taken for an empty Trash
+    for body in ({"all": True}, {"paths": ["_to_delete/stuck.txt", "_to_delete/b.txt"]}):
+        r = cl.post("/api/trash/delete", json=body)
+        assert (r.status_code, r.json()) == (500, {"detail": "The NAS couldn't delete that (Permission denied)."})
+    assert len(_said()) == 1 and [e[1] for e in _listed(cl)] == ["stuck.txt"]
+    # and what isn't there any more is no trouble
+    assert cl.post("/api/trash/delete", json={"paths": ["_to_delete/b.txt"]}).json() == {"deleted": 0, "bytes": 0, "errors": []}
+
+
+def test_what_is_busy_in_the_trash_is_said_to_be(cl, monkeypatch):
+    """Something in the Trash that's just being put back, to another drive say, isn't deleted meanwhile. Nothing told of that."""
+    from onenas import organize
+    monkeypatch.setattr(organize, "TURN", 0.2)
+    _trash(cl, _file("busy.txt"), _file("a.txt"))
+    with organize.on_its_way("_to_delete/busy.txt", "busy.txt"):
+        with ThreadPoolExecutor(1) as other:
+            r = other.submit(cl.post, "/api/trash/delete", json={"all": True}).result()
+    assert r.json() == {"deleted": 1, "bytes": 1, "errors": ["_to_delete/busy.txt: OneNAS is still busy with something there. Try again in a while"]}
+
+
+def test_a_folder_with_a_link_that_leads_nowhere_is_deleted_like_any_other(cl):
+    """A link to something beside its folder leads nowhere as soon as that folder is in the Trash. Its size was asked of what it
+    points to, so such a folder could never be deleted there, nor anything after it."""
+    _file("Work/Site/page.txt", b"123")
+    _file("Work/logo.txt")
+    os.symlink("../logo.txt", _full("Work/Site/logo.txt"))
+    _trash(cl, _file("a.txt"), folders=["Work/Site"])
+    size = 4 + os.lstat(_full("_to_delete/Work/Site/logo.txt")).st_size
+    assert cl.get("/api/trash").json()["bytes"] == size
+    assert cl.post("/api/trash/delete", json={"all": True}).json() == {"deleted": 2, "bytes": size, "errors": []}
+    assert os.listdir(_full("_to_delete")) == [] and _here("Work/logo.txt")
+
+
+def test_a_link_in_the_trash_is_a_thing_of_its_own(cl):
+    """Of a folder that somebody moved in by hand each file is listed by itself. "Delete for good" for a link in there deleted the
+    file it points to, which nobody had asked for; and one to a folder, or one that leads nowhere, wasn't listed at all, so it
+    stayed for good."""
+    _file("Hand/a.txt")
+    os.symlink("a.txt", _full("Hand/link.txt"))
+    os.symlink("nowhere.txt", _full("Hand/gone.txt"))
+    _by_hand("Hand")
+    assert [e[1] for e in _listed(cl)] == ["Hand/a.txt", "Hand/gone.txt", "Hand/link.txt"]
+    assert cl.post("/api/trash/delete", json={"paths": ["_to_delete/Hand/link.txt"]}).json()["deleted"] == 1
+    assert sorted(os.listdir(_full("_to_delete/Hand"))) == ["a.txt", "gone.txt"]
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/Hand/gone.txt"]}).json()["paths"] == ["Hand/gone.txt"]
+    assert os.readlink(_full("Hand/gone.txt")) == "nowhere.txt"
+    # one to a folder is no way out of the Trash: what it leads to isn't in there
+    os.symlink(_full("Hand"), _full("_to_delete/Hand/out"))
+    for sent in ("_to_delete/Hand/out/gone.txt", "_to_delete/Hand/..", "_to_delete/..", "_to_delete/../Hand", "_to_delete/Hand/../../Hand"):
+        assert cl.post("/api/trash/delete", json={"paths": [sent]}).json()["deleted"] == 0, sent
+    assert _listed(cl) == [("_to_delete/Hand/a.txt", "Hand/a.txt", False), ("_to_delete/Hand/out", "Hand/out", False)]
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/Hand/out"]}).json()["paths"] == ["Hand/out"]
+    os.rename(_full("Hand/out"), _full("_to_delete/Hand/out"))
+    assert cl.post("/api/trash/delete", json={"all": True}).json()["deleted"] == 2 and os.listdir(_full("_to_delete")) == []
+    assert os.path.islink(_full("Hand/gone.txt"))
+
+
+def test_a_link_to_a_folder_takes_no_more_room_than_a_link(cl):
+    """A link to a folder that OneNAS put into the Trash itself was listed with all that's in that folder: "Empty Trash" was to free
+    room that stays taken."""
+    _file("Films/long.mkv", b"x" * 5000)
+    os.symlink(_full("Films"), _full("Shortcut"))
+    _trash(cl, folders=["Shortcut"])
+    assert _listed(cl) == [("_to_delete/Shortcut", "Shortcut", False)] and cl.get("/api/trash").json()["bytes"] < 100
+    assert cl.post("/api/trash/delete", json={"all": True}).json()["bytes"] < 100 and _here("Films/long.mkv")

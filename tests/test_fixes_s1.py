@@ -562,7 +562,7 @@ def test_the_trash_lists_the_newest_and_counts_everything(cl, monkeypatch):
     t = cl.get("/api/trash").json()
     assert len(t["items"]) == 13 and (t["total"], t["more"], t["bytes"]) == (13, 0, 83)
     assert [e["path"] for e in files.trash_entries()] == [e["path"] for e in t["items"]]
-    assert cl.post("/api/trash/delete", json={"all": True}).json() == {"deleted": 13, "bytes": 83}
+    assert cl.post("/api/trash/delete", json={"all": True}).json() == {"deleted": 13, "bytes": 83, "errors": []}
     assert cl.get("/api/trash").json() == {"items": [], "bytes": 0, "days": 30, "total": 0, "more": 0}
 
 
