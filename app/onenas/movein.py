@@ -401,20 +401,23 @@ def folder(request: Request, body: dict = Body(...)):
             # have just come to a name would go on with the ones that had left it. What's in a folder then is there
             # and not where it's said to be. Where no other folder moves in, it takes half of the files to say so:
             # the pages offer this for a folder with fewer than that found, and what they ask for has to go.
+            moves = []                  # of each folder: whether more of its files are where this puts them
             for old, new in pairs:
                 got = _sample(c, old)
-                there = _here(got)
-                if there > _here([new + p[len(old):] for p in got]) and (old in taken or there * 2 >= len(got)):
+                there, then = _here(got), _here([new + p[len(old):] for p in got])
+                moves.append(then > there)
+                if there > then and (old in taken or there * 2 >= len(got)):
                     raise HTTPException(409, f"On this NAS more of the files of {old} are in {old} than in {new}, so nothing was changed. You may have said already where your folders are now: look at the list again.")
             # While the files are still being copied here, nothing on the disk says any of that. So the last telling is
             # kept, with some of the files it moved, until "They're here": the very same folders told again while those
             # files are still where it put them is that telling a second time. (Anything else is taken at its word, so
-            # a wrong one can be put right.)
+            # a wrong one can be put right. When two folders never changed places, it's the same words that put that
+            # right: they count as soon as the files on the disk bear them out, for each of the folders.)
             try:
                 last = [(str(old), str(new), [int(i) for i in some]) for old, new, some in json.loads(db.get_state(c, TOLD) or "[]")]
             except (ValueError, TypeError):
                 last = []
-            if sorted((old, new) for old, new, _ in last) == sorted(pairs):
+            if not all(moves) and sorted((old, new) for old, new, _ in last) == sorted(pairs):
                 for old, new, some in last:
                     if c.execute("SELECT 1 FROM items WHERE id = ANY(%s) AND path LIKE %s LIMIT 1", (some, files._like(new) + "/%")).fetchone():
                         raise HTTPException(409, f"You've said already that {old} is now {new}, so nothing was changed. Look at the list again.")

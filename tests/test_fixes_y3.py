@@ -817,6 +817,31 @@ def test_folders_that_changed_places_told_twice_before_their_files_are_here_chan
     assert tell(pairs=swap).status_code == 200 and set(_index()) == set(right)
 
 
+def test_two_folders_said_by_mistake_to_have_changed_places_can_be_put_right(own):
+    """Saying it once more is also how that's put right, and the page asks for just that: with the files here, both folders are
+    "not found" where the mistake put them, and each is offered to be in the other one."""
+    _restored(("P1/a.txt", "one"), ("P2/b.txt", "two"))
+    for d in ("P1", "P2"):                                  # neither has gone anywhere
+        os.makedirs(_full(d))
+    was = _index()
+    again = lambda *to: own.post("/api/move/folder", json={"pairs": [{"from": f"P{n}", "to": t} for n, t in enumerate(to or ("P2", "P1"), 1)]}).status_code
+    assert again() == 200 and set(_index()) == {"P2/a.txt", "P1/b.txt"}
+    assert again() == 409                                   # nothing here to tell by: it's the same thing said twice
+    _write("P1/a.txt", b"one")
+    assert again() == 409 and set(_index()) == {"P2/a.txt", "P1/b.txt"}        # nor by one of the two
+    _write("P2/b.txt", b"two")
+    assert [f["found"] for f in own.get("/api/move").json()["folders"]] == [0, 0]
+    assert again() == 200 and _index() == was
+    assert again() == 409 and _index() == was               # and now what's on the disk says that it's right
+    # A chain of new names isn't put right by itself, so that stays the same thing said twice, also where the disk seems to
+    # bear it out: what has come to P3 so far has the names of the files that are still on their way to P2
+    _restored(("P1/x.txt", "one"), ("P2/x.txt", "two"))
+    _write("P3/x.txt", b"two")
+    assert again("P2", "P3") == 200
+    was = _index()
+    assert set(was) == {"P2/x.txt", "P3/x.txt"} and again("P2", "P3") == 409 and _index() == was
+
+
 def test_a_backup_put_back_remembers_nothing_said_about_its_folders(nas):
     """The last telling is kept in the database, so a backup made while one NAS waited for its files brings it along: on the
     NAS it's put back on, nothing has been said yet."""
