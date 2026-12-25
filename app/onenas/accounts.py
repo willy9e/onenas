@@ -196,6 +196,31 @@ def _in(path: str, folders: Iterable[str]) -> bool:
     return False
 
 
+def spelled(folder: str) -> str:
+    """A folder's path with each name as the disk has it. Some take users for Users, but scans list what's in there by the
+    one name it has, and lists go by the letters."""
+    at = ""
+    for name in folder.split("/"):
+        here = posixpath.join(at, name)
+        try:
+            names = os.listdir(os.path.join(config.DATA_ROOT, at))
+        except OSError:                         # one that may be gone through but not listed
+            names = [name]
+        if name not in names:
+            alike = (posixpath.join(at, n) for n in names if _alike(n) == _alike(name))
+            here = next((p for p in alike if organize._same_file(p, here)), here)
+        at = here
+    return at
+
+
+def among_homes(path: str) -> str:
+    """The path of something in the folder that all private ones are in, by that one's own name (follow_homes): it may have
+    been typed otherwise. Under another it would be listed for everybody."""
+    n = config.HOMES_FOLDER.count("/") + 1
+    parts = path.split("/")
+    return "/".join([config.HOMES_FOLDER, *parts[n:]]) if parts[n:] and _in("/".join(parts[:n]), [config.HOMES_FOLDER]) else path
+
+
 def before_moved(path: str) -> str:
     """Where a file in the Trash or among the kept originals came from: a private one is still private there."""
     for top in ("_to_delete/", "_originals/"):
@@ -802,11 +827,25 @@ def _unshare_homes(conn) -> None:
         activity.log("security", f"Ended {n} share{'s' if n != 1 else ''} of the folder everybody's private folders are in", conn=conn, who="")
 
 
+def follow_homes(conn) -> None:
+    """Goes by the name that the folder with all private ones in it has on the disk. That can be users for Users, where the
+    disk takes the two for one: it was there as that, or somebody calls it so by now. Scans list by that name what's in it,
+    and only what's in the folder by the name that's in Settings is kept from the other accounts' lists."""
+    was = config.HOMES_FOLDER
+    if (now := spelled(was)) == was:
+        return
+    with conn.transaction():
+        organize._did_folder(conn, {"what": "folder", "from_path": was, "to_path": now, "gone": False, "part": False})
+    config.refresh(conn, max_age=0)
+    log.info("the folder for private files is called %s on the disk, not %s", now, was)
+
+
 def ensure_homes() -> None:
     """Every account's home folder (at start, for accounts made before home folders existed)."""
     try:
         with db.connect() as c:
             config.refresh(c, max_age=0)        # where they are is a setting, and none has been read yet at that moment
+            follow_homes(c)
             _unshare_homes(c)
             for r in c.execute("SELECT name FROM users WHERE NOT disabled"):
                 ensure_home(r["name"])

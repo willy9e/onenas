@@ -737,3 +737,62 @@ def test_the_owner_is_told_of_two_accounts_with_one_private_folder(cl):
     assert cl.put(f"/api/accounts/{bob}", json={"name": "Bob"}).status_code == 200
     assert told() == {"Ann": None, "Bob": None, "Cleo": None}
     assert [_signin(n).get(f"/api/items/{diary}").status_code for n in ("Ann", "Bob")] == [200, 404] and os.listdir(_full("Users/Bob")) == []
+
+
+# ---------------------------------------------------------------- a disk that takes users for Users
+def test_private_files_are_private_on_a_disk_that_calls_the_folder_users(cl):
+    """Some disks take users for Users (a TrueNAS dataset made for SMB, an exFAT or NTFS drive, a Mac's). Where the folder was
+    there as users already, scans listed what's in it by that name, and the lists only kept private what's in Users: every
+    account's search had everybody's private files, with a line of their text."""
+    from onenas import accounts, config
+    if not _one_for_both():
+        pytest.skip("this disk tells users from Users")
+    _folder("users")
+    _account(cl, "Ann"), _account(cl, "Bob")
+    ann, bob = _signin("Ann"), _signin("Bob")
+    _write("users/Ann/Diary/may.txt"), _write("users/Bob/b.txt"), _write("Family/x.txt")
+    links = _links(ann, "Users/Ann/Diary")
+    _scan()
+    diary = _rows("SELECT id FROM items WHERE name = 'may.txt'")[0]["id"]
+
+    def private(top):
+        assert _finds(bob) == ["Family/x.txt", f"{top}/Bob/b.txt"] and _finds(ann) == ["Family/x.txt", f"{top}/Ann/Diary/may.txt"]
+        assert config.HOMES_FOLDER == top and sorted(_known()) == ["Family/x.txt", f"{top}/Ann/Diary/may.txt", f"{top}/Bob/b.txt"]
+        assert ann.get("/api/me").json()["home"] == f"{top}/Ann" and ann.get(f"/api/items/{diary}").status_code == 200
+        for way in ("users", "Users", "USERS"):
+            assert [f["name"] for f in ann.get("/api/browse", params={"path": f"{way}/Ann/Diary"}).json()["files"]] == ["may.txt"], way
+            assert bob.get("/api/browse", params={"path": f"{way}/Ann/Diary"}).status_code == 404
+        assert [_anyone().get(link).status_code for link in links] == [200, 200]
+    private("users")
+    # by any other spelling in Settings it's this folder all the same
+    assert cl.put("/api/settings", json={"homes_folder": "USERS"}).status_code == 200
+    private("users")
+    # somebody calls it Users after all, in the NAS's own file manager: the next scan finds what it knew
+    os.rename(_full("users"), _full("Users"))
+    _scan()
+    private("Users")
+    # and at a start, on a NAS where scans have listed them by the other name since before
+    os.rename(_full("Users"), _full("uSers"))
+    _rows("UPDATE items SET path = 'uSers' || substr(path, 6) WHERE path LIKE 'Users/%%' RETURNING id")
+    assert "uSers/Ann/Diary/may.txt" in _finds(bob)
+    accounts.ensure_homes()
+    private("uSers")
+    # A page that has been open since before asks for it by the name it had, and what's put in there is as private
+    r = ann.post("/api/fs/upload", params={"path": "Users/Ann", "name": "june.txt"}, content=b"x")
+    assert r.status_code == 200 and "uSers/Ann/june.txt" in _finds(ann) and _finds(bob) == ["Family/x.txt", "uSers/Bob/b.txt"]
+
+
+def test_a_folder_thats_only_called_nearly_the_same_is_everybodys(cl):
+    """(As it was before the fix above, which goes by what the disk says.) To a disk that tells them apart, a folder with nearly
+    the name of the one that private folders are in is another folder, there first or beside it."""
+    from onenas import accounts, config
+    _write("Users./b.txt")                                  # alike as users is, and another folder on every disk but a Windows one
+    accounts.ensure_homes()
+    _scan()
+    _account(cl, "Bob")
+    assert os.path.isdir(_full("Users/Bob")) and config.HOMES_FOLDER == "Users" and _finds(_signin("Bob")) == ["Users./b.txt"]
+    _write("Users/Bob/mine.txt")
+    accounts.ensure_homes()
+    _scan()
+    assert config.HOMES_FOLDER == "Users" and _finds(_signin("Bob")) == ["Users./b.txt", "Users/Bob/mine.txt"]
+    assert cl.put("/api/settings", json={"homes_folder": "Users."}).status_code == 200 and config.HOMES_FOLDER == "Users."

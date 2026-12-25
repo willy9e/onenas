@@ -163,7 +163,7 @@ def known_as(conn, rel: str) -> str:
     inside it, or another volume, it's the same place, and somebody's private one, locked or OneNAS's own there as well: asked
     for as Volume2/@home/me/Users/Dad it's Users/Dad. The disk is asked, and not what the last scan met (main_twice): the
     volume may have been added since."""
-    from . import locked, storage
+    from . import accounts, locked, storage
     volumes = [d["name"] for d in storage.configured(conn)]
     first: dict[tuple[int, int], str] = {}
     while (parts := rel.split("/"))[0] in volumes:
@@ -180,7 +180,7 @@ def known_as(conn, rel: str) -> str:
                 break
         else:
             break
-    return rel
+    return accounts.among_homes(rel)
 
 
 # One file, added or looked at again outside a scan. seen_at is the database's own time, as for everything
@@ -348,6 +348,8 @@ def scan(conn, sub=None):
     away = storage.offline(conn)
     note_away(conn, away)
     vols = [d["name"] for d in storage.configured(conn)]            # in their order: walk goes by it
+    from . import accounts
+    accounts.follow_homes(conn)          # before anything's listed that is somebody's own
     left_out = set(config.EXCLUDE_FOLDERS)
     forget_excluded(conn)
     forget_system(conn)
