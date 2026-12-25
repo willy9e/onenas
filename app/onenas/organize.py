@@ -368,10 +368,11 @@ def _full(rel: str) -> str:
     return os.path.join(config.DATA_ROOT, rel)
 
 
-def _sig(st: os.stat_result) -> tuple[int, int]:
-    """What a file is known by while it's copied: its size and its date. Not the disk's number for it, which exFAT makes up
-    anew each time."""
-    return st.st_size, st.st_mtime_ns
+def _sig(st: os.stat_result) -> tuple[int, int, int]:
+    """What a file is known by while it's copied: its size, its date, and when the disk last wrote anything down about it. (A
+    program can give a file back the date it had, as those with encrypted containers do.) Not the disk's number for it, which
+    exFAT makes up anew each time."""
+    return st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
 def _noreplace(src: str, dst: str) -> bool:
@@ -456,7 +457,7 @@ def _transfer(src: str, dst: str, tmp: str) -> None:
         log.warning("moved %s, but something in it changed or couldn't be removed and is still there", src)
 
 
-def _copy(src: str, dst: str, was: dict[str, tuple[int, int]]) -> None:
+def _copy(src: str, dst: str, was: dict[str, tuple[int, int, int]]) -> None:
     """A file, a link as the link it is, or a folder with all that `was` in it when the move began: what's being
     saved there now may not be whole yet, and stays (_take_away). This ends at the first thing that can't be
     copied: the rest, maybe hours of it, would only be taken away again."""
@@ -480,8 +481,10 @@ def _copy(src: str, dst: str, was: dict[str, tuple[int, int]]) -> None:
     elif not stat.S_ISREG(os.lstat(src).st_mode):
         raise MoveError(f"{name} isn't a file or a folder, so it can't go to another drive")
     else:
+        before = _sig(os.lstat(src))
         _copy_data(src, dst)
-        if os.lstat(dst).st_size != os.lstat(src).st_size:
+        # Written to while it was read, as a virtual machine's disk is all the time, the copy may be half of the one and half of the other
+        if os.lstat(dst).st_size != before[0] or not _as_it_was(src, before, dst):
             raise MoveError(f"{name} changed while it was being copied")
     _same_owner(src, dst)
     try:
@@ -491,6 +494,18 @@ def _copy(src: str, dst: str, was: dict[str, tuple[int, int]]) -> None:
         # move something there. A file's date has to be right, though: it may be all that tells when a photo was taken
         if e.errno not in NO_RIGHTS or not (folder or link) and abs(os.lstat(dst).st_mtime - os.lstat(src).st_mtime) >= 2:
             raise
+
+
+def _as_it_was(path: str, had: tuple[int, int, int], copy: str) -> bool:
+    """Is a file or a link still what it was when it was copied? A drive that keeps dates to two seconds knows one it has just been
+    given to the nanosecond for a while. So a date that's only that much off may be the same one, or the file was saved
+    again right then: what's in it tells. It does too when the disk has only written down something else about it: its
+    rights, say, or another date and then this one again."""
+    now = _sig(os.lstat(path))
+    if now == had or now[0] != had[0] or abs(now[1] - had[1]) >= 2_000_000_000:
+        return now == had
+    holds = os.readlink if os.path.islink(path) else _digest
+    return holds(path) == holds(copy)
 
 
 def _copy_data(src: str, dst: str) -> None:
@@ -524,7 +539,7 @@ def _same_owner(src: str, dst: str) -> None:
         os.chown(dst, st.st_uid, st.st_gid, follow_symlinks=False)
 
 
-def _stamps(path: str, folder: bool) -> dict[str, tuple[int, int]]:
+def _stamps(path: str, folder: bool) -> dict[str, tuple[int, int, int]]:
     """The size and date of a file, or of every file and link in a folder."""
     files = [path] if not folder else [os.path.join(d, n) for d, dirs, names in os.walk(path)
                                        for n in [*names, *(x for x in dirs if os.path.islink(os.path.join(d, x)))]]
@@ -535,7 +550,7 @@ def _stamps(path: str, folder: bool) -> dict[str, tuple[int, int]]:
     return out
 
 
-def _take_away(src: str, dst: str, folder: bool, was: dict[str, tuple[int, int]]) -> Exception | None:
+def _take_away(src: str, dst: str, folder: bool, was: dict[str, tuple[int, int, int]]) -> Exception | None:
     """Take the original away once its copy has its place: only the files that are in the copy, and as they are
     there. What was saved into a folder or changed while the rest was being copied stays where it is.
     Returns why, when nothing could be taken away and the original is as it was."""
@@ -543,13 +558,11 @@ def _take_away(src: str, dst: str, folder: bool, was: dict[str, tuple[int, int]]
     for f, had in was.items():
         copy = dst + f[len(src):]
         try:
-            now = _sig(os.lstat(f))
+            os.lstat(f)
             if not os.path.lexists(copy):       # it was away while its folder was copied, or the drive is now
                 changed = changed or MoveError(f"the copy of {os.path.basename(f)} isn't there")
                 continue
-            # A drive that keeps dates to two seconds knows one it has just been given to the nanosecond for a while. So a
-            # date that's only that much off may be the same one, or the file was saved again right then: what's in it tells
-            if now != had and (now[0] != had[0] or abs(now[1] - had[1]) >= 2_000_000_000 or os.path.islink(f) or _digest(f) != _digest(copy)):
+            if not _as_it_was(f, had, copy):
                 changed = changed or MoveError(f"{os.path.basename(f)} changed while it was being copied")
                 continue
             os.unlink(f)

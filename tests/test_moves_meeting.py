@@ -388,3 +388,36 @@ def test_a_move_is_on_the_disk_before_its_told(nas, monkeypatch, kind):
         monkeypatch.setattr(os, n, f)
     carry_out(way.do, nas)
     assert left == [["renamed"]]
+
+
+# ---------------------------------------------------------------- written into while it's copied
+@pytest.mark.parametrize("when", ["as it's read", "before the original goes"])
+@pytest.mark.parametrize("alone", [True, False], ids=["a file", "in a folder"])
+def test_a_file_that_a_program_writes_into_while_its_copied(nas, monkeypatch, when, alone):
+    """A container that VeraCrypt keeps files in, say: as big as ever whatever is put into it, and when it's closed it gets the date back
+    that it had. A copy with half of the one and half of the other, or without what was saved last, isn't what the original goes for."""
+    from onenas import organize
+    image, other_one = "C/Box/image.hc", _known("C/Box/a.jpg")
+    i = _known(image)
+    old, new, had = b"1" * 40, b"2" * 40, _full(image)
+    _write(image, old)
+    _scan()
+    os.makedirs(_full(f"{DISK}/To"))
+
+    def writes():
+        st = os.stat(had)
+        with open(had, "r+b") as f:
+            f.write(new)
+        os.utime(had, ns=(st.st_atime_ns, st.st_mtime_ns))
+    data, put = organize._copy_data, organize._give
+    if when == "as it's read":
+        monkeypatch.setattr(organize, "_copy_data", lambda src, dst: (data(src, dst), src == had and writes())[0])
+    else:
+        monkeypatch.setattr(organize, "_give", lambda part, dst: (put(part, dst), writes())[0])
+    r = nas.post("/api/fs/move", json={**({"item_ids": [i]} if alone else {"folders": ["C/Box"]}), "to": f"{DISK}/To"}).json()
+    _settle(monkeypatch)
+    there = _places()[0]
+    assert there[new] == [image] and (alone or when == "before the original goes" or old not in there)
+    if alone or when == "as it's read":
+        assert r["moved"] == 0 and r["errors"][0].endswith("image.hc changed while it was being copied") and old not in there
+        assert _at(image) == i and _at("C/Box/a.jpg") == other_one
