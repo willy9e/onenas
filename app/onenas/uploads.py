@@ -157,44 +157,47 @@ async def receive(token: str, request: Request, name: str = Query(...), who: str
                 full = files._into(c, rel)
             fname = files._name(name.translate(organize.UNSEEN))
             files._fits(there, fname)           # said now, not after all of the file has been sent
-            organize.make_dirs(full)
-            return link, full, fname, max(0, min(link["max_bytes"] - link["bytes"], shutil.disk_usage(full).free - KEEP_FREE))
+            with files._disk():
+                organize.make_dirs(full)
+                free = shutil.disk_usage(full).free
+            return link, full, fname, max(0, min(link["max_bytes"] - link["bytes"], free - KEEP_FREE))
         link, full, fname, room = await pool(begin)
         if int(request.headers.get("content-length") or 0) > room:
             raise HTTPException(413, "That's more than this link has room for")
-        size, (fd, tmp) = 0, await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
-        try:
-            out = os.fdopen(fd, "wb")
+        with files._disk():
+            size, (fd, tmp) = 0, await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
             try:
-                async for chunk in files._unless_silent(request).stream():
-                    size += len(chunk)
-                    if size > room:
-                        raise HTTPException(413, "That's more than this link has room for")
-                    await pool(out.write, chunk)
-            finally:
-                await pool(out.close)           # on a thread too (files.upload)
-            def finish():
-                want = livephoto.spot(tmp, os.path.join(full, fname))
-                with db.connect() as c:
-                    # counted before it's put in place, in one step, so uploads side by side can't go over the limit
-                    ok = c.execute("""UPDATE upload_links SET files = files + 1, bytes = bytes + %s, last_used = now()
-                                      WHERE id = %s AND revoked_at IS NULL AND bytes + %s <= max_bytes RETURNING id""", (size, link["id"], size)).fetchone()
-                    if not ok:
-                        raise HTTPException(413, "That's more than this link has room for")
-                    organize.match_owner(tmp, full)
-                    dest = organize.place(tmp, want)
-                    rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
-                    if files._scans_keep(c, rel):
-                        scanner.index_one(c, rel)
-                    _tell(c, link, who.strip())
-                    return rel
-            rel = await pool(finish)
-        except BaseException:
-            try:
-                await pool(os.unlink, tmp)
-            except OSError:
-                pass
-            raise
+                out = os.fdopen(fd, "wb")
+                try:
+                    async for chunk in files._unless_silent(request).stream():
+                        size += len(chunk)
+                        if size > room:
+                            raise HTTPException(413, "That's more than this link has room for")
+                        await pool(out.write, chunk)
+                finally:
+                    await pool(out.close)           # on a thread too (files.upload)
+                def finish():
+                    want = livephoto.spot(tmp, os.path.join(full, fname))
+                    with db.connect() as c:
+                        # counted before it's put in place, in one step, so uploads side by side can't go over the limit
+                        ok = c.execute("""UPDATE upload_links SET files = files + 1, bytes = bytes + %s, last_used = now()
+                                          WHERE id = %s AND revoked_at IS NULL AND bytes + %s <= max_bytes RETURNING id""", (size, link["id"], size)).fetchone()
+                        if not ok:
+                            raise HTTPException(413, "That's more than this link has room for")
+                        organize.match_owner(tmp, full)
+                        dest = organize.place(tmp, want)
+                        rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
+                        if files._scans_keep(c, rel):
+                            scanner.index_one(c, rel)
+                        _tell(c, link, who.strip())
+                        return rel
+                rel = await pool(finish)
+            except BaseException:
+                try:
+                    await pool(os.unlink, tmp)
+                except OSError:
+                    pass
+                raise
     finally:
         _slots.release()
     await pool(activity.log, "move", f"Received {rel} through an upload link", request, dedupe=60, who=who.strip() or "(upload link)")

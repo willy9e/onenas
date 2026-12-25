@@ -1,6 +1,7 @@
 """Files on their way in from Browse, upload links, phones and scans, and what's left of them when something goes
 wrong on the way (files.py, uploads.py, phone.py, capture.py, organize.py)."""
 import asyncio
+import errno
 import io
 import json
 import os
@@ -327,3 +328,77 @@ def test_a_live_photo_that_is_filed_keeps_its_clip(cl, tmp_path_factory, way):
                 it = c.execute("SELECT * FROM items WHERE id = %s", (i,)).fetchone()
                 organize.approve(c, organize.propose(c, it, {"confidence": 1.0, "suggested_folder": "In", "suggested_name": "", "reason": "Automation: phone"}))
     assert _whose() == {"IMG_7.JPG": "ann", "IMG_7 (2).JPG": "bob", "IMG_7 (2).MOV": "bob"}
+
+
+# ---------------------------------------------------------------- what the disk refuses
+def _page(cl, monkeypatch, tmp_path_factory):
+    """A photographed page waiting in the cache, as a save names it: all of the photo is the page."""
+    from PIL import Image
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path_factory.getbasetemp() / "y8-cache"))
+    b = io.BytesIO()
+    Image.new("RGB", (300, 400), "white").save(b, "JPEG")
+    r = cl.post("/api/capture/page", content=b.getvalue(), headers={"Content-Type": "image/jpeg"})
+    assert r.status_code == 200, r.text
+    return {"id": r.json()["id"], "corners": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+
+
+def _pdf(words="A page"):
+    from reportlab.pdfgen import canvas
+    b = io.BytesIO()
+    c = canvas.Canvas(b)
+    c.drawString(72, 720, words)
+    c.showPage()
+    c.save()
+    return b.getvalue()
+
+
+@pytest.mark.parametrize("way", ["an upload link", "a phone", "a scan", "the PDF tools"])
+def test_a_full_nas_says_so_whoever_sends(cl, monkeypatch, tmp_path_factory, way):
+    """Browse's upload says "The NAS is full"; the other ways in were a server error without a word. None of what they say
+    is a 403, which the phone's photo backup takes to mean that this account may not add files."""
+    from onenas import files, organize
+    os.makedirs(_full("Docs"))
+    if way in ("an upload link", "a phone"):
+        send = _arrives(cl, way)
+        go = lambda: send("a.txt", b"x" * 5000)
+    elif way == "a scan":
+        page = _page(cl, monkeypatch, tmp_path_factory)
+        go = lambda: cl.post("/api/capture/save", json={"pages": [page], "name": "Paper", "folder": "In"})
+    else:
+        doc = _file("Docs/doc.pdf", _pdf())
+        go = lambda: cl.post("/api/pdf/save", json={"name": "one", "folder": "In", "pages": [{"item": doc, "page": 0}]})
+
+    def no(code):
+        def refuses(*a, **k):
+            raise OSError(code, os.strerror(code))
+        return refuses
+
+    class Full(io.FileIO):              # a file on a disk with no room left
+        write = no(errno.ENOSPC)
+    for code, status, words in ((errno.ENOSPC, 507, "The NAS is full"), (errno.EACCES, 500, "The NAS couldn't write there (Permission denied)."),
+                                (errno.ENOENT, 409, "That folder isn't there any more. It may have been moved or renamed just now.")):
+        for where, name in ((files.tempfile, "mkstemp"), (organize, "place")):
+            with monkeypatch.context() as m:
+                m.setattr(where, name, no(code))
+                r = go()
+                assert (r.status_code, r.json()) == (status, {"detail": words}) and _names("In") == [], (name, r.text)
+    with monkeypatch.context() as m:
+        m.setattr(os, "fdopen", lambda fd, mode: Full(fd, "w"))
+        r = go()
+        assert (r.status_code, r.json()) == (507, {"detail": "The NAS is full"}) and _names("In") == [], r.text
+    with monkeypatch.context() as m:    # nor for a folder that has to be made first: the phone's, or the one of who sends through a link
+        m.setattr(os, "mkdir", no(errno.ENOSPC))
+        if way == "a phone":
+            os.rmdir(_full("In"))
+            assert (r := go()).status_code == 507, r.text
+        elif way == "an upload link":
+            named = _link(cl, ask_name=True)
+            r = _anon().put(named, params={"name": "a.txt", "who": "Kit"}, content=b"x")
+            assert (r.status_code, r.json()) == (507, {"detail": "The NAS is full"}) and _names("In") == [], r.text
+        elif way == "a scan":           # nor for the photo of a page, which waits in OneNAS's own folder
+            from PIL import Image
+            photo = _photo()
+            m.setattr(Image.Image, "save", no(errno.ENOSPC))
+            r = cl.post("/api/capture/page", content=photo, headers={"Content-Type": "image/jpeg"})
+            assert (r.status_code, r.json()) == (507, {"detail": "The NAS is full"}), r.text
+    assert go().status_code == 200 and len(_names("In")) == 1

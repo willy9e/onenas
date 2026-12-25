@@ -144,8 +144,8 @@ def _keep_page(body):
         raise HTTPException(400, "That isn't a photo OneNAS can read")
     im.thumbnail((MAX_SIDE, MAX_SIDE))
     pid = secrets.token_urlsafe(16)
-    out = os.path.join(_dir(), pid + ".jpg")
-    im.save(out, "JPEG", quality=90)
+    with files._disk():
+        im.save(os.path.join(_dir(), pid + ".jpg"), "JPEG", quality=90)
     img = cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
     corners, found = find_page(img)
     return {"id": pid, "width": im.width, "height": im.height, "corners": corners, "found": found}
@@ -235,20 +235,21 @@ def save(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         files._into(c, folder)
     dest_dir = os.path.join(config.DATA_ROOT, folder)
-    organize.make_dirs(dest_dir)                    # a folder that isn't there yet is made, at the top too
     # Letter-ish resolution: a page about 8.5 inches wide
     dpi = max(150, min(400, int(done[0].width / 8.5)))
-    # Made under a name of its own: two scans saved at once are often called the same, after the minute it is
-    fd, tmp = tempfile.mkstemp(dir=dest_dir, prefix=".onenas-upload-")
-    try:
-        with os.fdopen(fd, "w+b") as out:
-            done[0].save(out, "PDF", save_all=True, append_images=done[1:], resolution=dpi)
-        organize.match_owner(tmp, dest_dir)
-        dest = organize.place(tmp, os.path.join(dest_dir, name + ".pdf"))
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    with files._disk():
+        organize.make_dirs(dest_dir)                # a folder that isn't there yet is made, at the top too
+        # Made under a name of its own: two scans saved at once are often called the same, after the minute it is
+        fd, tmp = tempfile.mkstemp(dir=dest_dir, prefix=".onenas-upload-")
+        try:
+            with os.fdopen(fd, "w+b") as out:
+                done[0].save(out, "PDF", save_all=True, append_images=done[1:], resolution=dpi)
+            organize.match_owner(tmp, dest_dir)
+            dest = organize.place(tmp, os.path.join(dest_dir, name + ".pdf"))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
     for p in pages:
         try:
             os.unlink(_path(p.get("id")))

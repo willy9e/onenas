@@ -208,14 +208,16 @@ async def send(request: Request, name: str = ""):
                 full = files._into(c, d["folder"])
             finally:
                 accounts.CURRENT.reset(tok)
-        organize.make_dirs(full)
+        with files._disk():
+            organize.make_dirs(full)
         return d, full
     d, full = await pool(begin)
     ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     heard = files._unless_silent(request)
     body: Any = heard.stream()
     if ctype == "multipart/form-data":
-        form = await heard.form(max_files=1, max_fields=5)
+        with files._disk():                     # it's kept in a temporary file until all of it is here
+            form = await heard.form(max_files=1, max_fields=5)
         part = next((v for v in form.values() if not isinstance(v, str)), None)
         text = next((v for v in form.values() if isinstance(v, str)), "")
         name = name or (part.filename if part else "") or ""
@@ -249,57 +251,58 @@ async def send(request: Request, name: str = ""):
         end = m.group() if (m := re.search(r"\.[A-Za-z0-9]{1,12}$", base)) else ""       # .webarchive too, which is how Safari shares a page
         base = organize.cut(base.removesuffix(end)[:180], most - 20).rstrip(" .") + end         # an ending that's only found below still fits
     fname = files._name(base)
-    size, head, (fd, tmp) = 0, b"", await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
-    whole, placed = hashlib.sha256(), False     # a hash of every byte; whether the temporary file became the stored one
-    try:
-        out = os.fdopen(fd, "wb")
-
-        def put(chunk: bytes) -> None:
-            out.write(chunk)
-            whole.update(chunk)
+    with files._disk():
+        size, head, (fd, tmp) = 0, b"", await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
+        whole, placed = hashlib.sha256(), False     # a hash of every byte; whether the temporary file became the stored one
         try:
-            async for chunk in body:
-                size += len(chunk)
-                if size > MAX_BYTES:
-                    raise HTTPException(413, "That file is bigger than 20 GB")
-                if len(head) < 16:              # the first bytes can come a few at a time
-                    head += chunk[:16 - len(head)]
-                await pool(put, chunk)
-        finally:
-            await pool(out.close)               # on a thread too (files.upload)
-        if not size:
-            raise HTTPException(400, "Nothing was sent. In the Shortcut, check that the form's file field has the Repeat Item in it.")
-        if not said and bare and (end := _ending(head)):
-            try:
-                fname = files._name(fname + end)
-            except HTTPException:
-                pass                            # too long with the ending: it keeps the name it has, rather than be refused now it's all here
+            out = os.fdopen(fd, "wb")
 
-        def finish():
-            nonlocal placed
-            want = livephoto.spot(tmp, os.path.join(full, fname))
-            with _placing:
-                dest = _earlier(os.path.join(full, fname), size, whole.hexdigest())
-                again = dest is not None        # already here from an earlier try: answered as then, and not stored twice
-                if dest is None:
-                    organize.match_owner(tmp, full)
-                    mtime = os.stat(tmp).st_mtime_ns    # the file's own time, which it keeps under its new name
-                    dest = organize.place(tmp, want)
-                    placed = True
-                    _remember(dest, size, mtime, whole.hexdigest())
-            rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
-            with db.connect() as c:
-                if files._scans_keep(c, rel):
-                    scanner.index_one(c, rel)       # the earlier try's file as well: it may have been cut off before this
-                c.execute("UPDATE device_keys SET last_used = now(), files = files + %s WHERE id = %s", (0 if again else 1, d["id"]))
-            return rel, again
-        rel, again = await pool(finish)
-    finally:
-        if not placed:                          # refused, cut off, or here already: the temporary file goes
+            def put(chunk: bytes) -> None:
+                out.write(chunk)
+                whole.update(chunk)
             try:
-                await pool(os.unlink, tmp)
-            except OSError:
-                pass
+                async for chunk in body:
+                    size += len(chunk)
+                    if size > MAX_BYTES:
+                        raise HTTPException(413, "That file is bigger than 20 GB")
+                    if len(head) < 16:              # the first bytes can come a few at a time
+                        head += chunk[:16 - len(head)]
+                    await pool(put, chunk)
+            finally:
+                await pool(out.close)               # on a thread too (files.upload)
+            if not size:
+                raise HTTPException(400, "Nothing was sent. In the Shortcut, check that the form's file field has the Repeat Item in it.")
+            if not said and bare and (end := _ending(head)):
+                try:
+                    fname = files._name(fname + end)
+                except HTTPException:
+                    pass                            # too long with the ending: it keeps the name it has, rather than be refused now it's all here
+
+            def finish():
+                nonlocal placed
+                want = livephoto.spot(tmp, os.path.join(full, fname))
+                with _placing:
+                    dest = _earlier(os.path.join(full, fname), size, whole.hexdigest())
+                    again = dest is not None        # already here from an earlier try: answered as then, and not stored twice
+                    if dest is None:
+                        organize.match_owner(tmp, full)
+                        mtime = os.stat(tmp).st_mtime_ns    # the file's own time, which it keeps under its new name
+                        dest = organize.place(tmp, want)
+                        placed = True
+                        _remember(dest, size, mtime, whole.hexdigest())
+                rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
+                with db.connect() as c:
+                    if files._scans_keep(c, rel):
+                        scanner.index_one(c, rel)       # the earlier try's file as well: it may have been cut off before this
+                    c.execute("UPDATE device_keys SET last_used = now(), files = files + %s WHERE id = %s", (0 if again else 1, d["id"]))
+                return rel, again
+            rel, again = await pool(finish)
+        finally:
+            if not placed:                          # refused, cut off, or here already: the temporary file goes
+                try:
+                    await pool(os.unlink, tmp)
+                except OSError:
+                    pass
     if not again:
         await pool(activity.log, "move", f"Received {rel} from {d['name']}", request, dedupe=60, who=d["name"])
     return {"ok": True, "message": f"Saved to {d['folder']}", "name": os.path.basename(rel)}

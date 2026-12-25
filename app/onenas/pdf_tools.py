@@ -374,20 +374,21 @@ def _write(full: str, data: bytes, last: Callable[[], None] | None = None) -> st
     """A new file, which never goes over another one: a name that's taken gets (2). Where it is. With `last` it's put
     in place of the file that's there: that is called when everything is ready, just before, and can still refuse.
     It belongs to whoever that file does, or for a new one its folder, and opens for the same people."""
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-upload-")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        organize.match_owner(tmp, full if last else os.path.dirname(full))
-        if not last:
-            return organize.place(tmp, full)
-        last()
-        os.replace(tmp, full)
-        return full
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    with files._disk():
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-upload-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            organize.match_owner(tmp, full if last else os.path.dirname(full))
+            if not last:
+                return organize.place(tmp, full)
+            last()
+            os.replace(tmp, full)
+            return full
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
 
 def replace(c, it: dict[str, Any], data: bytes) -> None:
