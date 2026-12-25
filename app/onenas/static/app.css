@@ -165,8 +165,8 @@ h2{font-size:21px;margin:4px 0 14px}
 h3{font-size:15px;margin:18px 0 8px}.card>h3:first-child{margin-top:0}
 
 /* preview panel */
-.pv{position:fixed;top:12px;right:12px;width:min(460px,100%);height:calc(100vh - 24px);background:var(--card);border:1px solid var(--line);border-radius:24px;overflow:hidden;box-shadow:var(--shadow);z-index:40;display:flex;flex-direction:column;transform:translateX(105%);transition:transform .18s ease}
-.pv.open{transform:none}
+.pv{position:fixed;top:12px;right:12px;width:min(460px,100%);height:calc(100vh - 24px);background:var(--card);border:1px solid var(--line);border-radius:24px;overflow:hidden;z-index:40;display:flex;flex-direction:column;transform:translateX(105%);transition:transform .18s ease,box-shadow .18s ease}
+.pv.open{transform:none;box-shadow:var(--shadow)}   /* only the open one: a closed one waits just past the edge, and its shadow lay on the page */
 .pv header{display:flex;gap:8px;align-items:center;padding:14px 14px 14px 20px;border-bottom:1px solid var(--line)}
 .pv header .t{font-weight:600;flex:1;min-width:0;word-break:break-word}
 .pv .body{overflow:auto;padding:18px 20px;flex:1}
@@ -201,7 +201,7 @@ html[data-mode="dark"] .bulkbar button{border-color:rgba(0,0,0,.25)}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .sample{font-size:12.5px;color:var(--muted);max-height:150px;overflow:auto}
 .toggle{position:relative;width:36px;height:20px;border-radius:10px;background:var(--line);border:0;padding:0;flex:none}
-.toggle.on{background:var(--fill)}
+.toggle.on{background:var(--track,var(--fill))}   /* a darker shade of a very light color, or its white knob is lost (appearance.ts) */
 .toggle::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
 .toggle.on::after{left:18px}
 .drawer-bg{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:35}
@@ -217,8 +217,8 @@ html[data-mode="dark"] .bulkbar button{border-color:rgba(0,0,0,.25)}
   .content{padding:12px 14px 96px}
   .card,.hcard,.hrecent{padding:16px 18px}
   .split{grid-template-columns:1fr}
-  .facets{position:fixed;top:0;left:0;bottom:0;width:min(320px,86%);max-height:none;background:var(--card);z-index:41;padding:16px;transform:translateX(-105%);transition:transform .18s;box-shadow:var(--shadow)}
-  .facets.open{transform:none}
+  .facets{position:fixed;top:0;left:0;bottom:0;width:min(320px,86%);max-height:none;background:var(--card);z-index:41;padding:16px;transform:translateX(-105%);transition:transform .18s,box-shadow .18s}
+  .facets.open{transform:none;box-shadow:var(--shadow)}
   .tabbar{position:fixed;bottom:0;left:0;right:0;z-index:30;background:var(--card);border-top:1px solid var(--line);display:grid;grid-auto-flow:column;grid-auto-columns:1fr;padding-bottom:env(safe-area-inset-bottom)}
   .tabbar a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 0 6px;font-size:11px;color:var(--muted);position:relative}
   .tabbar a.on{color:var(--accent)}

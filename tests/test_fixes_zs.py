@@ -42,3 +42,25 @@ def test_a_picture_marked_as_sensitive_is_covered_where_it_stands():
     assert "p.sensitive = on;" in keeps and "keepChat();" in keeps
     # an account that hides such pictures: the browser may still have one from before
     assert """filter(p => !p.sensitive || pref("photos.sensitive") !== "hide")""" in ask and "m.photos.map(nasTile)" not in ask
+
+
+def test_a_switch_shows_its_knob_with_any_color():
+    """The knob is white. On a white of one's own, in the dark look, a switch that's on was a plain white pill."""
+    look, css = _src("appearance.ts"), _css()
+    assert ".toggle.on{background:var(--track,var(--fill))}" in css
+    assert 'd.style.setProperty("--track", use.track);' in look
+    assert "contrast(c, [255, 255, 255]) < 1.9" in look
+    # the ready-made colors stay exactly as they are
+    ready = next(x for x in look.splitlines() if "if (ACCENTS.some(([, h]) => h === pick))" in x)
+    assert "{ fill: c, " in ready and "track: c }" in ready
+
+
+def test_a_panel_thats_closed_casts_no_shadow_on_the_page():
+    """A file's details, and Search's filters on a phone, wait just outside the window until they're opened. With the new
+    look's wide shadow a band of it lay along the edge of every page."""
+    css = _css()
+    for panel in (".pv", ".facets"):
+        closed = next(m[1] for m in re.finditer(r"%s\{([^}]*)\}" % re.escape(panel), css) if "translateX(" in m[1])
+        assert "position:fixed" in closed and "box-shadow:" not in closed, panel
+        opened = re.search(r"%s\.open\{([^}]*)\}" % re.escape(panel), css)
+        assert opened and "transform:none" in opened[1] and "box-shadow:var(--shadow)" in opened[1], panel
