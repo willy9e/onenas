@@ -307,14 +307,43 @@ final class PhotosMoreTests: XCTestCase {
         }
     }
 
+    /// An album that the web made for large files keeps its sizes when only its name is changed here.
+    func testAnAlbumsSizesAreKept() {
+        let rule = AlbumRule(["kind": "video", "sizeMin": "500", "sizeMax": "2000.5", "sort": "largest"])
+        XCTAssertEqual(rule.sent, ["kind": "video", "size_min": "500", "size_max": "2000.5", "sort": "largest"])
+        XCTAssertEqual(AlbumRule(rule.sent), rule)
+        XCTAssertTrue(rule.isFit)
+        // A size alone is something to look for. A smallest size of nothing isn't: that's every file there is
+        XCTAssertTrue(AlbumRule(["size_min": "500"]).isFit)
+        XCTAssertTrue(AlbumRule(["size_max": "5"]).isFit)
+        XCTAssertFalse(AlbumRule(["size_min": "0"]).isFit)
+        // Nothing can match, or the NAS couldn't read it
+        XCTAssertFalse(AlbumRule(["size_min": "10", "size_max": "5"]).isFit)
+        XCTAssertFalse(AlbumRule(["size_min": "big"]).isFit)
+    }
+
+    /// A NAS from before albums went by size drops it without a word: the app has to say what the album holds.
+    func testASizeThatTheNASDidntKeepIsNoticed() {
+        let rule = AlbumRule(["kind": "video", "size_min": "500"])
+        XCTAssertFalse(rule.lostSize(in: ["kind": "video", "sizeMin": "500"]))
+        XCTAssertTrue(rule.lostSize(in: ["kind": "video"]))
+        XCTAssertFalse(AlbumRule(["kind": "video"]).lostSize(in: ["kind": "video"]))
+    }
+
     func testASearchBecomesAnAlbum() {
         var search = FullSearch(SearchQuery(text: "beach", kind: "image", tag: "trip,2026", person: 3))
         XCTAssertEqual(AlbumRule(search).sent, ["q": "beach", "kind": "image", "tag": "trip,2026", "person": "3", "sort": "newest"])
         (search.ext, search.from, search.least) = ("jpg", "2026-06-01", "5")
         let rule = AlbumRule(search)
-        XCTAssertEqual(rule.sent, ["q": "beach", "kind": "image", "tag": "trip,2026", "person": "3", "ext": "jpg", "date_from": "2026-06-01", "sort": "newest"])
+        XCTAssertEqual(rule.sent, ["q": "beach", "kind": "image", "tag": "trip,2026", "person": "3", "ext": "jpg", "date_from": "2026-06-01",
+                                   "size_min": "5", "sort": "newest"])
         XCTAssertEqual(AlbumRule(FullSearch(SearchQuery(text: "beach", sort: .largest))).order, .largest)
         XCTAssertTrue(AlbumRule(FullSearch()).isEmpty)
+    }
+
+    func testARulesSizesAreSaidInMegabytes() {
+        XCTAssertEqual(PhotoAlbumView.rules(["kind": "video", "sizeMin": "500", "size_max": "2000"]),
+                       ["kind: video", "at least: 500 MB", "at most: 2000 MB"])
     }
 
     func testARuleIsSaidInWords() {

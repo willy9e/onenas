@@ -311,16 +311,13 @@ struct FullSearch: Sendable, Hashable {
     }
 
     /// The parts of a search an album can go by.
-    private static let forAlbums: Set = ["q", "kind", "category", "tag", "folder", "ext", "date_from", "date_to", "doc_type", "correspondent", "person", "sort"]
+    private static let forAlbums: Set = ["q", "kind", "category", "tag", "folder", "ext", "date_from", "date_to", "size_min", "size_max", "doc_type", "correspondent", "person", "sort"]
 
     /// What a smart album made of this search goes by. Nil when that would be every file there is.
     var smart: [String: String]? {
         let parts = saved.filter { Self.forAlbums.contains($0.key) }
-        return parts.contains { $0.key != "sort" } ? parts : nil
+        return AlbumRule.isEmpty(parts) ? nil : parts
     }
-
-    /// An album has no place for a size: one made of this search holds files of any.
-    var losesSizeInAlbum: Bool { !least.isEmpty || !most.isEmpty }
 }
 
 /// A search kept on the NAS under a name. They're everyone's who signs in to it, as on the web.

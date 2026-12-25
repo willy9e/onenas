@@ -157,8 +157,6 @@ struct SmartAlbumForm: View {
     @Environment(\.dismiss) private var dismiss
     /// The one that's changed. Nil makes a new one.
     var album: FileAlbum?
-    /// The search it's made from asks for a size, which no album can go by.
-    private var losesSize = false
     /// Given the album as it is now.
     var saved: (FileAlbum) -> Void
     /// What the form opened with: Cancel asks when it differs.
@@ -169,11 +167,16 @@ struct SmartAlbumForm: View {
     @State private var choosing = false
     @State private var working = false
     @State private var problem: String?
+    /// The album is there, only without the size.
+    @State private var sizeless: FileAlbum?
 
     struct Draft: Equatable {
         var name = ""
         var rule = AlbumRule()
     }
+
+    /// Said when the NAS is from before albums went by size: it drops that without a word.
+    nonisolated static let noSizes = "This OneNAS can't go by size in an album yet."
 
     /// Said when the NAS's answer to making one never came.
     nonisolated static let doubt = "It may have made the album all the same: look in Albums before you make it again."
@@ -182,7 +185,6 @@ struct SmartAlbumForm: View {
     /// smart album".
     init(from search: FullSearch? = nil, saved: @escaping (FileAlbum) -> Void) {
         let draft = Draft(name: search?.text ?? "", rule: search.map(AlbumRule.init) ?? AlbumRule())
-        losesSize = search?.losesSizeInAlbum == true
         self.saved = saved
         _was = State(initialValue: .here(draft))
         _draft = State(initialValue: draft)
@@ -213,6 +215,11 @@ struct SmartAlbumForm: View {
                 }
                 .sheet(isPresented: $choosing) { FolderPicker(title: "In which folder?") { draft.rule.folder = $0 } }
                 .problem($problem)
+                .alert("The size isn't kept", isPresented: Binding(get: { sizeless != nil }, set: { if !$0 { finish(sizeless) } })) {
+                    Button("OK") {}
+                } message: {
+                    Text("\(Self.noSizes) Files of any size are in it. Set the size again once OneNAS is updated.")
+                }
                 .task { if was.value == nil { await open() } }
                 .task { await lists.load(from: session) }
                 .task(id: draft.rule.sent) { await test() }
@@ -231,8 +238,6 @@ struct SmartAlbumForm: View {
             } footer: {
                 if draft.rule.isTooLong {
                     Text("There's more here than the NAS keeps. Choose fewer, or use shorter words.").foregroundStyle(Theme.warn)
-                } else if losesSize {
-                    Text("An album can't go by size: files of any size will be in it.")
                 }
             }
             Section {
@@ -253,6 +258,14 @@ struct SmartAlbumForm: View {
                 day("Changed until", $draft.rule.to)
             } footer: {
                 if draft.rule.isBackwards { Text("The first day is after the last: nothing can match.").foregroundStyle(Theme.warn) }
+            }
+            Section {
+                SizeRow(label: "At least (MB)", size: $draft.rule.atLeast, id: "albumRuleLeast")
+                SizeRow(label: "At most (MB)", size: $draft.rule.atMost, id: "albumRuleMost")
+            } footer: {
+                if let trouble = SearchFiltersSheet.trouble(Narrowing.size(draft.rule.atLeast), Narrowing.size(draft.rule.atMost)) {
+                    Text(trouble).foregroundStyle(Theme.warn)
+                }
             }
             Section {
                 // How well a file matches is an order only a search in a browser gives an album
@@ -332,10 +345,41 @@ struct SmartAlbumForm: View {
                     now = FileAlbum(id: try await $0.makeAlbum(name, rule: rule), name: name, smart: true, files: 0, mine: true)
                 }
             }
-            if let now {
-                saved(now)
-                dismiss()
+            // There was something to look for here, so all that the NAS missed is the size
+            if problem?.contains("needs something to look for") == true {
+                problem = "\(Self.noSizes) Look for something else as well, or update OneNAS."
             }
+            guard let now else { return }
+            if await isSizeless(now, for: rule) { sizeless = now } else { finish(now) }
+        }
+    }
+
+    private func isSizeless(_ album: FileAlbum, for rule: AlbumRule) async -> Bool {
+        guard rule.lostSize(in: [:]), let kept = try? await session.client?.albumFacts(album.id).album else { return false }
+        return rule.lostSize(in: kept.smart ?? [:])
+    }
+
+    private func finish(_ album: FileAlbum?) {
+        guard let album else { return }
+        sizeless = nil
+        saved(album)
+        dismiss()
+    }
+
+    /// A size in megabytes: typed the way this iPhone writes numbers, kept the way the NAS reads them.
+    private struct SizeRow: View {
+        var label: String
+        @Binding var size: String
+        var id: String
+        @State private var typed = ""
+
+        /// What can't be read stays as it was typed, for the note under it.
+        private var read: String { Narrowing.size(typed: typed) ?? typed }
+
+        var body: some View {
+            Filing.TextRow(label: label, prompt: "Any", text: $typed, decimal: true, most: 20, id: id)
+                .onChange(of: typed) { size = read }
+                .onChange(of: size, initial: true) { _, now in if now != read { typed = Narrowing.size(now) } }
         }
     }
 }

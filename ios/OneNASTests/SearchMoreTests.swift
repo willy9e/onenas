@@ -225,13 +225,12 @@ final class SearchMoreTests: XCTestCase {
         var search = FullSearch(SearchQuery(text: "beach", kind: "image"))
         search.mode = .keyword
         XCTAssertEqual(search.smart, ["q": "beach", "kind": "image"])
-        XCTAssertFalse(search.losesSizeInAlbum)
         search.least = "5"
-        XCTAssertEqual(search.smart, ["q": "beach", "kind": "image"])
-        XCTAssertTrue(search.losesSizeInAlbum)
-        // An album of every file there is, or of nothing but large ones, isn't one
+        XCTAssertEqual(search.smart, ["q": "beach", "kind": "image", "size_min": "5"])
+        // An album of every file there is isn't one. Of nothing but large ones, it is
         XCTAssertNil(FullSearch(SearchQuery(sort: .newest)).smart)
-        XCTAssertNil(FullSearch(saved: ["size_min": "5"]).smart)
+        XCTAssertNil(FullSearch(saved: ["size_min": "0"]).smart)
+        XCTAssertEqual(FullSearch(saved: ["size_min": "5"]).smart, ["size_min": "5"])
         XCTAssertFalse(FullSearch(SearchQuery(sort: .newest)).isAsking)
         XCTAssertTrue(FullSearch(saved: ["size_min": "5"]).isAsking)
     }

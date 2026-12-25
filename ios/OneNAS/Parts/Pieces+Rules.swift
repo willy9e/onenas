@@ -698,6 +698,8 @@ extension Filing {
         var asTyped = false
         /// A whole number: "60 days" pasted in is 60.
         var number = false
+        /// A number that can have a part of one: 0.5.
+        var decimal = false
         /// The most letters it takes, where the web's field has a limit.
         var most = 1000
         /// The field's accessibilityIdentifier.
@@ -717,7 +719,7 @@ extension Filing {
         private var field: some View {
             TextField(label, text: $text, prompt: .standIn(prompt))
                 .foregroundStyle(Theme.ink)
-                .keyboardType(number ? .numberPad : .default)
+                .keyboardType(number ? .numberPad : decimal ? .decimalPad : .default)
                 .textInputAutocapitalization(number || asTyped ? .never : .sentences)
                 .autocorrectionDisabled(number || asTyped)
                 .accessibilityLabel(label)

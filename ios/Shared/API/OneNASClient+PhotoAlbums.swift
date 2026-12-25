@@ -39,6 +39,9 @@ struct AlbumRule: Equatable, Sendable {
     /// The first and the last day a file may have changed on.
     var from: Date?
     var to: Date?
+    /// The least and the most a file may be, in MB with a point: "0.5".
+    var atLeast = ""
+    var atMost = ""
     var docTypes: [String] = []
     var senders: [String] = []
     /// By the numbers the NAS has for them.
@@ -67,6 +70,8 @@ struct AlbumRule: Equatable, Sendable {
         ending = value("ext")
         from = Dates.day(value("date_from", "dateFrom"))
         to = Dates.day(value("date_to", "dateTo"))
+        atLeast = value("size_min", "sizeMin")
+        atMost = value("size_max", "sizeMax")
         docTypes = list("doc_type", "docType")
         senders = SearchQuery.names(in: value("correspondent"))
         people = list("person").compactMap(Int.init)
@@ -83,6 +88,7 @@ struct AlbumRule: Equatable, Sendable {
          "tag": tags.joined(separator: ","), "folder": place,
          "ext": ending.trimmingCharacters(in: .whitespaces),
          "date_from": from.map { Dates.dayText($0) } ?? "", "date_to": to.map { Dates.dayText($0) } ?? "",
+         "size_min": atLeast, "size_max": atMost,
          "doc_type": docTypes.joined(separator: ","), "correspondent": senders.joined(separator: ","),
          "person": people.map(String.init).joined(separator: ","), "sort": order.rawValue].filter { !$0.value.isEmpty }
     }
@@ -97,8 +103,27 @@ struct AlbumRule: Equatable, Sendable {
         return parts.first?.hasPrefix("..") == true ? "" : parts.joined(separator: "/")
     }
 
-    /// Nothing to look for. An order alone isn't: the album would hold every file on the NAS.
-    var isEmpty: Bool { sent.keys.allSatisfy { $0 == "sort" } }
+    /// Nothing to look for. An order alone isn't, nor is a smallest size of nothing: the album would hold every
+    /// file on the NAS.
+    var isEmpty: Bool { Self.isEmpty(sent) }
+
+    static func isEmpty(_ parts: [String: String]) -> Bool {
+        parts.allSatisfy { $0.key == "sort" || ($0.key == "size_min" && Double($0.value) == 0) }
+    }
+
+    /// No number the NAS could read, or more than the most.
+    var isOffSize: Bool {
+        let sizes = [atLeast, atMost].filter { !$0.isEmpty }.map(Double.init)
+        return sizes.contains(nil) || (sizes.count == 2 && (sizes[0] ?? 0) > (sizes[1] ?? 0))
+    }
+
+    /// An album with this rule that the NAS has as `kept` holds files of any size. One from before albums went by
+    /// size drops it without a word.
+    func lostSize(in kept: [String: String]) -> Bool {
+        let now = AlbumRule(kept)
+        return (!atLeast.isEmpty && now.atLeast.isEmpty) || (!atMost.isEmpty && now.atMost.isEmpty)
+    }
+
     /// More in one part than the NAS keeps.
     var isTooLong: Bool { sent.values.contains { $0.unicodeScalars.count > Self.most } }
     /// It ends before it begins, so nothing could ever match.
@@ -107,7 +132,7 @@ struct AlbumRule: Equatable, Sendable {
         return Dates.dayText(to) < Dates.dayText(from)
     }
     /// The NAS can take it, and it could find something.
-    var isFit: Bool { !isEmpty && !isTooLong && !isBackwards }
+    var isFit: Bool { !isEmpty && !isTooLong && !isBackwards && !isOffSize }
 }
 
 extension OneNASClient {

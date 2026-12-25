@@ -528,6 +528,7 @@ struct PhotoAlbumView: View {
         let labels: [(keys: [String], label: String)] = [
             (["q"], "words"), (["kind"], "kind"), (["category"], "category"), (["tag"], "tag"), (["folder"], "folder"),
             (["ext"], "type"), (["date_from", "dateFrom"], "from"), (["date_to", "dateTo"], "to"),
+            (["size_min", "sizeMin"], "at least"), (["size_max", "sizeMax"], "at most"),
             (["doc_type", "docType"], "document type"), (["correspondent"], "from"), (["person"], "person"),
         ]
         var out: [String] = [], known: Set<String> = ["sort"]
@@ -537,6 +538,7 @@ struct PhotoAlbumView: View {
             // A person is a number to the NAS, which says nothing to anyone, and "no category" a word of its own
             let words = key == "person" ? AlbumRule(["person": value]).people.map { people[$0] ?? "someone" }
                 : key == "tag" || key == "correspondent" ? SearchQuery.names(in: value)
+                : key.hasPrefix("size") ? ["\(Narrowing.size(value)) MB"]
                 : value.split(separator: ",").map { $0 == AlbumRule.uncategorized ? "uncategorized" : String($0) }
             out.append("\(label): \(key == "q" || key == "folder" ? value : words.joined(separator: ", "))")
         }
