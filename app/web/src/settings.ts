@@ -19,7 +19,7 @@ import { pollUpdate, updatesHTML, watchSystem } from "./updates";
 import { drivesHTML, loadStorage } from "./storage";
 import { loadTarget, lockSensitiveHTML, menuHTML, pagesWrapHTML, wireDrag } from "./menu-settings";
 import { pagesHTML, sectionHTML } from "./prefs";
-import { searchBoxHTML, showField, tuck, wireSearch } from "./settings-search";
+import { closeFound, searchBoxHTML, showField, tuck, wireSearch } from "./settings-search";
 
 // One line under each page's title in Settings
 export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "What OneNAS recognizes by itself: what files are about, and who and what is in photos.",
@@ -67,6 +67,8 @@ const BOXES = "input[data-k]:not([type=file]), select[data-k], textarea[data-k],
 const nameOf = (b: Box) => b.dataset.k ? `setting ${b.dataset.k}` : `id ${b.id}`;
 /** What a box was drawn with, which is what is saved: for a list, the choice marked in it, or its first */
 const drawnWith = (b: Box) => b instanceof HTMLSelectElement ? ([...b.options].find(o => o.defaultSelected) ?? b.options[0])?.value ?? "" : b.defaultValue;
+/** Whether a box holds something else than that: typed, and not saved yet */
+const typedIn = (b: Box) => b instanceof HTMLInputElement && b.type === "checkbox" ? b.checked !== b.defaultChecked : b.value !== drawnWith(b);
 /** Boxes back to what they were drawn with: what was typed in them has been dealt with, and isn't kept when their part is drawn again */
 export const settle = (boxes: string) => $$<Box>(boxes).forEach(b => { b.value = drawnWith(b); });
 
@@ -78,8 +80,7 @@ export function drawPart(k: string, html: () => string) {
   const box = $maybe(`#ws-${k}`) ?? (parseHash().route === "setup" && S.step === k ? $maybe("#wz") : null);
   if (!box) return;
   const head = $$(":scope > .wsech, :scope > .wsecsub", box).map(x => x.outerHTML).join("");
-  const typed = new Map($$<Box>(BOXES, box)
-    .filter(b => b instanceof HTMLInputElement && b.type === "checkbox" ? b.checked !== b.defaultChecked : b.value !== drawnWith(b)).map(b => [nameOf(b), b]));
+  const typed = new Map($$<Box>(BOXES, box).filter(typedIn).map(b => [nameOf(b), b]));
   box.innerHTML = head + html();
   for (const now of $$<Box>(BOXES, box)) {
     const was = typed.get(nameOf(now));
@@ -87,6 +88,9 @@ export function drawPart(k: string, html: () => string) {
     if (now instanceof HTMLInputElement && was instanceof HTMLInputElement && now.type === "checkbox") now.checked = was.checked; else now.value = was.value;
   }
 }
+
+// Boxes with a button of their own that sends them, which Save doesn't: a new cloud drive, and the address and the code for password resets
+const OWN = "#cdName, #cdType, #cdFolder, #cdDest, #cdTok, #rsEmail, #rsCode";
 
 /** A setting's current value, typed by name (see settings-types.ts) */
 export const V = <K extends SettingKey>(k: K): SettingValues[K] => need(S.st, "Settings").values[k];
@@ -135,11 +139,20 @@ export async function viewSettings(params: Params, rest?: string) {
   if (S.step === "updates") watchSystem();
 }
 
+let shown = "";          // the address the page of Settings that's on the screen was opened for
+
 // Settings: one page per group, its sections one under another, saved together
 export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (rest === "addons") { location.hash = "#/addons"; return; }      // moved to its own page
   const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
   S.step = gk; S.wizard = false;
+  // Another address of the page that's open: one of the links under its title, a setting that was looked for, or Back from there. While something is typed
+  // on it and not saved yet, that part is only brought into view: drawn again, the page lost it, and Save at its end says it saves everything on it.
+  const part = jump ?? parts[0], moved = location.hash !== shown; shown = location.hash;
+  if (moved && parts.includes(part) && !["menu", "pages"].includes(gk) && $maybe(`.wsec#ws-${part}`) && $$<Box>("#wz input, #wz select, #wz textarea").some(typedIn)) {
+    closeFound(); if (params.f) showField(part, params.f); else if (jump) $(`#ws-${part}`).scrollIntoView({ block: "start" });
+    return;
+  }
   const here = onPage("settings");
   const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];
   if (parts.includes("updates")) loads.push(api<UpdateState>("/api/updates").then(v => { S.upd = v; }));
@@ -167,6 +180,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   await Promise.all(loads);
   if (!here()) return;
   const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people", "menu", "pages"].includes(gk);
+  const own = $$<Box>(OWN).filter(typedIn);        // the same page again, after Save: what that didn't send stays typed
   view().innerHTML = `<div class="setwrap">
     <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
       ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
@@ -175,6 +189,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
       ${multi ? `<div class="setjump">${parts.map(p => `<a href="#/settings/${p}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
       <div class="wz" id="wz">${parts.map(p => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
       ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
+  for (const was of own) { const now = $maybe<Box>(`#${was.id}`); if (now) now.value = was.value; }
   const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
   if (parts.includes("menu")) wireDrag();
   tuck(); wireSearch();
@@ -184,6 +199,13 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
     if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); watchSystem(); }
   if (parts.includes("offfiles")) followOffsite();
+}
+
+/** Settings → Backups a moment after a backup was asked for, a try of one, or a look at the drives: what's said of those, and of the copy that's on
+ *  its way off-site. Nothing else is drawn, as in followOffsite: where the copies go may be being typed below. */
+export async function backupsReload() {
+  [S.bk, S.hl] = await Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]);
+  drawPart("backups", WZ.backups); followOffsite(true);
 }
 
 export function svcStep(svc: string, ku: "immich_url", kp: "immich_public_url", kt: "immich_api_key", label: string, help: string, port: number) {

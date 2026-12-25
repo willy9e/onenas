@@ -6,7 +6,7 @@ import { poolsCard } from "./storage";
 import type { Actions, Backups, DriveHealth, Intake, Move, Stats } from "./types";
 import { KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
 import { parseHash, renderNav, renderSideFoot } from "./router";
-import { viewSettingsGroup } from "./settings";
+import { backupsReload } from "./settings";
 import { S, onPage, view } from "./state";
 import { hiddenPart, pref } from "./prefs";
 import { pathText } from "./trash";
@@ -170,9 +170,9 @@ export const actions = {
   }),
   mailCheck: () => guard(async () => { await api("/api/mail/check", { method: "POST" }); toast("Checking email…"); setTimeout(() => parseHash().route === "status" && viewStatus(), 8000); }),
   reprocess: el => guard(async () => { const r = await api<{ queued: number }>("/api/reprocess", { method: "POST", body: { scope: el.dataset.scope } }); toast(`Queued ${r.queued.toLocaleString()} files`); viewStatus(); }),
-  verifyNow: () => guard(async () => { await api("/api/backups/verify", { method: "POST" }); toast("Restoring the newest backup into a scratch database. It takes a minute or so."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 20000); }),
-  healthNow: () => guard(async () => { await api("/api/drives/check", { method: "POST" }); toast("Reading the drives. This takes up to a minute."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 45000); }),
-  backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 8000); }),
+  verifyNow: () => guard(async () => { await api("/api/backups/verify", { method: "POST" }); toast("Restoring the newest backup into a scratch database. It takes a minute or so."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/")) backupsReload(); }, 20000); }),
+  healthNow: () => guard(async () => { await api("/api/drives/check", { method: "POST" }); toast("Reading the drives. This takes up to a minute."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/")) backupsReload(); }, 45000); }),
+  backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/")) backupsReload(); }, 8000); }),
   undoBatch: el => guard(async () => {
     const n = Number(el.dataset.n), moved = !!el.dataset.moved, here = onPage("history");
     const back = (one: boolean) => moved ? (one ? "where it was" : "where they were") : one ? "to its old name" : "to their old names";

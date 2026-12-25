@@ -55,6 +55,9 @@ function find(q: string): Hit[] {
   return index.filter(h => ws.every(w => h.words.includes(w))).map(h => [score(h), h] as const).sort((a, b) => b[0] - a[0]).slice(0, 25).map(x => x[1]);
 }
 
+/** What was looked for is on the page that's open: the results go, or they'd stay in its place */
+export const closeFound = () => { const q = $maybe<HTMLInputElement>("#setq"); if (q?.value) { q.value = ""; q.dispatchEvent(new Event("input")); } };
+
 export const searchBoxHTML = () => `<div class="setfind"><input type="search" id="setq" placeholder="Find a setting" aria-label="Find a setting" autocomplete="off"><div id="setres" class="list" hidden></div></div>`;
 
 export function wireSearch() {
@@ -68,7 +71,7 @@ export function wireSearch() {
   };
   q.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $maybe("#setres a")?.click(); } if (e.key === "Escape" && q.value) { e.stopPropagation(); q.value = ""; q.dispatchEvent(new Event("input")); } };
   // the same address twice changes nothing, so close the results and go there ourselves
-  res.onclick = e => { const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a"); if (a && a.getAttribute("href") === location.hash) { q.value = ""; q.dispatchEvent(new Event("input")); const u = new URLSearchParams(location.hash.split("?")[1] ?? ""); showField(location.hash.split("/")[2]?.split("?")[0] ?? "", u.get("f") ?? ""); } };
+  res.onclick = e => { const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a"); if (a && a.getAttribute("href") === location.hash) { closeFound(); const u = new URLSearchParams(location.hash.split("?")[1] ?? ""); showField(location.hash.split("/")[2]?.split("?")[0] ?? "", u.get("f") ?? ""); } };
 }
 
 /** Bring one setting into view, unfolding what it's in */

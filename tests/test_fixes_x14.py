@@ -440,7 +440,8 @@ def test_what_was_typed_in_a_part_of_settings_stays_when_the_part_is_drawn_again
     draw = _part(st, "export function drawPart(", "\n}\n")
     # the boxes that hold something else than they were drawn with are looked up before, and filled in again after
     assert draw.index("const typed = new Map(") < draw.index("box.innerHTML = head + html();") < draw.index("const was = typed.get(nameOf(now));")
-    assert ".filter(b => b instanceof HTMLInputElement && b.type === \"checkbox\" ? b.checked !== b.defaultChecked : b.value !== drawnWith(b))" in draw
+    assert "const typedIn = (b: Box) => b instanceof HTMLInputElement && b.type === \"checkbox\" ? b.checked !== b.defaultChecked : b.value !== drawnWith(b);" in st
+    assert ".filter(typedIn)" in draw
     assert "if (now instanceof HTMLInputElement && was instanceof HTMLInputElement && now.type === \"checkbox\") now.checked = was.checked; else now.value = was.value;" in draw
     # a box is known by the setting it is for, or by its id; one that picks a file can't be filled in by a page
     assert 'const BOXES = "input[data-k]:not([type=file]), select[data-k], textarea[data-k], input[id]:not([type=file]), select[id], textarea[id]";' in st
@@ -482,11 +483,43 @@ def test_what_was_typed_stays_when_a_code_is_sent_or_another_place_is_chosen(cl)
     # the key for S3 isn't carried over into the box for the SFTP password
     assert """settle('[data-k="offsite_secret"]'); drawPart("offsite", offsiteHTML);""" in next(l for l in ev.split("\n") if 'act === "offKind"' in l)
     assert "reset: () => resetHTML()," in _src("settings.ts") and "offsite: () => offsiteHTML()," in _src("settings.ts")      # the parts drawn are those two, whole
-    # the monthly refresh: first as it was drawn, so nothing counts as typed there, then from what the NAS says
-    assert 'const redraw = () => { settle("#sysAuto"); drawPart("updates", updatesHTML); watchSystem(); };' in up
+    # the monthly refresh is no box to type in: whatever became of a choice, the box is as if it was drawn with what the NAS has
+    watch = _part(up, "export function watchSystem() {", "\n}\n")
+    has, all_ = 'const auto = S.upd?.system?.auto ? "1" : "";', 'for (const o of $maybe<HTMLSelectElement>("#sysAuto")?.options ?? []) o.defaultSelected = o.selected = o.value === auto;'
+    assert watch.index("finally {") < watch.index(has) < watch.index(all_) < watch.index('toast("Saved", 1200);')
     assert cl.post("/api/updates/system", json={"auto": False}).json()["auto"] is False
     assert cl.get("/api/updates").json()["system"]["auto"] is False
     assert cl.post("/api/updates/system", json={"auto": True}).json()["auto"] is True
+
+
+def test_what_was_typed_stays_when_the_whole_page_of_settings_would_be_drawn_again(cl):
+    """A whole page of Settings was drawn again as well, and all that was typed on it was gone: by the links under its title,
+    which only lead further down the same page; by "Save", for what Save doesn't send, a new cloud drive filled in and not
+    added yet ("Saved", and the drive was nowhere); and a while after "Back up now", under the hands of whoever was typing
+    where the copies go by then."""
+    st, find, stat = _src("settings.ts"), _src("settings-search.ts"), _src("status.ts")
+    page = _part(st, "export async function viewSettingsGroup(", "\n}\n")
+    # another address of the page that's open, with something typed on it: that part is brought into view, and nothing is asked for or drawn
+    assert "const part = jump ?? parts[0], moved = location.hash !== shown; shown = location.hash;" in page
+    stays = 'if (moved && parts.includes(part) && !["menu", "pages"].includes(gk) && $maybe(`.wsec#ws-${part}`) && $$<Box>("#wz input, #wz select, #wz textarea").some(typedIn)) {'
+    into = "closeFound(); if (params.f) showField(part, params.f); else if (jump) $(`#ws-${part}`).scrollIntoView({ block: \"start\" });"
+    assert page.index("S.step = gk;") < page.index(stays) < page.index(into) < page.index('const here = onPage("settings");') < page.index("await Promise.all(loads);")
+    assert '<section class="wsec" id="ws-${p}">' in page and '<a href="#/settings/${p}">${STEP_LABEL[p]}</a>' in page
+    # the results of "Find a setting" lie over the page: they go, or what was found on it wouldn't be seen
+    assert 'if (q?.value) { q.value = ""; q.dispatchEvent(new Event("input")); }' in _part(find, "export const closeFound = ", "\n")
+    # after Save the page is drawn with what's saved, and the forms that have a button of their own keep what that hasn't sent
+    assert 'const OWN = "#cdName, #cdType, #cdFolder, #cdDest, #cdTok, #rsEmail, #rsCode";' in st
+    kept, back = "const own = $$<Box>(OWN).filter(typedIn);", "for (const was of own) { const now = $maybe<Box>(`#${was.id}`); if (now) now.value = was.value; }"
+    assert page.index("if (!here()) return;") < page.index(kept) < page.index("view().innerHTML = `") < page.index(back)
+    save = _part(_src("security.ts"), "  wzSave: el => guard(async () => {", "\n  }),")
+    assert "if (!el.dataset.next) viewSettings({}, S.step);" in save                     # the same address: drawn again
+    assert not cl.get("/api/connections").json()["cloud"]                               # none of those boxes is a setting: Save has never added a drive
+    # a backup, a try of one and a look at the drives only change what's said of them
+    again = _part(st, "export async function backupsReload() {", "\n}\n")
+    assert 'drawPart("backups", WZ.backups); followOffsite(true);' in again
+    for act in ("verifyNow", "healthNow", "backupNow"):
+        assert 'else if (location.hash.startsWith("#/settings/")) backupsReload();' in next(x for x in stat.split("\n") if x.startswith(f"  {act}: ")), act
+    assert "viewSettingsGroup" not in stat
 
 
 # ---------------------------------------------------------------- options that are a list of ticks
