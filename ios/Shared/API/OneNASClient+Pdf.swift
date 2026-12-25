@@ -120,6 +120,8 @@ enum PdfTools {
         var path: String
         /// The form adds its own totals up in Adobe Reader. Nothing here does.
         var sums: Bool?
+        /// The form has more boxes than the NAS lists: `fields` is only the first of them. An older NAS doesn't say.
+        var more: Bool?
         var pages: [[Double]]
         var fields: [Field]
         /// What the PDF was when its boxes were read (`pdfState`).
@@ -128,7 +130,7 @@ enum PdfTools {
         var asRead: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, name, path, sums, pages, fields
+            case id, name, path, sums, more, pages, fields
             case asRead = "state"
         }
 

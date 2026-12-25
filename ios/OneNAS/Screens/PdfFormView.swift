@@ -166,6 +166,11 @@ struct PdfFormView: View {
         .frame(maxHeight: .infinity)
     }
 
+    /// What the web's form page says of a form with more boxes than the NAS lists.
+    static func moreNote(_ listed: Int) -> String {
+        "This form has more boxes than can be shown here: only the first \(listed.formatted()) are. Fill in the others in Adobe Reader."
+    }
+
     private func content(_ form: PdfTools.Form) -> some View {
         ScrollViewReader { scroll in
             Upkeep.Scroll(most: listed ? 720 : 932) {
@@ -175,6 +180,9 @@ struct PdfFormView: View {
                     SoftNote(icon: "sum") {
                         Text("This form adds things up by itself in Adobe Reader. Here it doesn't, so check the totals and type them in.")
                     }
+                }
+                if form.more == true {
+                    SoftNote(icon: "rectangle.stack.badge.plus") { Text(Self.moreNote(form.fields.count)) }
                 }
                 if listed { list(form) } else { pages(form) }
             }

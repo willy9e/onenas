@@ -314,6 +314,18 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(form.state, "", "that's what this app looks up itself")
     }
 
+    /// A form with thousands of boxes is listed up to a limit, and the NAS says there are more. The page says so
+    /// in the web's words; an older NAS, which doesn't say, shows the form as before.
+    func testAFormWithMoreBoxesThanAreListedSaysSo() throws {
+        func form(_ more: String) throws -> PdfTools.Form {
+            try OneNASClient.decoder.decode(PdfTools.Form.self, from: Data(#"{"id": 7, "name": "a.pdf", "path": "a.pdf", "sums": false, \#(more)"pages": [], "fields": []}"#.utf8))
+        }
+        XCTAssertEqual(try form(#""more": true, "#).more, true)
+        XCTAssertEqual(try form(#""more": false, "#).more, false)
+        XCTAssertNil(try form("").more)
+        XCTAssertEqual(PdfFormView.moreNote(2000), "This form has more boxes than can be shown here: only the first \(2000.formatted()) are. Fill in the others in Adobe Reader.")
+    }
+
     // ---------------------------------------------------------------- pictures marked sensitive, in lists that don't say so
 
     private static let marked = #"{"results": [{"id": 5, "path": "a.jpg", "name": "a.jpg", "kind": "image", "sensitive": true}], "total": 1}"#
