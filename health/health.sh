@@ -105,12 +105,17 @@ while true; do
     case "$typ" in ''|*[!A-Za-z0-9,_-]*) typ=auto ;; esac
     if [ -n "$dev" ]; then
       smartctl -t short -d "$typ" "$dev" > /dev/null 2>&1
-      echo $(( $(date -u +%s) + 180 )) > "$ST/smart/test-until"
+      tnow=$(date -u +%s)
+      echo $((tnow + 180)) > "$ST/smart/test-until"
+      # And which drive it's on, a line for each test that's under way ("<when it's done> <drive>"): a drive's page says
+      # "Testing" of its own alone. (An older OneNAS reads the time above, and says it of every drive.)
+      { awk -v now="$tnow" -v dev="$dev" '$1 > now && $2 != dev' "$ST/smart/test-on" 2>/dev/null; echo "$((tnow + 180)) $dev"; } > "$ST/smart/test-on.new" \
+        && mv "$ST/smart/test-on.new" "$ST/smart/test-on"
     fi
   fi
   tuntil=$(cat "$ST/smart/test-until" 2>/dev/null || echo 0)
   if [ "$tuntil" != 0 ] && [ "$(date -u +%s)" -ge "$tuntil" ]; then
-    rm -f "$ST/smart/test-until"; touch "$ST/health-request"      # the test is done: read its result
+    rm -f "$ST/smart/test-until" "$ST/smart/test-on"; touch "$ST/health-request"      # the last test is done: read the results
   fi
   [ -n "$ONCE" ] && exit 0
   for n in 1 2 3 4 5 6; do sleep 5; { [ -f "$ST/health-test" ] || [ -f "$ST/storage-request" ]; } && break; done      # half a minute, or till a self-test or a look at the storage is asked for

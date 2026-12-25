@@ -11,6 +11,7 @@ import pytest
 from conftest import TEST_PASSWORD, add_addons
 from test_fixes_x4 import _file as _indexed, _full, _mode, _whose, _write, cl as own  # noqa: F401  (own is a fixture: the owner, on a NAS folder of its own)
 from test_backups import SCRIPT as BACKUP, _env as _backup_env
+from test_drive_details import drives  # noqa: F401  (a fixture: a hard drive and an SSD in the latest check, and the owner)
 from test_fixes_s6b import _index, _restored
 from test_fixes_t3 import nas  # noqa: F401  (a fixture: a small database of its own, and the backup script working on it)
 from test_fixes_x15 import NAS, Rclone, Volume, _choose, _file, _night, cl, there  # noqa: F401  (cl and there are fixtures)
@@ -345,6 +346,87 @@ def test_the_main_folder_inside_a_volume_is_still_that(cl, monkeypatch, tmp_path
     v = _volume(cl, "/volume2")
     assert (v["indexed"], v["main_inside"], v["rel"]) == ("no", "@home/me", None), v
     assert v["how"] == "Not indexed. The main folder is inside it (@home/me); that part isn't indexed twice"
+
+
+# ---------------------------------------------------------------- which drive is testing itself
+def _testing(cl):
+    """Whether the page of each drive says that its self-test is running: the hard drive's, the SSD's."""
+    return tuple(cl.get(f"/api/drives/{key}").json()["test_running"] for key in ("Z5ABC167T", "AD1103"))
+
+
+def test_another_drives_self_test_isnt_said_of_this_one(drives):  # noqa: F811
+    """One "a self-test is running" stood for all drives: for the three minutes one of them tested itself, every other
+    drive's page said "Testing…" too, with its button off."""
+    cl, st = drives
+    assert _testing(cl) == (False, False)
+    assert cl.post("/api/drives/Z5ABC167T/test").json() == {"ok": True}
+    assert _testing(cl) == (True, False)                    # its request is waiting
+    # the health service takes it, starts the test and says which drive it's on (health.sh)
+    now = int(time.time())
+    (st / "health-test").unlink()
+    (st / "smart" / "test-until").write_text(f"{now + 180}\n")
+    (st / "smart" / "test-on").write_text(f"{now + 180} /dev/sda\n")
+    assert _testing(cl) == (True, False)
+    # so the other drive's can be asked for meanwhile, and each is "testing" until its own is done
+    assert cl.post("/api/drives/AD1103/test").json() == {"ok": True}
+    assert _testing(cl) == (True, True)
+    (st / "health-test").unlink()
+    (st / "smart" / "test-until").write_text(f"{now + 240}\n")
+    (st / "smart" / "test-on").write_text(f"{now + 180} /dev/sda\n{now + 240} /dev/nvme0\n")
+    assert _testing(cl) == (True, True)
+    (st / "smart" / "test-on").write_text(f"{now - 1} /dev/sda\n{now + 240} /dev/nvme0\nnot a line of it\n\n")
+    assert _testing(cl) == (False, True)
+    (st / "smart" / "test-until").unlink()                  # all done: the health service clears both away
+    (st / "smart" / "test-on").unlink()
+    assert _testing(cl) == (False, False)
+
+
+def test_with_an_older_health_service_a_drive_goes_by_what_onenas_asked_for(drives, monkeypatch):  # noqa: F811
+    """One that writes down the time only, and not which drive: OneNAS knows what it asked for itself since it started."""
+    from onenas import health
+    cl, st = drives
+    monkeypatch.setattr(health, "_asked", {}, raising=False)
+    (st / "smart" / "test-until").write_text(str(int(time.time()) + 180))      # asked for before OneNAS was started
+    assert _testing(cl) == (True, True)                     # whose it is can't be told: both, as it was
+    (st / "smart" / "test-until").write_text(str(int(time.time()) - 1))
+    assert _testing(cl) == (False, False)
+    assert cl.post("/api/drives/Z5ABC167T/test").json() == {"ok": True}
+    (st / "health-test").unlink()
+    (st / "smart" / "test-until").write_text(str(int(time.time()) + 180))
+    assert _testing(cl) == (True, False)
+
+
+def test_the_health_service_says_which_drive_a_self_test_is_on(tmp_path):
+    from conftest import ROOT
+    st, bin_ = tmp_path / "st", tmp_path / "bin"
+    (st / "storage").mkdir(parents=True)
+    (st / "smart").mkdir()
+    bin_.mkdir()
+    (bin_ / "smartctl").write_text(f'#!/bin/sh\necho "$*" >> {st}/asked\n')
+    (bin_ / "smartctl").chmod(0o755)
+
+    def turn(ask=None):
+        """One turn of health.sh, the drives and the storage just read. What it has noted of the self-tests then."""
+        for at in ("smart/checked-at", "storage/at"):
+            (st / at).write_text(str(int(time.time())))
+        (st / "health-request").unlink(missing_ok=True)
+        if ask:
+            (st / "health-test").write_text(ask)
+        subprocess.run(["sh", os.path.join(ROOT, "health", "health.sh")], env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "ST": str(st), "ONCE": "1"},
+                       check=True, timeout=30, capture_output=True)
+        read = lambda name: (st / "smart" / name).read_text().split() if (st / "smart" / name).exists() else None
+        return read("test-until"), read("test-on")
+    until, on = turn("/dev/sda sat\n")
+    assert len(until) == 1 and on == [until[0], "/dev/sda"] and time.time() + 170 < int(until[0]) <= time.time() + 181
+    time.sleep(1.1)
+    later, on = turn("/dev/nvme0 nvme\n")                    # a second drive's, while the first one's runs
+    assert int(later[0]) > int(until[0]) and on == [until[0], "/dev/sda", later[0], "/dev/nvme0"]
+    again, on = turn("/dev/sda sat\n")                       # asked again: still one line for it, with its new time
+    assert on == [later[0], "/dev/nvme0", again[0], "/dev/sda"]
+    assert (st / "asked").read_text().splitlines() == ["-t short -d sat /dev/sda", "-t short -d nvme /dev/nvme0", "-t short -d sat /dev/sda"]
+    # when the last of them is done both notes go, and the drives are read again for the results
+    (st / "smart" / "test-until").write_text(str(int(time.time()) - 1))
+    assert turn() == (None, None) and (st / "health-request").exists()
 
 
 # ---------------------------------------------------------------- whose it is, what another program brings onto the NAS

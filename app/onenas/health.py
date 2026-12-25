@@ -268,13 +268,32 @@ def get_drive(key: str):
         out["history"] = c.execute("""SELECT day, temp, hours, reallocated, pending, uncorrectable, wear, written FROM drive_history
                                       WHERE key = %s ORDER BY day DESC LIMIT 365""", (key,)).fetchall()[::-1]
     out["checked"] = (_read(os.path.join(STATE_DIR, "smart", "checked")) or "").strip() or None
-    until = (_read(os.path.join(STATE_DIR, "smart", "test-until")) or "0").strip()
-    out["test_running"] = os.path.exists(os.path.join(STATE_DIR, "health-test")) or (until.isdigit() and int(until) > time.time())
+    out["test_running"] = _testing(str((d.get("device") or {}).get("name") or ""))
     return out
 
 
 _asking = threading.Lock()         # one request is written at a time (the web app is one process)
 WAIT = 10.0                        # seconds a request waits for the health container to take the one before it
+_asked: dict[str, float] = {}      # the drives whose self-test was asked for since OneNAS started, and when (see _testing)
+
+
+def _testing(name: str) -> bool:
+    """Whether this drive's self-test is running, or waiting to be started. It's said of that drive alone: said of all, as
+    it was, no other drive's test could be asked for from its page for those three minutes.
+    health.sh notes which drives' are under way (smart/test-on, a line for each: when it's done, and the drive). An older
+    one writes down a time only, for whichever it started last: then it's the drives OneNAS has asked for itself in that
+    time, and where it knows of none (it was started since), any of them, as before."""
+    if (_read(os.path.join(STATE_DIR, "health-test")) or "").split()[:1] == [name]:
+        return True
+    now = time.time()
+    on = _read(os.path.join(STATE_DIR, "smart", "test-on"))
+    if on is not None:
+        return any(len(p) == 2 and p[0].isdigit() and int(p[0]) > now and p[1] == name for p in (line.split() for line in on.splitlines()))
+    until = (_read(os.path.join(STATE_DIR, "smart", "test-until")) or "0").strip()
+    if not until.isdigit() or int(until) <= now:
+        return False
+    lately = {n for n, at in _asked.items() if now - at < 240}         # half a minute until it's taken, and three for the test
+    return name in lately or not lately
 
 
 @router.post("/api/drives/{key}/test")
@@ -306,6 +325,7 @@ def start_test(key: str):
             with open(tmp, "w") as f:
                 f.write(line)
             os.replace(tmp, req)
+        _asked[name] = time.time()
     finally:
         if mine:
             _asking.release()
