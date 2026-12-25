@@ -1,7 +1,7 @@
 import type { Due } from "./api-types";
 import type { Actions, Item, Params } from "./types";
 import { $, api, esc, fmtDate, guard, icon, toast } from "./dom";
-import { DUE_LEADS, pref, setPrefs } from "./prefs";
+import { DUE_LEADS, type PrefValues, inTurn, pref, setPrefs } from "./prefs";
 import { dueChip, money, thumbHTML } from "./items";
 import { S, onPage, view } from "./state";
 
@@ -79,10 +79,17 @@ function leadsHTML() {
     <p class="small muted">Empty: the usual time (a passport 180 days, an ID 60, most things 30).</p>`;
 }
 document.addEventListener("change", e => {
-  const el = e.target as HTMLInputElement; if (!el.dataset?.lead) return;
-  const leads = { ...pref("due.leads") };
-  if (el.value === "") delete leads[el.dataset.lead]; else leads[el.dataset.lead] = Math.max(0, Math.min(730, Number(el.value)));
-  guard(async () => { await setPrefs({ "due.leads": leads }); toast("Saved", 1200); });
+  const el = e.target as HTMLInputElement, kind = el.dataset?.lead; if (!kind) return;
+  const days = el.value === "" ? null : Math.max(0, Math.min(730, Number(el.value)));
+  guard(async () => {
+    // This one, in the list as the NAS has it now: another may still be on its way there, or have been set on another device since this page was opened
+    await inTurn(async () => {
+      const leads = { ...(await api<{ prefs: PrefValues }>("/api/prefs")).prefs["due.leads"] };
+      if (days === null) delete leads[kind]; else leads[kind] = days;
+      await setPrefs({ "due.leads": leads }, null);
+    });
+    toast("Saved", 1200);
+  });
 });
 
 // What this page's buttons and links do (see events.ts)

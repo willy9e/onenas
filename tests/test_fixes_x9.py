@@ -245,12 +245,20 @@ def test_a_change_to_the_menu_starts_from_the_list_as_it_is_now():
     for k in ("menu.hidden", "menu.group_of", "menu.tabs", "menu.order"):
         assert f'changeList("{k}", ' in form, k
         assert f'await setPrefs({{ "{k}":' not in form, k
-    assert 'await inTurn(() => setPrefs({ "menu.order": [], ' in form             # Back to the usual menu waits for a tick made just before it
+    # Back to the usual menu waits for a tick made just before it, and is about the account whose form it was pressed in: that
+    # one may have been left by the time it's saved, and the owner's own menu was put back to the usual one in its stead
+    usual = _part(form, "  menuDefaults: () => guard(async () => {", "\n  }),")
+    assert usual.index("if (!confirm(") < usual.index("const t = S.prefTarget ?? null;") < usual.index('await inTurn(() => setPrefs({ "menu.order": [], ')
+    assert '"addons.group": false }, t));' in usual
     assert "function lockSave(save: () => Promise<void>) { guard(() => inTurn(save)); }" in form           # the owner's locks wait in the same line
     turn = _part(_src("prefs.ts"), "export const inTurn = ", "\n")
     assert "saves.then(save)" in turn and "saves = p.catch(() => {})" in turn       # one that fails doesn't hold up the next
     fold = _part(_src("main.ts"), "  navGroup: el => guard(async () => {", "\n  }),")
     assert "inTurn(async () => {" in fold and '(await api<{ prefs: PrefValues }>("/api/prefs")).prefs["menu.collapsed"]' in fold
+    # Coming up's reminder times are one list as well: of two set one right after the other only the second was kept, though the page showed both
+    leads = _part(_src("deadlines.ts"), 'document.addEventListener("change", e => {', "\n});")
+    at = [leads.index(x) for x in ("const days = ", "await inTurn(async () => {", '(await api<{ prefs: PrefValues }>("/api/prefs")).prefs["due.leads"]', 'await setPrefs({ "due.leads": leads }, null);')]
+    assert at == sorted(at) and 'pref("due.leads")' not in leads
 
 
 # ---------------------------------------------------------------- another account's menu, set up by the owner

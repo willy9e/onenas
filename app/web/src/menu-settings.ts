@@ -247,8 +247,9 @@ export const actions: Actions = {
   menuDown: el => { move(el.dataset.r ?? "", 1); },
   menuDefaults: () => guard(async () => {
     if (!confirm("Put the menu back the way it comes (order, hidden items, groups, merges)?")) return;
+    const t = S.prefTarget ?? null;             // whose menu it is, now: its turn may come once this form was left, and then it would be one's own
     await inTurn(() => setPrefs({ "menu.order": [], "menu.hidden": [], "menu.group_of": {}, "menu.groups": true, "menu.collapsed": [], "menu.merge_files": true, "menu.merge_photos": true,
-      "menu.merge_cleanup": true, "menu.merge_history": true, "menu.merge_system": true, "menu.merge_review": true, "addons.group": false }));
+      "menu.merge_cleanup": true, "menu.merge_history": true, "menu.merge_system": true, "menu.merge_review": true, "addons.group": false }, t));
     await redraw();
   }),
 };
