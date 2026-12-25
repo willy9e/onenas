@@ -260,7 +260,7 @@ export const actions = {
   wzGo: el => go(parseHash().route, {}, el.dataset.to),
   wzSaveQuiet: async () => { const vals = wzCollect(); if (Object.keys(vals).length) S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals }); },
   wzSave: el => guard(async () => {
-    const vals = wzCollect();
+    const here = sameAddress(), vals = wzCollect();
     const p0 = $maybe<HTMLInputElement>("#pw0")?.value || "", p1 = $maybe<HTMLInputElement>("#pw1")?.value || "", p2 = $maybe<HTMLInputElement>("#pw2")?.value || "";
     if (p1 && p1 !== p2) throw new Error("The new passwords don't match");
     if (p1 && !p0) throw new Error("Enter your current password to change it");
@@ -269,10 +269,11 @@ export const actions = {
     if (p1) { await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } }); emptied("#pw0", "#pw1", "#pw2"); toast("Password changed. Other browsers are signed out.", 4000); }
     S.cfg = await api("/api/config"); renderNav(parseHash().route);
     toast("Saved");
-    if (el.dataset.next) go(parseHash().route, {}, el.dataset.next); else viewSettings({}, S.step);
+    // The setup goes on to its next step, but not from a page that was opened while this was being saved
+    if (!el.dataset.next) viewSettings({}, S.step); else if (here()) go(parseHash().route, {}, el.dataset.next);
   }),
-  wzLater: () => guard(async () => { await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); go("home"); }),
-  wzFinish: () => guard(async () => { await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); toast("Scanning started"); go("status"); }),
+  wzLater: () => guard(async () => { const here = sameAddress(); await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); if (here()) go("home"); }),
+  wzFinish: () => guard(async () => { const here = sameAddress(); await api("/api/setup/complete", { method: "POST" }); S.cfg = await api("/api/config"); toast("Scanning started"); if (here()) go("status"); }),
   signOut: () => guard(async () => {
     await api("/api/logout", { method: "POST" });
     // The page this was pressed on isn't for whoever signs in next. Anything this page still asks the NAS is turned away

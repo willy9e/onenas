@@ -765,6 +765,17 @@ def test_an_answer_that_comes_once_its_page_was_left_isnt_an_error():
     assert at == sorted(at)
 
 
+def test_the_setup_goes_on_only_from_the_step_that_was_saved():
+    """Save & continue, and another page opened before the NAS had saved it: the setup's next step was put behind that page's name.
+    In Browse that was a folder "inbox" that isn't there, where files dropped on it would have gone. (Tried in a browser.)"""
+    acts = _src("security.ts")
+    for act, waits, goes in (("wzSave", "await saveDrivesIfChanged();", "else if (here()) go(parseHash().route, {}, el.dataset.next);"),
+                             ("wzLater", '"/api/setup/complete"', 'if (here()) go("home");'), ("wzFinish", '"/api/setup/complete"', 'if (here()) go("status");')):
+        part = re.search(rf"^  {act}: .*?(?=^  \w+: )", acts, re.S | re.M)[0]
+        at = [part.index(x) for x in ("const here = sameAddress()", waits, goes)]
+        assert at == sorted(at) and part.count(" go(") == 1, act
+
+
 def test_a_feature_thats_turned_off_isnt_called_on(cl, monkeypatch):
     """The setup's last page said "Search by meaning: on" as soon as what it needs was on the NAS, also with the feature turned
     off. And Drives & folders, when it couldn't load the drives, said "The main folder is ." and named none."""
