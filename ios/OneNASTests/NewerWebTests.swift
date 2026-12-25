@@ -532,6 +532,23 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(Narrowing.said(["pdf", "docx", "odt"]), ".pdf, .docx, .odt")
     }
 
+    /// Home's bars: the sorts of file the web puts together, and everything else.
+    func testWhatTakesTheSpaceOnHome() throws {
+        func shares(_ kinds: String) throws -> [Insight.Analytics.Share] {
+            try OneNASClient.decoder.decode(Insight.Analytics.self, from: Data(#"{"index": {"kinds": [\#(kinds)]}}"#.utf8)).shares
+        }
+        let all = try shares(#"""
+        {"kind":"image","files":3,"bytes":300},{"kind":"video","files":1,"bytes":"9000000000000"},{"kind":"audio","files":2,"bytes":20},
+        {"kind":"pdf","files":1,"bytes":1},{"kind":"document","files":1,"bytes":2},{"kind":"spreadsheet","files":1,"bytes":4},
+        {"kind":"presentation","files":1,"bytes":8},{"kind":"email","files":1,"bytes":16},{"kind":"ebook","files":1,"bytes":32},
+        {"kind":"archive","files":1,"bytes":100},{"kind":"other","files":1,"bytes":11},{"kind":null,"files":1,"bytes":5},{"kind":"code","files":1,"bytes":null}
+        """#)
+        XCTAssertEqual(all.map(\.label), ["Photos", "Videos", "Music", "Papers", "Other"])
+        XCTAssertEqual(all.map(\.bytes), [300, 9_000_000_000_000, 20, 63, 116])
+        XCTAssertEqual(try shares(""), [])
+        XCTAssertEqual(try shares(#"{"kind":"image","files":0,"bytes":0}"#), [])
+    }
+
     // ---------------------------------------------------------------- Ask, albums
 
     func testHowManyAChangeCouldntBeMadeTo() throws {

@@ -89,6 +89,23 @@ extension Insight {
 }
 
 extension Insight.Analytics {
+    /// The room the files of one sort take, by the few sorts people think in.
+    struct Share: Equatable, Sendable, Identifiable {
+        var label: String
+        var bytes: Int64
+        var id: String { label }
+    }
+
+    /// Photos, videos, music, papers, and all the rest: the web's bars on Home. None when there's nothing yet.
+    var shares: [Share] {
+        let sorts: [(String, Set<String>)] = [("Photos", ["image"]), ("Videos", ["video"]), ("Music", ["audio"]),
+                                              ("Papers", ["pdf", "document", "spreadsheet", "presentation", "email", "ebook"])]
+        func size(_ kinds: [KindSum]) -> Int64 { kinds.reduce(0) { $0 + ($1.bytes?.whole ?? 0) } }
+        var shares = sorts.map { sort in Share(label: sort.0, bytes: size(index.kinds.filter { sort.1.contains($0.kind ?? "") })) }
+        shares.append(Share(label: "Other", bytes: size(index.kinds) - shares.reduce(0) { $0 + $1.bytes }))
+        return shares.contains { $0.bytes > 0 } ? shares : []
+    }
+
     /// How many files, and how much room they take.
     struct Sum: Decodable, Sendable, Hashable {
         var files: Insight.Amount?

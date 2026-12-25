@@ -19,6 +19,8 @@ struct HomeView: View {
     @State private var carryingOn = false
     /// The PDFs that wait for a password.
     @State private var locked: [LockedPdf] = []
+    /// What takes the space, by sort of file. It can take the NAS a moment after files were added.
+    @State private var space: [Insight.Analytics.Share] = []
     @State private var skipping = false
     /// Goes up when the add-ons, the hold and the locked PDFs are to be asked about again.
     @State private var asks = 0
@@ -56,6 +58,8 @@ struct HomeView: View {
     var body: some View {
         LoadedView(state: home, retry: loadAll) { home in
             let cards = prefs.shown.filter { has($0, home) }
+            // Review leads the page while something waits, unless it was moved down among the cards
+            let leads = cards.first == .review && home.review.total > 0
             ScrollView {
                 VStack(alignment: .leading, spacing: gap) {
                     header.padding(.bottom, 6)
@@ -70,7 +74,13 @@ struct HomeView: View {
                     // As the web app lays it out: side by side once there's room (an iPhone on its
                     // side, a foldable's inner screen), with what's new running the full width.
                     FoldedCards(spacing: gap) {
-                        ForEach(cards) { one in card(for: one, home).spansColumns(one == .recent) }
+                        ForEach(cards) { one in
+                            if one == .review, leads {
+                                ReviewLead(review: home.review).spansColumns()
+                            } else {
+                                card(for: one, home).spansColumns(one == .recent)
+                            }
+                        }
                     }
                     PageLink { HomeCardsView() } label: {
                         Label("Customize Home", systemImage: "slider.horizontal.3").font(.footnote.weight(.medium))
@@ -122,12 +132,15 @@ struct HomeView: View {
         .said($said)
         .problem($problem)
         .task(id: dueDays) { await load() }
-        .task(id: Beside(addons: addons, isOwners: me?.owner == true, mayEdit: me?.canEdit == true, asks: asks)) {
+        .task(id: Beside(addons: addons, isOwners: me?.owner == true, mayEdit: me?.canEdit == true, asks: asks,
+                         tellsSpace: !prefs.hidden.contains(.storage))) {
             async let held: Void = askAboutHold()
             async let waiting: Void = askAboutLocked()
+            async let taken: Void = askAboutSpace()
             await askAddons()
             await held
             await waiting
+            await taken
         }
     }
 
@@ -198,7 +211,7 @@ struct HomeView: View {
         case .recent: recentCard(Array(home.recent.filter { !mode.leavesOut($0.sensitive) }.prefix(prefs.recent)))
         case .storage:
             if let side = home.sidebar {
-                StorageCard(side: side, drives: home.drives, integrity: home.integrity, leads: Page.status.isOpen(to: me))
+                StorageCard(side: side, drives: home.drives, integrity: home.integrity, space: space, leads: Page.status.isOpen(to: me))
             }
         case .addons:
             // Each is a card of its own, and takes its own column where there are several
@@ -365,6 +378,7 @@ struct HomeView: View {
         var isOwners: Bool
         var mayEdit: Bool
         var asks: Int
+        var tellsSpace: Bool
     }
 
     /// Asks the add-ons, all at once, and shows each one's card as it comes. One that doesn't answer keeps
@@ -402,6 +416,22 @@ struct HomeView: View {
             session.ended(for: client)
         } catch {
             // It isn't known to be over, so what's said about it stays
+        }
+    }
+
+    /// Asks what takes the space, which the NAS tells its owner.
+    private func askAboutSpace() async {
+        guard me?.owner == true, !prefs.hidden.contains(.storage) else { return space = [] }
+        guard await session.isBack(), let client = session.client else { return }
+        let mine = asks
+        do {
+            let now = try await client.analytics().shares
+            guard !Task.isCancelled, mine == asks, session.client === client else { return }
+            withAnimation(space.isEmpty ? .easeOut(duration: 0.2) : nil) { space = now }
+        } catch APIError.notSignedIn {
+            session.ended(for: client)
+        } catch {
+            // What was known before stays
         }
     }
 
@@ -534,12 +564,124 @@ struct HomeView: View {
 
 // MARK: - The pieces
 
+/// What's waiting for a yes, across the top of Home in the person's color, as on the web. It's an ordinary
+/// card again once Review is moved down among Home's cards.
+private struct ReviewLead: View {
+    var review: SuggestionGroups
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        let theme = Theme.shared, one = review.total == 1
+        // Side by side where there's room for both, as on the web
+        let layout = width > 560 && !typeSize.isAccessibilitySize ? AnyLayout(HStackLayout(alignment: .center, spacing: 28))
+                                                                  : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+        layout {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(review.total.formatted()) \(one ? "file is" : "files are") waiting for your yes")
+                    .font(.title2.weight(.bold))
+                Text("OneNAS worked out where \(one ? "it belongs" : "they belong"). Nothing moves until you approve it.")
+                    .font(.subheadline)
+                NavigationLink(value: Page.review.route) {
+                    Text("Review \(one ? "it" : "them")").font(.body.weight(.semibold))
+                        .padding(.horizontal, 20).frame(minHeight: 44)
+                        .foregroundStyle(theme.fill)
+                        .background(theme.accentInk, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 8)
+                .accessibilityIdentifier("reviewCount")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: 0) {
+                let groups = Array(review.groups.prefix(4))
+                ForEach(groups, id: \.self) { group in
+                    if group != groups.first { theme.accentInk.opacity(0.25).frame(height: 1) }
+                    NavigationLink(value: Route.reviewGroup(group.key ?? "")) {
+                        HStack(spacing: 12) {
+                            Text(group.key?.isEmpty == false ? group.key! : "(top folder)")
+                                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1).truncationMode(.middle).multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                            Text(group.n.formatted()).fontWeight(.semibold).monospacedDigit()
+                        }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .foregroundStyle(theme.accentInk)
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.fill, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+/// The room each sort of file takes, as a bar for each: the web's.
+private struct SpaceBars: View {
+    var shares: [Insight.Analytics.Share]
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let tallest: CGFloat = 92
+
+    var body: some View {
+        let most = Double(shares.map(\.bytes).max() ?? 0)
+        Group {
+            if typeSize.isAccessibilitySize {
+                // Five words side by side are too many for letters this large
+                VStack(spacing: 8) {
+                    ForEach(shares) { one in
+                        HStack {
+                            Text(one.label).foregroundStyle(Theme.muted)
+                            Spacer(minLength: 8)
+                            Text(Self.size(one.bytes)).foregroundStyle(Theme.ink).monospacedDigit()
+                        }
+                    }
+                }
+                .font(.footnote)
+            } else {
+                HStack(alignment: .bottom, spacing: 10) {
+                    ForEach(shares) { one in
+                        VStack(spacing: 6) {
+                            Text(Self.size(one.bytes)).fontWeight(.medium).foregroundStyle(Theme.ink).monospacedDigit()
+                            UnevenRoundedRectangle(topLeadingRadius: 10, bottomLeadingRadius: 4, bottomTrailingRadius: 4, topTrailingRadius: 10, style: .continuous)
+                                .fill(Theme.shared.fill)
+                                .frame(maxWidth: 56)
+                                // The least there is still shows; none at all doesn't
+                                .frame(height: one.bytes > 0 && most > 0 ? max(4, tallest * Double(one.bytes) / most) : 0)
+                            Text(one.label).foregroundStyle(Theme.muted)
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .font(.caption2)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Space by kind of file: " + shares.map { "\($0.label) \(Self.size($0.bytes))" }.joined(separator: ", "))
+        .accessibilityIdentifier("spaceBars")
+    }
+
+    /// "731 KB", not "731.2 KB": a bar is narrow. "7.8 MB" stays.
+    nonisolated static func size(_ bytes: Int64) -> String {
+        (Words.size(bytes) ?? "").replacing(/(\d{3,})\.\d+/) { $0.1 }
+    }
+}
+
 /// How full the NAS is, whether it's backed up, and how its drives and files are. Leads to Status,
 /// for the owner, whose page that is.
 private struct StorageCard: View {
     var side: Sidebar
     var drives: DriveHealth?
     var integrity: Integrity?
+    var space: [Insight.Analytics.Share] = []
     var leads = true
 
     private var ailing: Int { drives?.drives.filter { $0.status != "ok" }.count ?? 0 }
@@ -548,6 +690,7 @@ private struct StorageCard: View {
     var body: some View {
         TitledCard(title: "Storage & backups", to: leads ? Page.status.route : nil, warn: ailing > 0 || damaged > 0) {
             VStack(alignment: .leading, spacing: 12) {
+                if !space.isEmpty { SpaceBars(shares: space).padding(.bottom, 4) }
                 if let disk = side.disk, disk.total > 0 {
                     VStack(spacing: 7) {
                         HStack {
