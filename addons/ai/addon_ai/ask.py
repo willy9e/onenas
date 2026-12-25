@@ -158,13 +158,15 @@ def _why(r) -> str:
 
 @router.post("/api/ask")
 def ask(body: dict = Body(...)):
-    msgs = [m for m in (body.get("messages") or []) if m.get("role") in ("user", "assistant")][-8:]
-    if not msgs or msgs[-1]["role"] != "user" or not str(msgs[-1].get("content", "")).strip():
+    sent = body.get("messages")
+    msgs = [{"role": m["role"], "content": str(m.get("content") or "")} for m in (sent if isinstance(sent, list) else [])
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant")][-8:]
+    if not msgs or msgs[-1]["role"] != "user" or not msgs[-1]["content"].strip():
         raise HTTPException(400, "ask a question")
-    q = str(msgs[-1]["content"])[:1000]
+    q = msgs[-1]["content"][:1000]
     folder = organize.safe_rel(str(body.get("folder") or "").strip("/")) or None
     # Use the conversation so follow-ups ("and the year before?") still retrieve well
-    search_q = " ".join(str(m["content"]) for m in msgs if m["role"] == "user")[-600:]
+    search_q = " ".join(m["content"] for m in msgs if m["role"] == "user")[-600:]
     owner = accounts.is_owner()         # who is told where to set the AI up (asked here: gen() runs after this has returned)
 
     def gen():
@@ -218,7 +220,7 @@ def ask(body: dict = Body(...)):
             system += "\nGive a thorough answer: explain, list what each source says, and add useful details and dates."
         else:
             system += "\nKeep the answer short: a few sentences or a short list."
-        history = [{"role": m["role"], "content": str(m["content"])[:2000]} for m in msgs[:-1]]
+        history = [{"role": m["role"], "content": m["content"][:2000]} for m in msgs[:-1]]
         payload = {"model": config.OLLAMA_MODEL, "stream": True, **ollama._chat_opts(),
                    "options": {"temperature": 0.2, "num_ctx": 16384, "num_predict": 4000, **ollama._threads()},
                    "messages": [{"role": "system", "content": system}, *history,

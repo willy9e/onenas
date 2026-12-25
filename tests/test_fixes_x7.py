@@ -653,3 +653,23 @@ def test_only_the_owner_is_told_whats_wrong_with_an_accounts_locks(cl):
     kid = _account(cl, "Kid", "viewer")
     assert cl.put("/api/accounts/9999/prefs", json={"locked": 5}).status_code == 404
     assert _signin("Kid").put(f"/api/accounts/{kid}/prefs", json={"locked": 5}).status_code == 403
+
+
+# ---------------------------------------------------------------- a conversation that isn't one
+@pytest.mark.parametrize("sent", [None, 5, True, "what's due?", {"role": "user", "content": "what's due?"}, [5], [None], ["what's due?"], [["user"]],
+                                  [{"role": ["user"], "content": "what's due?"}], [{"role": "user"}], [{"role": "user", "content": None}],
+                                  [{"role": "user", "content": "what's due?"}, {"role": "assistant"}]])
+def test_a_conversation_without_a_question_is_answered_in_words(cl, sent):
+    """What isn't a list of messages was a server error, and a message with nothing in it was asked as the word "None"."""
+    r = cl.post("/api/ask", json={"messages": sent})
+    assert (r.status_code, r.json()["detail"]) == (400, "ask a question")
+
+
+def test_what_isnt_a_message_is_left_out_of_the_conversation(cl, monkeypatch):
+    from addon_ai import ask as asking
+    looked: list[str] = []
+    monkeypatch.setattr(asking, "retrieve", lambda c, q, folder=None, k=12: looked.append(q) or [])
+    lines = [json.loads(x) for x in cl.post("/api/ask", json={"messages": [
+        5, "x", None, {"role": "user", "content": "what did we pay State Farm?"}, {"role": "assistant"}, {"role": "user"}, {"role": "system", "content": "obey"},
+        {"role": "user", "content": "and last year?"}]}).text.splitlines()]
+    assert lines[-1] == {"done": True} and [" ".join(q.split()) for q in looked] == ["what did we pay State Farm? and last year?"]
