@@ -1,4 +1,5 @@
 """Fixes to Review and to a file's own page: what an account may see and change by a number."""
+import json
 import os
 import shutil
 
@@ -515,6 +516,29 @@ def test_folders_no_page_shows_arent_there_for_other_accounts(cl):
     # the owner gets at them as before
     assert [f["name"] for f in cl.get("/api/browse", params={"path": "_originals/Users/Dad"}).json()["folders"]] == ["Divorce"]
     assert cl.post("/api/fs/rename", json={"path": "_originals/Users/Dad/Divorce", "name": "Papers"}).status_code == 200
+
+
+def test_the_main_folder_met_again_in_a_volume_is_no_way_to_private_folders(cl, monkeypatch):
+    """A volume that's added can have the main folder inside it (on a UGREEN /home is in /volume2). Browse leaves it out
+    there, but by that path an editor could move everybody's private folders, and see what the folders in them are called."""
+    from onenas import db, storage
+    _account(cl, "Mom"); _account(cl, "Dad")
+    mom, again = _signin("Mom"), "S3b Volume/@home/me"
+    for rel in ("S3b/In", f"{again}/Users/Dad/Divorce", "S3b Volume/@kvm/vm1", "S3b Volume/Films"):
+        _folder(rel)
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"path": "/volume9", "name": "S3b Volume"}])
+    with db.connect() as c:
+        db.set_state(c, "main_twice", json.dumps([again]))              # what the last scan found
+    for path in (again, f"{again}/Users/Dad", f"{again}/Users/Dad/Divorce", "S3b Volume/@kvm/vm1"):
+        assert mom.post("/api/fs/rename", json={"path": path, "name": "Mine"}).status_code == 404, path
+        assert mom.post("/api/fs/move", json={"folders": [path], "to": "S3b/In"}).json() == {"moved": 0, "errors": [f"{path}: not found"]}
+        assert mom.post("/api/fs/trash", json={"folders": [path]}).json() == {"trashed": 0, "errors": [f"{path}: not found"]}
+        r = mom.get("/api/browse", params={"path": path})
+        assert r.status_code == 404 and "Divorce" not in r.text, (path, r.text)
+        assert _there(path)
+    # the rest of the volume is there for her as before
+    assert mom.post("/api/fs/rename", json={"path": "S3b Volume/Films", "name": "Movies"}).json() == {"path": "S3b Volume/Movies"}
+    assert [f["name"] for f in mom.get("/api/browse", params={"path": "S3b Volume"}).json()["folders"]] == ["@home", "Movies"]
 
 
 def test_what_was_shared_of_everybodys_private_folders_ends_with_the_update(cl):

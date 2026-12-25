@@ -230,10 +230,16 @@ def seen(conn, ids) -> list[int]:
 
 
 def put_away(path: str) -> bool:
-    """In a folder that scans leave out and no page shows, for all but the owner: the Trash, the originals of scans,
-    earlier versions, the NAS's recycle bin. What's in there was in some folder before, maybe a private or a locked one."""
-    from . import scanner
-    return not is_owner() and any(scanner.excluded(p) for p in path.split("/"))
+    """In a folder that scans leave out and Browse never lists, for all but the owner: the Trash, the originals of scans,
+    earlier versions, the NAS's recycle bin, the main folder where a volume has it inside. What's in there is, or was,
+    in some folder that this account may not see."""
+    if is_owner():
+        return False
+    from . import scanner, storage
+    with db.connect() as c:
+        vols, again = {d["name"] for d in storage.configured(c)}, scanner.main_twice(c)
+    parts = path.split("/")
+    return _in(path, sorted(again)) or any(scanner.excluded(p) or scanner.system_here("/".join(parts[:n]), p, vols) for n, p in enumerate(parts))
 
 
 def check_whole(path):
