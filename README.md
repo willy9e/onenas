@@ -191,7 +191,7 @@ Settings → Backups → Move to a new NAS lists the backups on this NAS, each w
 OneNAS has now is kept, so you can go back to it.
 
 If you can't get to that page, ask the backup service for it yourself, with the name the backup has in
-`backups` (from OneNAS's folder on the NAS):
+`backups`, or in the folder that `BACKUP_DIR` in `.env` names (from OneNAS's folder on the NAS):
 
 ```bash
 cd /volume1/docker/onenas
@@ -204,10 +204,11 @@ it's in place, `failed` says why it isn't, and nothing was changed then. Sign in
 backup and say in Settings → Backups that your files are here, and OneNAS scans again. With `undo` for a
 name, it goes back to what was there before.
 
-On a new NAS, before installing: create OneNAS's folder (for example `/volume1/docker/onenas`),
+On a new NAS, before installing: create OneNAS's folder (for example `/volume1/docker/onenas`), and
 copy the backup's `.env` into it as `.env` (it has the database password and names the backup
-expects), and copy the `.dump` into `backups/`. Then run `install.sh`, which keeps that `.env`,
-and put the backup back as above.
+expects). `BACKUP_DIR` in it names the backup folder of the old NAS: change it if that's to be
+somewhere else here, and copy the `.dump` into that folder, which is where the backup service looks.
+Then run `install.sh`, which keeps that `.env`, and put the backup back as above.
 
 ### Settings file
 
