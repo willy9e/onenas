@@ -226,3 +226,28 @@ def test_a_trips_booking_of_a_private_document_is_its_owners_only(cl):
     assert ann.put(f"/api/trip-bookings/{hers}", json={"title": "Flight"}).json()["title"] == "Flight"
     assert ann.delete(f"/api/trip-bookings/{hers}").status_code == bob.delete(f"/api/trip-bookings/{both}").status_code == 200
     assert booked(cl) == (0, [])
+
+
+def test_nobody_is_told_who_is_in_somebody_elses_private_photos(cl):
+    """People lists who is in a photo the account may see. Search's suggestions offered everybody who has a name, and a
+    person's own page, by its number, said it."""
+    from onenas import db
+    _account(cl, "Ann"), _account(cl, "Bob")
+    party, clinic = _photo("Apart/party.jpg"), _photo("Users/Ann/clinic.jpg", "blue")
+    with db.connect() as c:
+        pals, doc = (c.execute("INSERT INTO people (name) VALUES (%s) RETURNING id", (n,)).fetchone()["id"] for n in ("Dora Pal", "Dora Doctor"))
+        for i, p in ((party, pals), (clinic, doc), (clinic, pals)):
+            c.execute("INSERT INTO faces (item_id, box, score, embedding, person_id) VALUES (%s, %s, 0.95, %s::vector, %s)",
+                      (i, [0.2, 0.2, 0.3, 0.3], str([0.1] * 128), p))
+
+    def known(who):
+        r = who.get(f"/api/people/{doc}", params={"limit": 1})
+        return (sorted(p["name"] for p in who.get("/api/people?all=1").json()["people"]),
+                sorted(p["name"] for p in who.get("/api/suggest", params={"q": "dora"}).json()["people"]), r.json().get("person", {}).get("name"))
+    assert known(cl) == known(_signin("Ann")) == (["Dora Doctor", "Dora Pal"],) * 2 + ("Dora Doctor",)
+    bob = _signin("Bob")
+    assert known(bob) == (["Dora Pal"], ["Dora Pal"], None)
+    never = bob.get("/api/people/987654")
+    r = bob.get(f"/api/people/{doc}")
+    assert (r.status_code, r.text) == (never.status_code, never.text) and never.status_code == 404
+    assert bob.get(f"/api/people/{pals}").json()["total"] == 1

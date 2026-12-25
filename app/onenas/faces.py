@@ -197,6 +197,8 @@ def person(pid: int, offset: int = Query(0, ge=0), limit: int = Query(120, ge=1,
                            [pid, *sp, limit, offset]).fetchall()
         total = c.execute(f"SELECT count(DISTINCT f.item_id) AS n FROM faces f JOIN items i ON i.id = f.item_id "
                           f"WHERE f.person_id = %s AND NOT f.rejected {sc}", [pid, *sp]).fetchone()["n"]
+    if sc and not total:                # in no photo this account may see: nor is their name for it
+        raise HTTPException(404, "not found")
     return {"person": dict(p), "photos": [dict(r) for r in photos], "total": total}
 
 
@@ -333,8 +335,10 @@ def face_thumb(fid: int):
 
 
 def match_names(conn, q: str, limit: int = 3) -> list[dict[str, Any]]:
-    """Named people whose names match what's typed (for search suggestions). Each sign as it stands: a _ stood for
-    any letter, so "__" offered everybody."""
+    """Named people whose names match what's typed (for search suggestions), as far as they're in a photo this account
+    may see. Each sign as it stands: a _ stood for any letter, so "__" offered everybody."""
+    sc, sp = _seen()
+    among = f" AND EXISTS (SELECT 1 FROM faces f JOIN items i ON i.id = f.item_id WHERE f.person_id = p.id AND NOT f.rejected{sc})" if sc else ""
     return [dict(r) for r in conn.execute(
-        "SELECT id, name FROM people WHERE name ILIKE %s AND NOT hidden ORDER BY length(name) LIMIT %s",
-        ("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", limit))]
+        f"SELECT id, name FROM people p WHERE name ILIKE %s AND NOT hidden{among} ORDER BY length(name) LIMIT %s",
+        ("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", *sp, limit))]
