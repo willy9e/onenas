@@ -172,6 +172,33 @@ def test_the_other_disk_can_be_taken_for_the_new_one(cl, monkeypatch, tmp_path):
         assert storage.configured(c)[0]["uuid"] == "BBBB-2222" and storage.offline(c) == ["X15Disk"]
 
 
+def test_a_backup_doesnt_say_which_disks_the_new_nas_has(cl, monkeypatch, tmp_path):
+    """The list of volumes comes along in a backup, with the disks of the NAS it was made on. On the next NAS each of them is
+    another disk: a volume whose files had all been brought over was passed by after "They're here", until somebody said in
+    Drives & folders that it's the new one."""
+    from onenas import db, scanner, storage
+    disk = _stick(cl, monkeypatch, tmp_path)
+
+    def they_are_here(**more):
+        with db.connect() as c:
+            db.set_state(c, "move_waiting", "1")                # as backup.sh leaves a backup that it has put in place
+        r = cl.post("/api/move/ready", json=more)
+        assert r.status_code == 200, r.text
+        with db.connect() as c:
+            assert storage.offline(c) == (["X15Disk"] if more else [])
+            scanner.scan(c)
+            return storage.configured(c), storage.offline(c)
+    # the same files, on the new NAS's own disk, and one that was made there
+    _plugged_in(tmp_path / "state", "CCCC-3333", "NEW")
+    _file("X15Disk/Film/new.mkv", "made on the new NAS")
+    assert they_are_here() == ([{"path": USB, "name": "X15Disk", "uuid": "CCCC-3333"}], [])
+    assert _known() == {**FIRST, "X15Disk/Film/new.mkv": []} and _deleted() == []
+    # Where they aren't on the disk that's there now, it's another one as ever: what OneNAS knows of them stays
+    _another_stick(disk, tmp_path)
+    assert they_are_here(anyway=True) == ([{"path": USB, "name": "X15Disk", "uuid": "CCCC-3333"}], ["X15Disk"])
+    assert _known() == {**FIRST, "X15Disk/Film/new.mkv": []} and _deleted() == []
+
+
 def test_a_look_from_before_onenas_started_says_nothing_about_its_disks(cl, monkeypatch, tmp_path):
     """OneNAS's containers keep what was mounted when they started, and the health service looks every five minutes: a stick
     that was changed just before a restart, or while the NAS was off, is still the first one by the list from before. Until the

@@ -446,6 +446,8 @@ def ready(request: Request, body: dict = Body(default={})):
             found = _found(_folders(c), empty=100)      # no files in the index: none to forget
             if found < 95 and not body.get("anyway"):
                 raise HTTPException(409, f"Only about {found}% of the files are here so far. Files that aren't here are forgotten, with their tags, once you go on.")
+            # (before a scan can begin: it passes by a volume that has another disk in its place)
+            storage.disks_anew(c, {d["name"] for d in storage.configured(c) if _here(got := _sample(c, d["name"])) * 2 >= len(got)})
             db.set_state(c, "move_waiting", None)
             db.set_state(c, TOLD, None)
             if (changes.held(c) or {}).get("by") == "move":

@@ -579,6 +579,17 @@ def _note_disks(conn, away: list[str]) -> None:
         db.set_state(conn, "drives", json.dumps(new))
 
 
+def disks_anew(conn, names: set[str]) -> None:
+    """After a restore, once the files are said to be here: a backup has the disks of the NAS it was made on written down,
+    and this can be another one. For these volumes, whose files are on what's in their places now, that's forgotten, and
+    the scan that comes next notes the disks they're on here (_note_disks)."""
+    with conn.transaction():
+        conn.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")          # a choice made this moment waits for this
+        drives = configured(conn)
+        if any(d.get("uuid") for d in drives if d["name"] in names):
+            db.set_state(conn, "drives", json.dumps([{"path": d["path"], "name": d["name"]} if d["name"] in names else d for d in drives]))
+
+
 def _mount_on(full: str) -> dict[str, str] | None:
     """What's mounted on this folder, by the container's own list of mounts."""
     try:
