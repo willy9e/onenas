@@ -761,6 +761,7 @@ export interface StorageVolume {
   how: string;
   name: string;
   rel: string | null;
+  other?: boolean;
 }
 
 export interface PoolDrive {

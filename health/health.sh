@@ -78,6 +78,14 @@ storage() {
 
 while true; do
   date -u +%s > "$ST/health-alive"
+  # First what's mounted where, which takes a moment: OneNAS waits for it when it starts, to know which disk is in each
+  # place (storage.py). The drives' SMART data can take minutes, when they have to wake up for it.
+  slast=$(cat "$ST/storage/at" 2>/dev/null || echo 0)
+  snow=$(date -u +%s)
+  if [ -f "$ST/storage-request" ] || [ $((snow - slast)) -ge 300 ]; then
+    rm -f "$ST/storage-request"; mkdir -p "$ST/storage"
+    storage; echo "$snow" > "$ST/storage/at"
+  fi
   if [ "${DRIVE_HEALTH:-on}" = "off" ]; then
     rm -rf "$ST/smart"; mkdir -p "$ST/smart"; echo off > "$ST/smart/off"
   else
@@ -89,12 +97,6 @@ while true; do
       check
       echo "$now" > "$ST/smart/checked-at"
     fi
-  fi
-  slast=$(cat "$ST/storage/at" 2>/dev/null || echo 0)
-  snow=$(date -u +%s)
-  if [ -f "$ST/storage-request" ] || [ $((snow - slast)) -ge 300 ]; then
-    rm -f "$ST/storage-request"; mkdir -p "$ST/storage"
-    storage; echo "$snow" > "$ST/storage/at"
   fi
   if [ -f "$ST/health-test" ]; then
     read -r dev typ < "$ST/health-test" || true
@@ -111,5 +113,5 @@ while true; do
     rm -f "$ST/smart/test-until"; touch "$ST/health-request"      # the test is done: read its result
   fi
   [ -n "$ONCE" ] && exit 0
-  for n in 1 2 3 4 5 6; do sleep 5; [ -f "$ST/health-test" ] && break; done      # half a minute, or till a self-test is asked for
+  for n in 1 2 3 4 5 6; do sleep 5; { [ -f "$ST/health-test" ] || [ -f "$ST/storage-request" ]; } && break; done      # half a minute, or till a self-test or a look at the storage is asked for
 done

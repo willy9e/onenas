@@ -188,6 +188,7 @@ def overview(conn=None) -> dict[str, Any]:
     main = host_root()
     drives = configured(conn) if conn is not None else []
     added = {d["path"]: d["name"] for d in reversed(drives)}          # one that's in twice goes by its first name, as in scans
+    other = another(drives)
     vols: dict[str, dict[str, Any]] = {}
     cands: dict[str, list[tuple[dict[str, str], dict[str, Any] | None]]] = {}
     for m in parse_mountinfo(_file("mountinfo") or ""):
@@ -234,6 +235,10 @@ def overview(conn=None) -> dict[str, Any]:
             v["indexed"], v["how"] = "added", f"Indexed as the folder “{added[mp]}”"
             if not MOUNTABLE.fullmatch(mp):
                 v["how"] = f"On the list as the folder “{added[mp]}”, but OneNAS can't mount it: {ODD_PATH}"
+            elif added[mp] in other:
+                v["other"] = True
+                v["how"] = (f"On the list as the folder “{added[mp]}”, but another disk is in its place now. OneNAS leaves this one alone, and keeps what "
+                            f"it knows of the one that was added until that's back. To index this one instead, give its folder another name")
         else:
             v["indexed"], v["how"] = "no", "Not indexed"
         if v["main_inside"] and v["indexed"] in ("no", "added"):
@@ -417,11 +422,12 @@ def read_in(conn, away: list[str]) -> None:
     """A full scan is done, with all volumes but `away` there: what's gone from them after this was deleted by somebody.
     Not before OneNAS has started again with the last choice, though: until then the scan read what was there before. (Or
     with a part of it, when Docker refused another volume that's on the list too.)"""
-    if not swapped(conn):
+    if not swapped(conn) and all(d.get("uuid") for d in configured(conn)):
         return
     with conn.transaction():
         conn.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")          # a choice made this moment waits for this
-        if applied() == _digest(configured(conn)) or why_not():
+        _note_disks(conn, away)
+        if swapped(conn) and (applied() == _digest(configured(conn)) or why_not()):
             read = set(swapped_in(conn)) - set(away)
             db.set_state(conn, "drives_swapped", json.dumps([n for n in swapped(conn) if n not in read]))
 
@@ -477,6 +483,79 @@ def _digest(drives: list[dict[str, str]]) -> str:
     return hashlib.sha256(json.dumps(sorted((d["path"], d["name"]) for d in drives)).encode()).hexdigest()[:16]
 
 
+# ---------------------------------------------------------------- which disk a volume is
+# A volume is added by the place the NAS mounts it at, and for a USB drive that place is the socket's (/volumeUSB1/usbshare,
+# /mnt/@usb/sdc1): another stick that's in it when OneNAS starts would be taken for the first one, whose files would count as
+# deleted and lose their tags. So the filesystem's UUID is kept with the volume ("uuid", which the health service reads off
+# the NAS), and one whose place holds another disk counts as not there until the owner says it's the new one. A volume
+# without one, a share on another computer or one that was added before this, goes by its place alone.
+_BORN = time.time()        # OneNAS's containers keep what was mounted when they started: a look from before that says nothing about it
+LOOK_WAIT = 180            # seconds the health service has for a look that's asked of it (it takes half a minute at most): after that it isn't there
+SCAN_WAIT = 60             # and a scan waits this long for it
+_asked = 0.0               # when this process asked it to look
+
+
+def _uuids() -> dict[str, str]:
+    """The UUID of the filesystem at each place the NAS has one mounted, as far as the health service's list tells."""
+    blocks = _blocks()
+    by_path = {str(b.get("path")): b for b in blocks if b.get("path")}
+    by_mm = {str(b.get("maj:min")): b for b in blocks if b.get("maj:min")}
+    by_name = {str(b.get("name")): b for b in blocks if b.get("name")}
+    out: dict[str, str] = {}
+    for m in parse_mountinfo(_file("mountinfo") or ""):
+        b = by_path.get(m["source"]) or by_mm.get(m["majmin"]) or by_name.get(os.path.basename(m["source"])) or {}
+        out[m["mp"]] = str(b.get("uuid") or "")              # the last that was mounted at a place is the one that's seen there
+    return {mp: u for mp, u in out.items() if u}
+
+
+def _knows() -> str:
+    """Whether the health service's list tells which disks OneNAS was started with: "yes" when it has looked since then;
+    "wait" while a look that was asked for is still to come; "no" when none came, as the service isn't running: a volume goes
+    by its place alone then, as it did before, since "not connected" for good would be worse."""
+    global _asked
+    looked = None
+    for d in ("storage", "storage.old"):
+        try:
+            looked = os.path.getmtime(os.path.join(STATE_DIR, d, "lsblk.json"))
+            break
+        except OSError:
+            continue
+    if looked is not None and looked >= int(_BORN):
+        return "yes"
+    if not _asked:
+        _asked = time.time()
+        try:
+            open(os.path.join(STATE_DIR, "storage-request"), "w").close()
+        except OSError:
+            pass
+    return "wait" if time.time() - _asked < LOOK_WAIT else "no"
+
+
+def unsure(drives: list[dict[str, str]]) -> bool:
+    """Whether it isn't known yet which disks are in the places of the volumes that have one written down."""
+    return any(d.get("uuid") for d in drives) and _knows() == "wait"
+
+
+def another(drives: list[dict[str, str]]) -> set[str]:
+    """The volumes, by their folders' names, whose place holds another disk than the one that was added."""
+    if not any(d.get("uuid") for d in drives) or _knows() != "yes":
+        return set()
+    now = _uuids()
+    return {d["name"] for d in drives if d.get("uuid") and now.get(d["path"], d["uuid"]) != d["uuid"]}
+
+
+def _note_disks(conn, away: list[str]) -> None:
+    """After a full scan: writes down the disk of each volume that has none yet (it was added before OneNAS kept them, or the
+    health service couldn't read it then) and that the scan has read, so not of those in `away`. It's the one in its place."""
+    drives = configured(conn)
+    if all(d.get("uuid") for d in drives) or _knows() != "yes":
+        return
+    now = _uuids()
+    new = [{**d, "uuid": now[d["path"]]} if not d.get("uuid") and d["name"] not in away and now.get(d["path"]) else d for d in drives]
+    if new != drives:
+        db.set_state(conn, "drives", json.dumps(new))
+
+
 def _mount_on(full: str) -> dict[str, str] | None:
     """What's mounted on this folder, by the container's own list of mounts."""
     try:
@@ -521,25 +600,37 @@ def _only_its_folder(full: str, path: str) -> bool:
     return here["root"] == own and not any(m["mp"] == path and m["root"] == own for m in nas)      # /home can be a part of a disk that's called /home
 
 
+def wait_for_look(conn) -> None:
+    """Before a scan: a moment for the health service to say which disks OneNAS was started with."""
+    drives = configured(conn)
+    for _ in range(SCAN_WAIT // 2):
+        if not unsure(drives):
+            break
+        time.sleep(2)
+
+
 def offline(conn) -> list[str]:
-    """Added volumes that aren't there right now (unplugged, not mounted yet): the scanner leaves their
-    files in the index instead of counting them as deleted."""
+    """Added volumes that aren't there right now (unplugged, not mounted yet, or with another disk in their place): the
+    scanner leaves their files in the index instead of counting them as deleted. One that has its disk written down counts
+    as not there yet for as long as the health service hasn't said which disks OneNAS was started with."""
+    drives = configured(conn)
+    other = {d["name"] for d in drives if d.get("uuid")} if unsure(drives) else another(drives)
     out = []
-    for d in configured(conn):
+    for d in drives:
         full = os.path.join(config.DATA_ROOT, d["name"])
         try:
             empty = not os.listdir(full)
         except OSError:
             empty = True
-        if empty or not _is_mounted(full) or _only_its_folder(full, d["path"]):
+        if empty or not _is_mounted(full) or _only_its_folder(full, d["path"]) or d["name"] in other:
             out.append(d["name"])
     return out
 
 
 def request_apply(drives: list[dict[str, str]]) -> None:
     tmp = os.path.join(STATE_DIR, "drives.json.tmp")
-    with open(tmp, "w") as f:
-        json.dump({"drives": drives, "digest": _digest(drives)}, f)
+    with open(tmp, "w") as f:               # the updater mounts them by place and name: which disk each one is, is OneNAS's to know
+        json.dump({"drives": [{"path": d["path"], "name": d["name"]} for d in drives], "digest": _digest(drives)}, f)
     os.replace(tmp, os.path.join(STATE_DIR, "drives.json"))
     open(os.path.join(STATE_DIR, "drives-request"), "w").close()
 
@@ -555,8 +646,9 @@ def get_storage():
     with db.connect() as c:
         info = overview(c)
         drives = configured(c)
-        info["drives"] = drives
-        info["pending"] = bool(drives or os.path.exists(os.path.join(STATE_DIR, "drives.json"))) and applied() != _digest(drives)
+        info["drives"] = [{"path": d["path"], "name": d["name"]} for d in drives]
+        # (or OneNAS has just started, and the health service hasn't said yet which disks it was started with)
+        info["pending"] = bool(drives or os.path.exists(os.path.join(STATE_DIR, "drives.json"))) and applied() != _digest(drives) or unsure(drives)
         info["error"] = why_not() if info["pending"] else None
         info["offline"] = offline(c) if not info["pending"] else []
         info["exclude_folders"] = list(config.EXCLUDE_FOLDERS)
@@ -603,7 +695,8 @@ _choosing = threading.Lock()
 
 @router.post("/api/storage/drives")
 def set_drives(request: Request, body: dict = Body(...)):
-    """body: {drives: [{path, name}]} — the volumes besides the main folder to index, as a whole list."""
+    """body: {drives: [{path, name}]} — the volumes besides the main folder to index, as a whole list. With other: true
+    for one that's on the list, the disk that's in its place now is the one to go on with (see another)."""
     _owner()
     asked = body.get("drives")
     if not isinstance(asked, list) or not all(isinstance(d, dict) for d in asked):
@@ -620,8 +713,10 @@ def set_drives(request: Request, body: dict = Body(...)):
         away = {d["path"]: d["name"] for d in configured(c) if d["path"] not in there}
         want: list[dict[str, str]] = []
         names: set[str] = set()
+        taken: set[str] = set()             # volumes whose place holds another disk, which is the new one from now on
         top = set(os.listdir(config.DATA_ROOT)) if os.path.isdir(config.DATA_ROOT) else set()
         before, gone = {d["name"]: d["path"] for d in configured(c)}, set(removed(c))
+        disks, now, new = {(d["path"], d["name"]): d.get("uuid") for d in configured(c)}, _uuids(), another(configured(c))
         for d in asked:
             path, name = str(d.get("path") or ""), str(d.get("name") or "").strip()
             if path not in can and path not in away:
@@ -645,7 +740,13 @@ def set_drives(request: Request, body: dict = Body(...)):
             if name in top and name not in before and not (name in gone and _still_its_folder(name)):
                 raise HTTPException(400, f"The main folder already has a folder called “{name}”. Choose another name")
             names.add(name.lower())
-            want.append({"path": path, "name": name})
+            # Which disk it is: the one in its place when it's added. One that's on the list stays the disk it was, whatever
+            # is there today, unless this says that it's the new one. (One without, a scan notes: read_in.)
+            took = d.get("other") is True and name in new and (path, name) in disks
+            uuid = now.get(path) if took or (path, name) not in disks else disks[(path, name)]
+            want.append({"path": path, "name": name, **({"uuid": uuid} if uuid else {})})
+            if took:
+                taken.add(name)
         for d in want:                     # the folder each one is mounted on
             try:
                 os.makedirs(os.path.join(config.DATA_ROOT, d["name"]), exist_ok=True)
@@ -662,7 +763,7 @@ def set_drives(request: Request, body: dict = Body(...)):
             setup._reload(c)
         off = sorted((set(before) | gone) - {d["name"] for d in want})
         # (one that comes back right after it was taken off can be another one too, and the old one is still mounted)
-        other = set(swapped(c)) | {d["name"] for d in want if d["name"] in gone or before.get(d["name"], d["path"]) != d["path"]}
+        other = set(swapped(c)) | taken | {d["name"] for d in want if d["name"] in gone or before.get(d["name"], d["path"]) != d["path"]}
         with c.transaction():              # before its files go, which can take a while: a scan that's under way goes by it
             db.set_state(c, "drives", json.dumps(want))
             db.set_state(c, "drives_removed", json.dumps(off))

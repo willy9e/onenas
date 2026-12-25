@@ -93,7 +93,8 @@ export function drivesHTML() {
     return `<tr><td>${can || stuck ? `<input type="checkbox" data-drv="${esc(v.path)}" aria-label="Index ${esc(v.path)}" ${v.indexed === "added" || stuck ? "checked" : ""}>` : `<span title="${esc(v.how)}">${on ? "✓" : ""}</span>`}</td>
       <td><b>${esc(v.path)}</b>${v.label ? ` <span class="muted small">${esc(v.label)}</span>` : ""}${v.removable ? ' <span class="chip">USB</span>' : ""}${off ? ' <span class="chip due over">not connected</span>' : ""}
         <div class="small muted">${v.system ? `<span class="err">System volume.</span> ${esc(v.system)} · ` : ""}${esc(v.how)}${v.also.length ? ` · also at ${v.also.slice(0, 3).map(esc).join(", ")}` : ""}${v.disks.length ? ` · on ${v.disks.map(esc).join(", ")}` : ""} · ${esc(v.fstype)}</div>
-        ${stuck ? `<div class="small">On the list as the folder “${esc(v.name)}” since before the main folder was moved. It can't be indexed as a folder of its own any more: untick it to take it off the list.</div>` : ""}</td>
+        ${stuck ? `<div class="small">On the list as the folder “${esc(v.name)}” since before the main folder was moved. It can't be indexed as a folder of its own any more: untick it to take it off the list.</div>` : ""}
+        ${v.other ? `<button class="sm" style="margin-top:4px" data-act="drvOther" data-v="${esc(v.path)}">It's the new “${esc(v.name)}”</button>` : ""}</td>
       <td class="small">${v.total ? `${fmtBytes(used)} of ${fmtBytes(v.total)}<div class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></div>` : ""}</td>
       <td>${can ? `<input data-drvname="${esc(v.path)}" value="${esc(v.name)}" maxlength="48" aria-label="Folder name for ${esc(v.path)}" style="max-width:170px" ${v.indexed === "added" ? "" : "disabled"}>`
         : v.indexed === "inside" && v.rel ? ((st.exclude_folders.includes(v.rel)) ? '<span class="small muted">Left out</span>' : `<button class="sm" data-act="drvExclude" data-v="${esc(v.rel)}">Leave it out</button>`) : ""}</td></tr>`;
@@ -175,7 +176,7 @@ function forgets(want: DriveChoice[]) {
     ...moved.map(m => `Is ${m.to} the drive that was at ${m.path}? Then it goes on as ${m.name}, and its files keep their tags.\n\nIf it's another one, press Cancel and give its folder another name: OneNAS would forget the files it knows as ${m.name}, with their tags.`)].filter(Boolean).join("\n\n");
 }
 
-async function applyDrives(want: DriveChoice[]) {
+async function applyDrives(want: (DriveChoice & { other?: boolean })[]) {
   for (const d of want) if (!d.name) throw new Error(`Give ${d.path} a folder name`);
   // The NAS takes no list with a volume that's inside the main folder now, or that the main folder is on: said here, in words that say what to do
   const stuck = want.find(d => S.stor?.volumes.some(v => v.path === d.path && v.indexed !== "no" && v.indexed !== "added"));
@@ -225,6 +226,12 @@ export const actions: Actions = {
   drvApply: el => guard(async () => {
     el.disabled = true;                          // a second click would find the new folder made already and call its name taken
     try { await applyDrives(chosen()); } finally { el.disabled = false; }
+  }),
+  // Another disk is where a volume on the list was: it's the one to go on with (a stick that was replaced, or formatted anew)
+  drvOther: el => guard(async () => {
+    const d = drawn.find(x => x.path === el.dataset.v);
+    if (!d || !confirm(`Go on with the disk that's at ${d.path} now as ${d.name}?\n\nOneNAS reads it in under that name. What it knows of the files that aren't on this disk is forgotten, with their tags. Nothing on either disk changes.\n\nIf the other one is only away for now, press Cancel: its files stay in search and Browse until it's back.`)) return;
+    await applyDrives(drawn.map(x => x === d ? { ...x, other: true } : x));
   }),
   drvDetails: () => guard(async () => { const d = await api<{ text: string }>("/api/storage/details"); await copyText(d.text, "Copied. Paste it into an issue on GitHub if a volume is missing or looks wrong."); }),
   drvSys: () => { S._drvSys = !S._drvSys; redraw(); },

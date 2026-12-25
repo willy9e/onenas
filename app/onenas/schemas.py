@@ -738,6 +738,7 @@ class StorageVolume(TypedDict):
     how: str
     name: str
     rel: str | None
+    other: NotRequired[bool]            # it's on the list, and another disk than the one that was added is in its place
 
 
 class PoolDrive(TypedDict):

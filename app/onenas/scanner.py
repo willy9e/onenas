@@ -311,6 +311,7 @@ def scan(conn, sub=None):
     batch: list[tuple[str, str, str | None, int, datetime]] = []
     count = 0
     from . import changes, locked, storage
+    storage.wait_for_look(conn)          # which disk is in each volume's place: asked when OneNAS has just started
     away = storage.offline(conn)
     note_away(conn, away)
     vols = [d["name"] for d in storage.configured(conn)]            # in their order: walk goes by it
