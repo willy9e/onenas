@@ -747,6 +747,18 @@ export interface DriveChoice {
   name: string;
 }
 
+export interface AppFolder {
+  path: string;
+  why: string;
+}
+
+/** What the last scan left out of the index as programs' own (appfiles.py) */
+export interface AppFiles {
+  folders: AppFolder[];
+  count: number;
+  files: number;
+}
+
 export interface Storage {
   checked: string | null;
   available: boolean;
@@ -760,6 +772,7 @@ export interface Storage {
   pending: boolean;
   offline: string[];
   exclude_folders: string[];
+  app_files: AppFiles | null;
   updater: boolean;
 }
 

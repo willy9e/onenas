@@ -723,6 +723,18 @@ class DriveChoice(TypedDict):
     name: str
 
 
+class AppFolder(TypedDict):
+    path: str
+    why: str
+
+
+class AppFiles(TypedDict):
+    """What the last scan left out of the index as programs' own (appfiles.py)"""
+    folders: list[AppFolder]            # the first few hundred
+    count: int
+    files: int                          # single files, beside those folders
+
+
 class Storage(TypedDict):
     checked: str | None
     available: bool
@@ -736,6 +748,7 @@ class Storage(TypedDict):
     pending: bool
     offline: list[str]
     exclude_folders: list[str]
+    app_files: AppFiles | None          # null before the first scan, or when it's turned off
     updater: bool
 
 
