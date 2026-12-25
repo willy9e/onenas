@@ -29,6 +29,11 @@ def imp():
     return client(addons=())
 
 
+def _offered(c):
+    """What Import offers of this file's own folder: other test files leave exports of theirs in the data folder."""
+    return [x for x in c.get("/api/import").json()["candidates"] if x["path"].startswith("X13/")]
+
+
 def _run(c, paths):
     r = c.post("/api/import", json={"paths": paths})
     assert r.status_code == 200, r.text
@@ -169,7 +174,7 @@ def test_an_unpacked_export_is_imported_also_when_its_been_read(imp):
               "Google Photos/Photos from 2019/IMG_0001.PNG.json": _record(datetime(2019, 7, 4, 12))}
     _unpack("Takeout", export)
     _read()
-    offered = [x["path"] for x in c.get("/api/import").json()["candidates"]]
+    offered = [x["path"] for x in _offered(c)]
     assert offered == ["X13/Takeout"]
     st = _run(c, offered)
     assert st["state"] == "done" and (st["imported"], st["duplicates"]) == (3, 0) and _tree("Photos", "Imports") == want, st
@@ -508,7 +513,7 @@ def test_unpacked_icloud_exports_are_offered_too(imp):
     _unpack("PC/iCloud Drive", {"letter.txt": "c"})
     _unpack("iCloud backup 12 March 2024", {"b.txt": "b"})
     _read()
-    offered = c.get("/api/import").json()["candidates"]
+    offered = _offered(c)
     assert {x["path"]: x["folder"] for x in offered} == {third: False, f"X13/{part(1)}": True, f"X13/{part(2)}/{part(2)}": True,
                                                          "X13/old/iCloud Photos": True, "X13/old/iCloud-Fotos Teil 1 von 1": True}
     st = _run(c, [x["path"] for x in offered])
@@ -518,7 +523,7 @@ def test_unpacked_icloud_exports_are_offered_too(imp):
     assert _run(c, [x["path"] for x in offered])["imported"] == 0
     # what's been imported isn't an export, though the lists of dates are there
     _read()
-    assert c.get("/api/import").json()["candidates"] == offered
+    assert _offered(c) == offered
     # and an archive is imported when all that's here of it is what somebody unpacked by hand
     _unpack("elsewhere/iCloud Drive Part 1 of 1", {"iCloud Drive/mine.txt": "mine"})
     _read()
