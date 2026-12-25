@@ -252,9 +252,12 @@ def test_analytics_counts_the_copies_that_duplicates_counts(cl, monkeypatch):
 
 
 def test_one_set_of_identical_files_is_called_one_set():
-    """The top line of Duplicates said "1 sets of identical files"."""
+    """The top line of Duplicates said "1 sets of identical files", and Analytics "1 extra copies"."""
     js = _between(_page("review.ts"), "export async function viewDupes()", "\n}\n")
     assert '<b>${d.total_groups.toLocaleString()}</b> set${d.total_groups === 1 ? "" : "s"} of identical files' in js
+    js = _between(_page("analytics.ts"), "export async function viewAnalytics()", "\n}\n")
+    assert 'copies = `${extra.toLocaleString()} extra cop${extra === 1 ? "y" : "ies"}`;' in js and "extra copies" not in js
+    assert '["Duplicates", fmtBytes(c.duplicates.bytes), copies, "#/dupes"]' in js and '`${copies} of ${extra === 1 ? "a file" : "files"} you already have`' in js
 
 
 # ---------------------------------------------------------------- Review's History: Undo all

@@ -95,10 +95,10 @@ export async function viewAnalytics() {
     : `<div class="card viz hero"><b>Measuring your NAS…</b><div class="small muted" style="margin-top:4px">The first full measurement runs in the background and can take a while on a big NAS. Indexed files are shown below in the meantime.</div>
         <button class="sm" style="margin-top:8px" data-act="anScan" ${a.running ? "disabled" : ""}>${a.running ? "Measuring…" : "Measure now"}</button></div>`;
 
-  const c = ix.cleanup;
+  const c = ix.cleanup, extra = Number(c.duplicates.files), copies = `${extra.toLocaleString()} extra cop${extra === 1 ? "y" : "ies"}`;
   const tiles = [
     ["Indexed files", Number(t.files).toLocaleString(), fmtBytes(t.bytes)],
-    ["Duplicates", fmtBytes(c.duplicates.bytes), `${Number(c.duplicates.files).toLocaleString()} extra copies`, "#/dupes"],
+    ["Duplicates", fmtBytes(c.duplicates.bytes), copies, "#/dupes"],
     ["Recycle bin", v ? fmtBytes(v.recycle) : "–", "deleted, not yet emptied"],
     ["Backups", v ? String(v.backups.length) : "–", v && v.backups.length ? fmtBytes(v.backups.reduce((s: number, b) => s + b.bytes, 0)) : "none found"],
   ].map(([k, val, sub, href]) => `<div class="card stat"><div class="muted">${k}</div><div class="v">${val}</div><div class="muted small">${href ? `<a href="${href}">${sub}</a>` : sub}</div></div>`).join("");
@@ -109,7 +109,7 @@ export async function viewAnalytics() {
     : v ? `<div class="card viz"><b>Backups</b><div class="small muted" style="margin-top:4px">No backups found on this NAS. Mac Time Machine, Windows File History, iPhone backups and folders named "Backup" show up here automatically. To back up a Mac: on the NAS, turn on Time Machine for a shared folder; on the Mac, System Settings → General → Time Machine → Add Backup Disk.</div></div>` : "";
 
   const cleanup: [bytes: number, title: string, sub: string, href: string, cta: string][] = ([
-    [c.duplicates.bytes, "Duplicate files", `${Number(c.duplicates.files).toLocaleString()} extra copies of files you already have`, "#/dupes", "Review duplicates"],
+    [c.duplicates.bytes, "Duplicate files", `${copies} of ${extra === 1 ? "a file" : "files"} you already have`, "#/dupes", "Review duplicates"],
     [v ? v.recycle : 0, "Recycle bin", "Files deleted over the network but still taking space", "", ""],
     [c.installers.bytes, "Installers and disk images", `${Number(c.installers.files).toLocaleString()} .dmg, .exe, .iso and similar files`, "#/search?sort=largest&ext=" + encodeURIComponent(INSTALLERS), "Show them"],
     [c.big_videos.bytes, "Large videos (over 1 GB)", `${Number(c.big_videos.files).toLocaleString()} videos`, "#/search?kind=video&size_min=1024&sort=largest", "Show them"],
