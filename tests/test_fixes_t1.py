@@ -390,22 +390,22 @@ def test_what_was_in_the_trash_before_comes_back_as_it_always_did(cl):
 # ---------------------------------------------------------------- beside a scan, and with add-ons
 def test_a_scan_that_meets_the_file_first_doesnt_get_in_the_way(cl, monkeypatch):
     """The scan can pass a place when the file is back there and its row isn't yet. A new file has no mark that says it's
-    sensitive, so one that's put back is left alone. What Undo in History brings back can be added, and gives way."""
+    sensitive, so one that's put back is left alone, from the Trash page and with Undo in History."""
     from onenas import files, organize
     i, j = _known("T1/Box/a.jpg"), _known("T1/pic.jpg")
     before = _knows(i), _knows(j)
     _trash(cl, j, folders=["T1/Box"])
 
-    def then_a_scan(real, rel, added):
+    def then_a_scan(real, rel):
         def move(*a):
             r = real(*a)
             _scan()
-            assert _at(rel) not in (i, j) and (_at(rel) is not None) == added
+            assert os.path.isfile(_full(rel)) and _at(rel) is None
             return r
         return move
-    monkeypatch.setattr(files, "_mv", then_a_scan(files._mv, "T1/Box/a.jpg", False))
+    monkeypatch.setattr(files, "_mv", then_a_scan(files._mv, "T1/Box/a.jpg"))
     _restore(cl, "_to_delete/T1/Box")
-    monkeypatch.setattr(organize, "_move", then_a_scan(organize._move, "T1/pic.jpg", True))
+    monkeypatch.setattr(organize, "_move", then_a_scan(organize._move, "T1/pic.jpg"))
     m = _rows("SELECT id FROM moves WHERE to_path = '_to_delete/T1/pic.jpg'")[0]["id"]
     assert cl.post(f"/api/moves/{m}/undo").status_code == 200
     assert {r["id"] for r in _rows("SELECT id FROM items")} == {i, j} and (_knows(i), _knows(j)) == before
@@ -1216,6 +1216,35 @@ def test_onenas_stopped_right_after_a_folder_went_in_and_its_name_is_taken_since
     assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box (2)"]
     assert _at("T1/Box (2)/a.jpg") == a and _at("T1/Box (2)/Deep/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before and _kept() == []
     assert _at("T1/Box/a.jpg") is None
+
+
+def test_onenas_stopped_right_after_undo_took_a_file_out_of_the_trash(cl, monkeypatch):
+    """Undo in History moved a single file back first, and what's known about it went along after that (organize.undo).
+    Stopped in between, the file was at its place, and what was known about it in the Trash, for a file that isn't there
+    any more. The next scan listed a new file, a picture without the mark that says it's sensitive, and the rest was
+    cleared an hour later. What's known goes first now, as it does from the Trash page, and back again when the move fails."""
+    from onenas import files, organize
+    i = _known("T1/pic.jpg")
+    before = _knows(i)
+    _trash(cl, i)
+    went, real = _rows("SELECT id FROM moves")[0]["id"], organize._move
+    with monkeypatch.context() as m:
+        m.setattr(organize, "_move", lambda src, dst: (_ for _ in ()).throw(OSError(5, "Input/output error")))
+        assert cl.post(f"/api/moves/{went}/undo").status_code == 409
+    assert _kept() == ["_to_delete/T1/pic.jpg"] and os.path.isfile(_full("_to_delete/T1/pic.jpg")) and not os.path.exists(_full("T1/pic.jpg"))
+
+    def stops(src, dst):
+        real(src, dst)
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as m:
+        m.setattr(organize, "_move", stops)
+        with pytest.raises(RuntimeError):
+            cl.post(f"/api/moves/{went}/undo")
+    assert os.path.isfile(_full("T1/pic.jpg"))
+    _scan()
+    files.empty_old(), files.empty_old()
+    files._finish()
+    assert _at("T1/pic.jpg") == i and _knows(i) == before and _kept() == []
 
 
 def _after_a_wait(monkeypatch, place, *meanwhile):

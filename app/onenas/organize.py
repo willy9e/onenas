@@ -502,20 +502,31 @@ def undo(conn, move_id):
                             (m["from_path"], move_id)).fetchone()
         final = set_aside(conn, m["to_path"], went and went["item_id"])
     else:
-        with on_its_way(m["to_path"], m["from_path"]) as final:
-            if final != m["from_path"]:         # taken by now, if this had to wait for somebody else
+        src, out = m["to_path"], _trashed(m["to_path"])
+        with on_its_way(src, m["from_path"]) as place:
+            if place != m["from_path"]:         # taken by now, if this had to wait for somebody else
                 raise MoveError("something already exists at the original location")
             _still_its_own(conn, m)
-            final = _move(m["to_path"], final)
+            if out:
+                follow(conn, src, place)        # before it's there, as from the Trash page: a scan leaves it to put_back then
+            try:
+                final = _move(src, place)
+            except BaseException:
+                if out and not _left(src, place):
+                    follow(conn, place, src)    # it's still in the Trash, and so is what's kept
+                raise
             if not conn.execute(
                 f"UPDATE items SET path=%s, name=%s, {NEW_ENDING}, seen_at=now(), updated_at=now() "
                 "WHERE path=%s",
-                (final, os.path.basename(final), ending(final), ending(final), m["to_path"]),
+                (final, os.path.basename(final), ending(final), ending(final), src),
             ).rowcount:
-                follow(conn, m["to_path"], final)       # not in the index: it was in the Trash
+                # Not in the index: it was in the Trash, or is only just back from there. (Moved beside its place, when
+                # something took that at the last moment, it's found there too.)
+                if (was := place if out else src) != final:
+                    follow(conn, was, final)
                 put_back(conn, final)
-            if _trashed(m["to_path"]):
-                _list_again(conn, m["to_path"], final)      # in its turn still: nothing takes it away again meanwhile
+            if out:
+                _list_again(conn, src, final)   # in its turn still: nothing takes it away again meanwhile
     conn.execute("UPDATE moves SET undone_at=now() WHERE id=%s", (move_id,))
     if whole and _trashed(m["to_path"]):
         # What's known about its files, as when a folder is put back from the Trash page: the rest of a big one
