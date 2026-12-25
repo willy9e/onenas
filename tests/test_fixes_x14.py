@@ -457,6 +457,31 @@ def test_what_was_typed_in_a_part_of_settings_stays_when_the_part_is_drawn_again
     assert "const settle = (boxes: string) => $$<Box>(boxes).forEach(b => { b.value = drawnWith(b); });" in st
 
 
+def test_what_was_typed_stays_when_a_code_is_sent_or_another_place_is_chosen(cl):
+    """Two more redraws emptied what was typed and not saved yet: "Send a confirmation code" (with Confirm and Turn off) the
+    boxes for sending email, and another choice under "Send backups to" the passphrase and how many copies to keep. And one
+    box that has to be drawn as it is saved wasn't any more: the monthly refresh is saved the moment it's chosen, and a
+    choice the NAS refused stayed in its box after "Check now"."""
+    # what those boxes are drawn from is what is saved, whatever is typed
+    saved = cl.get("/api/settings").json()["values"]
+    assert (saved["smtp_host"], saved["smtp_password"], saved["offsite_kind"], saved["offsite_passphrase"]) == ("", {"set": False}, "", {"set": False})
+    sec, up, ev = _src("security.ts"), _src("updates.ts"), _src("events.ts")
+    again = _part(sec, "export async function rsReload() {", "\n")
+    # the address and the code are with the NAS by now; what is typed for sending email isn't
+    assert 'S.rs = await api<ResetSetup>("/api/reset/setup"); settle("#rsEmail, #rsCode"); drawPart("reset", resetHTML);' in again
+    reset = _part(sec, "export function resetHTML() {", "\n}\n")
+    for box in ('data-k="smtp_host"', 'data-k="smtp_password"', 'id="rsEmail"', 'id="rsCode"'):
+        assert box in reset, box
+    # the key for S3 isn't carried over into the box for the SFTP password
+    assert """settle('[data-k="offsite_secret"]'); drawPart("offsite", offsiteHTML);""" in next(l for l in ev.split("\n") if 'act === "offKind"' in l)
+    assert "reset: () => resetHTML()," in _src("settings.ts") and "offsite: () => offsiteHTML()," in _src("settings.ts")      # the parts drawn are those two, whole
+    # the monthly refresh: first as it was drawn, so nothing counts as typed there, then from what the NAS says
+    assert 'const redraw = () => { settle("#sysAuto"); drawPart("updates", updatesHTML); watchSystem(); };' in up
+    assert cl.post("/api/updates/system", json={"auto": False}).json()["auto"] is False
+    assert cl.get("/api/updates").json()["system"]["auto"] is False
+    assert cl.post("/api/updates/system", json={"auto": True}).json()["auto"] is True
+
+
 # ---------------------------------------------------------------- options that are a list of ticks
 def test_a_tick_is_saved_into_the_list_as_the_nas_has_it_now(cl):
     """An option that is a list of ticks (Coming up's kinds to leave out, Home's cards to hide), and the list of tips

@@ -26,7 +26,7 @@ import { actions as securityActions } from "./security";
 import { actions as scanActions } from "./scan";
 import { actions as musicActions } from "./music";
 import { actions as deadlinesActions } from "./deadlines";
-import { actions as settingsActions } from "./settings";
+import { actions as settingsActions, drawPart, settle } from "./settings";
 import { actions as connectionsActions } from "./connections";
 import { actions as updatesActions } from "./updates";
 import { actions as appearanceActions } from "./appearance";
@@ -105,7 +105,8 @@ document.addEventListener("change", e => {
   if ((el.id === "scanCam" || el.id === "scanPick") && el.files?.length) { const fs = [...el.files]; el.value = ""; guard(() => scanUpload(fs)); }
   if (el.id === "scanName" && S.scan) S.scan.name = el.value;
   if (el.id === "scanColor" && S.scan) S.scan.look = el.value;
-  if (act === "offKind" && S.st) { S.st.values.offsite_kind = el.value; const b = $maybe("#offbox"); if (b) b.outerHTML = offsiteHTML(); }
+  // Another place for the backups has its own boxes. The passphrase and the rest that's typed stays; the key for the one place isn't the other's password
+  if (act === "offKind" && S.st) { S.st.values.offsite_kind = el.value; settle('[data-k="offsite_secret"]'); drawPart("offsite", offsiteHTML); }
   if (el.id === "cfgSecrets") { $("#cfgPhrase").hidden = !el.checked; if (el.checked) $("#cfgP1").focus(); }
   const file = el.id === "cfgFile" ? el.files?.[0] : undefined;
   if (file) {

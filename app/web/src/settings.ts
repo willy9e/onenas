@@ -68,7 +68,7 @@ const nameOf = (b: Box) => b.dataset.k ? `setting ${b.dataset.k}` : `id ${b.id}`
 /** What a box was drawn with, which is what is saved: for a list, the choice marked in it, or its first */
 const drawnWith = (b: Box) => b instanceof HTMLSelectElement ? ([...b.options].find(o => o.defaultSelected) ?? b.options[0])?.value ?? "" : b.defaultValue;
 /** Boxes back to what they were drawn with: what was typed in them has been dealt with, and isn't kept when their part is drawn again */
-const settle = (boxes: string) => $$<Box>(boxes).forEach(b => { b.value = drawnWith(b); });
+export const settle = (boxes: string) => $$<Box>(boxes).forEach(b => { b.value = drawnWith(b); });
 
 /** Draws a part of Settings again, below its heading: in its section on a Settings page, or on the setup's card while that step is the open one.
  *  The NAS may only have answered once another page was opened. That part isn't on the screen then, and what is stays as it is.

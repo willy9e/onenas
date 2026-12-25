@@ -5,7 +5,7 @@ import { b64u, unb64u } from "./b64";
 import { $, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, noAnswer, toast } from "./dom";
 import { go, meRole, parseHash, renderNav } from "./router";
 import { followOffsite } from "./offfiles";
-import { SET_SUB, STEP_LABEL, V, WZ, viewSettings, wzCollect } from "./settings";
+import { SET_SUB, STEP_LABEL, V, WZ, drawPart, settle, viewSettings, wzCollect } from "./settings";
 import { wireDrag } from "./menu-settings";
 import { signedOut, toSignIn } from "./signed-out";
 import { S, onPage, sameAddress, view } from "./state";
@@ -128,7 +128,8 @@ export function resetHTML() {
     <div id="rsConfirm" ${r.pending ? "" : "hidden"} class="field"><label>Code from that email</label><div class="row"><input id="rsCode" inputmode="numeric" maxlength="12" placeholder="1234 5678" autocomplete="one-time-code"><button class="primary sm" data-act="rsConfirm">Confirm</button></div></div></div>`;
 }
 
-export async function rsReload() { S.rs = await api<ResetSetup>("/api/reset/setup"); const b = $("#rsbox"); if (b) b.outerHTML = resetHTML(); }
+/** Password reset by email, as it stands now. The address and the code have gone to the NAS; what's typed for sending email stays until it's saved. */
+export async function rsReload() { S.rs = await api<ResetSetup>("/api/reset/setup"); settle("#rsEmail, #rsCode"); drawPart("reset", resetHTML); }
 
 export const ROLE_LABEL: Record<string, string> = { viewer: "Can look", editor: "Can look and file" };
 

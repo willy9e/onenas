@@ -1,7 +1,7 @@
 import type { UpdateState } from "./state";
 import type { Actions } from "./types";
 import { $, $maybe, api, esc, fmtDateTime, guard, toast } from "./dom";
-import { V, drawPart } from "./settings";
+import { V, drawPart, settle } from "./settings";
 import { S } from "./state";
 
 export function refreshUpdatePill() {
@@ -130,8 +130,9 @@ export async function pollUpdate() {
   }
 }
 
-/** The Updates part as things are now, if it's the one that's open. The box for the system tools in it is new too, and has to be watched again. */
-const redraw = () => { drawPart("updates", updatesHTML); watchSystem(); };
+/** The Updates part as things are now, if it's the one that's open. The box for the system tools in it is new too, and has to be watched again.
+ *  The monthly refresh in it is saved as soon as it's chosen: the box shows what the NAS has, also when a choice couldn't be saved. */
+const redraw = () => { settle("#sysAuto"); drawPart("updates", updatesHTML); watchSystem(); };
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
