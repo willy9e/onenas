@@ -21,7 +21,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
-from . import accounts, activity, config, db, files, livephoto, organize, scanner, shares
+from . import accounts, activity, config, db, files, livephoto, locked, organize, scanner, shares
 
 log = logging.getLogger("onenas.uploads")
 router = APIRouter()
@@ -75,6 +75,7 @@ def list_links(request: Request):
                                    (revoked_at IS NULL AND expires_at > now()) AS live
                             FROM upload_links WHERE %s OR created_by = %s ORDER BY live DESC, created_at DESC LIMIT 300""",
                          (u["role"] == "owner", u["name"])).fetchall()
+        rows = locked.named(c, request, rows, "folder")
         shares.say_stopped(c, rows, "folder", "/api/upload-links")
     base = shares._base(request)
     for r in rows:

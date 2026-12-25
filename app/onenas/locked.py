@@ -146,6 +146,13 @@ def view_sql(conn, request, *cols):
     return "".join(f" AND NOT {col} LIKE ANY(%s::text[])" for col in cols if shut), [shut for _ in cols if shut]
 
 
+def named(conn, request, rows, key="path"):
+    """Of the links and shared folders that a page lists, those it may name (`key` is the place). What's in a locked folder
+    comes back to the owner once it's opened in this browser; the folder itself is known to the owner, and not there for others."""
+    shut, at = closed(conn, request), posixpath.dirname if accounts.is_owner() else str
+    return [r for r in rows if not is_locked(conn, at(r[key]), shut)]
+
+
 def _owner():
     if not accounts.is_owner():
         raise HTTPException(404, "not found")

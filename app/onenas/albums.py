@@ -360,7 +360,7 @@ def album_file(aid: int, item_id: int, request: Request, download: bool = False)
 
 # ---------------------------------------------------------------- shared folders
 @router.get("/api/shared")
-def shared():
+def shared(request: Request):
     """What others shared with this account, and what this account shared."""
     uid = my_id()
     with db.connect() as c:
@@ -370,6 +370,7 @@ def shared():
         mine = [dict(r) for r in c.execute(
             """SELECT f.id, f.path, f.created_at, u.id AS user_id, u.name AS user_name FROM folder_shares f JOIN users u ON u.id = f.user_id
                WHERE f.from_who = %s ORDER BY f.path, u.name""", (me(),))]
+        to_me, mine = locked.named(c, request, to_me), locked.named(c, request, mine)
         users = [dict(r) for r in c.execute("SELECT id, name FROM users WHERE NOT disabled ORDER BY name")
                  if r["id"] != uid]
     for r in to_me:

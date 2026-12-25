@@ -14,7 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
-from . import accounts, activity, config, db, delivery, organize, scanner, sensitive, thumbs
+from . import accounts, activity, config, db, delivery, locked, organize, scanner, sensitive, thumbs
 
 router = APIRouter()
 MAX_DAYS = 365
@@ -70,7 +70,6 @@ def make(request: Request, body: dict = Body(...)):
             is_dir = True
         (accounts.check_whole if is_dir else accounts.check_path)(path)
         accounts.check_own(path)
-        from . import locked
         if locked.is_locked(c, path):
             raise HTTPException(400, "Locked folders can't be shared")
         if is_dir and not os.path.isdir(os.path.join(config.DATA_ROOT, path)):       # last: it would tell of folders this account may not see
@@ -102,6 +101,7 @@ def list_shares(request: Request, path: str = Query("", max_length=4000)):
                             FROM shares WHERE (%s OR created_by = %s) AND (%s = '' OR path = %s)
                             ORDER BY live DESC, created_at DESC LIMIT 500""",
                          (u["role"] == "owner", u["name"], path, path)).fetchall()
+        rows = locked.named(c, request, rows)
         say_stopped(c, rows, "path", "/api/shares")
     base = _base(request)
     for r in rows:

@@ -490,6 +490,7 @@ def test_the_warning_that_lots_changed_names_no_file_of_a_locked_folder_while_it
 
         def said(who):
             d = who.get("/api/changes").json()
+            assert who.post("/api/changes/hold", json={"on": True}).json()["hold"] == d["hold"]       # it's on already
             assert d["alert"].startswith("5 files got names ransomware uses in the last hour") and d["alert"].endswith("don't let your backups overwrite the good copies.")
             return [f"(like {folder}/tax 1 (old).encrypted)" in text for text in (d["alert"], d["hold"]["text"])]
         assert said(cl) == [True, True]
@@ -498,6 +499,76 @@ def test_the_warning_that_lots_changed_names_no_file_of_a_locked_folder_while_it
         assert said(cl) == [not hidden] * 2, folder
         other = _browser(cl)
         assert other.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200 and said(other) == [True, True]
+
+
+def test_links_and_shared_folders_from_before_the_lock_arent_named_while_its_closed(cl):
+    """Locking a folder ends the links into it, and Settings went on listing those under "ended", each by its file. Shared
+    listed the folders in there that others had been let into, to them as well, and Phone those that people could send files
+    into."""
+    ann, ed = _account(cl, "Ann"), _account(cl, "Ed")
+    os.makedirs(_full("Docs/Vault/Taxes")), os.makedirs(_full("Docs/Vaults"))
+    ids = [_file(name) for name in ("Docs/Vault/secret.txt", "Docs/open.txt")]
+    folders, one = ["Docs/Vault", "Docs/Vault/Taxes", "Docs/Vaults"], _rows("SELECT id FROM users WHERE name = 'Ann'")[0]["id"]
+    for who in (cl, ed):
+        for what in (*({"item_id": i} for i in ids), *({"path": f} for f in folders)):
+            assert who.post("/api/shares", json=what).status_code == 200
+        for f in folders:
+            assert who.post("/api/upload-links", json={"folder": f}).status_code == 200
+    for f in folders:
+        assert cl.post("/api/shared/folders", json={"path": f, "users": [one]}).json()["shared_with"] == [one]
+
+    def lists(who):
+        d = who.get("/api/shared").json()
+        return {"links": sorted(r["path"] for r in who.get("/api/shares").json()), "one": [r["path"] for r in who.get("/api/shares", params={"path": "Docs/Vault/secret.txt"}).json()],
+                "upload": sorted(r["folder"] for r in who.get("/api/upload-links").json()), "with me": [r["path"] for r in d["folders"]], "with others": [r["path"] for r in d["mine"]]}
+    was = {who: lists(who) for who in (cl, ed, ann)}
+    assert was[cl] == {"links": sorted(2 * ["Docs/Vault/secret.txt", "Docs/open.txt", *folders]), "one": 2 * ["Docs/Vault/secret.txt"], "upload": sorted(2 * folders), "with me": [], "with others": folders}
+    assert was[ed] == {"links": sorted(["Docs/Vault/secret.txt", "Docs/open.txt", *folders]), "one": ["Docs/Vault/secret.txt"], "upload": folders, "with me": [], "with others": []}
+    assert was[ann]["with me"] == folders
+    _lock(cl, "Docs/Vault")
+    # the owner knows of the folder itself, as Settings and Browse show it; for the others it isn't there
+    now = {"links": sorted(2 * ["Docs/Vault", "Docs/Vaults", "Docs/open.txt"]), "one": [], "upload": sorted(2 * ["Docs/Vault", "Docs/Vaults"]), "with me": [], "with others": ["Docs/Vault", "Docs/Vaults"]}
+    assert lists(cl) == now
+    assert lists(ed) == {"links": ["Docs/Vaults", "Docs/open.txt"], "one": [], "upload": ["Docs/Vaults"], "with me": [], "with others": []}
+    assert lists(ann)["with me"] == ["Docs/Vaults"]
+    # opened, they're there for the owner in that browser; and for all of them when it isn't locked any more
+    other = _browser(cl)
+    assert other.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
+    assert lists(other) == was[cl] and lists(cl) == now and lists(ed)["links"] == ["Docs/Vaults", "Docs/open.txt"]
+    assert cl.post("/api/locked/remove", json={"path": "Docs/Vault", "password": TEST_PASSWORD}).json() == {"folders": []}
+    assert {who: lists(who) for who in (cl, ed, ann)} == was
+
+
+def test_activity_doesnt_say_what_is_in_a_locked_folder_while_its_closed(cl):
+    """It goes back a year. The lines are all there, with who did it and when: it's where the owner looks after a break-in. But
+    what they're about isn't told, and can't be found out by searching either."""
+    i, j = _file("Docs/Vault/secret.txt"), _file("Docs/open.txt")
+    for n, name in ((i, "zebra 100%.txt"), (j, "zebra too.txt")):
+        assert cl.post("/api/fs/rename", json={"item_id": n, "name": name}).status_code == 200
+    assert cl.post("/api/shares", json={"item_id": i}).status_code == cl.post("/api/fs/folder", json={"path": "Docs/Vault", "name": "Zebras"}).status_code == 200
+    assert cl.post("/api/fs/move", json={"item_ids": [j], "to": "Docs/Vault"}).json()["moved"] == 1
+    _lock(cl, "Docs/Vault")
+    other = _browser(cl)
+    assert other.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
+    assert other.get("/api/locked/file", params={"path": "Docs/Vault/zebra 100%.txt"}).status_code == 200
+
+    def lines(who, **by):
+        d = who.get("/api/activity", params=by).json()
+        assert d["total"] == len(d["rows"])
+        return [(r["id"], r["kind"], r["detail"]) for r in d["rows"]]
+    all_, hidden = lines(other), "Something in a locked folder (open the folder to see what)"
+    named = [r for r in all_ if "Docs/Vault/" in r[2]]
+    assert sorted(r[2] for r in named) == ["Made the folder Docs/Vault/Zebras", "Opened Docs/Vault/zebra 100%.txt (locked)", "Renamed Docs/Vault/secret.txt to zebra 100%.txt",
+                                           "Shared Docs/Vault/zebra 100%.txt for 7 days"]
+    assert lines(cl) == [(n, kind, hidden if (n, kind, text) in named else text) for n, kind, text in all_]
+    assert lines(cl, kind="move") == [r for r in lines(cl) if r[1] == "move"] and len(lines(cl, kind="move")) == 4
+    said = lambda who, q: [r[2] for r in lines(who, q=q)]
+    assert said(cl, "zebra") == ["Renamed Docs/open.txt to zebra too.txt"] and len(said(other, "zebra")) == 5 and said(cl, "Docs/Vault/") == []
+    assert said(cl, "in a locked") == [hidden] * 4 and said(cl, "Moved 1 item to Docs/Vault") == ["Moved 1 item to Docs/Vault"]
+    # with the page of a hundred lines and "Show older"
+    assert [r["detail"] for r in cl.get("/api/activity", params={"limit": 2, "offset": 1}).json()["rows"]] == [r[2] for r in lines(cl)[1:3]]
+    assert cl.post("/api/locked/remove", json={"path": "Docs/Vault", "password": TEST_PASSWORD}).json() == {"folders": []}
+    assert lines(cl)[1:] == all_
 
 
 # ---------------------------------------------------------------- Undo, out of a locked folder and into one

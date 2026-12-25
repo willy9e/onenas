@@ -183,4 +183,5 @@ def set_hold(request: Request, body: dict = Body(...)):
         else:
             release(c)
             activity.log("system", "Took off-site copies and clean-ups off hold", request)
-        return {"hold": held(c)}
+        on = held(c)
+        return {"hold": {**on, "text": _unnamed(on["text"], locked.closed(c, request))} if on else None}
