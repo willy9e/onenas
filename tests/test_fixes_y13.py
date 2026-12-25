@@ -385,7 +385,7 @@ def test_nobody_gets_further_into_the_trash_than_into_the_folder_it_was_in(cl):
     assert cl.post("/api/trash/delete", json={"all": True}).json()["deleted"] == 5 and os.listdir(_full("_to_delete")) == []
 
 
-def test_the_trashs_folders_from_before_are_shut_as_well(cl):
+def test_the_trashs_folders_from_before_are_shut_as_well(cl, monkeypatch):
     """What older ones left open is shut at the next look, and so is a folder whose own one was shut since. Not a folder that isn't
     OneNAS's: one that went in whole keeps its rights, since it comes back with them, and so does somebody else's."""
     from onenas import files
@@ -393,6 +393,9 @@ def test_the_trashs_folders_from_before_are_shut_as_well(cl):
     for folder in SHUT:
         os.chmod(_full(folder), 0o755)
     os.chmod(_full("Open"), 0o750)
+    with monkeypatch.context() as m:
+        m.setattr(os, "geteuid", lambda: os.stat(_full("Open")).st_uid + 1)          # as if none of them were its own
+        assert files.empty_old() == 0 and set(_rights(*SHUT)) == {"0o755"}
     assert files.empty_old() == 0
     assert _rights(*SHUT) == ["0o755", "0o700", "0o755", "0o750", "0o711", "0o750"]
 
