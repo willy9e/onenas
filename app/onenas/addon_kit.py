@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from . import accounts
+from . import accounts, sensitive
 
 DOC_COLS = "id, path, name, title, ext, kind, doc_type, correspondent, amount, doc_date, expires, mtime, size"
 
@@ -60,13 +60,22 @@ def _esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def seen_sql(col: str) -> tuple[str, list[Any]]:
+    """SQL (and parameters) that leaves out the rows that point, by this column, to a file in somebody else's private
+    folder or to a picture this account hides. One whose file is gone stays: nothing says any more where that was."""
+    sc, sp = accounts.scope_sql("f.path")
+    sc += sensitive.sql("f.")
+    return (f" AND NOT EXISTS (SELECT 1 FROM items f WHERE f.id = {col} AND NOT (true{sc}))", sp) if sc else ("", [])
+
+
 def mentioning(conn, terms: list[str], limit: int = 200, extra: str = "", args: tuple = ()) -> list[dict[str, Any]]:
     """Documents whose name, title, sender or text mention any of the terms (3+ letters each),
-    newest first, within what this account may see."""
+    newest first, within what this account may see (without the pictures it hides)."""
     terms = [t for t in terms if len(t.strip()) >= 3]
     if not terms:
         return []
     sc, sp = accounts.scope_sql()
+    sc += sensitive.sql()
     likes = " OR ".join("(name ILIKE %s OR title ILIKE %s OR correspondent ILIKE %s OR left(text_content, 20000) ILIKE %s)" for _ in terms)
     params: list[Any] = []
     for t in terms:

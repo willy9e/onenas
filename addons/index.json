@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "e2abb09cbeb1101d51b1e83d2432e03cffabd3c7ea88866f547a307865628a71"
+      "sha256": "c86d99729443583bd31019c4bfba653cdfaf7b53dfb000fa9aba4e9a6ab6125e"
     },
     {
       "id": "recipes",
@@ -55,7 +55,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "4089b623e0833d46ae5ed87c8bfcf8383cda79cfd240e75d6919aa043db86b22"
+      "sha256": "33a5e1ad9b8c90e85b83368495df618b683f3d13546b4d80ae24d90b0549b092"
     },
     {
       "id": "remote",
@@ -103,7 +103,7 @@
       "icon": "plane",
       "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
       "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
-      "sha256": "8da444f54ce0727e2211bdaabb4061427b117c7f6c54e76a14cd9e6e07e637fe"
+      "sha256": "560e02319b8d4dd56c61a8f33db241c57e6ef7cb40bdbcff41e22975ff2922af"
     },
     {
       "id": "vehicles",
@@ -111,7 +111,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "6deaa114429797a3085359464f4367269792b01d8599847088bcbc980162c26a"
+      "sha256": "1a788818670bce31ea368ac671be18470233305e51390b03567bcffd7875a8eb"
     }
   ]
 }

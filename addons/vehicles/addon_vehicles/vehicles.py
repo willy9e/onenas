@@ -160,8 +160,9 @@ def vehicle_page(vid: int):
         v = _get(c, vid)
         log = c.execute("""SELECT s.*, i.path AS receipt_path FROM vehicle_service s LEFT JOIN items i ON i.id = s.item_id
                            WHERE s.vehicle_id = %s ORDER BY s.done_on DESC, s.id DESC""", (vid,)).fetchall()
+        seen = set(accounts.seen(c, [x["item_id"] for x in log if x["item_id"]]))
         for x in log:
-            if x["receipt_path"] and not accounts.in_scope(x["receipt_path"]):       # someone else's private file
+            if x["receipt_path"] and x["item_id"] not in seen:       # someone else's private file, or a picture this account hides
                 x["receipt_path"] = x["item_id"] = None
         by_year = c.execute("""SELECT extract(year FROM done_on)::int AS year, coalesce(sum(cost), 0)::float AS total, count(*) AS n
                                FROM vehicle_service WHERE vehicle_id = %s GROUP BY 1 ORDER BY 1 DESC""", (vid,)).fetchall()
@@ -187,10 +188,8 @@ def _service(body: dict, new: bool) -> dict[str, Any]:
 
 def _own_receipt(c, s: dict[str, Any]) -> None:
     """The receipt has to be a file this account can open: the log shows where it is."""
-    if s.get("item_id"):
-        r = c.execute("SELECT path FROM items WHERE id = %s", (s["item_id"],)).fetchone()
-        if not r or not accounts.in_scope(r["path"]):
-            raise HTTPException(404, "No such document")
+    if s.get("item_id") and not accounts.seen(c, [s["item_id"]]):
+        raise HTTPException(404, "No such document")
 
 
 @router.post("/api/vehicles/{vid}/service")

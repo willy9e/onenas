@@ -113,11 +113,8 @@ def done(tid: int, body: dict = Body(...)):
             raise HTTPException(404, "No such job")
         on = day(body.get("done_on"), "date") or date.today()
         item = body.get("item_id")
-        if item:
-            doc = c.execute("SELECT path FROM items WHERE id = %s", (int(item),)).fetchone()
-            if not doc:
-                raise HTTPException(404, "No such document")
-            accounts.check_path(doc["path"])
+        if item and not accounts.seen(c, [int(item)]):
+            raise HTTPException(404, "No such document")
         log = c.execute("""INSERT INTO home_task_log (task_id, done_on, who, cost, notes, item_id) VALUES (%s, %s, %s, %s, %s, %s) RETURNING *""",
                         (tid, on, text(body.get("who"), 200), money(body.get("cost"), "cost"), text(body.get("notes"), 2000), int(item) if item else None)).fetchone()
         c.execute("UPDATE home_tasks SET last_done = (SELECT max(done_on) FROM home_task_log WHERE task_id = %s) WHERE id = %s", (tid, tid))
@@ -129,8 +126,9 @@ def history(tid: int):
     with db.connect() as c:
         rows = c.execute("""SELECT l.*, i.path, i.name AS file_name FROM home_task_log l LEFT JOIN items i ON i.id = l.item_id
                             WHERE l.task_id = %s ORDER BY l.done_on DESC, l.id DESC""", (tid,)).fetchall()
+        seen = set(accounts.seen(c, [r["item_id"] for r in rows if r["item_id"]]))
     for r in rows:
-        if r["path"] and not accounts.in_scope(r["path"]):       # someone else's private file
+        if r["path"] and r["item_id"] not in seen:       # someone else's private file, or a picture this account hides
             r["path"] = r["file_name"] = r["item_id"] = None
     return rows
 

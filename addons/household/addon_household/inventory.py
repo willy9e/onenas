@@ -113,8 +113,9 @@ def remove(iid: int):
 def from_receipt(item_id: int):
     """A filled-in inventory entry from a receipt or invoice (not saved)."""
     with db.connect() as c:
-        r = c.execute("SELECT id, path, name, title, correspondent, amount, doc_date, expires, text_content FROM items WHERE id = %s", (item_id,)).fetchone()
-    if not r or not accounts.in_scope(r["path"]):
+        r = c.execute("SELECT id, name, title, correspondent, amount, doc_date, expires, text_content FROM items WHERE id = ANY(%s)",
+                      (accounts.seen(c, [item_id]),)).fetchone()
+    if not r:
         raise HTTPException(404, "no such file")
     title = r["title"] or os.path.splitext(r["name"])[0]
     name = re.sub(r"^(receipt|invoice|order|purchase)( for| -|:)?\s*", "", title, flags=re.I).strip() or title

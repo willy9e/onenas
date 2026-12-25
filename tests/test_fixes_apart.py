@@ -201,6 +201,53 @@ def test_add_ons_hand_out_no_picture_the_account_hides(cl):
     assert cl.get("/api/inventory").json()["items"][0]["files"] == [lamp, safe]
 
 
+def test_add_ons_name_no_picture_the_account_hides(cl):
+    """A picture that's a receipt, a ticket or a recipe was still named by the add-ons that point to it: in a car's log and
+    beside it, a job's history, a trip and its finds, the recipes and the week's meals. And a new belonging was filled in
+    from one by its number, with what it cost."""
+    client(addons=("household", "vehicles", "travel", "recipes"))
+    words = {"doc_type": "receipt", "amount": 90, "doc_date": "2026-05-01", "sensitive": True}
+    tyres = _photo("Apart/tyres.jpg", title="Hidden tyres", text_content="for the car ZZ 1234", **words)
+    boiler = _photo("Apart/boiler.jpg", title="Hidden boiler", **words)
+    ticket, hotel = (_photo(f"Apart/{n}.jpg", title=f"Hidden {n} booking", text_content="a flight to Lisbon", **words) for n in ("ticket", "hotel"))
+    soup = _photo("Apart/soup.jpg", title="Hidden soup", text_content="Ingredients\n2 cups of peas\n1 onion\n3 cups of water\nInstructions\nBoil it all for half an hour", **words)
+    car = cl.post("/api/vehicles", json={"name": "Car", "plate": "ZZ 1234", "starter": False}).json()["id"]
+    job = cl.post("/api/upkeep", json={"name": "Boiler", "every_months": 12}).json()["id"]
+    trip = cl.post("/api/trips", json={"name": "Lisbon", "destination": "Lisbon", "starts": "2026-05-03"}).json()["id"]
+    sid = cl.post(f"/api/vehicles/{car}/service", json={"what": "Tyres", "done_on": "2026-05-01", "item_id": boiler}).json()["id"]
+    assert cl.post(f"/api/upkeep/{job}/done", json={"item_id": boiler}).status_code == 200
+    booked = cl.post(f"/api/trips/{trip}/bookings", json={"item_id": ticket}).json()["id"]
+    assert cl.post("/api/recipes/scan").status_code == 200
+    dish = cl.get("/api/recipes").json()["recipes"][0]["id"]
+    assert cl.put("/api/meal-plan", json={"day": "2026-05-04", "slot": "dinner", "recipe_id": dish}).status_code == 200
+    teen = _account(cl, "Teen")
+    assert cl.put(f"/api/accounts/{teen}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+
+    def told(who):
+        page, log = who.get(f"/api/vehicles/{car}").json(), who.get(f"/api/upkeep/{job}/log").json()
+        meals = who.get("/api/meal-plan?start=2026-05-04").json()["days"][0]["meals"]
+        return {"log": [s["item_id"] for s in page["service"]], "car": [d["id"] for d in page["documents"]], "finds": [f["item_id"] for f in who.get(f"/api/vehicles/{car}/find").json()],
+                "job": [(r["item_id"], r["file_name"]) for r in log], "trip": [b["item_id"] for g in who.get(f"/api/trips/{trip}").json()["groups"] for b in g["bookings"]],
+                "trips": who.get("/api/trips").json()[0]["bookings"], "more": sorted(f["item_id"] for f in who.get(f"/api/trips/{trip}/find").json()),
+                "recipes": [r["title"] for r in who.get("/api/recipes").json()["recipes"]], "tags": len(who.get("/api/recipes").json()["tags"]) > 0,
+                "meal": bool(meals["dinner"]), "new": who.get(f"/api/inventory/from/{tyres}").json().get("price")}
+    assert told(cl) == {"log": [boiler], "car": [tyres], "finds": [tyres], "job": [(boiler, "boiler.jpg")], "trip": [ticket], "trips": 1, "more": [tyres, boiler, hotel, soup],
+                        "recipes": ["Hidden soup"], "tags": True, "meal": True, "new": 90}
+    hers = _signin("Teen")
+    assert told(hers) == {"log": [None], "car": [], "finds": [], "job": [(None, None)], "trip": [], "trips": 0, "more": [], "recipes": [], "tags": False, "meal": False, "new": None}
+    # nor by a number, to look at it, change it or point to it
+    never = [hers.get("/api/recipes/987654"), hers.get("/api/inventory/from/987654"), hers.put("/api/trip-bookings/987654", json={"notes": "x"}),
+             hers.post(f"/api/vehicles/{car}/service", json={"what": "x", "item_id": 987654}), hers.put(f"/api/vehicle-service/{sid}", json={"item_id": 987654}),
+             hers.post(f"/api/upkeep/{job}/done", json={"item_id": 987654}), hers.post(f"/api/trips/{trip}/bookings", json={"item_id": 987654})]
+    now = [hers.get(f"/api/recipes/{dish}"), hers.get(f"/api/inventory/from/{tyres}"), hers.put(f"/api/trip-bookings/{booked}", json={"notes": "x"}),
+           hers.post(f"/api/vehicles/{car}/service", json={"what": "x", "item_id": tyres}), hers.put(f"/api/vehicle-service/{sid}", json={"item_id": tyres}),
+           hers.post(f"/api/upkeep/{job}/done", json={"item_id": tyres}), hers.post(f"/api/trips/{trip}/bookings", json={"item_id": hotel})]
+    assert [(r.status_code, r.text) for r in now] == [(r.status_code, r.text) for r in never] and {r.status_code for r in now} == {404}
+    # what's written down stays as it is, also when something else about it is changed
+    assert hers.put(f"/api/vehicle-service/{sid}", json={"shop": "Main Street"}).status_code == 200
+    assert told(cl)["log"] == [boiler] and told(cl)["trip"] == [ticket]
+
+
 # ---------------------------------------------------------------- by its number
 def test_a_trips_booking_of_a_private_document_is_its_owners_only(cl):
     """The trip's page leaves it out for everybody else. The list of trips counted it all the same, and by its number

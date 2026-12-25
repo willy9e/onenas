@@ -15,8 +15,8 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
-from onenas import accounts, db
-from onenas.addon_kit import day, mentioning, text, words
+from onenas import accounts, db, sensitive
+from onenas.addon_kit import DOC_COLS, day, mentioning, seen_sql, text, words
 
 router = APIRouter()
 KINDS = [("flight", "Flights", r"flight|airline|boarding pass|e-?ticket|itinerary receipt|\b(delta|united|american airlines|southwest|jetblue|lufthansa|british airways|air france|klm|ryanair|easyjet|emirates)\b"),
@@ -104,16 +104,9 @@ def passports(c, trip: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _seen() -> tuple[str, list[Any]]:
-    """SQL (over travel_bookings b) for the bookings there are for this account: not one of a document that is in
-    somebody else's private folder."""
-    sc, sp = accounts.scope_sql("i.path")
-    return (f" AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id = b.item_id AND NOT (true{sc}))", sp) if sc else ("", [])
-
-
 @router.get("/api/trips")
 def trips():
-    sc, sp = _seen()
+    sc, sp = seen_sql("b.item_id")
     with db.connect() as c:
         rows = c.execute(f"""SELECT t.*, count(b.id) AS bookings FROM travel_trips t LEFT JOIN travel_bookings b ON b.trip_id = t.id{sc}
                              GROUP BY t.id ORDER BY (t.ends IS NOT NULL AND t.ends < current_date), t.starts NULLS LAST, t.id""", sp).fetchall()
@@ -152,7 +145,7 @@ def delete_trip(tid: int):
 
 @router.get("/api/trips/{tid}")
 def trip_page(tid: int):
-    sc, sp = _seen()
+    sc, sp = seen_sql("b.item_id")
     with db.connect() as c:
         t = _trip(c, tid)
         rows = c.execute(f"""SELECT b.*, d.path, d.name AS file_name FROM travel_bookings b LEFT JOIN items d ON d.id = b.item_id
@@ -175,9 +168,8 @@ def find(tid: int):
         if t["starts"]:
             lo, hi = t["starts"] - timedelta(days=120), (t["ends"] or t["starts"]) + timedelta(days=3)
             sc, sp = accounts.scope_sql()
-            from onenas.addon_kit import DOC_COLS
             for d in c.execute(f"""SELECT {DOC_COLS} FROM items WHERE (coalesce(title, '') || ' ' || name || ' ' || coalesce(doc_type, '')) ~* %s
-                                   AND coalesce(doc_date, mtime::date) BETWEEN %s AND %s AND path NOT LIKE '\\_to\\_delete/%%'{sc}
+                                   AND coalesce(doc_date, mtime::date) BETWEEN %s AND %s AND path NOT LIKE '\\_to\\_delete/%%'{sc}{sensitive.sql()}
                                    ORDER BY coalesce(doc_date, mtime::date) LIMIT 150""", (BOOKING, lo, hi, *sp)):
                 seen.setdefault(d["id"], d)
         out = []
@@ -201,10 +193,9 @@ def add_booking(tid: int, body: dict = Body(...)):
         _trip(c, tid)
         doc = None
         if body.get("item_id"):
-            doc = c.execute("SELECT id, path, title, name, doc_date FROM items WHERE id = %s", (int(body["item_id"]),)).fetchone()
+            doc = c.execute("SELECT id, title, name, doc_date FROM items WHERE id = ANY(%s)", (accounts.seen(c, [int(body["item_id"])]),)).fetchone()
             if not doc:
                 raise HTTPException(404, "No such document")
-            accounts.check_path(doc["path"])
         title = text(body.get("title"), 200) or (doc and (doc["title"] or doc["name"])) or ""
         if not title:
             raise HTTPException(400, "A title, or a document")
@@ -226,7 +217,7 @@ def edit_booking(bid: int, body: dict = Body(...)):
     for k, n in (("title", 200), ("confirmation", 60), ("notes", 2000)):
         if k in body:
             v[k] = text(body.get(k), n)
-    sc, sp = _seen()
+    sc, sp = seen_sql("b.item_id")
     with db.connect() as c:
         r = c.execute(f"UPDATE travel_bookings b SET {', '.join(f'{k} = %s' for k in v)} WHERE id = %s{sc} RETURNING *", (*v.values(), bid, *sp)).fetchone() if v else None
     if not r:
@@ -236,7 +227,7 @@ def edit_booking(bid: int, body: dict = Body(...)):
 
 @router.delete("/api/trip-bookings/{bid}")
 def delete_booking(bid: int):
-    sc, sp = _seen()
+    sc, sp = seen_sql("b.item_id")
     with db.connect() as c:
         c.execute(f"DELETE FROM travel_bookings b WHERE id = %s{sc}", (bid, *sp))
     return {"ok": True}
