@@ -39,7 +39,7 @@ import * as router from "./router";
 import * as search from "./search";
 import * as state from "./state";
 import { applyTheme } from "./appearance";
-import { applyUi } from "./prefs";
+import { type PrefValues, applyUi, inTurn } from "./prefs";
 import { startOffline } from "./offline";
 import { refreshTasks } from "./tasks";
 import { loadAddons } from "./addons";
@@ -87,11 +87,14 @@ window.addEventListener("hashchange", () => { closeBoxes(); if (S.cleanup) { S.c
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   navGroup: el => guard(async () => {
-    const g = el.dataset.g ?? "", c = new Set(S.cfg.ui?.["menu.collapsed"] ?? []);
-    if (c.has(g)) c.delete(g); else c.add(g);
-    el.nextElementSibling?.toggleAttribute("hidden", c.has(g)); el.classList.toggle("shut", c.has(g));
-    await api("/api/prefs", { method: "PUT", body: { "menu.collapsed": [...c] } });
-    if (S.cfg.ui) S.cfg.ui["menu.collapsed"] = [...c];
+    const g = el.dataset.g ?? "", shut = !el.classList.contains("shut");
+    el.nextElementSibling?.toggleAttribute("hidden", shut); el.classList.toggle("shut", shut);
+    // this one, in the list as the NAS has it now: another tab may have folded others since this one was opened
+    await inTurn(async () => {
+      const rest = (await api<{ prefs: PrefValues }>("/api/prefs")).prefs["menu.collapsed"].filter(x => x !== g), c = shut ? [...rest, g] : rest;
+      await api("/api/prefs", { method: "PUT", body: { "menu.collapsed": c } });
+      if (S.cfg.ui) S.cfg.ui["menu.collapsed"] = c;
+    });
   }),
   saveSearch: async () => {
     const name = prompt("Name this search:", S.params.q || ""); if (!name) return;

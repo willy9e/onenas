@@ -180,3 +180,71 @@ def test_what_lies_over_a_page_goes_when_another_one_opens():
     codes, phone = _part(_src("security.ts"), "export function showCodes", "\n}\n"), _part(_src("phone.ts"), "  phNew:", "  phDel:")
     assert "They won't be shown again" in codes and 'bg.dataset.once = "";' in codes
     assert "The key is shown only now." in _src("phone.ts") and 'bg.dataset.once = ""; $(".modal", bg).innerHTML = stepsHTML(r.url, r.key);' in phone
+
+
+# ---------------------------------------------------------------- options changed in two places
+def test_two_devices_that_save_in_one_moment_both_keep_their_change(cl, monkeypatch):
+    """An account's options are one row: read, changed and written back. Of two saves in the same moment, from the phone
+    and the desk, the second wrote back what it had read before the first was in, and the first was gone."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi.testclient import TestClient
+    from conftest import TEST_PASSWORD
+    from onenas import api, auth, prefs
+    kid = cl.post("/api/accounts", json={"name": "Kid", "role": "viewer", "password": OTHER}).json()["id"]
+    url, k = f"/api/accounts/{kid}/prefs", _signin("Kid")
+    auth.reset_limits()
+    phone = TestClient(api.app)                                  # the owner, in another browser
+    assert phone.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+    load, row = prefs._load, []
+
+    def slowly(c, who):
+        got = load(c, who)
+        if who in row:
+            time.sleep(0.15)                                     # so that the other save has read the same by now
+        return got
+    monkeypatch.setattr(prefs, "_load", slowly)
+
+    def at_once(who, *saves):
+        row[:] = [who]
+        with ThreadPoolExecutor(len(saves)) as ex:
+            assert [f.result().status_code for f in [ex.submit(s) for s in saves]] == [200] * len(saves)
+    # one's own: the first options this account ever saves, and then over some that are there
+    at_once("owner", lambda: cl.put("/api/prefs", json={"menu.hidden": ["map"]}), lambda: phone.put("/api/prefs", json={"ui.text": "large"}))
+    got = cl.get("/api/prefs").json()["prefs"]
+    assert (got["menu.hidden"], got["ui.text"]) == (["map"], "large")
+    # a section put back to the defaults, while something else is changed
+    at_once("owner", lambda: cl.delete("/api/prefs?section=ui"), lambda: phone.put("/api/prefs", json={"search.sort": "newest"}))
+    got = cl.get("/api/prefs").json()["prefs"]
+    assert (got["menu.hidden"], got["ui.text"], got["search.sort"]) == (["map"], "normal", "newest")
+    # an account's, by itself and by the owner
+    at_once(f"user:{kid}", lambda: k.put("/api/prefs", json={"ui.text": "small"}), lambda: cl.put(url, json={"prefs": {"menu.start": "photos"}}))
+    got = k.get("/api/prefs").json()["prefs"]
+    assert (got["ui.text"], got["menu.start"]) == ("small", "photos")
+    # and the owner's locks on it, which are a row of their own
+    at_once(f"lock:user:{kid}", lambda: cl.put(url, json={"locked": {"menu.hidden": ["map"]}}),
+            lambda: phone.put(url, json={"locked": {"photos.sensitive": "hide"}}))
+    assert cl.get(url).json()["locked"] == {"menu.hidden": ["map"], "photos.sensitive": "hide"}
+
+
+def test_a_change_to_the_menu_starts_from_the_list_as_it_is_now():
+    """Hidden pages, groups, the order, the phone's tabs and the folded headings are each one list, saved whole. It was
+    made from what this page had read when it was opened, so with the menu open in two places the later change undid
+    the earlier one, and of two quick ones in the same place only the second was kept."""
+    form = _src("menu-settings.ts")
+    change = _part(form, "function changeList<", "\n}\n")
+    # read again just before, one after the other, and only what was touched is changed in it
+    assert "return inTurn(async () => {" in change
+    assert change.index("await api<PrefsReply>(") < change.index("await setPrefs({ [k]: change(r.prefs[k], r.locked) }")
+    # drawn again when it doesn't show what is there: something else had changed too, or it couldn't be saved
+    assert "let stale = true;" in change and "finally { if (stale) await redraw(); }" in change
+    assert change.index("await setPrefs(") < change.index("stale = again || JSON.stringify(r.prefs) !== shown;")
+    for k in ("menu.hidden", "menu.group_of", "menu.tabs", "menu.order"):
+        assert f'changeList("{k}", ' in form, k
+        assert f'await setPrefs({{ "{k}":' not in form, k
+    assert 'await inTurn(() => setPrefs({ "menu.order": [], ' in form             # Back to the usual menu waits for a tick made just before it
+    assert "function lockSave(save: () => Promise<void>) { guard(() => inTurn(save)); }" in form           # the owner's locks wait in the same line
+    turn = _part(_src("prefs.ts"), "export const inTurn = ", "\n")
+    assert "saves.then(save)" in turn and "saves = p.catch(() => {})" in turn       # one that fails doesn't hold up the next
+    fold = _part(_src("main.ts"), "  navGroup: el => guard(async () => {", "\n  }),")
+    assert "inTurn(async () => {" in fold and '(await api<{ prefs: PrefValues }>("/api/prefs")).prefs["menu.collapsed"]' in fold

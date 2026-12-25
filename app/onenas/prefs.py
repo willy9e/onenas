@@ -6,7 +6,9 @@ Each account keeps its own (the owner's too). The owner can also set another acc
 menu items off and the sensitive-photo setting for it: locked ones are enforced here, not just in
 the page. SPEC is the one list of options; app/web/src/prefs.ts mirrors its keys (a test checks).
 """
+import contextlib
 import json
+from collections.abc import Iterator
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
@@ -240,6 +242,19 @@ def _save(c, who: str, prefs: dict[str, Any]) -> None:
               (who, json.dumps(prefs)))
 
 
+@contextlib.contextmanager
+def _changing(c, who: str) -> Iterator[dict[str, Any]]:
+    """What an account has chosen, to make a change in: as it is now, and nobody else's to change until it's saved.
+    Two devices can save in the same moment. The second waits here for the first: it would write back what it had
+    read before that, and the first one's change would be gone."""
+    with c.transaction():
+        c.execute("INSERT INTO ui_prefs (who) VALUES (%s) ON CONFLICT (who) DO NOTHING", (who,))      # a row to wait for, the first time too
+        c.execute("SELECT 1 FROM ui_prefs WHERE who = %s FOR UPDATE", (who,))
+        prefs = _load(c, who)
+        yield prefs
+        _save(c, who, prefs)
+
+
 def effective(c, u: dict[str, Any] | None = None) -> dict[str, Any]:
     """An account's options with the defaults filled in and the owner's locks applied."""
     u = u or accounts.current()
@@ -296,15 +311,14 @@ def put_prefs(body: dict = Body(...)):
         locks = locks_for(c, u)
         if "photos.sensitive" in v and locks.get("photos.sensitive"):
             raise HTTPException(403, "The owner set this for your account")
-        cur = _load(c, _who(u))
-        if "menu.hidden" in v and locks.get("menu.hidden"):
-            # The list an account sends is made from the one it was shown, which has the pages the owner locked off
-            # in it. Those aren't its own choice and aren't kept as one, or they'd stay hidden after the lock is
-            # lifted. What it hid itself before the lock stays as it was: it can't change those while they're locked.
-            off = set(locks["menu.hidden"])
-            v["menu.hidden"] = [r for r in v["menu.hidden"] if r not in off] + [r for r in cur.get("menu.hidden") or [] if r in off]
-        cur.update(v)
-        _save(c, _who(u), cur)
+        with _changing(c, _who(u)) as cur:
+            if "menu.hidden" in v and locks.get("menu.hidden"):
+                # The list an account sends is made from the one it was shown, which has the pages the owner locked off
+                # in it. Those aren't its own choice and aren't kept as one, or they'd stay hidden after the lock is
+                # lifted. What it hid itself before the lock stays as it was: it can't change those while they're locked.
+                off = set(locks["menu.hidden"])
+                v["menu.hidden"] = [r for r in v["menu.hidden"] if r not in off] + [r for r in cur.get("menu.hidden") or [] if r in off]
+            cur.update(v)
         return {"prefs": effective(c, u), "defaults": defaults(), "locked": locks}
 
 
@@ -313,9 +327,9 @@ def reset_prefs(section: str = ""):
     """Back to the defaults: everything, or one section ("search", "menu"...)."""
     u = accounts.current()
     with db.connect() as c:
-        cur = _load(c, _who(u))
-        cur = {k: v for k, v in cur.items() if section and not k.startswith(section + ".")}
-        _save(c, _who(u), cur)
+        with _changing(c, _who(u)) as cur:
+            for k in [k for k in cur if not section or k.startswith(section + ".")]:
+                del cur[k]
         return {"prefs": effective(c, u), "defaults": defaults(), "locked": locks_for(c, u)}
 
 
@@ -345,21 +359,21 @@ def put_account_prefs(uid: int, body: dict = Body(...)):
     with db.connect() as c:
         u = _account(c, uid)
         if "prefs" in body:
-            cur = _load(c, _who(u))
-            cur.update(clean(body.get("prefs") or {}))
-            _save(c, _who(u), cur)
+            with _changing(c, _who(u)) as cur:
+                cur.update(clean(body.get("prefs") or {}))
         if "locked" in body:
             lk = body.get("locked") or {}
-            out: dict[str, Any] = {k: v for k, v in _load(c, "lock:" + _who(u)).items() if k in LOCKABLE}
-            for k in LOCKABLE:
-                if k not in lk:
-                    continue
-                if not lk[k]:
-                    out.pop(k, None)
-                    continue
-                try:
-                    out[k] = _one(k, lk[k])
-                except ValueError as e:
-                    raise HTTPException(400, f"{k}: {e}")
-            _save(c, "lock:" + _who(u), out)
+            with _changing(c, "lock:" + _who(u)) as out:
+                for k in [k for k in out if k not in LOCKABLE]:
+                    del out[k]
+                for k in LOCKABLE:
+                    if k not in lk:
+                        continue
+                    if not lk[k]:
+                        out.pop(k, None)
+                        continue
+                    try:
+                        out[k] = _one(k, lk[k])
+                    except ValueError as e:
+                        raise HTTPException(400, f"{k}: {e}")
     return get_account_prefs(uid)

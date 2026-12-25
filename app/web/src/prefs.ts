@@ -35,6 +35,11 @@ export async function setPrefs(patch: Partial<PrefValues>, t: typeof S.prefTarge
   renderNav(parseHash().route); renderSaved(); renderSideFoot();
 }
 
+/** Saves that start from what the NAS has: each reads that just before it changes it, and is through before the next begins. Two quick
+ *  changes would otherwise both start from the same, and the second take the first one back. */
+let saves: Promise<unknown> = Promise.resolve();
+export const inTurn = <T>(save: () => Promise<T>): Promise<T> => { const p = saves.then(save); saves = p.catch(() => {}); return p; };
+
 /** The values the form being edited shows: this account's, or the account the owner is editing */
 const cur = <K extends PrefKey>(k: K): PrefValues[K] => (S.prefTarget ? (S.prefTarget.prefs[k] ?? PREF_DEFAULTS[k]) : pref(k)) as PrefValues[K];
 

@@ -7,7 +7,7 @@ import { PREF_DEFAULTS } from "./prefs-types";
 import { addonNav } from "./addons";
 import { $$, $maybe, api, esc, guard, icon, toast } from "./dom";
 import { GROUPS, MERGES, MERGE_TAB, NAV, groupOf, mayOpen, meRole, navAll, parseHash } from "./router";
-import { type Field, fieldHTML, pref, sectionHTML, setPrefs } from "./prefs";
+import { type Field, fieldHTML, inTurn, pref, sectionHTML, setPrefs } from "./prefs";
 import { S } from "./state";
 
 interface PrefsReply { prefs: PrefValues; locked: Record<string, unknown>; name: string }
@@ -49,9 +49,8 @@ function whoBar() {
  *  anyone else the ones their account can open */
 const pages = () => S.prefTarget ? navAll() : navAll().filter(n => mayOpen(n[0]));
 
-/** The order the items are in now (the account being edited's) */
-function rows() {
-  const order = cur("menu.order"), all = pages();
+/** The items in their order (the account being edited's, as this page has it) */
+function rows(order = cur("menu.order"), all = pages()) {
   const pos = (r: string) => { const i = order.indexOf(r); return i < 0 ? 1000 : i; };
   return all.map((it, i) => [it, i] as const).sort((a, b) => pos(a[0][0]) - pos(b[0][0]) || a[1] - b[1]).map(x => x[0]);
 }
@@ -116,13 +115,36 @@ async function redraw() {
   wireDrag();
 }
 
-async function saveOrder(order: string[]) { await setPrefs({ "menu.order": order }); await redraw(); }
+/** One change to one of the menu's lists, made in the list as the NAS has it now. The one this page has is from when it was opened: another tab or the
+ *  phone may have changed it since, and saving it whole took that back. The form is drawn again when it doesn't show what is there: the NAS had something
+ *  else than this page (or `again`: the change moves things about), or this couldn't be saved. */
+function changeList<K extends keyof PrefValues>(k: K, change: (now: PrefValues[K], locked: Record<string, unknown>) => PrefValues[K], again = false) {
+  const t = S.prefTarget ?? null;
+  return inTurn(async () => {
+    const shown = JSON.stringify(t ? t.prefs : S.cfg.ui);
+    let stale = true;
+    try {
+      const r = await api<PrefsReply>(t ? `/api/accounts/${t.id}/prefs` : "/api/prefs");
+      await setPrefs({ [k]: change(r.prefs[k], r.locked) } as Partial<PrefValues>, t);
+      stale = again || JSON.stringify(r.prefs) !== shown;
+    } finally { if (stale) await redraw(); }
+  });
+}
+
+/** Another order: `change` gets every item, as the NAS has them in order now */
+function reorder(change: (order: string[]) => string[]) {
+  const items = pages();                     // of the account this form is about, which may have been left by the time it's saved
+  return guard(() => changeList("menu.order", now => change(rows(now, items).map(x => x[0])), true));
+}
 
 function move(r: string, by: number) {
-  const order = rows().map(x => x[0]), i = order.indexOf(r), j = i + by;
-  if (i < 0 || j < 0 || j >= order.length) return;
-  [order[i], order[j]] = [order[j], order[i]];
-  return guard(() => saveOrder(order));
+  const list = rows(), to = list.findIndex(x => x[0] === r) + by;
+  if (to < 0 || to >= list.length) return;
+  return reorder(order => {
+    const i = order.indexOf(r), j = i + by;
+    if (i >= 0 && j >= 0 && j < order.length) [order[i], order[j]] = [order[j], order[i]];
+    return order;
+  });
 }
 
 export function wireDrag() {
@@ -134,10 +156,8 @@ export function wireDrag() {
     el.addEventListener("dragover", e => { e.preventDefault(); });
     el.addEventListener("drop", e => {
       e.preventDefault();
-      const to = el.dataset.r; if (!dragging || !to || dragging === to) return;
-      const order = rows().map(x => x[0]).filter(x => x !== dragging);
-      order.splice(order.indexOf(to), 0, dragging);
-      guard(() => saveOrder(order));
+      const to = el.dataset.r, r = dragging; if (!r || !to || r === to) return;
+      reorder(order => { const rest = order.filter(x => x !== r); rest.splice(rest.indexOf(to), 0, r); return rest; });
     });
   });
 }
@@ -146,25 +166,36 @@ document.addEventListener("change", e => {
   const el = e.target as HTMLInputElement;
   if (el.id === "prefWho") { location.hash = `#/settings/${$maybe("#ws-menu") ? "menu" : "pages"}${el.value ? `?account=${el.value}` : ""}`; return; }
   if (el.dataset.menushow) {
-    // One's own list arrives with the pages the owner locked off in it. Those aren't this account's choice
-    // and aren't sent back as one, or they'd stay hidden after the owner lifts the lock.
-    const lockedOff = S.prefTarget ? [] : (S.cfg.ui_locked?.["menu.hidden"] as string[] | undefined) ?? [];
-    const r = el.dataset.menushow, h = new Set(cur("menu.hidden").filter(x => !lockedOff.includes(x)));
-    if (el.checked) h.delete(r); else h.add(r);
-    guard(async () => { await setPrefs({ "menu.hidden": [...h] }); toast("Saved", 1200); });
+    const r = el.dataset.menushow, show = el.checked, own = !S.prefTarget;       // read now: the row may be drawn again before its turn to be saved
+    guard(async () => {
+      await changeList("menu.hidden", (now, locked) => {
+        // One's own list arrives with the pages the owner locked off in it. Those aren't this account's choice
+        // and aren't sent back as one, or they'd stay hidden after the owner lifts the lock.
+        const lockedOff = own ? (locked["menu.hidden"] as string[] | undefined) ?? [] : [];
+        const h = new Set(now.filter(x => !lockedOff.includes(x)));
+        if (show) h.delete(r); else h.add(r);
+        return [...h];
+      });
+      toast("Saved", 1200);
+    });
   } else if (el.dataset.menugroup) {
-    const g = { ...cur("menu.group_of"), [el.dataset.menugroup]: el.value };
-    guard(async () => { await setPrefs({ "menu.group_of": g }); toast("Saved", 1200); });
+    const r = el.dataset.menugroup, group = el.value;
+    guard(async () => { await changeList("menu.group_of", now => ({ ...now, [r]: group })); toast("Saved", 1200); });
   } else if (el.dataset.menutab !== undefined) {
     // Only the place that was touched changes, starting from the four that are saved: reading all four boxes back
     // saved whatever a box happened to show. A page that already has a place swaps with the one that was here.
-    const at = Number(el.dataset.menutab), saved = cur("menu.tabs"), tabs = [...(saved.length === 4 ? saved : PREF_DEFAULTS["menu.tabs"])];
-    const other = tabs.indexOf(el.value);
-    if (other >= 0) tabs[other] = tabs[at];
-    tabs[at] = el.value;
-    // The boxes wait until these four are saved: a choice made before that would start from the old four, and take this one back
+    const at = Number(el.dataset.menutab), page = el.value;
+    // The boxes wait until these four are saved: until then they don't show what the next choice would change
     $$<HTMLSelectElement>("select[data-menutab]").forEach(s => { s.disabled = true; });
-    guard(async () => { try { await setPrefs({ "menu.tabs": tabs }); toast("Saved", 1200); } finally { await redraw(); } });
+    guard(async () => {
+      await changeList("menu.tabs", saved => {
+        const tabs = [...(saved.length === 4 ? saved : PREF_DEFAULTS["menu.tabs"])], other = tabs.indexOf(page);
+        if (other >= 0) tabs[other] = tabs[at];
+        tabs[at] = page;
+        return tabs;
+      }, true);
+      toast("Saved", 1200);
+    });
   } else if (el.dataset.menulock && S.prefTarget) {
     const t = S.prefTarget, page = el.dataset.menulock, on = el.checked;       // read now: the row is drawn again before the save is through
     lockSave(async () => {
@@ -193,8 +224,7 @@ document.addEventListener("change", e => {
 // another tab or on the phone: so a save names only the lock it changes (the NAS keeps the rest),
 // the pages locked off are read from the NAS just before one is added or taken away, and one save
 // is through before the next begins (two quick ticks would each leave the other's page out).
-let lockSaves: Promise<unknown> = Promise.resolve();
-function lockSave(save: () => Promise<void>) { lockSaves = lockSaves.then(() => guard(save)); }
+function lockSave(save: () => Promise<void>) { guard(() => inTurn(save)); }
 
 /** For the owner editing a child's account: lock the sensitive-photo setting */
 export function lockSensitiveHTML() {
@@ -209,8 +239,8 @@ export const actions: Actions = {
   menuDown: el => { move(el.dataset.r ?? "", 1); },
   menuDefaults: () => guard(async () => {
     if (!confirm("Put the menu back the way it comes (order, hidden items, groups, merges)?")) return;
-    await setPrefs({ "menu.order": [], "menu.hidden": [], "menu.group_of": {}, "menu.groups": true, "menu.collapsed": [], "menu.merge_files": true, "menu.merge_photos": true,
-      "menu.merge_cleanup": true, "menu.merge_history": true, "menu.merge_system": true, "menu.merge_review": true, "addons.group": false });
+    await inTurn(() => setPrefs({ "menu.order": [], "menu.hidden": [], "menu.group_of": {}, "menu.groups": true, "menu.collapsed": [], "menu.merge_files": true, "menu.merge_photos": true,
+      "menu.merge_cleanup": true, "menu.merge_history": true, "menu.merge_system": true, "menu.merge_review": true, "addons.group": false }));
     await redraw();
   }),
 };

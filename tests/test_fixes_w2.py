@@ -254,8 +254,8 @@ def test_a_page_the_owner_locked_off_comes_back_when_the_lock_is_lifted(cl):
     assert cl.put(f"/api/accounts/{kid}/prefs", json={"prefs": {"menu.hidden": ["map", "trash"]}}).json()["prefs"]["menu.hidden"] == ["map", "trash"]
     # the web: the list a tick box sends leaves the locked names out, for one's own account
     tick = _part(_src("menu-settings.ts"), "  if (el.dataset.menushow) {", "\n  } else if")
-    assert 'S.prefTarget ? [] : (S.cfg.ui_locked?.["menu.hidden"] as string[] | undefined) ?? []' in tick
-    assert 'cur("menu.hidden").filter(x => !lockedOff.includes(x))' in tick
+    assert 'own = !S.prefTarget' in tick and 'own ? (locked["menu.hidden"] as string[] | undefined) ?? [] : []' in tick
+    assert 'now.filter(x => !lockedOff.includes(x))' in tick
 
 
 # ---------------------------------------------------------------- the results page's two menus
@@ -408,11 +408,12 @@ def test_a_phone_tab_this_nas_doesnt_have_is_kept_when_another_is_changed(cl):
     assert '${has(v) ? "" : `<option value="${esc(v)}" selected>${esc(away(v))}</option>`}' in box and '${r === v ? "selected" : ""}' in box
     assert '"not on this OneNAS"' in form
     pick = _part(form, "  } else if (el.dataset.menutab !== undefined) {", "\n  } else if")
-    assert 'saved = cur("menu.tabs")' in pick and "const other = tabs.indexOf(el.value);" in pick
-    assert "if (other >= 0) tabs[other] = tabs[at];" in pick and "tabs[at] = el.value;" in pick and "await redraw();" in pick
-    # The next choice starts from the four that are saved, so it waits until these are (over a VPN that takes a while);
-    # drawn again either way, so the boxes always end up showing what is saved
-    assert pick.index("s.disabled = true;") < pick.index('await setPrefs({ "menu.tabs": tabs });') < pick.index("} finally { await redraw(); }")
+    assert 'changeList("menu.tabs", saved => {' in pick and "page = el.value;" in pick and "other = tabs.indexOf(page);" in pick
+    assert "if (other >= 0) tabs[other] = tabs[at];" in pick and "tabs[at] = page;" in pick
+    # The next choice waits until these four are saved (over a VPN that takes a while): the boxes don't show them before
+    # that. They're drawn again either way, so they always end up showing what is saved
+    assert pick.index("s.disabled = true;") < pick.index("await changeList(") and "}, true);" in pick
+    assert "let stale = true;" in form and "finally { if (stale) await redraw(); }" in form
 
 
 # ---------------------------------------------------------------- signing in, and coming back to where one was
