@@ -440,12 +440,13 @@ def folder(request: Request, body: dict = Body(...)):
             # the other, "Photos is now Pictures" put both folders' files under Pictures, and "Pictures is
             # now Old pictures" then took them all along: one folder's tags were gone after the scan.
             away = {old: f"\x01{secrets.token_hex(8)}/{n}" for n, old in enumerate(taken)}
-            for old, to in away.items():
-                files._move_folder_rows(c, old, to)
+            back = sum(organize.move_rows(c, old, to) for old, to in away.items())
             for old, new in pairs:
                 was = away.get(old, old)
                 c.execute("DELETE FROM items WHERE id = ANY(%s)", (_in_the_way(c, was, new),))
-                files._move_folder_rows(c, was, new)
+                back += organize.move_rows(c, was, new)
+        if back:                                    # some were only just back from the Trash, and aren't in the index again yet
+            files._finish_soon()
         fs = _folders(c)
     for old, new in pairs:
         activity.log("move", f"After a restore: {old} is now {new}", request)

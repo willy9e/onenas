@@ -565,19 +565,8 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
                 # it stays with the other, and this one gets a new, empty folder. One that's there under
                 # the new name already may be this very folder, where only the spelling of the name is new)
                 if os.path.isdir(a) and (not os.path.exists(b) or _one_folder(a, b)) and not any(_one_folder(a, o) for o in others):
-                    os.rename(a, b)
-                    # What's known about files only just back from the Trash goes along, as in files._move_folder_rows
-                    back = organize.follow(c, *(f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"])))
-                    c.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now() WHERE path LIKE %s",     # seen_at: or a scan under way forgets them
-                              (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
-                               _esc(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + "/%"))
-                    _home_renamed(c, *(f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"])))
-                    if back:
-                        # And is put back there now: nothing else would look before the next hour. Only once the index
-                        # has the new name, though: a row that a scan made for such a file is still on its way there
-                        from . import files
-                        files._finish_soon()
-            except OSError as e:
+                    organize.move(c, was, now, "home", unique=False)            # and all that goes by its name follows (_home_renamed)
+            except (organize.MoveError, OSError) as e:
                 log.warning("couldn't rename the home folder: %s", e)
             ensure_home(v["name"])
     what = ", ".join({"pw_hash": "password", "disabled": "turned " + ("off" if v.get("disabled") else "on")}.get(k, k) for k in v)

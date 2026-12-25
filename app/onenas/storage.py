@@ -725,6 +725,12 @@ def offline(conn) -> list[str]:
     return out
 
 
+def cant_tell(conn) -> list[str]:
+    """Added volumes of which it isn't known here whether another disk is in their place: the inbox's container can't see the
+    health service's list (_knows). What was cut short with one of them waits for the web app (organize.recover)."""
+    return [] if os.path.isdir(STATE_DIR) else [d["name"] for d in configured(conn) if d.get("uuid")]
+
+
 def request_apply(drives: list[dict[str, str]]) -> None:
     tmp = os.path.join(STATE_DIR, "drives.json.tmp")
     with open(tmp, "w") as f:               # the updater mounts them by place and name: which disk each one is, is OneNAS's to know

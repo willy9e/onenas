@@ -94,12 +94,9 @@ def test_a_scan_keeps_what_was_renamed_moved_or_added_while_it_ran(cl, monkeypat
         _write(rel)
     ann = cl.post("/api/accounts", json={"name": "Ann", "password": PW, "role": "editor"}).json()["id"]
 
-    def searchable(rel):                # what intake.make_searchable does to a scan, without the OCR
-        os.makedirs(os.path.join(_root(), "_originals", os.path.dirname(rel)))
-        shutil.move(os.path.join(_root(), rel), os.path.join(_root(), "_originals", rel))
-        _write("A/scan.pdf", b"%PDF")
-        return "A/scan.pdf", "_originals/" + rel
-    monkeypatch.setattr(intake, "make_searchable", searchable)
+    # a scan is made searchable without the OCR
+    monkeypatch.setattr(intake, "_image_to_png", lambda src, tmp: src)
+    monkeypatch.setattr(intake, "_ocrmypdf", lambda src, dst, image=False: _write(os.path.relpath(dst, _root()), b"%PDF"))
 
     with db.connect() as c:
         scanner.scan(c)
@@ -487,7 +484,7 @@ def test_what_the_disk_refuses_is_said_in_words(cl, monkeypatch):
     """A full disk, a drive that can only be read, a folder that OneNAS may not write to: each was a server error
     without a word. None of them is a 403: the phone's photo backup takes that to mean that this account may
     not add files, and stops."""
-    from onenas import db, files
+    from onenas import db, files, organize
     doc = _file("W/a.txt")
     os.makedirs(os.path.join(_root(), "W/Sub"))
 
@@ -528,7 +525,7 @@ def test_what_the_disk_refuses_is_said_in_words(cl, monkeypatch):
         def fails(*a, _why=why):
             raise _why
         with monkeypatch.context() as m:
-            m.setattr(files, "_mv", fails)
+            m.setattr(organize, "_transfer", fails)
             assert _said(cl.post("/api/trash/restore", json={"paths": ["_to_delete/W/c.txt"]})) == (status, words)
     assert _said(cl.post("/api/trash/restore", json={"paths": ["_to_delete/W/none.txt"]})) == (404, "It's not in the Trash any more")
 
@@ -674,7 +671,7 @@ def test_what_else_goes_to_the_trash_has_a_place_of_its_own(cl):
 def test_the_hourly_emptying_never_takes_a_folder_for_its_files(cl, monkeypatch):
     """A folder that goes into the Trash whole has the day it went in; the files in it keep dates of long before.
     Taken for single files they'd be deleted for good at the next hour, not after Trash days."""
-    from onenas import files
+    from onenas import files, organize
     days = _in_the_trash(monkeypatch, {})
 
     def goes(name="F"):                 # a folder with old files in it, to the Trash whole. Where it is there
@@ -702,12 +699,12 @@ def test_the_hourly_emptying_never_takes_a_folder_for_its_files(cl, monkeypatch)
     safe(second, third)
 
     # a put-back that fails half way: to another drive a folder is copied, and then the one in the Trash goes file by file
-    def half(src, dst):
+    def half(src, dst, tmp):
         shutil.copytree(src, dst)
         os.unlink(os.path.join(src, "old.txt"))
         raise OSError(errno.EIO, "Input/output error")
     with monkeypatch.context() as m, contextlib.suppress(OSError):
-        m.setattr(files, "_mv", half)
+        m.setattr(organize, "_transfer", half)
         cl.post("/api/trash/restore", json={"paths": [third]})
     assert _listed(cl) == [("E/F", 1), ("E/F", 2)]
     assert files.empty_old() == 0 and _here(f"{third}/sub/older.txt")
@@ -722,7 +719,7 @@ def test_a_folder_is_safe_from_the_first_moment_it_is_in_the_trash(cl, monkeypat
     """The emptying read the moves first and then looked at the disk, and a folder's move was written down after it
     was done: one that went in during the emptying, or that the server stopped at, was single files with old
     dates to it, and deleted for good within the hour."""
-    from onenas import db, files
+    from onenas import db, files, organize
     _trash(cl, _file("E/early.txt"))
     _in_the_trash(monkeypatch, {"_to_delete/E/early.txt": 1})
     real, did = os.walk, []
@@ -738,17 +735,17 @@ def test_a_folder_is_safe_from_the_first_moment_it_is_in_the_trash(cl, monkeypat
         assert files.empty_old() == 0 and did
     assert _here("_to_delete/E/F/old.txt") and _listed(cl) == [("E/F", 1), ("E/early.txt", None)]
 
-    move = files._mv
+    move = organize._transfer
     _file("E/G/old.txt")
     # one of its files was in the Trash by itself once, and is there no more: that says nothing about the folder
     _trash(cl, _file("E/G/again.txt"))
     cl.post("/api/trash/restore", json={"paths": ["_to_delete/E/G/again.txt"]})
 
-    def stops(src, dst):
-        move(src, dst)
+    def gone(*a):
         raise RuntimeError("the server stopped here")
     with monkeypatch.context() as m:
-        m.setattr(files, "_mv", stops)
+        m.setattr(organize, "_transfer", lambda *a: (move(*a), gone()))
+        m.setattr(organize, "_record_surely", gone)             # nothing that comes after the move is done
         with pytest.raises(RuntimeError):
             cl.post("/api/fs/trash", json={"folders": ["E/G"]})
     assert _listed(cl) == [("E/F", 1), ("E/G", 2), ("E/early.txt", None)]
@@ -757,10 +754,10 @@ def test_a_folder_is_safe_from_the_first_moment_it_is_in_the_trash(cl, monkeypat
     # one that couldn't be moved leaves no word of a move that wasn't made
     _file("E/H/old.txt")
 
-    def cant(src, dst):
+    def cant(src, dst, tmp):
         raise PermissionError(errno.EACCES, "Permission denied")
     with monkeypatch.context() as m:
-        m.setattr(files, "_mv", cant)
+        m.setattr(organize, "_transfer", cant)
         r = cl.post("/api/fs/trash", json={"folders": ["E/H"]}).json()
     assert r["trashed"] == 0 and len(r["errors"]) == 1 and _here("E/H/old.txt")
     with db.connect() as c:
@@ -804,7 +801,7 @@ def test_a_folder_put_into_the_trash_by_hand_keeps_its_days_whatever_was_there_b
 def test_a_name_that_is_not_text_does_not_stop_the_emptying(cl, monkeypatch):
     """A file from an old system can have bytes in its name that aren't UTF-8. The database takes no such name, and
     asking it about one is an error: the rest is emptied all the same."""
-    from onenas import files
+    from onenas import files, organize
     _trash(cl, _file("E/a.txt"))
     _in_the_trash(monkeypatch, {"_to_delete/E/a.txt": 31, "_to_delete/E": 31})
     entries = files._entries
@@ -819,12 +816,13 @@ def test_a_name_that_is_not_text_does_not_stop_the_emptying(cl, monkeypatch):
 def test_what_was_put_in_such_a_folder_before_is_listed_as_itself_too(cl, monkeypatch):
     """What an older OneNAS left: files from a folder of that name, inside the place the folder had in the Trash. The
     emptying took them by the folder's date, and still never does so before it."""
-    from onenas import db, files, organize
+    from onenas import db, files
 
     def as_before(rel, body=b"x"):      # to the Trash the way it was done until 0.23.13
-        i = _file(rel, body)
+        i, to = _file(rel, body), "_to_delete/" + rel
+        os.makedirs(os.path.join(_root(), os.path.dirname(to)), exist_ok=True)
+        os.rename(os.path.join(_root(), rel), os.path.join(_root(), to))
         with db.connect() as c:
-            to = organize._move(rel, "_to_delete/" + rel)
             c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (i, rel, to))
             c.execute("DELETE FROM items WHERE id = %s", (i,))
         return to

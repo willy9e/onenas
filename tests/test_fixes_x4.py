@@ -212,11 +212,12 @@ def _mailed(cl):
 
 
 def _made_searchable(cl):
-    from onenas import intake
+    from onenas import db, intake
     from PIL import Image
     os.makedirs(_full("In"), exist_ok=True)
     Image.new("RGB", (40, 40), "white").save(_full("In/scan.png"))
-    return intake.make_searchable("In/scan.png")[0]
+    with db.connect() as c:
+        return intake.make_searchable(c, "In/scan.png")[0]
 
 
 # how a file comes to its place, the name it's to have there, and how often that is looked for before it's taken
@@ -250,18 +251,19 @@ def test_a_name_that_is_taken_while_a_file_is_on_its_way_isnt_taken_from_it(cl, 
 def test_a_new_scan_isnt_replaced_by_the_searchable_copy_of_the_one_before(cl, monkeypatch):
     """The original of a scan goes to _originals, which can take minutes when that's another drive, and then its searchable
     copy takes its place. A scanner that names every scan the same has put the next one there by then."""
-    from onenas import intake
+    from onenas import db, intake, organize
     _write("In/scan.pdf", _pdf("a page"))
     monkeypatch.setattr(intake, "pdf_needs_ocr", lambda full: True)
     monkeypatch.setattr(intake, "_ocrmypdf", lambda src, dst, image=False: _write(os.path.relpath(dst, _root()), b"%PDF-1.7 with text"))
-    keep = intake._keep_original
+    keep = organize._transfer
 
-    def slow(rel):
-        kept = keep(rel)
-        _write(rel, b"%PDF-1.7 the next scan")
-        return kept
-    monkeypatch.setattr(intake, "_keep_original", slow)
-    assert intake.make_searchable("In/scan.pdf") == ("In/scan (2).pdf", "_originals/In/scan.pdf")
+    def slow(src, dst, tmp):
+        keep(src, dst, tmp)
+        assert (src, dst) == (_full("In/scan.pdf"), _full("_originals/In/scan.pdf"))
+        _write("In/scan.pdf", b"%PDF-1.7 the next scan")
+    monkeypatch.setattr(organize, "_transfer", slow)
+    with db.connect() as c:
+        assert intake.make_searchable(c, "In/scan.pdf") == ("In/scan (2).pdf", "_originals/In/scan.pdf")
     assert _read("In/scan.pdf") == b"%PDF-1.7 the next scan" and _read("In/scan (2).pdf") == b"%PDF-1.7 with text"
 
 

@@ -761,7 +761,6 @@ END $$;
 -- What OneNAS knows about the files in the Trash, kept until they're put back or deleted for good (organize.keep)
 CREATE TABLE IF NOT EXISTS trash_kept (
     path     TEXT PRIMARY KEY,                    -- its place in the Trash, or where it's back until its row is in items again
-    came     TEXT,                                -- the place it had before that one, if it had one: files._stopped looks there
     item_id  BIGINT NOT NULL,                     -- the number it had, and gets back
     item     JSONB NOT NULL,                      -- its row of items
     linked   JSONB NOT NULL DEFAULT '{}',         -- the rows that went with it, by their table: {"faces": [...], "album_items": [...]}
@@ -773,3 +772,19 @@ CREATE INDEX IF NOT EXISTS trash_kept_item_idx ON trash_kept (item_id);
 
 -- 0.23.18: who put a file in an album (empty: the album's owner), so it leaves when they may no longer see it
 ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;
+
+-- 0.23.18: moves being done right now (organize.py): written before a file moves and cleared when it's recorded,
+-- so one that a crash cut short can be settled
+CREATE TABLE IF NOT EXISTS moving (
+    id             SERIAL PRIMARY KEY,
+    what           TEXT NOT NULL,        -- how to record it: organize.DID, or 'renamed' (a private folder whose new name has to be said elsewhere too)
+    from_path      TEXT NOT NULL,
+    to_path        TEXT NOT NULL,
+    item_id        BIGINT,
+    suggestion_id  BIGINT,
+    ref            BIGINT,               -- the move it undoes, or the conversion it takes back
+    batch          TEXT,
+    target         TEXT,                 -- 'original': where its replacement goes; 'unconvert': that one; 'trash': the file that stays, of two that are the same
+    started_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE moving ADD COLUMN IF NOT EXISTS size BIGINT;          -- 'original': of its replacement (NULL: from before this was kept)

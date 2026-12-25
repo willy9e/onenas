@@ -632,7 +632,7 @@ def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp:
                     return None
             os.utime(old, (when, when))
             try:
-                final = organize._move(r["path"], new_rel) if new_rel != r["path"] else new_rel
+                final = organize.move(conn, r["path"], new_rel, item_id=r["id"], batch=batch) if new_rel != r["path"] else new_rel
             except (organize.MoveError, OSError):
                 os.utime(old, (at, at))         # as it was: with its own date it would count as put right
                 raise
@@ -641,10 +641,7 @@ def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp:
             log.info("couldn't put %s in its own month: %s", r["path"], ex)
             return None
         # With the date a scan will find. By that alone it would be a changed file, and be read (and described by the AI) all over again
-        conn.execute(f"UPDATE items SET path = %s, name = %s, mtime = %s, {organize.NEW_ENDING}, seen_at = now(), updated_at = now() WHERE id = %s",
-                     (final, os.path.basename(final), date, organize.ending(final), organize.ending(final), r["id"]))
-        if final != r["path"]:
-            conn.execute("INSERT INTO moves (item_id, from_path, to_path, batch) VALUES (%s, %s, %s, %s)", (r["id"], r["path"], final, batch))
+        conn.execute("UPDATE items SET mtime = %s, updated_at = now() WHERE id = %s", (date, r["id"]))
         return r["path"], final
     return None
 

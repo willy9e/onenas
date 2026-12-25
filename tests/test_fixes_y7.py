@@ -365,8 +365,8 @@ def test_a_scan_in_the_inbox_stays_there_when_its_searchable_copy_cant_be_saved(
 def test_a_scan_that_cant_go_back_either_is_said_to_be_in_originals(cl, monkeypatch):
     """The drive can only be read all of a sudden, as after an error: the copy can't be saved, the scan can't be put
     back, and the hidden folder the copy was made in can't be cleared away, which was all that was said then. The scan is
-    kept where it is, and the reason that's shown with the file says where that is. So does the activity log, for
-    when the index forgets the file, as it isn't in its folder any more."""
+    kept where it is, and the reason that's shown with the file says where that is. So does the activity log. The index
+    doesn't forget the file meanwhile, and once its folder can be written to again the scan goes back there (organize.recover)."""
     from onenas import db, intake, organize, scanner
     scan = _file("Docs/scan.pdf", b"%PDF-1.4 a scan without text")
     _ocr(monkeypatch)
@@ -384,29 +384,33 @@ def test_a_scan_that_cant_go_back_either_is_said_to_be_in_originals(cl, monkeypa
     assert "_originals/Docs/scan.pdf" in _item(scan)["ocr_error"]
     with db.connect() as c:
         scanner.scan(c)
-    assert _rows("SELECT path FROM items") == []
-    assert [r["detail"] for r in _rows("SELECT detail FROM activity WHERE kind = 'system'") if "_originals/Docs/scan.pdf" in r["detail"]]
+        assert [r["detail"] for r in _rows("SELECT detail FROM activity WHERE kind = 'system'") if "_originals/Docs/scan.pdf" in r["detail"]]
+        assert _rows("SELECT id, path FROM items") == [{"id": scan, "path": "Docs/scan.pdf"}]
+        assert organize.recover(c) == 1
+        scanner.scan(c)
+    assert _read("Docs/scan.pdf") == b"%PDF-1.4 a scan without text" and _under("_originals") == []
+    assert _rows("SELECT id, path FROM items") == [{"id": scan, "path": "Docs/scan.pdf"}] and "_originals" not in _item(scan)["ocr_error"]
 
 
 def test_a_scan_that_went_back_is_still_known_to_a_scan_of_the_nas_that_was_under_way(cl, monkeypatch):
     """The NAS was being looked through just when the scan was in _originals: it isn't forgotten, with its tags."""
-    from onenas import config, db, intake, scanner
+    from onenas import config, db, intake, organize, scanner
     scan = _file("Docs/scan.pdf", b"%PDF-1.4 a scan without text", tags=["rent"])
     _file("Docs/list.txt", b"a shopping list")
     _ocr(monkeypatch)
     _no_room(monkeypatch)
-    keep, walk, met = intake._keep_original, scanner.walk, []
+    keep, walk, met = organize._transfer, scanner.walk, []
 
-    def kept(rel):
-        original = keep(rel)
-        met.extend(walk(config.DATA_ROOT))          # what the scan meets on its way: not this one
-        return original
+    def kept(src, dst, tmp):
+        keep(src, dst, tmp)
+        if dst == _full("_originals/Docs/scan.pdf"):
+            met.extend(walk(config.DATA_ROOT))      # what the scan meets on its way: not this one
 
     def meanwhile(*a, **k):
         with db.connect() as c:
             assert intake.convert_item(c, _item(scan)) is False
         return iter(met)
-    monkeypatch.setattr(intake, "_keep_original", kept)
+    monkeypatch.setattr(organize, "_transfer", kept)
     monkeypatch.setattr(scanner, "walk", meanwhile)
     with db.connect() as c:
         assert scanner.scan(c) == 1
@@ -414,22 +418,29 @@ def test_a_scan_that_went_back_is_still_known_to_a_scan_of_the_nas_that_was_unde
     assert [(r["id"], r["tags"]) for r in _rows("SELECT id, tags FROM items WHERE path = 'Docs/scan.pdf'")] == [(scan, ["rent"])]
 
 
+def _the_next_scan_comes(monkeypatch):
+    """Once In/scan.pdf has gone to _originals, there's another one of that name. Over when the function it gives back is called."""
+    from onenas import organize
+    keep = organize._transfer
+
+    def slow(src, dst, tmp):
+        keep(src, dst, tmp)
+        if dst == _full("_originals/In/scan.pdf"):
+            _write("In/scan.pdf", b"%PDF-1.4 the next scan")
+    monkeypatch.setattr(organize, "_transfer", slow)
+    return lambda: monkeypatch.setattr(organize, "_transfer", keep)
+
+
 def test_a_scan_that_goes_back_doesnt_go_over_the_one_that_took_its_name(cl, monkeypatch):
     """A scanner that names every scan the same has put the next one there by the time the first can't be made
     searchable: the first goes back beside it."""
-    from onenas import intake
+    from onenas import db, intake, organize
     _write("In/scan.pdf", b"%PDF-1.4 a scan without text")
     _ocr(monkeypatch)
     _no_room(monkeypatch)
-    keep = intake._keep_original
-
-    def slow(rel):
-        kept = keep(rel)
-        _write(rel, b"%PDF-1.4 the next scan")
-        return kept
-    monkeypatch.setattr(intake, "_keep_original", slow)
-    with pytest.raises(intake.OcrError, match=r"scan \(2\)\.pdf"):
-        intake.make_searchable("In/scan.pdf")
+    _the_next_scan_comes(monkeypatch)
+    with db.connect() as c, pytest.raises(intake.OcrError, match=r"scan \(2\)\.pdf"):
+        intake.make_searchable(c, "In/scan.pdf")
     assert _read("In/scan.pdf") == b"%PDF-1.4 the next scan" and _read("In/scan (2).pdf") == b"%PDF-1.4 a scan without text"
     assert _under("In") == ["In/scan (2).pdf", "In/scan.pdf"] and _under("_originals") == []
 
@@ -442,17 +453,10 @@ def test_the_next_scan_in_the_inbox_has_its_turn_when_the_one_before_it_couldnt_
     monkeypatch.setattr(intake, "SETTLE_SECONDS", 0)
     _write("In/scan.pdf", b"%PDF-1.4 a scan without text")
     _ocr(monkeypatch)
-    room_again = _no_room(monkeypatch)
-    keep = intake._keep_original
-
-    def slow(rel):
-        kept = keep(rel)
-        _write(rel, b"%PDF-1.4 the next scan")
-        return kept
-    monkeypatch.setattr(intake, "_keep_original", slow)
+    room_again, no_more = _no_room(monkeypatch), _the_next_scan_comes(monkeypatch)
     with db.connect() as c:
         assert intake.process_inbox(c) == 1
-        monkeypatch.setattr(intake, "_keep_original", keep)
+        no_more()
         room_again()
         assert intake.process_inbox(c) == 2 and intake.process_inbox(c) == 0
     assert _read("In/scan.pdf") == _read("In/scan (2).pdf") == b"%PDF-1.7 with text"

@@ -819,13 +819,13 @@ def test_an_automation_waits_while_a_files_suggestion_is_being_approved(cl, monk
     error although the file had moved, and History had no line to undo the move with."""
     from onenas import organize
     item, sid = _duke(cl, folder="Y4/Filed", review=True, add_tags=["duke"], remind_after=30)
-    real, met = organize._move, []
+    real, met = organize._transfer, []
 
-    def slow(src, dst):
+    def slow(*a):
         if not met:                                   # the copy is under way, and the automations get to the same file now
             met.append(_batch())
-        return real(src, dst)
-    monkeypatch.setattr(organize, "_move", slow)
+        return real(*a)
+    monkeypatch.setattr(organize, "_transfer", slow)
     r = _quiet(cl).post(f"/api/suggestions/{sid}/approve", json={})
     assert r.status_code == 200 and r.json() == {"to_path": "Y4/Bills/duke.pdf"}, (r.status_code, r.text[:200])
     assert _rows("SELECT suggestion_id, from_path, to_path FROM moves") == [{"suggestion_id": sid, "from_path": "Y4/In/duke.pdf", "to_path": "Y4/Bills/duke.pdf"}]
@@ -857,8 +857,8 @@ def test_an_automation_still_puts_its_own_suggestion_in_the_place_of_the_ais(cl,
     # and one that doesn't move files has no need to wait for Review: it tags the file while its suggestion is being approved
     _rows("DELETE FROM automations RETURNING id")
     item, sid = _duke(cl, "duke in may.pdf", add_tags=["duke"])
-    real, met = organize._move, []
-    monkeypatch.setattr(organize, "_move", lambda src, dst: (met.append(_batch()), real(src, dst))[1])
+    real, met = organize._transfer, []
+    monkeypatch.setattr(organize, "_transfer", lambda *a: (met.append(_batch()), real(*a))[1])
     r = _quiet(cl).post(f"/api/suggestions/{sid}/approve", json={})
     assert r.status_code == 200 and met == [1], (r.status_code, r.text[:200], met)
     assert _rows("SELECT path, tags FROM items WHERE id = %s", item) == [{"path": "Y4/Bills/duke in may.pdf", "tags": ["duke"]}]
@@ -907,13 +907,13 @@ def test_nor_does_a_scan_take_one_away_that_is_being_approved(cl, monkeypatch):
         sids.append(_rows("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) VALUES (%s, %s, %s, %s, 0.95) RETURNING id",
                           _file(f"Y4/Heard/part {n}.mp3"), f"Y4/Heard/part {n}.mp3", f"Y4/Music/part {n}.mp3", music.TAGS + "artist Ann Reader")[0]["id"])
     assert cl.put("/api/settings", json={"audiobook_folders": ["Y4/Heard"]}).status_code == 200
-    real, met = organize._move, []
+    real, met = organize._transfer, []
 
-    def slow(src, dst):                               # the copy is under way, and the scan is here now
+    def slow(*a):                                     # the copy is under way, and the scan is here now
         with db.connect() as c:
             met.append(music.leave_audiobooks(c))
-        return real(src, dst)
-    monkeypatch.setattr(organize, "_move", slow)
+        return real(*a)
+    monkeypatch.setattr(organize, "_transfer", slow)
     r = _quiet(cl).post(f"/api/suggestions/{sids[0]}/approve", json={})
     assert r.status_code == 200 and r.json() == {"to_path": "Y4/Music/part 1.mp3"}, (r.status_code, r.text[:200])
     assert _rows("SELECT suggestion_id, from_path, to_path FROM moves") == [{"suggestion_id": sids[0], "from_path": "Y4/Heard/part 1.mp3", "to_path": "Y4/Music/part 1.mp3"}]

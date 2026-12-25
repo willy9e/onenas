@@ -388,13 +388,13 @@ def test_similar_photos_keeper_has_to_be_one_the_account_sees(cl):
 def _stuck(monkeypatch, rel, why):
     """The move to the Trash fails for this one file, as on a full disk or without the rights to it."""
     from onenas import organize
-    real = organize._move
+    real = organize._transfer
 
-    def move(src, dst):
-        if src == rel:
+    def move(src, dst, tmp):
+        if src == _full(rel):
             raise why
-        return real(src, dst)
-    monkeypatch.setattr(organize, "_move", move)
+        return real(src, dst, tmp)
+    monkeypatch.setattr(organize, "_transfer", move)
 
 
 def test_one_file_that_cant_be_moved_doesnt_stop_the_rest(cl, monkeypatch):

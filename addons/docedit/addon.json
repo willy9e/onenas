@@ -1,6 +1,6 @@
 {
   "id": "docedit",
-  "version": "0.23.17",
+  "version": "0.23.19",
   "name": "Document editor",
   "icon": "pen",
   "summary": "Edit Word, Excel, PowerPoint and PDF files right in OneNAS, on the computer or the phone.",

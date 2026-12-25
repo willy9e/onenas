@@ -347,13 +347,10 @@ def apply(request: Request, body: dict = Body(...)):
             batch = "ask-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
             for x in changes:
                 try:
-                    final = organize._move(x["path"], x["to"])
+                    final = organize.move(c, x["path"], x["to"], item_id=x["id"], batch=batch)
                 except (organize.MoveError, OSError) as e:
                     errors.append(f"{x['path']}: {e}")
                     continue
-                c.execute("UPDATE items SET path=%s, name=%s, seen_at=now(), updated_at=now() WHERE id=%s",
-                          (final, posixpath.basename(final), x["id"]))
-                c.execute("INSERT INTO moves (item_id, from_path, to_path, batch) VALUES (%s, %s, %s, %s)", (x["id"], x["path"], final, batch))
                 before.append({"id": x["id"], "path": final})
                 done += 1
         else:

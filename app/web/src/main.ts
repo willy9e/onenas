@@ -86,6 +86,12 @@ window.addEventListener("hashchange", () => { closeBoxes(); if (S.cleanup) { S.c
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  navFold: () => guard(() => inTurn(async () => {
+    const small = !S.cfg.ui?.["menu.compact"];
+    await api("/api/prefs", { method: "PUT", body: { "menu.compact": small } });
+    if (S.cfg.ui) S.cfg.ui["menu.compact"] = small;
+    prefs.applyUi(); router.renderNav(router.parseHash().route);
+  })),
   navGroup: el => guard(async () => {
     const g = el.dataset.g ?? "", shut = !el.classList.contains("shut");
     // a screen reader is told as well, as when the menu is drawn (router.ts): the heading went on saying "expanded" once it was folded

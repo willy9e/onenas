@@ -298,7 +298,7 @@ def _to_trash(c, rel: str) -> None:
     if it:
         organize.quarantine(c, it["id"])
     else:
-        organize.set_aside(c, rel)
+        organize.trash(c, rel)
 
 
 def _clear(c, root: str, mine: dict[str, list[Any]], names: list[str], stay: list[str]) -> int:

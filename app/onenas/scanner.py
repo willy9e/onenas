@@ -202,13 +202,14 @@ FROM unnest(%s::text[], %s::bigint[], %s::timestamptz[]) AS s(path, size, mtime)
 WHERE i.path = s.path AND (i.size IS DISTINCT FROM s.size OR i.mtime IS DISTINCT FROM s.mtime)
 """
 # (A file that's only just back from the Trash is added by organize.put_back, as it was: not here as a new one,
-# without the mark that says it's sensitive.)
+# without the mark that says it's sensitive. And one that's just being moved has a row, which follows it.)
 ADDED = """
 INSERT INTO items (path, name, ext, size, mtime, seen_at)
 SELECT s.path, s.name, s.ext, s.size, s.mtime, %s
 FROM unnest(%s::text[], %s::text[], %s::text[], %s::bigint[], %s::timestamptz[]) AS s(path, name, ext, size, mtime)
 WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.path = s.path)
   AND NOT EXISTS (SELECT 1 FROM trash_kept k WHERE k.path = s.path)
+  AND NOT EXISTS (SELECT 1 FROM moving m WHERE s.path IN (m.to_path, m.target) OR starts_with(s.path, m.to_path || '/'))
 ON CONFLICT (path) DO NOTHING
 """
 
@@ -385,8 +386,9 @@ def scan(conn, sub=None):
         # folder is at a path the walk never met. Forgetting it would lose its tags, albums, people and earlier
         # versions, and bring it back at the next scan as a new file. Everything that changes a path or adds
         # a file sets seen_at = now(); if such a file is really gone, the next scan finds that out.
-        unseen = "NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) AND i.seen_at < %s"
-        what = "i.path, i.size, EXISTS (SELECT 1 FROM trash_kept k WHERE k.item_id = i.id) AS trashed"
+        # Nor is what's just being moved gone, wherever it goes: its row, with its tags, follows it (organize.py).
+        unseen = ("NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) AND i.seen_at < %s AND NOT EXISTS "
+                  "(SELECT 1 FROM moving m WHERE i.path IN (m.from_path, m.target) OR starts_with(i.path, m.from_path || '/'))")
         # A volume that isn't there right now keeps its files in the index until it's back. Asked again, for one that was
         # pulled out in the middle of this: the walk met only some of its files, and all of them are still on it.
         away = sorted({*away, *storage.offline(conn)})
@@ -419,9 +421,8 @@ def scan(conn, sub=None):
                 kept, emptied = main_empty(conn, met, number(f"{where} AND {ON_MAIN}", [*args, vols]), began)
                 if kept:
                     where, args = f"{where} AND NOT {ON_MAIN}", [*args, vols]
-            cur.execute(f"DELETE FROM items i WHERE {where} RETURNING {what}", args)
-            # What somebody is putting into the Trash at this very moment didn't disappear (organize.into_trash)
-            gone = [g for g in cur.fetchall() if not g["trashed"]]
+            cur.execute(f"DELETE FROM items i WHERE {where} RETURNING i.path, i.size", args)
+            gone = cur.fetchall()
         removed = len(gone)
         cur.execute("TRUNCATE scan_seen")
         changes.record_scan(conn, start, gone, storage.swapped_in(conn))

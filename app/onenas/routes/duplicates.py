@@ -168,24 +168,12 @@ class Aside:
     def _go(self, r, k) -> str:
         """Moves the file `r`, and sees that `k` is still there. When it went too, the two were one file and nothing
         told so beforehand: then it goes straight back, as if nothing had happened, and the rest of the request,
-        which may well be more of the same, is left alone."""
-        stuck = ""
-
-        def look(final: str) -> None:
-            nonlocal stuck
-            if _opens(k):
-                return
-            self._stop = "left as it is, since one before it turned out to be the only one there is: files here can be reached in two ways"
-            try:
-                organize._move(final, r["path"])
-            except (organize.MoveError, OSError) as e:
-                stuck = getattr(e, "strerror", None) or str(e)
-                return                  # and is written down like every move, so that it can be put back by hand
-            raise organize.MoveError("the one that would stay was gone as soon as this one was moved, so it was put straight back. They may be one file, reached in two ways")
-        final = organize.quarantine(self.c, r["id"], look)
-        if stuck:
-            raise organize.MoveError(f"the one that would stay was gone as soon as this one was moved, and it couldn't be put back ({stuck}). It's in the Trash: put it back from there")
-        return final
+        which may well be more of the same, is left alone. The same when OneNAS is stopped in between (organize.recover)."""
+        def look(_: str) -> None:
+            if not _opens(k):
+                self._stop = "left as it is, since one before it turned out to be the only one there is: files here can be reached in two ways"
+                raise organize.MoveError("they may be one file, reached in two ways: the one that would stay was gone as soon as this one was moved")
+        return organize.quarantine(self.c, r["id"], look, k["path"])
 
 
 def _hide(alias: str = "") -> str:

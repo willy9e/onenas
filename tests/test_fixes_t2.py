@@ -487,8 +487,8 @@ def _written_down():
 def _spied(monkeypatch):
     """Every move that's made, there and back."""
     from onenas import organize
-    made, real = [], organize._move
-    monkeypatch.setattr(organize, "_move", lambda src, dst: made.append(src) or real(src, dst))
+    made, real = [], organize._transfer
+    monkeypatch.setattr(organize, "_transfer", lambda src, *a: made.append(os.path.relpath(src, _full(""))) or real(src, *a))
     return made
 
 
@@ -552,13 +552,13 @@ def test_one_that_cant_be_put_back_waits_in_the_trash(cl, monkeypatch):
     _twice()
     _pooled(monkeypatch)
     monkeypatch.setattr(duplicates, "_one_file", lambda r, kept: False)
-    real = organize._move
+    real = organize._transfer
 
-    def one_way(src, dst):
-        if src.startswith("_to_delete/"):
+    def one_way(src, *a):
+        if src.startswith(_full("_to_delete/")):
             raise OSError(28, "No space left on device")
-        return real(src, dst)
-    monkeypatch.setattr(organize, "_move", one_way)
+        return real(src, *a)
+    monkeypatch.setattr(organize, "_transfer", one_way)
     r = cl.post("/api/duplicates/resolve", json={"keep_id": _row(POOL)["id"], "remove_ids": [_row(DISK)["id"]]}).json()
     assert r["moved"] == [] and "No space left on device" in r["failed"][0]["error"] and "in the Trash" in r["failed"][0]["error"]
     # it's written down like every move, so it can be put back by hand
@@ -573,9 +573,9 @@ def test_why_a_copy_couldnt_be_moved_is_said_in_words(cl, monkeypatch, road):
     from onenas import organize
     _real_file(KEEP, PHOTO), _real_file(GOES, PHOTO)
 
-    def full(src, dst):
-        raise OSError(28, "No space left on device", _full(src), None, _full(dst))
-    monkeypatch.setattr(organize, "_move", full)
+    def full(src, dst, tmp):
+        raise OSError(28, "No space left on device", src, None, dst)
+    monkeypatch.setattr(organize, "_transfer", full)
     n, said = _aside(cl, road, KEEP, GOES)
     # the page shows this: not the number of the error, nor where the folders are inside OneNAS's container
     assert n == 0 and said.removeprefix(GOES + ": ") == "No space left on device" and _there(KEEP, GOES) == [KEEP, GOES]

@@ -145,12 +145,15 @@ read-only access to your files), `intake` (inbox, email, searchable PDFs, cloud 
 
 - **The first run is slow** on a big NAS: every file is read once, newest first. Progress is on
   the Status page. If the AI's computer is asleep, text is still read and the AI's part waits for it.
-- **Nothing is deleted without a stop in the Trash.** The only things that move files are suggestions
-  you approve, inbox auto-filing (off unless you turn it on), what you move, rename or delete yourself,
-  duplicates you choose to set aside, and searchable-PDF conversion (the original goes to `_originals`).
-  All moves can be undone from History. What you delete or set aside goes to the Trash (the folder
-  `_to_delete`), and each thing there is deleted for good 30 days after it came in. Settings → Rules
-  changes the days; 0 keeps everything until you empty the Trash yourself.
+- **What moves your files:** you do, with suggestions you approve, renaming, moving and deleting in
+  Browse, clean-ups, duplicates you set aside, and changes you confirm in Ask. By itself OneNAS moves
+  files only with inbox auto-filing and automations (both off until you set them up) and when it makes
+  a scan searchable (the original goes to `_originals`). A file going to another drive is copied, read
+  back and compared before the original is removed. Moves of files can be undone from History.
+- **What gets deleted:** what you delete goes to the Trash (`_to_delete`) first. The Trash deletes for
+  good what has been in it for 30 days (Settings → Rules; 0 keeps everything), and it waits while the
+  alarm about many files changing at once is on. The owner can also empty it by hand. Nothing in the
+  Trash can be brought back once it's emptied, so keep a backup.
 - **Photos** in your photo folders (Settings → General) are left to Immich and never sent to the AI.
 
 ## Updates

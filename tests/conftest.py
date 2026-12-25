@@ -245,6 +245,15 @@ def client(addons=ALL_ADDONS):
 
 
 @pytest.fixture(autouse=True)
+def _os_rename_can_be_stood_in_for(monkeypatch):
+    """Tests put something of their own in the place of os.rename, to play a disk that's full or another drive. On Linux a
+    move asks the system for a rename that never replaces anything first (organize._noreplace): not while they do."""
+    from onenas import organize
+    real, rename = organize._noreplace, os.rename
+    monkeypatch.setattr(organize, "_noreplace", lambda src, dst: os.rename is rename and real(src, dst))
+
+
+@pytest.fixture(autouse=True)
 def _replies_match_schemas():
     """Fails the test that got a reply whose shape differs from app/onenas/schemas.py."""
     from onenas import responses

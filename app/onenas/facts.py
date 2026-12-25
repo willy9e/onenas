@@ -50,9 +50,13 @@ TYPES: list[tuple[str, re.Pattern[str], int]] = [(t, re.compile(p, re.I | re.M),
     ("letter", r"^\s*dear\s+\S+", 4),
     ("letter", r"^\s*(?:sincerely|yours truly|best regards|kind regards),?|^\s*re:\s", 2),
     ("report", r"\b(?:annual|inspection|appraisal|quarterly|progress|final) report\b|executive summary|summary of findings", 4),
+    ("resume", r"\bcurriculum vitae\b|^\s*r[eé]sum[eé]\s*$", 5),
+    ("resume", r"^\s*(?:(?:professional|work|relevant|employment) (?:experience|history)|experience|employment)\s*:?\s*$", 3),
+    ("resume", r"^\s*(?:education|(?:technical |core |key )?skills|core competencies|certifications|professional summary)(?: (?:and|&) \w+)?\s*:?\s*$", 2),
+    ("resume", r"\bresume\b|\bcv\b", 2),
 )]
 CATEGORY = {"tax": "Taxes & Finance", "bank": "Taxes & Finance", "insurance": "Insurance", "medical": "Medical", "receipt": "Receipts", "manual": "Manuals", "warranty": "Manuals",
-            "lease": "Legal & Contracts", "contract": "Legal & Contracts", "bill": "Home", "invoice": "Taxes & Finance", "statement": "Taxes & Finance"}
+            "lease": "Legal & Contracts", "contract": "Legal & Contracts", "bill": "Home", "invoice": "Taxes & Finance", "statement": "Taxes & Finance", "resume": "Work"}
 WORDS = [(c, re.compile(p, re.I)) for c, p in (
     ("Vehicles", r"\bvehicle|registration renewal|\bvin\b|oil change|odometer|license plate|\bdmv\b|auto (?:policy|repair)"),
     ("School", r"\bschool\b|\bstudent\b|transcript|tuition|principal\b|\bteacher\b"),
@@ -66,7 +70,7 @@ TOTALS = [re.compile(p + _GAP + MONEY, re.I) for p in (
     r"(?:total|annual|monthly|renewal)(?: \w+){0,2} premium(?: is)?", r"(?:assessment|fee|dues|cost|price)[^.\n$]{0,30}? is")]
 TOTAL = re.compile(r"(?<!sub)(?<!sub[ -])\btotal(?: (?:amount|cost|price|fees?|charges))?" + _GAP + MONEY, re.I)
 RENT = re.compile(r"(?:monthly )?rent(?: amount)?" + _GAP + MONEY, re.I)
-NO_AMOUNT = {"bank", "tax", "manual", "lease", "contract", "warranty", "id", "report", "medical"}
+NO_AMOUNT = {"bank", "tax", "manual", "lease", "contract", "warranty", "id", "report", "medical", "resume"}
 
 _ON = r"[\s:.\-–]*(?:is |on |of |by |before )?"
 _WHEN = [re.compile(p + _ON + DATE, re.I) for p in (
@@ -160,6 +164,8 @@ def amount(text: str, typ: str | None) -> float | None:
 
 
 def doc_date(text: str, typ: str | None) -> date | None:
+    if typ == "resume":
+        return None                               # its dates are the jobs'
     soon = date.today() + timedelta(days=366)
     if typ == "bank" and (d := _all(_THROUGH, text, 2)):
         return d[0]
@@ -175,6 +181,8 @@ def doc_date(text: str, typ: str | None) -> date | None:
 
 
 def due(text: str, typ: str | None, made: date | None) -> date | None:
+    if typ == "resume":
+        return None
     if typ in ("insurance", "warranty") and (d := _all(_COVERED, text, 2)):
         return d[0]
     if typ in ("bank", "medical", "tax", "receipt", "manual", None):
@@ -186,7 +194,7 @@ def due(text: str, typ: str | None, made: date | None) -> date | None:
 
 
 SAY = {"bill": "Bill", "invoice": "Invoice", "receipt": "Receipt", "statement": "Statement", "bank": "Bank statement", "tax": "Tax document", "lease": "Lease", "insurance": "Insurance document",
-       "medical": "Medical document", "contract": "Contract", "warranty": "Warranty", "manual": "Manual", "letter": "Letter", "id": "Identity document", "report": "Report", "other": "Document"}
+       "medical": "Medical document", "contract": "Contract", "warranty": "Warranty", "manual": "Manual", "letter": "Letter", "id": "Identity document", "report": "Report", "resume": "Resume", "other": "Document"}
 
 
 def read(item: dict[str, Any], known: list[str] | None = None) -> dict[str, Any]:
@@ -197,7 +205,7 @@ def read(item: dict[str, Any], known: list[str] | None = None) -> dict[str, Any]
     if len(text.strip()) < 40 or item.get("kind") in ("code", "archive", "audio", "video"):
         return out
     typ, _ = kind(text, item.get("name") or "")
-    cat = next((c for c, rx in WORDS if rx.search(text[:4000])), None) if typ not in ("tax", "insurance", "manual") else None
+    cat = next((c for c, rx in WORDS if rx.search(text[:4000])), None) if typ not in ("tax", "insurance", "manual", "resume") else None
     if cat == "Medical" and typ not in ("medical", "bill", "receipt", "invoice", "letter"):
         cat = None
     cat = cat or CATEGORY.get(typ or "")
@@ -210,7 +218,8 @@ def read(item: dict[str, Any], known: list[str] | None = None) -> dict[str, Any]
         typ = "other"
     if typ not in config.DOC_TYPES:
         return out
-    who = sender(text, known)
+    # a resume is from the person named at its top, not an employer or a school further down
+    who = sender(re.sub(r"^\s*(?:r[eé]sum[eé]|curriculum vitae)\s*\n", "", text, flags=re.I).strip().split("\n")[0]) if typ == "resume" else sender(text, known)
     made = doc_date(text, typ)
     ends = due(text, typ, made)
     amt = amount(text, typ)
@@ -219,7 +228,7 @@ def read(item: dict[str, Any], known: list[str] | None = None) -> dict[str, Any]
     what = "Pay stub" if typ == "statement" and re.search(r"net pay", text, re.I) else SAY[typ]
     year = str(made.year) if made else (m.group(1) if typ == "tax" and (m := re.search(r"\b(20[0-3]\d)\b", text[:400])) else "")
     out.update(doc_type=typ, correspondent=who, amount=amt, doc_date=made.isoformat() if made else None, expires=ends.isoformat() if ends else None,
-               title=(f"{who}: {what[0].lower() + what[1:]}" if who else what) + (f", {made:%B %Y}" if made else f" {year}" if year else ""),
+               title=f"Resume - {who}" if typ == "resume" and who else (f"{who}: {what[0].lower() + what[1:]}" if who else what) + (f", {made:%B %Y}" if made else f" {year}" if year else ""),
                tags=[t for t in dict.fromkeys([what.lower(), (who or "").lower()[:40], year]) if t],
                summary=(what + (f" from {who}" if who else "") + (f", {made:%B} {made.day}, {made.year}" if made else "") + (f", {'net pay' if what == 'Pay stub' else 'for'} ${amt:,.2f}" if amt else "")
                         + (f". {'Ends' if typ in ('lease', 'insurance', 'warranty', 'id', 'contract') else 'Due'} {ends:%B} {ends.day}, {ends.year}" if ends else "") + "."))

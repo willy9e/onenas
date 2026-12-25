@@ -141,7 +141,7 @@ def test_what_became_a_drive_while_it_waited_for_its_turn_doesnt_go_to_the_trash
 def test_what_people_do_while_a_big_folder_is_put_aside_counts_too(cl, monkeypatch):
     """What's known about a folder's files is put aside before the folder goes to the Trash, which takes seconds for
     thousands of them. A title or a reminder given in those seconds to a file that was done already wasn't in what came
-    back with the folder: it was put aside once more only when the move itself had taken that long (organize.into_trash)."""
+    back with the folder: it was put aside once more only when the move itself had taken that long (organize.move)."""
     from onenas import organize
     a, b, c = _known("T1/Box/a.jpg"), _known("T1/Box/b.jpg"), _known("T1/pic.jpg")
     before = {b: _knows(b)}
@@ -195,14 +195,14 @@ def test_a_home_folder_gets_another_name_in_its_turn(cl, monkeypatch):
     that. Its folder was renamed at once: what came back then went into a new one of the old name, which was nobody's, or
     whose who got that name next. Or it stayed in the Trash, as the folder it was to go into had just gone, and what was
     known about it had gone along with that folder: put back later, it was a file OneNAS had never seen."""
-    from onenas import accounts, files, organize
+    from onenas import accounts, organize
     ann = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
     a, b, c = _known("Users/Ann/Box/a.jpg"), _known("Users/Ann/b.jpg"), _known("Users/Ann/c.jpg")
     before = {i: _knows(i) for i in (a, b, c)}
     known = lambda was, now: {i: _knows(i) for i in (a, b, c)} == {i: _renamed(before[i], was, now) for i in (a, b, c)}
     name = lambda new: cl.put(f"/api/accounts/{ann}", json={"name": new})
     _trash(cl, b, folders=["Users/Ann/Box"])
-    done = _in_the_middle(monkeypatch, files, "_mv", lambda: name("Bea"))                  # it's on its way back when the name changes
+    done = _in_the_middle(monkeypatch, organize, "_transfer", lambda: name("Bea"))                  # it's on its way back when the name changes
     _restore(cl, "_to_delete/Users/Ann/Box")
     done(), _settled()
     assert sorted(os.listdir(_full("Users"))) == ["Bea"] and sorted(os.listdir(_full("Users/Bea"))) == ["Box", "c.jpg"]
@@ -298,19 +298,19 @@ def test_what_is_deleted_for_good_by_hand_is_what_was_in_the_trash_when_it_was_a
 
 def test_a_folder_that_went_although_the_disk_said_no_is_one_thing_in_the_trash(cl, monkeypatch):
     """A network drive can move a folder and lose its answer on the way: the server takes that for a no. What's known
-    about the folder's files stays with it in the Trash then (organize.into_trash). But the row that says it went in
-    whole was taken back, as after every no (files.to_trash), and without that the next hourly look emptied the folder
+    about the folder's files stays with it in the Trash then (organize.move). But the row that says it went in
+    whole was taken back, as after every no, and without that the next hourly look emptied the folder
     file by file, by dates from long before."""
-    from onenas import files
+    from onenas import files, organize
     a, b = _known("T1/Box/a.jpg"), _known("T1/Box/Deep/b.jpg")
     before = {i: _knows(i) for i in (a, b)}
-    real = files._mv
+    real = organize._transfer
 
-    def loses_the_answer(src, dst):
-        real(src, dst)
+    def loses_the_answer(*a):
+        real(*a)
         raise OSError(errno.EIO, os.strerror(errno.EIO))
     with monkeypatch.context() as m:
-        m.setattr(files, "_mv", loses_the_answer)
+        m.setattr(organize, "_transfer", loses_the_answer)
         _trash(cl, folders=["T1/Box"])                          # it's in there, and that's the answer
     _old_files(monkeypatch)
     assert files.empty_old() == 0 and _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True)]
@@ -319,7 +319,7 @@ def test_a_folder_that_went_although_the_disk_said_no_is_one_thing_in_the_trash(
     assert _at("T1/Box/a.jpg") == a and _at("T1/Box/Deep/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before and _kept() == []
     # and when it said no and meant it, there's no row, and nothing in the Trash
     with monkeypatch.context() as m:
-        m.setattr(files, "_mv", lambda src, dst: (_ for _ in ()).throw(OSError(errno.EIO, os.strerror(errno.EIO))))
+        m.setattr(organize, "_transfer", lambda *a: (_ for _ in ()).throw(OSError(errno.EIO, os.strerror(errno.EIO))))
         assert cl.post("/api/fs/trash", json={"folders": ["T1/Box"]}).json()["trashed"] == 0
     assert _listed(cl) == [] and _rows("SELECT from_path FROM moves ORDER BY id DESC LIMIT 1") == [{"from_path": "_to_delete/T1/Box"}]
     assert {i: _knows(i) for i in (a, b)} == before and _kept() == []
@@ -389,8 +389,8 @@ def test_undo_of_a_put_back_doesnt_make_a_folder_somebody_elses(cl, monkeypatch)
     where a thing was. Another folder can have been at that place since: one that's called Box (2), or the one of the
     next account of the same name. By that one's move the folder was listed as that one, and was put back into its
     place: Bea's folder was in the new Ann's Trash, and not in her own. It gets a move of its own now, one that says
-    where it was (organize._undo_folder)."""
-    from onenas import files
+    where it was (organize._did_undo)."""
+    from onenas import organize
     last = lambda place: _rows("SELECT id FROM moves WHERE from_path = %s ORDER BY id DESC LIMIT 1", place)[0]["id"]
     _known("T1/Box/k.jpg")
     _trash(cl, folders=["T1/Box"])
@@ -404,7 +404,7 @@ def test_undo_of_a_put_back_doesnt_make_a_folder_somebody_elses(cl, monkeypatch)
     assert _restore(cl, place) == ["T1/Box (2)"]
     # when the disk says no it stays where it is, and no move is left that says it's in the Trash
     with monkeypatch.context() as m:
-        m.setattr(files, "_mv", lambda *a: (_ for _ in ()).throw(OSError(errno.EIO, os.strerror(errno.EIO))))
+        m.setattr(organize, "_transfer", lambda *a: (_ for _ in ()).throw(OSError(errno.EIO, os.strerror(errno.EIO))))
         n = _rows("SELECT count(*) AS n FROM moves")
         assert cl.post(f"/api/moves/{back}/undo").status_code == 409 and _rows("SELECT count(*) AS n FROM moves") == n
     assert cl.post(f"/api/moves/{back}/undo").json() == {"path": place}
@@ -556,7 +556,7 @@ def test_nothing_waits_in_review_to_go_into_a_folder_that_was_locked_meanwhile(c
 @pytest.mark.parametrize("root", [True, False])
 def test_a_folder_on_a_drive_of_its_own_goes_to_the_trash_and_back_with_all_that_belongs_to_it(cl, monkeypatch, root):
     """From another drive to the Trash and back it's copied both times. It arrives whole each time, with its dates, is
-    still whose it was (organize._same_owner), and OneNAS knows its files as it did (organize.into_trash, put_back). A
+    still whose it was (organize._same_owner), and OneNAS knows its files as it did (organize.move, put_back). A
     scan that comes round in between changes nothing about that. One file put back by itself goes the same way, and
     the folder that's made for it is whose the one around it is (organize.make_dirs)."""
     a, b = _known("T1/Drive/Box/a.jpg"), _known("T1/Drive/Box/Deep/b.jpg")
@@ -614,7 +614,7 @@ def _days(monkeypatch, days):
 
 
 def test_onenas_stopped_right_after_the_folders_row_was_written(cl, monkeypatch):
-    """The row that says a folder is in the Trash is written before the folder is moved (files.to_trash), and what's known
+    """The note that says a folder goes to the Trash is written before the folder is moved (organize.move), and what's known
     about its files is put aside before that too. Stopped right there, the folder is where it always was: started
     again, OneNAS knows its files as before, tells nobody that they're gone, and the folder can go to the Trash, whole."""
     from onenas import files, organize
@@ -622,25 +622,25 @@ def test_onenas_stopped_right_after_the_folders_row_was_written(cl, monkeypatch)
     before = {i: _knows(i) for i in (a, b)}
     _run("INSERT INTO state (key, value) VALUES ('changes_since', '2026-01-01') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
 
-    def stopped(src, dst):
-        for t in ("moves", "trash_kept"):
+    def stopped(*a):
+        for t in ("moves", "moving", "trash_kept"):
             _run(f"CREATE TABLE t1_{t} AS SELECT * FROM {t}")
         raise RuntimeError("the server stopped here")
     try:
         with monkeypatch.context() as m:
-            m.setattr(files, "_mv", stopped)
+            m.setattr(organize, "_transfer", stopped)
             with pytest.raises(RuntimeError):
                 cl.post("/api/fs/trash", json={"folders": ["T1/Box"]})
-        for t in ("moves", "trash_kept"):                       # what was done after that wasn't when it was stopped
+        for t in ("moves", "moving", "trash_kept"):             # what was done after that wasn't when it was stopped
             _run(f"DELETE FROM {t}")
             _run(f"INSERT INTO {t} SELECT * FROM t1_{t}")
     finally:
-        _run("DROP TABLE IF EXISTS t1_moves, t1_trash_kept")
-    row, = _rows("SELECT id, from_path, to_path FROM moves")
-    assert (row["from_path"], row["to_path"]) == ("T1/Box", "_to_delete/T1/Box") and len(_kept()) == 2 and not organize.busy()
+        _run("DROP TABLE IF EXISTS t1_moves, t1_moving, t1_trash_kept")
+    row, = _rows("SELECT id, from_path, to_path FROM moving")
+    assert (row["from_path"], row["to_path"]) == ("T1/Box", "_to_delete/T1/Box") and len(_kept()) == 2 and not organize._moving
+    assert _rows("SELECT 1 FROM moves") == []
 
-    files._stopped()
-    files._finish()
+    files._settle_moves()
     days = _days(monkeypatch, {})
     assert files.empty_old() + files.empty_old() == 0           # twice: what's kept about a file that isn't there goes at the second look
     _scan()
@@ -702,12 +702,12 @@ def test_a_name_that_ends_in_a_space_or_a_dot_is_known_again_too(cl):
 def test_the_same_things_put_back_by_several_at_the_same_moment(cl, monkeypatch):
     """Two people press "Put back", or one presses it twice. Each thing comes back once, under its own name, and is known;
     who comes second hears that it isn't in the Trash any more, or got the rest."""
-    from onenas import files
+    from onenas import files, organize
     a, b, i = _known("T1/Box/a.jpg"), _known("T1/Box/b.jpg"), _known("T1/pic.jpg")
     before = {x: _knows(x) for x in (a, b, i)}
     _trash(cl, i, folders=["T1/Box"])
-    real, said = files._mv, []
-    monkeypatch.setattr(files, "_mv", lambda src, dst: (time.sleep(0.3), real(src, dst)))
+    real, said = organize._transfer, []
+    monkeypatch.setattr(organize, "_transfer", lambda *a: (time.sleep(0.3), real(*a)))
     ask = lambda: said.append(cl.post("/api/trash/restore", json={"paths": ["_to_delete/T1/Box", "_to_delete/T1/pic.jpg"]}))
     three = [threading.Thread(target=ask) for _ in range(3)]
     for t in three:

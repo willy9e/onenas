@@ -6,7 +6,7 @@ This is the only background process with write access to your files, and all it 
     in _originals/ and can be put back from the file's preview
   - carry out your automations (automations.py)
   - file inbox items when you've turned on auto-filing (undo from History, like any move)
-It never deletes anything.
+It never deletes anything of yours: originals go to _originals/ or the Trash.
 """
 import itertools
 import logging
@@ -17,7 +17,6 @@ import subprocess
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
 
 from . import activity, automations, cloud, config, db, keeplog, mail, organize, scanner, tasks
 
@@ -56,11 +55,6 @@ def _stat(rel):
         return os.stat(_full(rel))
     except OSError:                 # it isn't there (any more)
         return None
-
-
-def _size(rel):
-    st = _stat(rel)
-    return st.st_size if st else None
 
 
 match_owner = organize.match_owner
@@ -125,32 +119,24 @@ def _image_to_png(src, tmpdir):
     return out
 
 
-def _keep_original(rel):
-    """Move the original to _originals/<same path>. Returns its new relative path."""
-    dst = organize._unique(_full(posixpath.join(ORIGINALS, rel)))
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    organize._carry(_full(rel), dst)
-    return _rel(dst)
-
-
-def _put_back(original, rel, why):
-    """The searchable copy couldn't take the scan's place (the disk is full just now, or its folder went): the scan goes
-    back there. Left in _originals it would be gone from its folder, with nothing to say where it is. Returns what to
-    say of it."""
-    try:
-        back = organize._move(original, rel)        # never over a file that has its name by now: beside it, then
-    except (OSError, organize.MoveError) as e:
-        # In the activity log too: the index forgets a file that isn't in its folder, and what's said with it goes along
+def _unsaved(aside, rel, why):
+    """What to say when the searchable copy couldn't take the scan's place (the disk is full just now, or its folder went).
+    The scan goes back there then (organize.set_aside): left in _originals it would be gone from its folder, with nothing
+    to say where it is."""
+    if "stuck" in aside:
+        original = aside["to_path"]
+        # In the activity log too: it isn't in its folder until OneNAS gets it back there (organize.recover)
         activity.log("system", f"The scan {rel} is in {original} now: its searchable copy couldn't be saved, and it couldn't be put back", who="")
         return (f"the scan is in {original} now: its searchable copy couldn't be saved ({why}), "
-                f"and it couldn't be put back where it was ({getattr(e, 'strerror', None) or e})")
+                f"and it couldn't be put back where it was ({aside['stuck']})")
+    back = aside.get("back", rel)
     now = "the scan was left as it was" if back == rel else f"the scan is named {posixpath.basename(back)} now, as another file has taken its name"
     return f"the searchable copy couldn't be saved ({why}), so {now}"
 
 
-def make_searchable(rel):
-    """Turn the scan at `rel` into a searchable PDF. Returns (new_rel, original_rel), or
-    (None, None) when the file already has text. Raises OcrError."""
+def make_searchable(conn, rel):
+    """Turn the scan at `rel` into a searchable PDF, which takes its place in the index too. Returns (new_rel,
+    original_rel), or (None, None) when the file already has text. Raises OcrError."""
     full = _full(rel)
     ext = os.path.splitext(rel)[1].lower()
     folder = os.path.dirname(full)
@@ -168,19 +154,20 @@ def make_searchable(rel):
         else:
             return None, None
         match_owner(out, full)
-        original = _keep_original(rel)
+        aside = {}
         try:
-            # Copied to another drive, the original took minutes to go, and the next scan can have its name by now
-            target = organize.place(out, target)
+            with organize.set_aside(conn, rel, posixpath.join(ORIGINALS, rel), _rel(target), os.path.getsize(out)) as aside:
+                # Copied to another drive, the original took minutes to go, and the next scan can have its name by now
+                aside["target"] = _rel(organize.place(out, target))
         except OSError as e:
-            raise OcrError(_put_back(original, rel, e.strerror or str(e))) from e
-    return _rel(target), original
+            raise OcrError(_unsaved(aside, rel, e.strerror or str(e))) from e
+    return aside["target"], aside["to_path"]
 
 
 def convert_item(conn, item):
     """Make one indexed NAS file searchable and update its index entry."""
     try:
-        new_rel, original = make_searchable(item["path"])
+        new_rel, _ = make_searchable(conn, item["path"])
     except Exception as e:              # whatever it is (see process_inbox)
         # seen_at, as below: the scan may have been away from its folder for a moment
         conn.execute("UPDATE items SET ocr_state='failed', ocr_error=%s, seen_at=now(), pdf_lock=CASE WHEN %s THEN coalesce(pdf_lock, 'ask') ELSE pdf_lock END WHERE id=%s",
@@ -190,14 +177,6 @@ def convert_item(conn, item):
     if not new_rel:
         conn.execute("UPDATE items SET ocr_state='skipped', ocr_error=NULL WHERE id=%s", (item["id"],))
         return False
-    st = os.stat(_full(new_rel))
-    conn.execute(
-        "UPDATE items SET path=%s, name=%s, ext='.pdf', size=%s, mtime=%s, hash=NULL, status='new', "
-        "ocr_state='done', ocr_error=NULL, ocr_source=NULL, seen_at=now(), updated_at=now() WHERE id=%s",     # seen_at: or a scan under way forgets it
-        (new_rel, os.path.basename(new_rel), st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), item["id"]))
-    conn.execute("INSERT INTO conversions (item_id, path, original, size) VALUES (%s, %s, %s, %s)",
-                 (item["id"], new_rel, original, st.st_size))
-    _remember(conn, new_rel, "converted")
     log.info("made searchable: %s", new_rel)
     return True
 
@@ -213,7 +192,7 @@ def _the_copy(c, st):
 
 
 def restore(conn, conv_id):
-    """Put the original back in place of its searchable copy, which goes to _to_delete/ (nothing is deleted)."""
+    """Put the original back in place of its searchable copy, which goes to _to_delete/, the Trash."""
     from . import locked, storage
     c = conn.execute("SELECT * FROM conversions WHERE id=%s", (conv_id,)).fetchone()
     if not c or c["restored_at"]:
@@ -231,26 +210,12 @@ def restore(conn, conv_id):
     back = posixpath.join(posixpath.dirname(at), stem + ext)
     if locked.is_locked(conn, back, storage.offline(conn)):
         raise organize.MoveError("The drive it's on isn't connected right now")
-    iid, there = c["item_id"], _stat(at) if it else None
+    there = _stat(at) if it else None
     # What's listed there can be another file all the same: somebody took the copy away over the network, and the next
     # scan got its name before OneNAS had looked again. Or the copy was changed since. Neither has to go for the
     # original, which gets a place beside it, as a file of its own.
-    if there and not _the_copy(c, there):
-        final = organize._move(c["original"], back)
-        iid = scanner.index_one(conn, final)
-    else:
-        if there:
-            organize.set_aside(conn, at, known=False)       # its row stays: it's the original's from here on
-        final = organize._move(c["original"], back)
-    st = os.stat(_full(final))
-    ext = os.path.splitext(final)[1].lower() or None
-    conn.execute(
-        "UPDATE items SET path=%s, name=%s, ext=%s, size=%s, mtime=%s, hash=NULL, status='new', ocr_state='skipped', "
-        "seen_at=now(), updated_at=now() WHERE id=%s",
-        (final, os.path.basename(final), ext, st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), iid))
-    conn.execute("UPDATE conversions SET restored_at=now() WHERE id=%s", (conv_id,))
-    _remember(conn, final, "put back")          # in the inbox it would be a new scan, and made searchable again
-    return final
+    other = there and not _the_copy(c, there)
+    return organize.unconvert(conn, c["original"], back, conv_id, c["item_id"] if it and not other else None, at if there and not other else None)
 
 
 # ---------------------------------------------------------------- inbox
@@ -297,10 +262,8 @@ def process_inbox(conn, limit=5):
         if config.OCR_INBOX and (ext == ".pdf" or ext in SCAN_IMAGE_EXT):
             tried = _stat(rel)
             try:
-                new_rel, original = make_searchable(rel)
+                new_rel, _ = make_searchable(conn, rel)
                 if new_rel:
-                    conn.execute("INSERT INTO conversions (path, original, size) VALUES (%s, %s, %s)",
-                                 (new_rel, original, _size(new_rel)))
                     log.info("inbox: made searchable %s", new_rel)
                     rel, result = new_rel, "converted"
                 else:
@@ -398,6 +361,10 @@ def main():
     conn = db.reconnect()
     tasks.start("intake")
     keeplog.start("intake")
+    try:
+        organize.recover(conn)                 # moves the last run didn't get to finish
+    except Exception as e:
+        log.warning("couldn't look for unfinished moves: %s", e)
     threading.Thread(target=cloud_loop, name="cloud", daemon=True).start()
     next_mail = time.time() + 30
     alive = 0.0

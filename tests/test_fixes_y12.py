@@ -1347,7 +1347,7 @@ def test_what_comes_back_into_such_a_folder_is_listed_at_once(both):
     old, scan = THEIRS[0], OURS[0]
     assert both.post("/api/fs/trash", json={"item_ids": [_known()[old][0]]}).json() == {"trashed": 1, "errors": []}
     with db.connect() as c:
-        organize.set_aside(c, scan)
+        organize.trash(c, scan)
     assert sorted(_known()) == THEIRS[1:]
     for rel in (old, scan):
         m = _rows("SELECT id FROM moves WHERE from_path = %s", rel)[0]["id"]

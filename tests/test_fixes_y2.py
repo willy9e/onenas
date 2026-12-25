@@ -675,7 +675,7 @@ def test_a_photo_that_went_to_its_month_isnt_read_all_over_again(imp):
 
 def test_a_photo_that_cant_be_put_in_its_month_stays_as_it_was_and_goes_there_next_time(imp, monkeypatch):
     from onenas import organize
-    c, g, real = imp, "Photos/Imported/Google", organize._move
+    c, g, real = imp, "Photos/Imported/Google", organize._transfer
     now = f"{g}/{datetime.now():%Y/%m}"
     parts = [_pack("takeout-20261201T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": _jpeg()}), _pack("takeout-20261201T000000Z-002.zip", {f"{YEAR}/IMG_1.jpg.json": _record()})]
     whole = _cut(parts[1])
@@ -686,10 +686,10 @@ def test_a_photo_that_cant_be_put_in_its_month_stays_as_it_was_and_goes_there_ne
 
     def full(*_):
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(organize, "_move", full)
+    monkeypatch.setattr(organize, "_transfer", full)
     st = _run(c, parts)
     assert (st["state"], st["dated"], st["errors"]) == ("done", 0, []) and _tree("Photos") == [f"{now}/IMG_1.jpg"] and _date(f"{now}/IMG_1.jpg") == before, st
-    monkeypatch.setattr(organize, "_move", real)
+    monkeypatch.setattr(organize, "_transfer", real)
     st = _run(c, parts)
     assert st["dated"] == 1 and _tree("Photos") == [f"{g}/2019/07/IMG_1.jpg"], (st, _tree("Photos"))
 

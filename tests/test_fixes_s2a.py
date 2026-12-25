@@ -68,10 +68,10 @@ def test_approve_twice_at_once_moves_the_file_once(monkeypatch):
     _setup()
     cl = client()
     a = _waiting(cl)["S2a/Downloads/a.pdf"]["id"]
-    real, calls, second = organize._move, [], {}
+    real, calls, second = organize._transfer, [], {}
 
-    def slow_move(src, dst):
-        calls.append(src)
+    def slow_move(src, dst, tmp):
+        calls.append(os.path.relpath(src, _root()))
         if len(calls) == 1:
             # the file is still being copied to another drive when Approve arrives again (a double
             # tap, a retry after a slow answer), and then a Reject
@@ -82,9 +82,9 @@ def test_approve_twice_at_once_moves_the_file_once(monkeypatch):
                         second[what.__name__] = "went through"
                     except organize.MoveError as e:
                         second[what.__name__] = str(e)
-        return real(src, dst)
+        return real(src, dst, tmp)
 
-    monkeypatch.setattr(organize, "_move", slow_move)
+    monkeypatch.setattr(organize, "_transfer", slow_move)
     r = cl.post(f"/api/suggestions/{a}/approve")
     assert second == {"approve": "suggestion not pending", "reject": "suggestion not pending"}
     assert r.status_code == 200 and r.json() == {"to_path": "S2a/Bills/Duke/a.pdf"}
@@ -195,16 +195,32 @@ def _other_drive(monkeypatch):
 
 def _fills_up(monkeypatch):
     """The disk a file is copied to fills up when half of it is there."""
-    def copyfile(src, dst, *, follow_symlinks=True):
+    from onenas import organize
+
+    def copy(src, dst):
         data = open(src, "rb").read()
         with open(dst, "wb") as f:
             f.write(data[:len(data) // 2])
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), os.fspath(dst))
-    monkeypatch.setattr(shutil, "copyfile", copyfile)
+    monkeypatch.setattr(organize, "_copy_data", copy)
+
+
+def _keep_original(rel):
+    """The original of a scan goes out of the way, and its searchable copy is put beside its place (organize.set_aside)."""
+    from onenas import db, organize
+    stem, ext = os.path.splitext(rel)
+    with db.connect() as c, organize.set_aside(c, rel, f"_originals/{rel}", f"{stem} searchable{ext}") as aside:
+        open(f"{_root()}/{aside['target']}", "wb").write(b"%PDF")
+    return aside["to_path"]
+
+
+def _carry(src, dst):
+    """A move by itself, without a word about it anywhere (organize._transfer)."""
+    from onenas import organize
+    organize._transfer(f"{_root()}/{src}", f"{_root()}/{dst}", os.path.join(_root(), os.path.dirname(dst), organize.TMP + "0"))
 
 
 def test_a_move_to_another_drive_that_stops_half_way_leaves_no_cut_off_file(monkeypatch):
-    from onenas import intake
     cl = _fresh()
     body = b"0123456789" * 1000
     i = _file("S2a/Here/report.pdf", body)
@@ -227,7 +243,7 @@ def test_a_move_to_another_drive_that_stops_half_way_leaves_no_cut_off_file(monk
         # the original of a scan that's kept on the main drive
         _file("S2a/Other/scan.pdf", body)
         try:
-            intake._keep_original("S2a/Other/scan.pdf")
+            _keep_original("S2a/Other/scan.pdf")
             assert False, "the copy failed, so this must say so"
         except OSError as e:
             assert e.errno == errno.ENOSPC
@@ -237,11 +253,11 @@ def test_a_move_to_another_drive_that_stops_half_way_leaves_no_cut_off_file(monk
     assert open(f"{_root()}/S2a/Other/report.pdf", "rb").read() == body and not os.path.exists(f"{_root()}/S2a/Here/report.pdf")
     assert not [n for n in _names("S2a/Other") if "(2)" in n or ".onenas-" in n]
     assert cl.get(f"/api/items/{i}").json()["path"] == "S2a/Other/report.pdf"
-    assert intake._keep_original("S2a/Other/scan.pdf") == "_originals/S2a/Other/scan.pdf"
+    assert _keep_original("S2a/Other/scan.pdf") == "_originals/S2a/Other/scan.pdf"
     assert _names("_originals/S2a/Other") == ["scan.pdf"] and not os.path.exists(f"{_root()}/S2a/Other/scan.pdf")
     # on one drive it's the very same file, with its owner and all, and no copy of it
     _file("S2a/Here/scan.pdf", body); same = os.stat(f"{_root()}/S2a/Here/scan.pdf").st_ino
-    assert intake._keep_original("S2a/Here/scan.pdf") == "_originals/S2a/Here/scan.pdf"
+    assert _keep_original("S2a/Here/scan.pdf") == "_originals/S2a/Here/scan.pdf"
     assert os.stat(f"{_root()}/_originals/S2a/Here/scan.pdf").st_ino == same
 
 
@@ -252,15 +268,15 @@ def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch
     ids = [_file(f"S2a/Here/Box/{n}", b"x" * 4000) for n in inside]
     os.makedirs(f"{_root()}/S2a/Other")
     _other_drive(monkeypatch)
-    real, tried = shutil.copyfile, []
+    real, tried = organize._copy_data, []
 
-    def room_for_one(src, dst, **kw):
+    def room_for_one(src, dst):
         tried.append(src)
         if len(tried) > 1:
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), os.fspath(dst))
-        return real(src, dst, **kw)
+        return real(src, dst)
     with monkeypatch.context() as full:
-        full.setattr(shutil, "copyfile", room_for_one)
+        full.setattr(organize, "_copy_data", room_for_one)
         r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Box"], "to": "S2a/Other"}).json()
     # said in a few words, not with a line for every file that didn't fit
     assert r["moved"] == 0 and len(r["errors"]) == 1 and r["errors"][0].startswith("S2a/Here/Box: [Errno 28] No space left on device")
@@ -273,7 +289,7 @@ def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch
     assert _indexed("S2a/%") == [f"S2a/Here/Box/{n}" for n in inside]
     # nor when a drive just stops giving in the middle of a file, without a word
     with monkeypatch.context() as m:
-        m.setattr(shutil, "copyfile", lambda src, dst, **kw: open(dst, "wb").write(open(src, "rb").read()[:10]))
+        m.setattr(organize, "_copy_data", lambda src, dst: open(dst, "wb").write(open(src, "rb").read()[:10]))
         for what in ({"folders": ["S2a/Here/Box"]}, {"item_ids": ids[:1]}):
             r = cl.post("/api/fs/move", json={**what, "to": "S2a/Other"}).json()
             assert r["moved"] == 0 and len(r["errors"]) == 1 and _names("S2a/Other") == []
@@ -301,14 +317,14 @@ def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch
         with monkeypatch.context() as m:
             m.setattr(os, "rename", lambda src, dst, **kw: (_ for _ in ()).throw(OSError(code, os.strerror(code), src)))
             try:
-                organize._carry(f"{_root()}/S2a/Other/Box/a.txt", f"{_root()}/S2a/Here/a.txt")
+                _carry("S2a/Other/Box/a.txt", "S2a/Here/a.txt")
                 assert copied, "the disk said no, so this must say so"
-            except OSError as e:
-                assert e.errno == code and not copied
+            except (OSError, organize.MoveError) as e:              # (that it has no rights to a file is said in words)
+                assert (e.__cause__ or e).errno == code and not copied
         assert _names("S2a/Here") == ["a.txt"] * copied and ("Box/a.txt" in _names("S2a/Other")) == (not copied)
     # a folder that has the other drive inside it isn't copied into itself, over and over
     try:
-        organize._carry(f"{_root()}/S2a", f"{_root()}/S2a/Other/S2a")
+        _carry("S2a", "S2a/Other/S2a")
         assert False, "there's no end to that, so this must say so"
     except OSError as e:
         assert str(e) == "can't move a folder into itself"
@@ -317,6 +333,7 @@ def test_a_folder_moved_to_another_drive_arrives_whole_or_not_at_all(monkeypatch
 
 def test_a_move_that_cant_take_the_original_away_leaves_one_copy_not_two(monkeypatch):
     """A drive that can only be read, or a network drive whose account may not delete: copying from it works."""
+    from onenas import organize
     cl = _fresh()
     i = _file("S2a/Other/report.pdf", b"report"); _file("S2a/Other/Box/a.txt"); _file("S2a/Other/Box/Sub/b.txt")
     os.makedirs(f"{_root()}/S2a/Here")
@@ -325,7 +342,7 @@ def test_a_move_that_cant_take_the_original_away_leaves_one_copy_not_two(monkeyp
 
     def tries():
         return [cl.post("/api/fs/move", json={**what, "to": "S2a/Here"}).json() for what in ({"item_ids": [i]}, {"folders": ["S2a/Other/Box"]})]
-    other, access, unlink, copyfile, copied = os.path.realpath(f"{_root()}/S2a/Other"), os.access, os.unlink, shutil.copyfile, []
+    other, access, unlink, copyfile, copied = os.path.realpath(f"{_root()}/S2a/Other"), os.access, os.unlink, organize._copy_data, []
 
     def no_unlink(path, *, dir_fd=None):
         # a folder is emptied by names that are looked up from the open folder
@@ -334,11 +351,11 @@ def test_a_move_that_cant_take_the_original_away_leaves_one_copy_not_two(monkeyp
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
         return unlink(path, dir_fd=dir_fd)
 
-    def noted(src, dst, **kw):
+    def noted(src, dst):
         copied.append(src)
-        return copyfile(src, dst, **kw)
+        return copyfile(src, dst)
     monkeypatch.setattr(os, "unlink", no_unlink)
-    monkeypatch.setattr(shutil, "copyfile", noted)
+    monkeypatch.setattr(organize, "_copy_data", noted)
     for _ in range(2):                          # asked a second time it's no different
         for r in tries():
             assert r["moved"] == 0 and "Permission denied" in r["errors"][0]
@@ -362,20 +379,18 @@ def test_what_is_saved_into_a_folder_while_its_being_copied_isnt_lost(monkeypatc
     os.makedirs(f"{_root()}/S2a/Here/Camera/Empty"); os.symlink("a.jpg", f"{_root()}/S2a/Here/Camera/link")
     os.makedirs(f"{_root()}/S2a/Other")
     _other_drive(monkeypatch)
-    real, camera, copied = shutil.copyfile, f"{_root()}/S2a/Here/Camera", []
+    real, camera, copied = organize._copy_data, f"{_root()}/S2a/Here/Camera", []
 
-    def meanwhile(src, dst, **kw):
-        if os.path.islink(src):
-            return real(src, dst, **kw)
+    def meanwhile(src, dst):
         copied.append(os.path.basename(src))
         if len(copied) == 3:                    # with the last one to go a phone sends two photos, and the first is edited
             open(f"{camera}/new.jpg", "wb").write(b"new")
             open(f"{camera}/Empty/new.jpg", "wb").write(b"half of i")
             open(f"{camera}/{copied[0]}", "wb").write(b"edited")
-        return real(src, dst, **kw)
+        return real(src, dst)
     listdir = os.listdir
     with monkeypatch.context() as m:
-        m.setattr(shutil, "copyfile", meanwhile)
+        m.setattr(organize, "_copy_data", meanwhile)
         m.setattr(os, "listdir", lambda path: sorted(listdir(path), reverse=True))      # "Empty" comes last
         r = cl.post("/api/fs/move", json={"folders": ["S2a/Here/Camera"], "to": "S2a/Other"}).json()
     assert r == {"moved": 1, "errors": []}
@@ -387,12 +402,12 @@ def test_what_is_saved_into_a_folder_while_its_being_copied_isnt_lost(monkeypatc
     # one file by itself isn't moved as it was before the change
     i = _file("S2a/Here/letter.txt", b"dear mum")
 
-    def edited(src, dst, **kw):
-        done = real(src, dst, **kw)
+    def edited(src, dst):
+        done = real(src, dst)
         open(src, "wb").write(b"dear dad"); os.utime(src, (1, 1))
         return done
     with monkeypatch.context() as m:
-        m.setattr(shutil, "copyfile", edited)
+        m.setattr(organize, "_copy_data", edited)
         r = cl.post("/api/fs/move", json={"item_ids": [i], "to": "S2a/Other"}).json()
     assert r["moved"] == 0 and "letter.txt changed while it was being copied" in r["errors"][0]
     assert open(f"{_root()}/S2a/Here/letter.txt").read() == "dear dad" and "letter.txt" not in _names("S2a/Other")
@@ -402,20 +417,20 @@ def test_what_is_saved_into_a_folder_while_its_being_copied_isnt_lost(monkeypatc
         _file(f"S2a/Here/Busy/{n}")
     busy, gone, first = f"{_root()}/S2a/Here/Busy", [], []
 
-    def drive_gone(src, dst, **kw):
+    def drive_gone(src, dst):
         if first:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), dst)
         first.append(src)
-        return real(src, dst, **kw)
+        return real(src, dst)
 
-    def deleted(src, dst, **kw):
+    def deleted(src, dst):
         if not gone:
             gone.append({"one.tmp": "two.tmp", "two.tmp": "one.tmp"}[os.path.basename(src)])
             os.remove(f"{busy}/{gone[0]}")
-        return real(src, dst, **kw)
+        return real(src, dst)
     for copyfile, moved, there in ((drive_gone, 0, 2), (deleted, 1, 0)):
         with monkeypatch.context() as m:
-            m.setattr(shutil, "copyfile", copyfile)
+            m.setattr(organize, "_copy_data", copyfile)
             assert cl.post("/api/fs/move", json={"folders": ["S2a/Here/Busy"], "to": "S2a/Other"}).json()["moved"] == moved
         assert len(_names("S2a/Here/Busy")) == there and len(_names("S2a/Other/Busy")) == moved
     # One that's away just when its folder is read (a program saves by swapping files) isn't in the copy. It's back by
@@ -432,7 +447,7 @@ def test_what_is_saved_into_a_folder_while_its_being_copied_isnt_lost(monkeypatc
     assert _names("S2a/Other/Nothing") == ["In it"] and not os.path.exists(f"{_root()}/S2a/Here/Nothing")
     # and a link as the link it is, not as one more name for the file it leads to
     os.symlink(f"{_root()}/S2a/Here/letter.txt", f"{_root()}/S2a/Here/shortcut")
-    organize._carry(f"{_root()}/S2a/Here/shortcut", f"{_root()}/S2a/Other/shortcut")
+    _carry("S2a/Here/shortcut", "S2a/Other/shortcut")
     assert os.path.islink(f"{_root()}/S2a/Other/shortcut") and not os.path.lexists(f"{_root()}/S2a/Here/shortcut")
 
 
@@ -473,19 +488,19 @@ def test_a_file_copied_to_another_drive_never_lands_on_one_that_took_its_name(mo
     _file("S2a/Here/a.txt", b"mine")
     os.makedirs(f"{_root()}/S2a/Other")
     _other_drive(monkeypatch)
-    real = shutil.copyfile
+    real = organize._copy_data
 
-    def slow_copy(src, dst, **kw):
+    def slow_copy(src, dst):
         # while it's being copied, something else is saved under the name it was going to have
         open(f"{_root()}/S2a/Other/a.txt", "w").write("theirs")
-        return real(src, dst, **kw)
+        return real(src, dst)
     for can_link in (True, False):
         with monkeypatch.context() as m:
-            m.setattr(shutil, "copyfile", slow_copy)
+            m.setattr(organize, "_copy_data", slow_copy)
             if not can_link:                    # a drive where a file can't have a second name (exFAT)
                 m.setattr(os, "link", lambda *a, **kw: (_ for _ in ()).throw(OSError(errno.EPERM, os.strerror(errno.EPERM))))
             try:
-                organize._move("S2a/Here/a.txt", "S2a/Other/a.txt")
+                _carry("S2a/Here/a.txt", "S2a/Other/a.txt")
                 assert False, "the name was taken meanwhile, so this must say so"
             except FileExistsError:
                 pass
@@ -496,9 +511,9 @@ def test_a_file_copied_to_another_drive_never_lands_on_one_that_took_its_name(mo
         with monkeypatch.context() as m:
             if not can_link:
                 m.setattr(os, "link", lambda *a, **kw: (_ for _ in ()).throw(OSError(errno.EPERM, os.strerror(errno.EPERM))))
-            assert organize._move("S2a/Here/a.txt", "S2a/Other/a.txt") == "S2a/Other/a.txt"
+            _carry("S2a/Here/a.txt", "S2a/Other/a.txt")
         assert _names("S2a/Other") == ["a.txt"] and _names("S2a/Here") == []
-        assert organize._move("S2a/Other/a.txt", "S2a/Here/a.txt") == "S2a/Here/a.txt"      # back, for the other way
+        _carry("S2a/Other/a.txt", "S2a/Here/a.txt")                                         # back, for the other way
 
 
 # ---------------------------------------------------------------- a Reject that rejects nothing

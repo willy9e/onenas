@@ -60,7 +60,9 @@ export interface Session { id: string; ip: string | null; agent: string | null; 
 export interface ActivityRow { id: number; at: ISOTime; kind: string; detail: string; ip: string | null; agent: string | null; who: string }
 export interface SimilarGroup { best: number; bytes_saved: number; photos: { id: number; path: string; name: string; sharp: number; px: number | null; size: number; sensitive?: boolean; live_id?: number }[] }
 /** `folder`: the one a question was asked about, with "Only in <folder>" */
-export interface ChatMsg { role: "user" | "assistant"; content: string; folder?: string; pending?: boolean; error?: string; action?: AskAction; request?: string; applied?: AskApplied; undone?: boolean; sources?: { n: number; id: number; title: string; path: string; amount?: number | null; date?: string | null }[]; totals?: AskTotals }
+export interface ChatMsg { role: "user" | "assistant"; content: string; folder?: string; pending?: boolean; error?: string; action?: AskAction; request?: string; applied?: AskApplied; undone?: boolean; sources?: { n: number; id: number; title: string; path: string; amount?: number | null; date?: string | null }[]; totals?: AskTotals; photos?: AskPhoto[] }
+/** A photo Ask found by what's in it */
+export interface AskPhoto { id: number; name: string; kind: string | null; sensitive?: boolean | null }
 export interface AskTotals { words: string[]; years: number[]; days?: [string, string][]; n: number; sum: number; by_year: Record<string, number>; capped: boolean; items: { id: number; title: string; amount: number; date: string | null; n?: number }[] }
 
 /** The element a click with data-act came from. Buttons, links, inputs and selects all arrive here, so
@@ -70,7 +72,7 @@ export type Action = (el: ActEl, e: Event) => unknown;
 export type Actions = Record<string, Action>;
 export type Params = Record<string, string>;
 /** One line of /api/ask's streamed answer */
-export interface AskChunk { sources?: ChatMsg["sources"]; totals?: AskTotals; t?: string; error?: string; done?: boolean }
+export interface AskChunk { photos?: AskPhoto[]; sources?: ChatMsg["sources"]; totals?: AskTotals; t?: string; error?: string; done?: boolean }
 /** /api/locked/list: what's inside a locked folder (it isn't indexed, so these are plain files) */
 export interface LockedFile { name: string; path: string; size: number; mtime: number; ext: string }
 export interface LockedList { folders: { name: string; mtime: number }[]; files: LockedFile[] }

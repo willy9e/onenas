@@ -363,9 +363,9 @@ def test_folders_told_again_are_not_moved_again(cl, files, here, pairs):
 def test_folders_told_twice_at_once_are_moved_once(cl, monkeypatch):
     import threading
     from fastapi.testclient import TestClient
-    from onenas import api, files as fs
-    moving = fs._move_folder_rows
-    monkeypatch.setattr(fs, "_move_folder_rows", lambda *a: (moving(*a), time.sleep(0.2)))      # a big index takes its time
+    from onenas import api, organize
+    moving = organize.move_rows
+    monkeypatch.setattr(organize, "move_rows", lambda *a: (moving(*a), time.sleep(0.2))[0])      # a big index takes its time
     for rows, here, pairs in (SWAP, CHAIN):
         shutil.rmtree(f"{NAS}/S6b")
         ids = _restored(*rows)

@@ -44,7 +44,7 @@ import { actions as phoneActions } from "./phone";
 import { actions as formActions } from "./form";
 import { actions as checkActions } from "./check";
 import { actions as tipActions } from "./tips";
-import { HEX, applyTheme, refreshAppearance } from "./appearance";
+import { HEX, pickAccent } from "./appearance";
 import { $, $$, $maybe, api, copyText, esc, guard, icon, ls, tgt, tgtEl, toast } from "./dom";
 import { itemsHTML, layoutButtons } from "./items";
 import { closePalette, openPalette, paletteKey } from "./palette";
@@ -81,11 +81,7 @@ document.addEventListener("click", e => {
 document.addEventListener("input", e => {
   const el = tgt(e);
   if (el.dataset.act === "ptile") { ls("ptile", el.value); applyTileSize(); }
-  // live while the picker is open; the swatches redraw on "change", when it closes
-  if (el.dataset.act === "accentPick" && HEX.test(el.value)) {
-    ls("accent", el.value.toLowerCase()); applyTheme();
-    const c = $maybe(".appear-chips span:first-child"); if (c) c.innerHTML = `<i style="background:${el.value}"></i>You picked ${el.value.toUpperCase()}`;
-  }
+  if (el.dataset.act === "accentPick" && HEX.test(el.value)) pickAccent(el.value);      // live while the picker is open
 });
 
 document.addEventListener("change", e => {
@@ -96,7 +92,7 @@ document.addEventListener("change", e => {
   if (act === "fin" && el.dataset.k) setParams({ [el.dataset.k]: el.dataset.k.startsWith("size_") ? megabytes(el.value.trim()) : el.value.trim() });
   if (act === "ddays") go("deadlines", { days: el.value });
   if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; guard(viewReview); }
-  if (act === "accentPick") refreshAppearance();
+  if (act === "accentPick" && HEX.test(el.value)) pickAccent(el.value);
   if (act === "rvhStatus" && S.rvh) { S.rvh.status = el.value; guard(viewReview); }
   if (act === "rvhQ" && S.rvh) { S.rvh.q = el.value.trim(); guard(viewReview); }
   if (act === "rvhPick" && S.rvh) { const sel = S.rvh.sel ??= new Set(), id = Number(el.dataset.id); el.checked ? sel.add(id) : sel.delete(id); rvhBar(); }

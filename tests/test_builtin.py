@@ -213,3 +213,33 @@ def test_words_become_the_right_tokens(tmp_path, monkeypatch):
     assert meaning.tokens("Paid the ROOFER, Café xyz") == [2, 9, 10, 4, 6, 8, 7, 1, 3] and len(meaning.tokens("roof " * 2000)) == meaning.LONGEST
     meaning._vocab.cache_clear()
     assert time.time() > 0
+
+
+RESUME = """Jordan Avery
+Denver, CO | jordan@example.com | 555-0100
+
+PROFESSIONAL EXPERIENCE
+Data Engineer, Northwind Insurance Company                    01/15/2022 - Present
+- Built pipelines for claims, premium and coverage reports; cut manual work by 60%.
+- Saved $120,000.00 a year.
+
+EDUCATION
+State University, B.S. Statistics, 05/2019
+
+TECHNICAL SKILLS
+Python, SQL, Spark
+"""
+
+
+def test_a_resume_is_a_resume():
+    from onenas import config, facts
+    r = facts.read({"name": "Jordan_Resume_DE.pdf", "kind": "pdf", "text_content": RESUME}, ["Northwind Insurance Company"])
+    assert "resume" in config.DOC_TYPES
+    assert (r["doc_type"], r["correspondent"], r["title"], r["category"]) == ("resume", "Jordan Avery", "Resume - Jordan Avery", "Work")
+    assert r["amount"] is None and r["doc_date"] is None and r["expires"] is None       # those in it are the jobs'
+    r = facts.read({"name": "cv.pdf", "kind": "pdf", "text_content": "RESUME\n" + RESUME})
+    assert r["title"] == "Resume - Jordan Avery"
+    # the word alone, or in another sense, isn't enough
+    bill = "Cedar Water\nBill date: 03/01/2026\nAmount due: $42.10\nDue date: 03/20/2026\nService will resume once this is paid.\n"
+    assert facts.read({"name": "water.pdf", "kind": "pdf", "text_content": bill})["doc_type"] == "bill"
+    assert facts.kind("Work on the road will resume on Monday, weather permitting.")[0] is None
