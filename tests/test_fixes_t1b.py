@@ -26,6 +26,12 @@ def _signin(cl, name, new=True):
     return t
 
 
+def _renamed(known, old, new):
+    """What's known about a file (_knows), when its home folder has got another name since: what was suggested for it says so too."""
+    row, more = known
+    return row, {**more, "suggestions": [{**s, **{c: s[c].replace(f"Users/{old}/", f"Users/{new}/") for c in ("from_path", "to_path")}} for s in more["suggestions"]]}
+
+
 def test_one_file_out_of_a_folder_in_the_trash_goes_back_where_it_was_as_it_was(cl):
     """The folder has another name in the Trash than it had: "Box (2)", because there was a Box in there already. One
     file taken out of it belongs into Box, not into a new folder called "Box (2)" (files._was_in). It's the file OneNAS
@@ -55,7 +61,7 @@ def test_what_was_in_the_trash_when_its_account_got_another_name_comes_back_know
     they were (organize.follow, put_back)."""
     ann = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
     a, b, c = _known("Users/Ann/a.jpg"), _known("Users/Ann/Box/b.jpg"), _known("Users/Ann/Box/c.jpg")
-    before = {i: _knows(i) for i in (a, b, c)}
+    before = {i: _renamed(_knows(i), "Ann", "Bea") for i in (a, b, c)}
     _trash(cl, a, folders=["Users/Ann/Box"])
     assert cl.put(f"/api/accounts/{ann}", json={"name": "Bea"}).status_code == 200
     assert _kept() == ["_to_delete/Users/Ann/Box/b.jpg", "_to_delete/Users/Ann/Box/c.jpg", "_to_delete/Users/Ann/a.jpg"]
@@ -177,7 +183,7 @@ def test_a_home_folder_renamed_with_a_file_only_just_back_knows_all_its_files(cl
     from onenas import files, organize
     ann = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
     a, b = _known("Users/Ann/a.jpg"), _known("Users/Ann/b.jpg")
-    before = _knows(a)
+    before = _renamed(_knows(a), "Ann", "Bea")
     _trash(cl, a)
     _run("INSERT INTO items (path, name, ext, size, mtime) VALUES ('Users/Ann/a.jpg', 'a.jpg', '.jpg', 1, now())")     # the scan's
     with monkeypatch.context() as m:                        # the 20 seconds were over, or OneNAS was stopped
@@ -435,7 +441,7 @@ def test_locking_a_folder_forgets_what_went_to_the_trash_before_its_account_got_
     ann = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
     a, b, c = _known("Users/Ann/Secret/a.jpg"), _known("Users/Ann/Secret/Old/b.jpg"), _known("Users/Ann/c.jpg")
     other = _known("Users/Ann_/Secret/d.jpg")                           # a name that only begins like hers
-    before = _knows(c)
+    before = _renamed(_knows(c), "Ann", "Bea")
     _trash(cl, a, c, other, folders=["Users/Ann/Secret/Old"])
     assert cl.put(f"/api/accounts/{ann}", json={"name": "Bea"}).status_code == 200
     assert cl.post("/api/locked", json={"path": "Users/Bea/Secret"}).status_code == 200
@@ -443,6 +449,53 @@ def test_locking_a_folder_forgets_what_went_to_the_trash_before_its_account_got_
     # what wasn't in it is still known, and what was comes back as it does for a locked folder: OneNAS knows nothing of it
     assert _restore(cl, "_to_delete/Users/Ann/c.jpg", "_to_delete/Users/Ann/Secret/a.jpg") == ["Users/Bea/c.jpg", "Users/Bea/Secret/a.jpg"]
     assert _at("Users/Bea/c.jpg") == c and _knows(c) == before and _at("Users/Bea/Secret/a.jpg") is None
+
+
+def _suggest(i, was, to, status="pending"):
+    return _rows("INSERT INTO suggestions (item_id, from_path, to_path, confidence, status) VALUES (%s, %s, %s, 0.9, %s) RETURNING id", i, was, to, status)[0]["id"]
+
+
+def test_what_waits_in_review_for_a_file_in_the_trash_follows_its_accounts_new_name(cl):
+    """What was suggested for a file comes back to Review with it, and says where the file was and would go
+    (organize.put_back). When its account gets another name meanwhile, that's in its home folder as it's called now, as
+    for the files that aren't in the Trash (accounts._home_renamed). Left as it was, the account didn't see it any more,
+    nobody could say yes to it, and whoever got the old name next saw in History what the file was called."""
+    ann = _signin(cl, "Ann")
+    uid = next(u["id"] for u in cl.get("/api/accounts").json() if u["name"] == "Ann")
+    a, b, c, out = (_known(p) for p in ("Users/Ann/Box/a.jpg", "Users/Ann/Old/b.jpg", "Users/Ann/c.jpg", "T1/out.jpg"))
+    _run("DELETE FROM suggestions")
+    said = [_suggest(a, "Users/Ann/Box/a.jpg", "Users/Ann/Filed/a.jpg"), _suggest(b, "Users/Ann/Old/b.jpg", "Users/Ann/Filed/b.jpg", "rejected"),
+            _suggest(c, "Users/Ann/c.jpg", "Users/Ann/Filed/c.jpg"), _suggest(out, "T1/out.jpg", "Users/Ann/out.jpg")]       # by a rule of the owner's
+    _trash(cl, a, out, folders=["Users/Ann/Old"]), _trash(cl, c)
+    assert _rows("SELECT 1 FROM suggestions") == []
+    assert cl.put(f"/api/accounts/{uid}", json={"name": "Bea"}).status_code == 200
+    assert _restore(cl, "_to_delete/Users/Ann/Box/a.jpg", "_to_delete/Users/Ann/c.jpg", "_to_delete/T1/out.jpg", "_to_delete/Users/Ann/Old")
+    assert _rows("SELECT id, from_path, to_path FROM suggestions ORDER BY id") == [
+        {"id": s, "from_path": was, "to_path": to} for s, was, to in zip(said, (
+            "Users/Bea/Box/a.jpg", "Users/Bea/Old/b.jpg", "Users/Bea/c.jpg", "T1/out.jpg"), (
+            "Users/Bea/Filed/a.jpg", "Users/Bea/Filed/b.jpg", "Users/Bea/Filed/c.jpg", "Users/Bea/out.jpg"))]
+
+    bea, new = ann, _signin(cl, "Ann")                          # who gets the old name next
+    waits = lambda who: sorted(s["id"] for s in who.get("/api/suggestions").json())
+    decided = lambda who: [s["id"] for s in who.get("/api/suggestions/history").json()["rows"]]
+    assert (waits(bea), decided(bea)) == ([said[0], said[2], said[3]], [said[1]])
+    assert (waits(new), decided(new)) == ([], [])
+    assert bea.post(f"/api/suggestions/{said[0]}/approve", json={}).json() == {"to_path": "Users/Bea/Filed/a.jpg"} and _at("Users/Bea/Filed/a.jpg") == a
+
+
+def test_nothing_waits_in_review_to_go_into_a_folder_that_was_locked_meanwhile(cl):
+    """Locking a folder takes away what waits in Review to go in there: nobody could say yes to it, and it names the
+    folder (locked.forget). What was suggested for a file in the Trash is kept with it, and came back all the same."""
+    a, b, c = _known("T1/a.jpg"), _known("T1/Box/b.jpg"), _known("T1/Box/c.jpg")
+    os.makedirs(_full("T1/Papers/Old"))
+    _run("DELETE FROM suggestions")
+    _suggest(a, "T1/a.jpg", "T1/Papers/a.jpg"), _suggest(b, "T1/Box/b.jpg", "T1/Papers/Old/b.jpg")
+    stays = [_suggest(c, "T1/Box/c.jpg", "T1/Papers too/c.jpg"), _suggest(a, "T1/a.jpg", "T1/Papers/scan.jpg", "rejected")]
+    _trash(cl, a, folders=["T1/Box"])
+    assert cl.post("/api/locked", json={"path": "T1/Papers"}).status_code == 200
+    assert _restore(cl, "_to_delete/T1/a.jpg", "_to_delete/T1/Box") == ["T1/a.jpg", "T1/Box"]
+    assert (_at("T1/a.jpg"), _at("T1/Box/b.jpg"), _at("T1/Box/c.jpg")) == (a, b, c)
+    assert [r["id"] for r in _rows("SELECT id FROM suggestions ORDER BY id")] == stays
 
 
 @pytest.mark.parametrize("root", [True, False])

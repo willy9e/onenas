@@ -966,6 +966,7 @@ def put_back(conn, place: str | None = None, until: float | None = None) -> int:
     """Files that are out of the Trash are in the index again as they were, each under the number it had: the one at this
     place or those in it, or all that still wait for it. After `until` (time.monotonic()) the rest goes on waiting.
     How many it dealt with."""
+    from . import locked
     done: list[int] = []
     which, args = (OUT, ()) if place is None else ("(k.path = %s OR k.path LIKE %s)", _at_or_in(place))
     try:
@@ -992,6 +993,11 @@ def put_back(conn, place: str | None = None, until: float | None = None) -> int:
                         conn.execute("DELETE FROM trash_kept WHERE path = %s", (k["path"],))
                         done.append(k["item_id"])
         if done:
+            # Nothing waits in Review to go into a folder that was locked meanwhile, as when it's locked now (locked.forget)
+            shut = locked.folders(conn)
+            into = [s["id"] for s in conn.execute("SELECT id, to_path FROM suggestions WHERE item_id = ANY(%s) AND status = 'pending'", (done,))
+                    if locked.is_locked(conn, s["to_path"], shut)]
+            conn.execute("DELETE FROM suggestions WHERE id = ANY(%s)", (into,))
             # Review's History finds the move a decision made by this link, and the database empties it when the suggestion goes
             conn.execute("""UPDATE moves m SET suggestion_id = s.id FROM suggestions s
                             WHERE s.item_id = ANY(%s) AND s.status = 'approved' AND m.suggestion_id IS NULL

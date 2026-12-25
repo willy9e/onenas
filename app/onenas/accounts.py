@@ -325,6 +325,12 @@ def _home_renamed(conn, old: str, new: str) -> None:
     # And what's kept about those in the Trash says where they were: that's how it's forgotten when a folder is locked (locked.forget)
     conn.execute("UPDATE trash_kept SET item = jsonb_set(item, '{path}', to_jsonb(%s || substr(item->>'path', %s))) WHERE item->>'path' LIKE %s",
                  (new, len(old) + 1, _esc(old) + "/%"))
+    # What was suggested for one comes back to Review with it
+    was = {"new": new, "cut": len(old) + 1, "like": _esc(old) + "/%"}
+    to = ", ".join(f"'{col}', CASE WHEN s->>'{col}' LIKE %(like)s THEN %(new)s || substr(s->>'{col}', %(cut)s) ELSE s->>'{col}' END" for col in ("from_path", "to_path"))
+    conn.execute(f"""UPDATE trash_kept SET linked = jsonb_set(linked, '{{suggestions}}', (
+                         SELECT jsonb_agg(s || jsonb_build_object({to}) ORDER BY n) FROM jsonb_array_elements(linked->'suggestions') WITH ORDINALITY AS e(s, n)))
+                     WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(linked->'suggestions') s WHERE s->>'from_path' LIKE %(like)s OR s->>'to_path' LIKE %(like)s)""", was)
 
 
 # ---------------------------------------------------------------- the owner manages accounts
