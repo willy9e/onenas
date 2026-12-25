@@ -40,31 +40,32 @@ def _upright(path: str) -> bytes | None:
         return None
 
 
-def read_turned(path: str, ext: str) -> str:
-    """The words on a page whose text runs sideways or upside down: read each way up, and the way with the most
-    words wins ("" when that's the way it already is). For a label or two, not for every photo: it's four readings."""
+def read_turned(path: str, ext: str) -> list[str]:
+    """The words on a page whose text may run sideways or upside down: each way up it was read, the one with the
+    most words first. (Tesseract makes out some sideways text by itself, in a poor order, so the page as it is can
+    score as well as the page turned.) For a label or two, not for every photo: it's up to four readings."""
     from PIL import Image
 
     from . import reading
     try:
         page = reading.page_images(path, ext, 1, 2400)
         if not page:
-            return ""
+            return []
         with Image.open(io.BytesIO(page[0])) as opened:
             im = opened.convert("L")
     except Exception as e:
         log.info("couldn't turn %s: %s", path, e)
-        return ""
-    best, most, way = "", 0, 0
+        return []
+    found: list[tuple[int, str]] = []
     for turn in (0, 90, 270, 180):
         out = io.BytesIO()
         im.rotate(turn, expand=True).save(out, "PNG", compress_level=1)
         text, good = _words("stdin", out.getvalue())
-        if good > most:
-            best, most, way = text, good, turn
-        if turn and most >= 25 and way == turn:        # plainly the right way up
-            break
-    return best if way else ""
+        if text:
+            found.append((good, text))
+        if turn and good >= 25 and good == max(n for n, _ in found) and sum(n == good for n, _ in found) == 1:
+            break                                      # plainly the right way up
+    return [t for _, t in sorted(found, key=lambda f: -f[0])]
 
 
 def _words(path: str, picture: bytes | None = None) -> tuple[str, int]:

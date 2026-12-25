@@ -87,7 +87,7 @@
       "icon": "truck",
       "summary": "Every package in one place: what you sent and received, a Track button for each carrier, and an address book made from your labels.",
       "description": "Gathers the shipping labels OneNAS recognizes on the NAS (UPS, FedEx, USPS, DHL, Amazon, Canada Post, Royal Mail, DPD, GLS and some thirty more), along with order emails and papers that mention a tracking number. See what went out and what came in, how many by carrier, and the postage printed on the labels. Track opens the carrier's own page with the number filled in; OneNAS itself asks nobody. Everyone you ship to or hear from is in an address book, made from the labels. Paste a tracking number to keep a package that has no label here, and save the year as a spreadsheet.",
-      "sha256": "74e3676c9eb0d5edf171b5bdcbd726059e1c1faf69cc01cd9fe701291ac34322"
+      "sha256": "bf3cb1cb57d223bb9b4be8f2ae906341a474cfd935a11a27ef74125457c9e428"
     },
     {
       "id": "subscriptions",

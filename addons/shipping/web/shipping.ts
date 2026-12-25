@@ -76,8 +76,8 @@ export const change = {
 export const actions = {
   shipDone: el => put(el, { delivered_on: new Date().toLocaleDateString("en-CA") }),
   shipWay: el => put(el, { way: el.dataset.v }),
-  shipNote: el => { const n = prompt("Note:", D?.packages.find(p => p.key === el.dataset.key)?.note ?? ""); if (n !== null) return put(el, { note: n }); },
-  shipHide: el => { if (confirm("Remove this from the list? The document stays where it is.")) return put(el, { hidden: true }); },
+  shipNote: el => { const n = prompt("Note:", D?.packages.find(p => p.key === el.dataset.key)?.note ?? ""); return n === null ? undefined : put(el, { note: n }); },
+  shipHide: el => confirm("Remove this from the list? The document stays where it is.") ? put(el, { hidden: true }) : undefined,
   shipAdd: el => guard(async () => { await api("/api/shipping", { method: "POST", body: { number: el.dataset.n, carrier: el.dataset.c } }); toast("Kept"); await reload(); }),
   shipCopy: el => guard(async () => { await navigator.clipboard.writeText(el.dataset.v ?? ""); toast("Address copied"); }),
   shipMine: el => guard(async () => { await setPrefs({ "me.addresses": [...new Set([...pref("me.addresses"), el.dataset.v ?? ""])] }); toast("Added to your addresses"); await reload(); }),

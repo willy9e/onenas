@@ -432,12 +432,19 @@ def look(item: dict[str, Any]) -> dict[str, Any] | None:
     if not ship and not carrier(text) and not re.search(r"\b(?:shipping|label|postage|waybill)\b", re.sub(r"[_.-]+", " ", name), re.I):
         return None
     from . import photo_text
-    turned = photo_text.read_turned(os.path.join(config.DATA_ROOT, item["path"]), item.get("ext") or "")
-    better = read(turned, name) if turned else None
-    if better and better["label"] and (not ship or len(better) >= len(ship)):
-        item["text_content"] = turned                  # the words the right way up, for search too
-        return better
-    return ship
+    best, words = ship, ""
+    for turned in photo_text.read_turned(os.path.join(config.DATA_ROOT, item["path"]), item.get("ext") or ""):
+        better = read(turned, name)
+        if better and better["label"] and (not best or _worth(better) > _worth(best)):
+            best, words = better, turned
+    if words:
+        item["text_content"] = words                   # the words the right way up, for search too
+    return best
+
+
+def _worth(ship: dict[str, Any]) -> tuple[int, int]:
+    """How much a reading of a label says: whole addresses first."""
+    return sum(1 for side in ("to", "from") for k in ("street", "zip") if (ship.get(side) or {}).get(k)), len(ship)
 
 
 def is_label(item: dict[str, Any]) -> bool:

@@ -138,12 +138,12 @@ def test_a_label_isnt_sent_to_the_ai(cl, monkeypatch):
 
 def test_a_sideways_label_is_turned_and_read_again(cl, monkeypatch):
     from onenas import photo_text
-    monkeypatch.setattr(photo_text, "read_turned", lambda path, ext: LABEL)
+    monkeypatch.setattr(photo_text, "read_turned", lambda path, ext: ["junk 12", LABEL])
     item = put("2026-03-05---Acme-Tools---1Z5R89390357567127.pdf", "ae 1o |i zz qq", title="An old title")
     older()
     x = cl.get(f"/api/items/{item}").json()
     assert x["shipping"]["to"]["street"] == "48 Mill St" and x["doc_date"] == "2026-03-05" and "ACME TOOLS" in x["text_preview"]
-    monkeypatch.setattr(photo_text, "read_turned", lambda path, ext: "")
+    monkeypatch.setattr(photo_text, "read_turned", lambda path, ext: [])
     s = shipping.look({"kind": "pdf", "name": "2026-03-05---Acme-Tools---1Z5R89390357567127.pdf", "path": "x.pdf", "text_content": "zz"})
     assert s["number"] == "1Z5R89390357567127" and s["to"] == {"name": "Acme Tools"}                # its name says that much
 
@@ -161,10 +161,13 @@ def test_the_way_up_with_the_most_words_wins(monkeypatch):
             seen.append(im.size)
         return [("junk here", 2), ("upside", 5), ("the label", 30), ("no", 0)][len(seen) - 1]
     monkeypatch.setattr(photo_text, "_words", words)
-    assert photo_text.read_turned("x", ".pdf") == "the label" and seen == [(40, 20), (20, 40), (20, 40)]
+    assert photo_text.read_turned("x", ".pdf")[0] == "the label" and seen == [(40, 20), (20, 40), (20, 40)]
     seen.clear()
-    monkeypatch.setattr(photo_text, "_words", lambda *a: ("right already", 30 - len(seen) + (seen.append(1) or 0)))
-    assert photo_text.read_turned("x", ".pdf") == ""
+    # The page as it is scores as many words, in a poor order: the reading that makes a whole label is taken
+    monkeypatch.setattr(photo_text, "_words", lambda *a: [("SHIP TO: UPS 1Z5R89390357567127 LLC AVE", 40), (LABEL, 40), ("", 0), ("", 0)][seen.append(1) or len(seen) - 1])
+    assert len(photo_text.read_turned("x", ".pdf")) == 2
+    seen.clear()
+    assert shipping.look({"kind": "pdf", "ext": ".pdf", "name": "UPS label.pdf", "path": "x", "text_content": ""})["to"]["street"] == "48 Mill St"
 
 
 def test_the_shipping_page(cl):
