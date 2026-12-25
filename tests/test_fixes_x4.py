@@ -553,10 +553,9 @@ def test_neither_an_upload_link_nor_a_scan_nor_browse_puts_anything_there(cl, mo
     for bad in OURS:
         scan = lambda: cl.post("/api/capture/save", json={"pages": [page], "name": "Lease", "folder": bad})
         for r in (scan(), cl.post("/api/upload-links", json={"folder": bad}), cl.post("/api/fs/upload", params={"path": bad, "name": "b.txt"}, content=b"b"),
-                  cl.post("/api/fs/folder", json={"path": bad, "name": "New"}), cl.post("/api/pdf/save", json={"pages": [{"item": pdf, "page": 0}], "name": "Out", "folder": bad})):
+                  cl.post("/api/fs/folder", json={"path": bad, "name": "New"}), cl.post("/api/pdf/save", json={"pages": [{"item": pdf, "page": 0}], "name": "Out", "folder": bad}),
+                  cl.post("/api/fs/move", json={"item_ids": [doc], "to": bad})):
             assert (r.status_code, r.json()) == (400, {"detail": "Use the Trash page for things in the Trash"} if bad.startswith("_to_delete") else said), bad
-        if not bad.startswith("_to_delete"):
-            assert cl.post("/api/fs/move", json={"item_ids": [doc], "to": bad}).json() == {"moved": 0, "errors": ["In/a.txt: " + said["detail"]]}
         _moved_there(bad)
         r = _anon().put(link, params={"name": "sent.txt"}, content=b"sent")
         assert (r.status_code, r.json()) == (400, said), bad

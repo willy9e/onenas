@@ -314,3 +314,44 @@ def test_a_lock_from_before_that_has_another_spelling_can_be_ended_and_made_agai
     r = cl.post("/api/locked", json={"path": "Vault"}).json()
     assert "Vault" in r["folders"] and r["forgot"] == 1 and _listed() == []
     assert cl.post("/api/locked/remove", json={"path": "Vault", "password": TEST_PASSWORD}).json() == {"folders": []}
+
+
+# ---------------------------------------------------------------- what a refusal tells
+def test_no_answer_says_what_is_in_a_folder_that_onenas_or_the_nas_keeps_for_itself(cl):
+    """Of a folder in there Rename, Move and Trash said "not found" when it exists, and something else, or nothing, when it
+    doesn't. So another account could try names: whose scans have their originals kept, which files have earlier versions."""
+    ed = _account(cl, "Ed")
+    _account(cl, "Dad")
+    doc = _file("In/a.txt")
+    for rel in ("_originals/Shared/Taxes/a.pdf", "_originals/Users/Dad/Scans/a.pdf", "_to_delete/Users/Dad/Diary/a.txt", ".onenas-versions/12/a.pdf",
+                "@docker/app/x", "#recycle/Dad/Diary/x", "Docs/@eaDir/a.jpg/x"):
+        _write(rel)
+    os.symlink("../_originals", _full("In/Kept")), os.symlink("../.onenas-versions", _full("In/Old"))
+    ways = {"rename": lambda f: ed.post("/api/fs/rename", json={"path": f, "name": "New"}),
+            "move": lambda f: ed.post("/api/fs/move", json={"folders": [f], "to": "In"}),
+            "trash": lambda f: ed.post("/api/fs/trash", json={"folders": [f]}),
+            "move there": lambda f: ed.post("/api/fs/move", json={"item_ids": [doc], "to": f}),
+            "move nothing there": lambda f: ed.post("/api/fs/move", json={"to": f}),
+            "upload": lambda f: ed.post("/api/fs/upload", params={"path": f, "name": "b.txt"}, content=b"b"),
+            "new folder": lambda f: ed.post("/api/fs/folder", json={"path": f, "name": "New"}),
+            "browse": lambda f: ed.get("/api/browse", params={"path": f})}
+    was = _tree()
+    for real, made_up in (("_originals/Shared", "_originals/Nothing"), ("_originals/Shared/Taxes", "_originals/Shared/Nothing"), ("_originals/Users/Dad", "_originals/Users/Nobody"),
+                          (".onenas-versions", ".onenas-nothing"), (".onenas-versions/12", ".onenas-versions/13"), ("_to_delete/Users/Dad", "_to_delete/Users/Nobody"),
+                          ("@docker", "@nothing"), ("@docker/app", "@docker/nothing"), ("#recycle", "In/#recycle"), ("#recycle/Dad/Diary", "#recycle/Dad/Nothing"),
+                          ("Docs/@eaDir", "In/@eaDir"), ("In/Kept/Shared", "In/Kept/Nothing"), ("In/Old/12", "In/Old/13")):
+        for way, ask in ways.items():
+            there, not_there = ask(real), ask(made_up)
+            assert (there.status_code, there.text.replace(real, "")) == (not_there.status_code, not_there.text.replace(made_up, "")), (way, real)
+            assert there.status_code in (400, 404) or not there.json().get("moved") and not there.json().get("trashed") and not there.json().get("folders"), (way, real, there.text)
+    assert _tree() == was
+    # a folder one may know of is still said not to be there, or passed over when it went meanwhile
+    r = ways["rename"]("In/Nothing")
+    assert (r.status_code, r.json()["detail"]) == (400, "Pick a folder")
+    assert ways["move"]("In/Nothing").json() == {"moved": 0, "errors": []} and ways["trash"]("In/Nothing").json() == {"trashed": 0, "errors": []}
+    r = ways["move there"]("In/Nothing")
+    assert (r.status_code, r.json()["detail"]) == (400, "Move into an existing folder")
+    # and one that's only left out of the lists (docker, with an app in it that takes what comes) takes a file as before
+    os.makedirs(_full("docker/paperless/consume"))
+    assert ways["move there"]("docker/paperless/consume").json() == {"moved": 1, "errors": []}
+    assert os.listdir(_full("docker/paperless/consume")) == ["a.txt"]

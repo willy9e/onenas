@@ -197,12 +197,15 @@ def _not_ours(rel):
 
 def _not_the_nas(conn, rel: str) -> None:
     """Nor may a file land in a folder of the NAS's own: its recycle bin, which it empties by itself, or one that it keeps
-    its own things in. No list shows what's in there. One that's only left out in Settings takes files: an app's folder
-    that everything a phone sends is for. The index leaves them out there (_scans_keep)."""
+    its own things in. No list shows what's in there. OneNAS's own count too: move asks about a folder before it comes to
+    the names of what goes there (_not_ours). One that's only left out in Settings takes files: an app's folder that
+    everything a phone sends is for. The index leaves them out there (_scans_keep)."""
     from . import storage
     vols = {d["name"] for d in storage.configured(conn)}
     for at in (rel, _leads(rel)):
         folders = at.split("/")[:-1]
+        if any(f.startswith(".onenas-") or not n and f in scanner.ALWAYS_SKIP for n, f in enumerate(folders)):
+            raise HTTPException(400, "OneNAS keeps that folder for itself")
         if any(scanner.system_here("/".join(folders[:n]), f, vols) for n, f in enumerate(folders)):
             raise HTTPException(400, "The NAS keeps that folder for itself")
 
@@ -284,6 +287,7 @@ def new_folder(request: Request, body: dict = Body(...)):
     _not_ours(posixpath.join(rel, name))
     with db.connect() as c:
         _guard(c, posixpath.join(rel, name))
+        _not_the_nas(c, posixpath.join(rel, name))
     if body.get("there") and not os.path.isdir(full):
         raise HTTPException(*AWAY)
     dest = os.path.join(full, name)
@@ -330,10 +334,12 @@ def rename(request: Request, body: dict = Body(...)):
             final = _renamed(c, rel, dst, "That file isn't there any more", item_id=it["id"])
         else:
             rel, full = _abs(body.get("path"))
-            _guard(c, rel)          # first: the next answer says whether the folder is there
-            if not rel or not os.path.isdir(full):
+            if not rel:
                 raise HTTPException(400, "Pick a folder")
+            _guard(c, rel)          # these two first: the next answer says whether the folder is there
             _whole(c, rel)
+            if not os.path.isdir(full):
+                raise HTTPException(400, "Pick a folder")
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
             _not_drive(c, rel)
@@ -353,6 +359,7 @@ def move(request: Request, body: dict = Body(...)):
     gone: list[str] = []
     with db.connect() as c:
         _guard(c, to)
+        _not_the_nas(c, posixpath.join(to, "x"))        # before the next answer, as in rename
         if not os.path.isdir(to_full):
             raise HTTPException(400, "Move into an existing folder")
         seen, kept = accounts.sight(c), sensitive.made_to_hide(c)
@@ -392,13 +399,14 @@ def move(request: Request, body: dict = Body(...)):
         for f in folders:
             try:
                 rel, full = _abs(f)
-                _guard(c, rel)
-                if not rel or not os.path.isdir(full):
-                    if rel:                                 # the top of the NAS is there, and stays
-                        missing += 1
-                        gone.append(rel)
+                if not rel:                                 # the top of the NAS stays
                     continue
+                _guard(c, rel)
                 _whole(c, rel)
+                if not os.path.isdir(full):
+                    missing += 1
+                    gone.append(rel)
+                    continue
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
@@ -443,12 +451,14 @@ def to_trash(request: Request, body: dict = Body(...)):
         for f in folders:
             try:
                 rel, full = _abs(f)
-                _guard(c, rel)
-                if not rel or not os.path.isdir(full):
-                    missing += bool(rel)
+                if not rel:
                     continue
                 # Before its turn, as in rename and move: `full` is where the path led a moment ago (_abs). And once more in it
+                _guard(c, rel)
                 _whole(c, rel)
+                if not os.path.isdir(full):
+                    missing += 1
+                    continue
                 _not_drive(c, rel)
                 organize.move(c, rel, partial(organize.trash_place, c, rel), "folder_trash", check=partial(_still, c, rel, full))
                 done += 1
@@ -476,6 +486,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
         _not_ours(posixpath.join(rel, fname))
         with db.connect() as c:
             _guard(c, posixpath.join(rel, fname))
+            _not_the_nas(c, posixpath.join(rel, fname))
         if not os.path.isdir(full):
             raise HTTPException(400, "Upload into an existing folder")
         _fits(full, fname)          # said now, not after all of the file has been sent
