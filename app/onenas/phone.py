@@ -88,7 +88,7 @@ def add(request: Request, body: dict = Body(...)):
     if _is_another(asked.strip("/"), folder):
         raise HTTPException(400, "Files can't go into a folder whose name begins or ends with a space, or has a \\ in it. Pick another, or rename it in your NAS's own file manager first.")
     with db.connect() as c:
-        files._guard(c, folder + "/x")
+        files._into(c, folder)
         if c.execute("SELECT count(*) AS n FROM device_keys WHERE who = %s", (_who(),)).fetchone()["n"] >= 20:
             raise HTTPException(400, "Remove a device you don't use first")
         key = "on_" + secrets.token_urlsafe(32)
@@ -215,12 +215,9 @@ async def send(request: Request, name: str = ""):
             try:
                 if u["role"] != "owner":
                     accounts.check_path(d["folder"])
-                files._guard(c, d["folder"] + "/x")
+                full = files._into(c, d["folder"])
             finally:
                 accounts.CURRENT.reset(tok)
-        full = os.path.realpath(os.path.join(config.DATA_ROOT, d["folder"]))
-        if not full.startswith(os.path.realpath(config.DATA_ROOT) + os.sep):
-            raise HTTPException(400, "bad folder")
         os.makedirs(full, exist_ok=True)
         return d, full
     d, full = await pool(begin)

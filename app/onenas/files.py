@@ -112,9 +112,13 @@ def _fits(folder: str, name: str) -> None:
 def _not_ours(rel):
     """Where something new, renamed or moved would land mustn't be one of OneNAS's own names. A folder called
     _to_delete at the top is the Trash, and what's in the Trash is emptied by its date; a file of that name
-    is in the Trash's way. The same for _originals, and for what OneNAS names its working files anywhere."""
-    if rel in scanner.ALWAYS_SKIP or posixpath.basename(rel).startswith(".onenas-"):
+    is in the Trash's way. The same for _originals, and for what OneNAS names its working files anywhere.
+    Nor may it land inside one of those folders: it would be emptied too, or never be listed anywhere."""
+    *folders, name = rel.split("/")
+    if rel in scanner.ALWAYS_SKIP or name.startswith(".onenas-"):
         raise HTTPException(400, "OneNAS keeps that name for itself")
+    if folders and folders[0] in scanner.ALWAYS_SKIP or any(f.startswith(".onenas-") for f in folders):
+        raise HTTPException(400, "OneNAS keeps that folder for itself")
 
 
 def _guard(conn, rel):
@@ -122,6 +126,22 @@ def _guard(conn, rel):
         raise HTTPException(400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
     if locked.is_locked(conn, rel):
         raise HTTPException(400, "That's in a locked folder")
+
+
+def _into(conn, folder: str) -> str:
+    """The real path of a folder that files are to come into by themselves: a phone's, an upload link's, a scan's. It
+    may still have to be made. Whether the account may have that folder is for the caller to look at (_abs does)."""
+    inside = posixpath.join(folder, "x")
+    _not_ours(inside)
+    _guard(conn, inside)
+    full = there = os.path.realpath(os.path.join(_root(), folder))
+    if not full.startswith(_root() + os.sep):
+        raise HTTPException(400, "That isn't a place inside OneNAS")
+    while not os.path.lexists(there):
+        there = os.path.dirname(there)
+    if not os.path.isdir(there):
+        raise HTTPException(400, f"{os.path.relpath(there, _root())} is a file, and files can only go into a folder")
+    return full
 
 
 def _rescan(conn):

@@ -417,3 +417,104 @@ def test_two_scans_saved_at_once_under_one_name_are_both_kept(cl, monkeypatch, t
             assert save(page).status_code != 200
     assert _names("In") == ["Lease (2).pdf", "Lease.pdf", "Paper (2).pdf", "Paper.pdf"]
     assert save(page).json()["path"] == "In/Paper (3).pdf"              # and the page is still there for another try
+
+
+# ---------------------------------------------------------------- the folder that files come into
+OURS = ("_to_delete", "_to_delete/Phone", "_originals", "_originals/Phone", ".onenas-versions", ".onenas-versions/ab", "In/.onenas-work/Phone")
+
+
+def _set(sql, *args):
+    from onenas import db
+    with db.connect() as c:
+        c.execute(sql, args)
+
+
+def _moved_there(folder):
+    """What was made for a folder is for this one now, as one from before OneNAS refused it. Each way to send to it."""
+    for table in ("device_keys", "upload_links"):
+        _set(f"UPDATE {table} SET folder = %s", folder)
+
+
+def test_a_phones_files_dont_go_into_the_trash_nor_where_onenas_keeps_its_own(cl):
+    """Add a phone took a folder in the Trash: what it sent was deleted for good with the Trash, days later. In
+    _originals or .onenas-versions it stayed, but no list in OneNAS ever showed it."""
+    for bad in OURS:
+        r = cl.post("/api/phone", json={"name": "p", "folder": bad})
+        assert (r.status_code, r.json()) == (400, {"detail": "OneNAS keeps that folder for itself"}), bad
+    assert cl.get("/api/phone").json()["devices"] == [] and _names("") == ["In"]
+    # and the key somebody has for one already says so, instead of taking the file
+    h = _phone(cl)
+    for bad in OURS:
+        _moved_there(bad)
+        r = _anon().post("/api/send", params={"name": "IMG_1.jpg"}, content=JPEG, headers=h)
+        assert (r.status_code, r.json()) == (400, {"detail": "OneNAS keeps that folder for itself"}), bad
+    assert _names("") == ["In"]
+    # a folder of one's own, whatever it's called further down, takes them
+    for good in ("In/Trash", "New/_to_delete"):
+        _moved_there(good)
+        assert _anon().post("/api/send", params={"name": "IMG_1.jpg"}, content=JPEG, headers=h).status_code == 200
+        assert _names(good) == ["IMG_1.jpg"]
+
+
+def test_a_file_is_no_folder_for_a_phone(cl):
+    """Add a phone took a file's path for a folder: each file sent with that key was a server error."""
+    _write("In/Lease.pdf")
+    for bad in ("In/Lease.pdf", "In/Lease.pdf/Phone"):
+        r = cl.post("/api/phone", json={"name": "p", "folder": bad})
+        assert (r.status_code, r.json()) == (400, {"detail": "In/Lease.pdf is a file, and files can only go into a folder"}), bad
+    h = _phone(cl, "In/Phone")
+    _write("In/Phone")                              # the folder went meanwhile, and a file has its name
+    r = _anon().post("/api/send", params={"name": "IMG_1.jpg"}, content=JPEG, headers=h)
+    assert (r.status_code, r.json()) == (400, {"detail": "In/Phone is a file, and files can only go into a folder"})
+    assert _names("In") == ["Lease.pdf", "Phone"] and _read("In/Phone") == b"x"
+
+
+def test_neither_an_upload_link_nor_a_scan_nor_browse_puts_anything_there(cl, monkeypatch, tmp_path_factory):
+    """The same folders were taken by everything else that's told where files are to go."""
+    said = {"detail": "OneNAS keeps that folder for itself"}
+    link, doc, page = _link(cl), _file("In/a.txt"), _page(cl, monkeypatch, tmp_path_factory)
+    for bad in OURS:
+        os.makedirs(_full(bad), exist_ok=True)
+    inside = {bad: _names(bad) for bad in OURS}
+    for bad in OURS:
+        scan = lambda: cl.post("/api/capture/save", json={"pages": [page], "name": "Lease", "folder": bad})
+        if bad.startswith("_to_delete"):            # these have words of their own for the Trash
+            assert scan().status_code == 400 and "Trash" in scan().json()["detail"]
+        else:
+            assert (scan().status_code, scan().json()) == (400, said), bad
+            for r in (cl.post("/api/fs/upload", params={"path": bad, "name": "b.txt"}, content=b"b"), cl.post("/api/fs/folder", json={"path": bad, "name": "New"})):
+                assert (r.status_code, r.json()) == (400, said), bad
+            assert cl.post("/api/fs/move", json={"item_ids": [doc], "to": bad}).json() == {"moved": 0, "errors": ["In/a.txt: " + said["detail"]]}
+        r = cl.post("/api/upload-links", json={"folder": bad})
+        assert (r.status_code, r.json()) == (400, said), bad
+        _moved_there(bad)
+        r = _anon().put(link, params={"name": "sent.txt"}, content=b"sent")
+        assert (r.status_code, r.json()) == (400, said), bad
+    assert {bad: _names(bad) for bad in OURS} == inside and cl.get(f"/api/items/{doc}").json()["path"] == "In/a.txt"
+
+
+def test_somebody_called_what_a_file_there_is_called_can_still_send(cl):
+    """An upload link that asks for a name puts each person's files into a folder of that name. A file called Ann in the
+    link's folder made every file Ann sent a server error."""
+    link = _link(cl, ask_name=True)
+    _write("In/Ann", b"a file")
+    for name in ("one.txt", "two.txt"):
+        assert _anon().put(link, params={"name": name, "who": "Ann"}, content=b"sent").json() == {"ok": True, "bytes": 4}
+    assert _names("In") == ["Ann", "Ann (2)"] and _names("In/Ann (2)") == ["one.txt", "two.txt"] and _read("In/Ann") == b"a file"
+    assert _anon().put(link, params={"name": "three.txt", "who": "Bea"}, content=b"sent").status_code == 200 and _names("In/Bea") == ["three.txt"]
+
+
+def test_a_scan_isnt_saved_where_a_file_has_the_folders_name(cl, monkeypatch, tmp_path_factory):
+    """Saving a scan into a folder whose name a file has, or that's to be made inside a file, was a server error."""
+    from onenas import config
+    page = _page(cl, monkeypatch, tmp_path_factory)
+    save = lambda **where: cl.post("/api/capture/save", json={"pages": [page], "name": "Lease", **where})
+    _write("In/Papers", b"a file")
+    for folder in ("In/Papers", "In/Papers/2026"):
+        r = save(folder=folder)
+        assert (r.status_code, r.json()) == (400, {"detail": "In/Papers is a file, and files can only go into a folder"}), folder
+    # the folder OneNAS picks itself is no other
+    monkeypatch.setattr(config, "INBOX_FOLDER", "In/Papers")
+    assert (save().status_code, save().json()) == (400, {"detail": "In/Papers is a file, and files can only go into a folder"})
+    assert _names("In") == ["Papers"] and _read("In/Papers") == b"a file"
+    assert save(folder="In/Papers 2").json()["path"] == "In/Papers 2/Lease.pdf"             # the page is still there for another try

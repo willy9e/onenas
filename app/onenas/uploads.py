@@ -52,7 +52,7 @@ def make(request: Request, body: dict = Body(...)):
     title = (str(body.get("title") or "").strip() or "Send files")[:120]
     token = secrets.token_urlsafe(32)
     with db.connect() as c:
-        files._guard(c, folder)
+        files._into(c, folder)
         r = c.execute("""INSERT INTO upload_links (token, folder, title, note, ask_name, max_bytes, expires_at, created_by)
                          VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, folder, title, expires_at""",
                       (token, folder, title, str(body.get("note") or "")[:500], body.get("ask_name", True) is not False, mb << 20,
@@ -115,6 +115,17 @@ def page(token: str):
                                       "Content-Security-Policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'"})
 
 
+def _theirs(folder: str, who: str) -> str:
+    """The folder in the link's own that this person's files go into. When a file there has that name it gets a number:
+    whoever sends doesn't get to know what's in the folder, and can't do anything about it."""
+    mine, n = posixpath.join(folder, accounts.home_name(who)), 1
+    rel = mine
+    while os.path.lexists(at := os.path.join(config.DATA_ROOT, rel)) and not os.path.isdir(at):
+        n += 1
+        rel = f"{mine} ({n})"
+    return rel
+
+
 @router.put("/u/{token}/file")
 async def receive(token: str, request: Request, name: str = Query(..., max_length=200), who: str = Query("", max_length=60)):
     from starlette.concurrency import run_in_threadpool as pool
@@ -126,16 +137,11 @@ async def receive(token: str, request: Request, name: str = Query(..., max_lengt
                 link = _live(c, token)
                 if not link:
                     raise HTTPException(404, "This link has ended")
-                files._guard(c, posixpath.join(link["folder"], "x"))
-            if link["files"] >= MAX_FILES:
-                raise HTTPException(413, "This link has taken as many files as it can")
-            sub = accounts.home_name(who) if link["ask_name"] and who.strip() else ""
-            rel = posixpath.join(link["folder"], sub) if sub else link["folder"]
-            full = os.path.realpath(os.path.join(config.DATA_ROOT, rel))
-            if not os.path.isdir(os.path.join(config.DATA_ROOT, link["folder"])):
-                raise HTTPException(409, "The folder this link points to isn't there any more")
-            if not full.startswith(os.path.realpath(config.DATA_ROOT) + os.sep):
-                raise HTTPException(400, "bad folder")
+                if link["files"] >= MAX_FILES:
+                    raise HTTPException(413, "This link has taken as many files as it can")
+                if not os.path.isdir(os.path.join(config.DATA_ROOT, link["folder"])):
+                    raise HTTPException(409, "The folder this link points to isn't there any more")
+                full = files._into(c, _theirs(link["folder"], who) if link["ask_name"] and who.strip() else link["folder"])
             os.makedirs(full, exist_ok=True)
             return link, full, max(0, min(link["max_bytes"] - link["bytes"], shutil.disk_usage(full).free - KEEP_FREE))
         link, full, room = await pool(begin)
