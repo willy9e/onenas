@@ -266,8 +266,13 @@ def test_what_comes_up_over_the_page_comes_also_while_the_next_page_loads():
 
 
 def test_a_deleted_album_goes_from_the_list_thats_open_by_then():
-    """Back at the Albums before the NAS had answered Delete, the deleted one was there until the list was opened again."""
+    """Back at the Albums before the NAS had answered Delete, the deleted one was there until the list was opened again. So was
+    a playlist, back at Music's."""
     text = _read(WEB, "albums.ts")
     _in_turn(_part(text, "  albumDelete: ", "\n  album"), "const here = sameAddress(); await api(", '{ method: "DELETE" });',
              'if (here()) location.hash = "#/albums"; else $maybe(`a.albumcard[href="#/albums/${el.dataset.id}"]`)?.remove();')
     assert '<a class="albumcard" href="#/albums/${a.id}">' in text
+    text = _read(WEB, "music.ts")
+    _in_turn(_part(text, "  plDelete: ", "\n  plMove"), 'const { id, name } = need(S.muPl, "The playlist");', "const here = sameAddress(); await api(", '{ method: "DELETE" });',
+             'if (here()) location.hash = "#/music?tab=playlists"; else $maybe(`a.mucard[href="#/music?playlist=${id}"]`)?.remove();')
+    assert '<a href="#/music?playlist=${p.id}" class="mucard">' in text

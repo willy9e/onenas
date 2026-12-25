@@ -256,8 +256,9 @@ export const actions = {
     const here = sameAddress(), p = await api<Playlist>("/api/music/playlists", { method: "POST", body: { name: n.trim() } }); if (here()) location.hash = `#/music?playlist=${p.id}`; }),
   plRename: () => guard(async () => { const n = prompt("Rename the playlist", need(S.muPl, "The playlist").name); if (!n || !n.trim()) return;
     await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { name: n.trim() } }); render(); }),
-  plDelete: () => guard(async () => { if (!confirm(`Delete the playlist "${need(S.muPl, "The playlist").name}"? The songs stay where they are.`)) return;
-    const here = sameAddress(); await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "DELETE" }); if (here()) location.hash = "#/music?tab=playlists"; }),
+  plDelete: () => guard(async () => { const { id, name } = need(S.muPl, "The playlist"); if (!confirm(`Delete the playlist "${name}"? The songs stay where they are.`)) return;
+    const here = sameAddress(); await api(`/api/music/playlists/${id}`, { method: "DELETE" });
+    if (here()) location.hash = "#/music?tab=playlists"; else $maybe(`a.mucard[href="#/music?playlist=${id}"]`)?.remove(); }),        // back at the list by then: its card goes
   plMove: el => guard(async () => { const ids = S.muList.map(x => x.id), i = Number(el.dataset.i), j = i + Number(el.dataset.d);
     if (j < 0 || j >= ids.length) return; [ids[i], ids[j]] = [ids[j], ids[i]];
     await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { ids } }); render(); }),
