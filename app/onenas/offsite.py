@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request
@@ -128,9 +129,21 @@ def _plain(m):
     return m[:300]
 
 
+@contextmanager
+def _connection(conn):
+    """The database connection that was given, or with None one for just this. A copy takes hours: the pages need the
+    connections meanwhile, and one that was kept is gone by the end when the database has restarted."""
+    if conn is not None:
+        yield conn
+    else:
+        with db.connect() as c:
+            yield c
+
+
 def _status(conn, **kw):
     kw["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    db.set_state(conn, "offsite_status", json.dumps(kw))
+    with _connection(conn) as c:
+        db.set_state(c, "offsite_status", json.dumps(kw))
 
 
 def status(conn):
@@ -166,8 +179,10 @@ def _to_send(conn, force=False):
 
 
 def send(conn, force=False):
-    """Send the newest backup if it hasn't gone yet, then keep the newest OFFSITE_KEEP there."""
-    dump = _to_send(conn, force)
+    """Send the newest backup if it hasn't gone yet, then keep the newest OFFSITE_KEEP there. conn: None, so that none is
+    kept while it goes (_connection)."""
+    with _connection(conn) as c:
+        dump = _to_send(c, force)
     if not dump or not _lock.acquire(blocking=False):
         return None
     try:
@@ -186,7 +201,8 @@ def send(conn, force=False):
         finally:
             os.unlink(listing)
         kept = prune()
-        db.set_state(conn, "offsite_last", dump)
+        with _connection(conn) as c:
+            db.set_state(c, "offsite_last", dump)
         size = os.path.getsize(os.path.join(BACKUP_DIR, dump))
         _status(conn, state="done", message=f"Sent {dump} in {max(1, int(time.time() - t0))} s", file=dump, bytes=size, kept=kept)
         activity.log("system", f"Sent backup {dump} off-site", who="")
@@ -199,11 +215,18 @@ def send(conn, force=False):
         _lock.release()
     try:                 # after the lock: it can take a minute, and Send now is to start in the meantime
         from . import notify
-        if notify.enabled() and "backup" in config.NOTIFY_EVENTS and notify._once(conn, "offsite:fail", 24):
+        if notify.enabled() and "backup" in config.NOTIFY_EVENTS and _first(conn, "offsite:fail"):
             notify.send("Off-site backup failed", why, "#/settings/backups", "backup", "high")
     except Exception:
         pass
     return False
+
+
+def _first(conn, key):
+    """Whether this alert hasn't gone yet in the last day."""
+    from . import notify
+    with _connection(conn) as c:
+        return notify._once(c, key, 24)
 
 
 def prune():
@@ -247,9 +270,9 @@ def start(every=900):
         while True:
             try:
                 with db.connect() as c:
-                    look(c)                           # here too: a database that restarted cuts them short as well
-                    send(c)
-                    offsite_files.run(c)              # your chosen folders, nightly
+                    look(c)                           # here too: one that ended while the database was away couldn't say how it went
+                send(None)
+                offsite_files.run(None)               # your chosen folders, nightly
             except Exception as e:
                 log.info("off-site check failed: %s", e)
             time.sleep(every)
@@ -304,9 +327,6 @@ def send_now(request: Request):
     if _lock.locked():
         raise HTTPException(409, "A backup is already on its way there. This page shows how it goes.")
 
-    def go():
-        with db.connect() as c:
-            send(c, force=True)
-    threading.Thread(target=go, daemon=True).start()
+    threading.Thread(target=lambda: send(None, force=True), daemon=True).start()
     activity.log("system", "Started sending the newest backup off-site", request)
     return {"ok": True}

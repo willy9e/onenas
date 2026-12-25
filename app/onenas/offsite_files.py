@@ -76,7 +76,8 @@ def _now() -> str:
 
 def _status(conn, **kw):
     kw["at"] = _now()
-    db.set_state(conn, "files_offsite_status", json.dumps(kw))
+    with offsite._connection(conn) as c:
+        db.set_state(c, "files_offsite_status", json.dumps(kw))
 
 
 def _sha(path):
@@ -140,17 +141,21 @@ def _copied(f: str, today: str) -> bool:
 
 
 def run(conn, force=False) -> bool | None:
-    """Copy the chosen folders there (nightly, or now). True when done, False when it failed."""
+    """Copy the chosen folders there (nightly, or now). True when done, False when it failed. conn: None, so that none is
+    kept while it goes (offsite._connection)."""
     if not configured():
         return None
-    last = db.get_state(conn, "files_offsite_day")
     today = date.today().isoformat()
-    if not force and (last == today or not 1 <= datetime.now().hour <= 6):
-        return None
-    from . import changes
-    if not force:
-        changes.watch(conn)
-    if _held(conn) or not _lock.acquire(blocking=False):
+    with offsite._connection(conn) as c:
+        last = db.get_state(c, "files_offsite_day")
+        if not force and (last == today or not 1 <= datetime.now().hour <= 6):
+            return None
+        from . import changes
+        if not force:
+            changes.watch(c)
+        if _held(c):
+            return None
+    if not _lock.acquire(blocking=False):
         return None
     fs: list[str] = []
     done: list[str] = []
@@ -170,7 +175,8 @@ def run(conn, force=False) -> bool | None:
             raise RuntimeError(_none_there())
         gone = prune()
         check = restore_check(done)
-        db.set_state(conn, "files_offsite_day", today)
+        with offsite._connection(conn) as c:
+            db.set_state(c, "files_offsite_day", today)
         n, chosen = len(done), len(config.FILES_OFFSITE)
         what = f"{n} of {chosen} folders" if n < chosen else f"{n} folder{'s' if n != 1 else ''}"
         msg = f"Copied {what} in {max(1, int(time.time() - t0))} s"
@@ -213,7 +219,7 @@ def settle(conn):
 def _alert(conn, text):
     try:
         from . import notify
-        if notify.enabled() and "backup" in config.NOTIFY_EVENTS and notify._once(conn, "files_offsite:fail", 24):
+        if notify.enabled() and "backup" in config.NOTIFY_EVENTS and offsite._first(conn, "files_offsite:fail"):
             notify.send("Off-site copy problem", text, "#/settings/backups", "backup", "high")
     except Exception:
         pass
@@ -331,10 +337,7 @@ def run_now(request: Request):
         if said := _held(c):
             raise HTTPException(409, said)
 
-    def go():
-        with db.connect() as c:
-            run(c, force=True)
-    threading.Thread(target=go, daemon=True).start()
+    threading.Thread(target=lambda: run(None, force=True), daemon=True).start()
     activity.log("system", "Started copying files off-site", request)
     return {"ok": True}
 

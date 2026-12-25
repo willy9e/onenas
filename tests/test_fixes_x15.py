@@ -7,7 +7,9 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import date
+import threading
+import time
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -383,3 +385,95 @@ def test_a_backup_gets_a_day_to_be_sent(cl, there, monkeypatch):
         assert offsite.send(c) is True
     assert os.listdir(there.path("safe:")) == [DUMP]
     assert {args[0]: timeout for args, timeout in there.asked} == {"copy": 24 * 3600, "lsf": 600, "deletefile": 300}
+
+
+# ---------------------------------------------------------------- the database, while a copy goes on for hours
+def _until(is_so, seconds=5):
+    """Waits for what a thread of OneNAS's does. Gives back the last answer, so a test can assert it."""
+    for _ in range(seconds * 50):
+        if got := is_so():
+            return got
+        time.sleep(0.02)
+    return is_so()
+
+
+def _kept():
+    """How many of the pages' database connections somebody has borrowed and doesn't give back within a second."""
+    from onenas import db
+
+    def out():
+        s = db._pool.get_stats()
+        return s["pool_size"] - s["pool_available"]
+    return 0 if _until(lambda: not out(), seconds=1) else out()
+
+
+def _states(cl):
+    return [(cl.get(u).json()["status"] or {}).get("state") for u in ("/api/offsite", "/api/offsite/files")]
+
+
+def test_a_copy_doesnt_keep_a_database_connection(cl, there, monkeypatch):
+    """There are 16 for all the pages together, and a copy takes hours: the one of the backup and the one of the folders each kept one."""
+    from onenas import config, db, notify, offsite, offsite_files
+    kept = {}
+    there.meanwhile = lambda args: kept.setdefault(args[0], []).append(_kept())
+    assert cl.post("/api/offsite/send").json() == cl.post("/api/offsite/files/run").json() == {"ok": True}
+    assert _until(lambda: _states(cl) == ["done", "done"])
+    assert {what: set(n) for what, n in kept.items()} == {"copy": {0}, "sync": {0}, "lsf": {0}, "hashsum": {0}}
+    # the nightly one, in the loop that looks for something to send
+    loops, naps = [], []
+
+    class Night(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz).replace(hour=3)
+
+    def sleep(seconds):                         # the loop's first nap ends at once, and its second ends the loop
+        naps.append(seconds)
+        if len(naps) > 1:
+            raise SystemExit
+    kept.clear()
+    with db.connect() as c:
+        db.set_state(c, "offsite_last", None)
+        db.set_state(c, "files_offsite_day", None)
+    monkeypatch.setattr(offsite, "threading", SimpleNamespace(Thread=lambda target, **kw: SimpleNamespace(start=lambda: loops.append(target))))
+    monkeypatch.setattr(offsite, "time", SimpleNamespace(sleep=sleep, time=time.time))
+    monkeypatch.setattr(offsite_files, "datetime", Night)
+    offsite.start()
+    with pytest.raises(SystemExit):
+        loops[0]()
+    assert _states(cl) == ["done", "done"] and {what: set(n) for what, n in kept.items()} == {"copy": {0}, "sync": {0}, "lsf": {0}, "hashsum": {0}}
+    # nor does the alert about one that failed, which can take a minute to go out
+    told = []
+    monkeypatch.setattr(config, "NOTIFY_EVENTS", ["backup"])
+    monkeypatch.setattr(notify, "enabled", lambda: True)
+    monkeypatch.setattr(notify, "send", lambda title, *a: told.append((title, _kept())))
+
+    def fails(args):
+        raise RuntimeError("the storage is full")
+    there.meanwhile = fails
+    assert offsite.send(None, force=True) is False and offsite_files.run(None, force=True) is False
+    assert told == [("Off-site backup failed", 0), ("Off-site copy problem", 0)]
+    assert offsite.send(None, force=True) is False and offsite_files.run(None, force=True) is False and len(told) == 2      # once a day
+
+
+def test_a_copy_outlives_a_restart_of_the_database(cl, there):
+    """The connection it had kept was gone by the end, and its last word with it: a copy that went well was then "cut short when
+    OneNAS restarted", and a backup that had arrived was sent again."""
+    import psycopg
+    from onenas import config, db
+    answered, cut = threading.Event(), []
+
+    def restarts(args):
+        if args[0] in ("copy", "sync"):
+            answered.wait(5)                     # nobody else is asking anything of it: that isn't what this is about
+            with psycopg.connect(config.DATABASE_URL, autocommit=True) as c:
+                cut.append(c.execute("""SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
+                                        WHERE datname = current_database() AND pid <> pg_backend_pid()""").fetchone()[0])
+    there.meanwhile = restarts
+    for n, url in enumerate(("/api/offsite/send", "/api/offsite/files/run")):
+        answered.clear()
+        assert cl.post(url).json() == {"ok": True}
+        answered.set()
+        assert _until(lambda: len(cut) > n) and cut[n] and _until(lambda: _states(cl)[n] == "done"), _states(cl)
+    with db.connect() as c:
+        assert db.get_state(c, "offsite_last") == DUMP and db.get_state(c, "files_offsite_day") == date.today().isoformat()
