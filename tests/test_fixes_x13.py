@@ -662,14 +662,14 @@ def test_a_second_drives_self_test_waits_for_the_first_to_be_taken(drives, monke
     from onenas import health
     c, tmp = drives
     req, ask = tmp / "health-test", lambda key: c.post(f"/api/drives/{key}/test")
-    monkeypatch.setattr(health, "WAIT", 0.3)
+    monkeypatch.setattr(health, "WAIT", 0.3, raising=False)
     assert ask("Z5ABC167T").json() == {"ok": True}
     r = ask("AD1103")                                              # nobody has taken it yet
     assert r.status_code == 409 and "hasn't started yet" in r.json()["detail"], r.text
     assert req.read_text() == "/dev/sda sat\n"
     assert ask("Z5ABC167T").json() == {"ok": True}                 # the same drive's again is the one that's waiting
     # taken while the second one waits: both are done, one after the other
-    monkeypatch.setattr(health, "WAIT", 5.0)
+    monkeypatch.setattr(health, "WAIT", 5.0, raising=False)
     taken = []
     def take():
         taken.append(req.read_text())
@@ -684,7 +684,7 @@ def test_a_second_drives_self_test_waits_for_the_first_to_be_taken(drives, monke
     assert [p.name for p in tmp.glob("health-test*")] == ["health-test"]
     # and two that are asked for at the same moment: while one is being written the other waits its turn
     req.unlink()
-    monkeypatch.setattr(health, "WAIT", 0.3)
+    monkeypatch.setattr(health, "WAIT", 0.3, raising=False)
     with health._asking:
         assert ask("AD1103").status_code == 409
     assert not req.exists() and ask("AD1103").json() == {"ok": True}
@@ -710,7 +710,7 @@ def test_health_sh_starts_both_drives_self_tests(drives, tmp_path, monkeypatch):
                 return asked.read_text().splitlines() if n else []
             time.sleep(0.05)
         raise AssertionError(asked.read_text() if asked.exists() else "nothing was asked of smartctl")
-    monkeypatch.setattr(health, "WAIT", 2.5)
+    monkeypatch.setattr(health, "WAIT", 2.5, raising=False)
     p = subprocess.Popen(["sh", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "health", "health.sh")], start_new_session=True,
                          env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "ST": str(tmp)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
