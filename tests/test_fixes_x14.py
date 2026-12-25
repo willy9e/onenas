@@ -350,3 +350,19 @@ def test_a_heading_of_the_menu_says_folded_when_it_is_folded():
     assert fold.index("aria-expanded") < fold.index("await inTurn(")                     # at once, as the pages go, not when the NAS has answered
     # as the menu itself says it when it is drawn
     assert 'aria-expanded="${collapsed.has(g) ? "false" : "true"}"' in _part(_src("router.ts"), "export function renderNav(", "\n}\n")
+
+
+def test_testing_stays_on_the_button_until_the_offsite_test_has_answered(cl):
+    """Off-site backups, "Test it": the word "Testing…" went after a second and a half. The test writes a file there,
+    reads it back and takes it away again, up to two minutes each when the storage is slow: meanwhile nothing showed
+    that it was still going, and the button could be pressed again."""
+    r = cl.post("/api/offsite/test")                           # nothing set up: the NAS's own words, which the page shows as they are
+    assert r.status_code == 400 and r.json()["detail"]
+    assert 'toast("Testing…", 1500)' not in _src("security.ts")            # the word that went while the test was still going
+    test = _part(_src("security.ts"), "  offTest: el => guard(async () => {", "\n  }),")
+    assert 'const label = el.textContent; el.disabled = true; el.textContent = "Testing…";' in test
+    assert 'try { await api("/api/offsite/test", { method: "POST" }); }' in test and "finally { el.disabled = false; el.textContent = label; }" in test
+    # the answer's words are the ones they were: this when it works, the NAS's own when it doesn't (guard)
+    assert test.index("finally {") < test.index('toast("It works: OneNAS wrote, read back and deleted a test file there, encrypted.");')
+    # the same way as the button that asks the storage which nights it has
+    assert 'el.disabled = true; el.textContent = "Asking the storage…";' in _part(_src("offfiles.ts"), "  offfNights: el => guard(async () => {", "\n  }),")

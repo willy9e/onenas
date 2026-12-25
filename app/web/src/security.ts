@@ -355,7 +355,14 @@ export const actions = {
   }),
   acctDelete: el => guard(async () => { if (!confirm("Delete this account? They're signed out everywhere. Their share links keep working until they end.")) return;
     await api(`/api/accounts/${el.dataset.id}`, { method: "DELETE" }); acctReload(); }),
-  offTest: () => guard(async () => { toast("Testing…", 1500); await api("/api/offsite/test", { method: "POST" }); toast("It works: OneNAS wrote, read back and deleted a test file there, encrypted."); }),
+  offTest: el => guard(async () => {
+    // "Testing…" stays on the button, which is off meanwhile: the test is three steps of up to two minutes each when the storage is slow. The
+    // word went after a second and a half, with nothing to show that it was still going, and the button could be pressed again.
+    const label = el.textContent; el.disabled = true; el.textContent = "Testing…";
+    try { await api("/api/offsite/test", { method: "POST" }); }
+    finally { el.disabled = false; el.textContent = label; }
+    toast("It works: OneNAS wrote, read back and deleted a test file there, encrypted.");
+  }),
   offSend: () => guard(async () => { await api("/api/offsite/send", { method: "POST" }).finally(() => followOffsite(true)); toast("Sending. This page shows how it went when it's done.", 3500); }),
   cfgExport: () => guard(async () => {
     const body: { browser: Record<string, string>; passphrase?: string; password?: string } = { browser: browserPrefs() };
