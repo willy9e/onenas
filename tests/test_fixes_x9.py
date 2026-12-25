@@ -388,3 +388,19 @@ def test_a_files_details_are_boxes_only_for_whoever_may_change_them(cl, tmp_path
     bar = _part(_src("items.ts"), "export function updateBulk() {", "\n}\n")
     assert bar.index("${canManage() ? `<button") < min(bar.index(f'data-act="{a}"') for a in ("bulkAddTag", "bulkRmTag", "bulkCat", "bulkRename"))
     assert '${canManage() ? `<button class="sm" data-act="verRestore"' in _src("safety.ts")
+
+
+# ---------------------------------------------------------------- Settings, Security
+def test_passkeys_are_said_to_be_missing_only_where_they_are(cl):
+    """Under two-step sign-in it said that passkeys aren't offered on this address, on every address: also on an https
+    one, right above the button that adds a passkey there."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    assert cl.get("/api/passkeys").json()["usable"] is False                       # http, or a number for an address
+    https = TestClient(api.app, base_url="https://nas.tail1234.ts.net", cookies={"onenas_session": cl.cookies.get("onenas_session")})
+    assert https.get("/api/passkeys").json()["usable"] is True
+    web = _src("settings.ts")
+    line = next(x for x in _part(web, "  twofa: () => {", "\n  },").splitlines() if "Passkeys need OneNAS on an https address" in x)
+    assert line.index("${S.pk?.usable === false ? `") < line.index("Passkeys need")
+    assert '["password", "reset", "twofa", "passkeys", "sessions", "activity"]' in web      # one page, which asks for both before it is drawn
+    assert 'if (parts.includes("passkeys")) loads.push(api<PasskeyState>("/api/passkeys")' in web

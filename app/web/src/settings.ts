@@ -244,7 +244,7 @@ export const WZ: Record<string, () => string> = {
          <div class="row wrap"><button class="sm" data-act="tfRecovery">New recovery codes</button><button class="sm" data-act="tfOff">Turn off</button></div>`
       : `<p class="small muted">Add a second step to signing in: a 6-digit code from an authenticator app on your phone (Google Authenticator, 1Password, Authy, Microsoft Authenticator…). Someone who learns your password still can't get in.</p>
          <button class="primary sm" data-act="tfStart">Turn on two-step sign-in</button>`}
-      <p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (the Remote access add-on gives it one), so they aren't offered on <code>${esc(location.host)}</code>.</p></div>`;
+      ${S.pk?.usable === false ? `<p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (the Remote access add-on gives it one), so they aren't offered on <code>${esc(location.host)}</code>.</p>` : ""}</div>`;
   },
   sessions: () => {
     const ss = S.sec?.sessions || [];
