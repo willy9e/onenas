@@ -118,6 +118,35 @@ def test_the_others_go_on_with_it_before_the_database_is_back(nas, other, monkey
     assert _kept() == [] and _rows("SELECT * FROM moving") == []
 
 
+@pytest.mark.parametrize("act", ["trashed", "a folder trashed", "put back", "a folder put back", "undone", "moved"])
+def test_two_do_the_same_at_the_same_moment(nas, other, monkeypatch, act):
+    """The other process came and went right after this one had looked at the places, and before it wrote its note. What was kept about
+    the file since then was taken for something about an earlier one of that name, and was gone."""
+    i = _known("C/Box/x.jpg")
+    known = _about(i)
+    os.makedirs(_full("C/To"))
+    file, folder = {"item_ids": [i]}, {"folders": ["C/Box"]}
+    if "back" in act or act == "undone":
+        assert nas.post("/api/fs/trash", json=folder if "folder" in act else file).json()["errors"] == []
+    gone, not_there = "source no longer exists", "not in the Trash any more"
+    url, body, says = {
+        "trashed": ("fs/trash", file, gone), "a folder trashed": ("fs/trash", folder, '"trashed":0'), "moved": ("fs/move", {**file, "to": "C/To"}, gone),
+        "put back": ("trash/restore", {"paths": ["_to_delete/C/Box/x.jpg"]}, not_there),
+        "a folder put back": ("trash/restore", {"paths": ["_to_delete/C/Box"]}, not_there), "undone": (f"moves/{_move_id()}/undo", {}, gone)}[act]
+    moves = len(_rows("SELECT * FROM moves"))
+    with monkeypatch.context() as m:
+        came = _cut_as(m, "_begin", lambda: elsewhere(other, nas, f"cl.post('/api/{url}', json={body!r})"), False)
+        r = nas.post(f"/api/{url}", json=body)
+    assert came and says in r.text, r.text
+    _settle(monkeypatch)
+    assert len(_rows("SELECT * FROM moves")) == moves + (act != "undone")       # (what's undone has its own row)
+    now = "C/To/x.jpg" if act == "moved" else "C/Box/x.jpg"
+    if act.endswith("trashed"):
+        assert _places()[0][b"what C/Box/x.jpg holds"] == [f"_to_delete/{now}"]
+        assert nas.post("/api/trash/restore", json={"paths": ["_to_delete/C/Box" if "folder" in act else f"_to_delete/{now}"]}).json()["errors"] == []
+    assert _places()[0][b"what C/Box/x.jpg holds"] == [now] and _at(now) == i and _about(i) == known and _kept() == []
+
+
 @pytest.mark.parametrize("name", ["_record", "_home_done"])
 def test_a_private_folder_gets_its_name_once(nas, other, monkeypatch, name):
     """As above. Done twice, what others may see of it was taken for something about an earlier folder of that name."""

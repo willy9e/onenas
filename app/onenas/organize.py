@@ -695,8 +695,9 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
     same moment: a note says that too, whatever happens next. None when another note spoke of one of these places. That one
     comes first, or what's kept about its files would be taken for something long gone (follow), and a file would be looked for
     in a folder that has just gone elsewhere: one that was cut short has been settled now, or can't be yet (`passed`), and one
-    that still runs has had a moment, though not after `until`. Then the places have to be looked at again. `along` is what
-    this move comes from: that's true from the same moment on, or neither is."""
+    that still runs has had a moment, though not after `until`. None too when another process has come and gone since the
+    places were looked at. Then they have to be looked at again. `along` is what this move comes from: that's true from the
+    same moment on, or neither is."""
     cut = mine = None
     try:
         with conn.transaction():
@@ -709,6 +710,8 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
                     cut = m["id"]
                 break
             else:
+                if not os.path.lexists(_full(src)) or _kept_moves(what, src, dst) and os.path.lexists(_full(dst)):
+                    return None                 # it has done the same, note and all: what's kept there is about this very file
                 mine = conn.execute("""INSERT INTO moving (what, from_path, to_path, item_id, suggestion_id, ref, batch, target, size)
                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
                                     (what, src, dst, *(more.get(k) for k in ("item_id", "suggestion_id", "ref", "batch", "target", "size")))).fetchone()
