@@ -352,3 +352,39 @@ def test_the_trash_is_called_the_trash(cl, tmp_path, monkeypatch):
     pages = os.path.join(ROOT, "app", "web", "src")
     assert [n for n in sorted(os.listdir(pages)) if n.endswith(".ts") and "_to_delete" in _src(n)] == []
     assert "The searchable copy goes to the Trash." in _src("preview.ts")
+
+
+# ---------------------------------------------------------------- a file's details, for whoever can't change them
+def test_a_files_details_are_boxes_only_for_whoever_may_change_them(cl, tmp_path, monkeypatch):
+    """A viewer had a box for everything OneNAS knows about a file, with Read with AI vision and Make searchable above
+    them, and was refused whatever they typed or pressed. So was anyone kept to folders. An editor was refused the two
+    buttons too, and Restore original: the NAS does those for the owner."""
+    from onenas import config
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    who = _people(cl)
+    fid = _file("Docs/policy.pdf", title="Policy")
+    for name, t in who.items():
+        assert t.get(f"/api/items/{fid}").json()["title"] == "Policy"                # all of them may look
+        may = 200 if name == "Ed" else 403
+        assert t.patch(f"/api/items/{fid}", json={"title": "Policy"}).status_code == may
+        assert t.post("/api/items/bulk", json={"ids": [fid], "add_tags": ["home"]}).status_code == may
+        assert t.post("/api/rename/preview", json={"ids": [fid], "pattern": "{title}"}).status_code == may
+        assert (t.post(f"/api/items/{fid}/versions/1/restore").status_code == 403) == (name != "Ed")
+        for path in (f"items/{fid}/vision", f"items/{fid}/searchable", "conversions/1/restore"):
+            assert t.post("/api/" + path).status_code == 403
+    pv = _part(_src("preview.ts"), "export async function openPreview(", "\n}\n")
+    boxes = _part(pv, '${canManage() ? `<div class="details">', '` : it.summary ? `<p class="small">${esc(it.summary)}</p>` : ""}')
+    for box in ('data-d="title"', 'data-d="doc_type"', 'data-d="correspondent"', 'data-d="amount"', 'data-d="doc_date"', 'data-d="expires"',
+                'id="pvrem"', 'id="pvsum"', 'id="pvcat"', 'id="pvtag"', 'data-act="rmTag"'):
+        assert box in boxes and pv.count(box) == 1, box
+    assert '<div class="kv">\n        ${canManage() ? "" : knownRows(it)}' in pv      # everyone else reads the same things
+    assert pv.index("if (!canManage()) return;") < min(pv.index(x) for x in ('$("#pvcat").onchange', '$("#pvsum")', '$("#pvtag").onkeydown'))
+    known = _part(_src("preview.ts"), "const knownRows = ", '.join("");')
+    assert all(f"it.{k}" in known for k in ("title", "doc_type", "correspondent", "amount", "doc_date", "expires", "category", "tags"))
+    for act in ("vision", "searchable", "restoreOrig"):
+        line = next(x for x in pv.splitlines() if f'data-act="{act}"' in x)
+        assert 'meRole() === "owner" ' in line[:line.index(f'data-act="{act}"')], act
+    # and the bar over files that were ticked, and an earlier version's Put back
+    bar = _part(_src("items.ts"), "export function updateBulk() {", "\n}\n")
+    assert bar.index("${canManage() ? `<button") < min(bar.index(f'data-act="{a}"') for a in ("bulkAddTag", "bulkRmTag", "bulkCat", "bulkRename"))
+    assert '${canManage() ? `<button class="sm" data-act="verRestore"' in _src("safety.ts")

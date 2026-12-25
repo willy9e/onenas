@@ -2,6 +2,7 @@
 import type { Actions, FileVersion, Integrity, Item, VersionsSummary } from "./types";
 import { $, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
 import { ago } from "./analytics";
+import { canManage } from "./browse";
 import { openPreview } from "./preview";
 import { V, yesNo } from "./settings";
 
@@ -53,7 +54,7 @@ export const actions = {
     const id = Number(el.dataset.id), vs = await api<FileVersion[]>(`/api/items/${id}/versions`);
     $("#pvver").innerHTML = `<div class="list verlist">${vs.map(v => `<div class="it"><div class="grow"><div class="name small">${v.current ? "<b>Now</b>" : `Saved ${fmtDateTime(v.saved_at)}`}</div>
         <div class="path">${fmtBytes(v.size)}${v.mtime ? ` · dated ${fmtDateTime(v.mtime)}` : ""}</div></div>
-        ${v.current ? "" : `<a class="btn sm" href="/api/items/${id}/versions/${v.id}/file" target="_blank" rel="noopener">${icon("eye")} Open</a><button class="sm" data-act="verRestore" data-id="${id}" data-v="${v.id}">Put back</button>`}</div>`).join("")}</div>`;
+        ${v.current ? "" : `<a class="btn sm" href="/api/items/${id}/versions/${v.id}/file" target="_blank" rel="noopener">${icon("eye")} Open</a>${canManage() ? `<button class="sm" data-act="verRestore" data-id="${id}" data-v="${v.id}">Put back</button>` : ""}`}</div>`).join("")}</div>`;
   }),
   verRestore: el => guard(async () => {
     if (!confirm("Put this version back? The file as it is now is kept as a version too, so you can undo it.")) return;
