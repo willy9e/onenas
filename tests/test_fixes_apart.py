@@ -548,3 +548,22 @@ def test_nothing_is_filed_out_of_the_private_folder_of_an_account_thats_turned_o
     assert cl.delete(f"/api/accounts/{ann}").status_code == 200
     with db.connect() as c:
         assert organize.allowed(c, "Users/Ann/In/power.pdf", "Apart/Bills/power.pdf")
+
+
+def test_what_isnt_there_for_an_account_isnt_put_in_an_album_or_shared_by_it(cl):
+    """An album took a picture that its maker hides, by its number, and showed it to whoever the album is shared with.
+    And a locked folder, which no link can be made to, was shared with other accounts, who then saw it named."""
+    bob, teen = _account(cl, "Bob"), _account(cl, "Teen")
+    assert cl.put(f"/api/accounts/{teen}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    lake, party = _photo("Apart/lake.jpg"), _photo("Apart/party.jpg", sensitive=True)
+    bobs, teens = _signin("Bob"), _signin("Teen")
+    aid = teens.post("/api/albums", json={"name": "Summer", "items": [lake, party]}).json()["id"]
+    assert teens.put(f"/api/albums/{aid}", json={"add": [party]}).json()["added"] == 0
+    assert teens.put(f"/api/albums/{aid}/share", json={"users": [bob]}).status_code == 200
+    assert [i["id"] for i in bobs.get(f"/api/albums/{aid}").json()["items"]] == [lake]
+    _file("Apart/IDs/passport.txt")
+    assert cl.post("/api/locked", json={"path": "Apart/IDs"}).status_code == 200
+    for who in (cl, teens):
+        r = who.post("/api/shared/folders", json={"path": "Apart/IDs", "users": [bob]})
+        assert (r.status_code, r.json()["detail"]) == (400, "Locked folders can't be shared")
+    assert bobs.get("/api/shared").json()["folders"] == [] and cl.post("/api/shared/folders", json={"path": "Apart", "users": [bob]}).status_code == 200

@@ -17,7 +17,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 
-from . import accounts, db, delivery, organize, sensitive, thumbs
+from . import accounts, db, delivery, locked, organize, sensitive, thumbs
 from .routes.common import _ids
 
 router = APIRouter()
@@ -197,8 +197,7 @@ def create_album(body: dict = Body(...)):
 
 
 def _add(c, aid: int, ids: list[int]) -> int:
-    rows = c.execute("SELECT id, path FROM items WHERE id = ANY(%s)", (ids,)).fetchall()
-    ok = [r["id"] for r in accounts.visible([dict(r) for r in rows])]
+    ok = accounts.seen(c, ids)
     for i in ok:
         c.execute("INSERT INTO album_items (album_id, item_id, added_by) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (aid, i, me()))
     return len(ok)
@@ -379,6 +378,8 @@ def share_folder(body: dict = Body(...)):
     users = set(_ids(body, "users", what="account numbers"))
     uid = my_id()
     with db.connect() as c:
+        if locked.is_locked(c, path):
+            raise HTTPException(400, "Locked folders can't be shared")
         valid = {r["id"] for r in c.execute("SELECT id FROM users WHERE id = ANY(%s) AND NOT disabled", (list(users),))}
         valid.discard(uid if uid is not None else -1)
         for u in valid:
