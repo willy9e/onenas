@@ -253,3 +253,19 @@ def test_the_biggest_folder_of_all_had_just_got_another_name(nas, other, monkeyp
         scanner.look_first(c)
         assert not changes.held(c) and organize.recover(c) == 1
     assert [_at(f"All of it/{n}.jpg") for n in range(25)] == ids
+
+
+def test_a_private_folder_gets_its_own_name_and_no_other(nas, other, monkeypatch):
+    """Ann is Anna now, and OneNAS was stopped before her folder was. As that's finished after the start, she signs in, and for who has
+    no folder yet one is made: hers isn't "Anna (2)" for that, which would be nobody's. It has its turn once more."""
+    from onenas import accounts, db, organize
+    uid = nas.post("/api/accounts", json={"name": "Ann", "password": "Another-Strong-Pass-88", "role": "editor"}).json()["id"]
+    i = _known("Users/Ann/Letters/a.jpg")
+    known = _renamed(_knows(i), "Ann", "Anna")
+    stops(other, nas, "_transfer", f"cl.put('/api/accounts/{uid}', json={{'name': 'Anna'}})")
+    transfer = organize._transfer
+    with monkeypatch.context() as m, db.connect() as c:
+        m.setattr(organize, "_transfer", lambda *a: (accounts.ensure_home("Anna"), transfer(*a)))
+        assert organize.recover(c) == 0
+    _settle(monkeypatch)
+    assert os.listdir(_full("Users")) == ["Anna"] and _at("Users/Anna/Letters/a.jpg") == i and _knows(i) == known

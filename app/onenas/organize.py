@@ -1225,7 +1225,7 @@ def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
         here = os.path.lexists(_full(src))
     # The account has its new name already, or the copy is out of its original's place: this is what was left to do
     if here and (what == "home" and not there or what == "unconvert" and m["target"] and not os.path.lexists(_full(m["target"]))):
-        _go(conn, m, dst)
+        _go(conn, m, dst, what != "home")
         here, there = False, True
     if there and not here:
         if what == "trash" and m["target"] and m["target"] not in off and not os.path.lexists(_full(m["target"])):
