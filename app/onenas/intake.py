@@ -19,7 +19,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import automations, cloud, config, db, keeplog, mail, organize, scanner, tasks
+from . import activity, automations, cloud, config, db, keeplog, mail, organize, scanner, tasks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("onenas.intake")
@@ -140,6 +140,8 @@ def _put_back(original, rel, why):
     try:
         back = organize._move(original, rel)        # never over a file that has its name by now: beside it, then
     except (OSError, organize.MoveError) as e:
+        # In the activity log too: the index forgets a file that isn't in its folder, and what's said with it goes along
+        activity.log("system", f"The scan {rel} is in {original} now: its searchable copy couldn't be saved, and it couldn't be put back", who="")
         return (f"the scan is in {original} now: its searchable copy couldn't be saved ({why}), "
                 f"and it couldn't be put back where it was ({getattr(e, 'strerror', None) or e})")
     now = "the scan was left as it was" if back == rel else f"the scan is named {posixpath.basename(back)} now, as another file has taken its name"
@@ -152,7 +154,8 @@ def make_searchable(rel):
     full = _full(rel)
     ext = os.path.splitext(rel)[1].lower()
     folder = os.path.dirname(full)
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".onenas-") as tmp:
+    # ignore_cleanup_errors: when the drive goes, clearing this away fails too, and that would be all that's said of the scan
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".onenas-", ignore_cleanup_errors=True) as tmp:
         out = os.path.join(tmp, "out.pdf")
         if ext == ".pdf":
             if not pdf_needs_ocr(full):
@@ -179,7 +182,8 @@ def convert_item(conn, item):
     try:
         new_rel, original = make_searchable(item["path"])
     except Exception as e:              # whatever it is (see process_inbox)
-        conn.execute("UPDATE items SET ocr_state='failed', ocr_error=%s, pdf_lock=CASE WHEN %s THEN coalesce(pdf_lock, 'ask') ELSE pdf_lock END WHERE id=%s",
+        # seen_at, as below: the scan may have been away from its folder for a moment
+        conn.execute("UPDATE items SET ocr_state='failed', ocr_error=%s, seen_at=now(), pdf_lock=CASE WHEN %s THEN coalesce(pdf_lock, 'ask') ELSE pdf_lock END WHERE id=%s",
                      (str(e)[:300], isinstance(e, LockedPdf), item["id"]))
         log.warning("couldn't make %s searchable: %s", item["path"], e)
         return False
@@ -250,10 +254,10 @@ def restore(conn, conv_id):
 
 
 # ---------------------------------------------------------------- inbox
-def _remember(conn, rel, result):
-    try:
-        st = os.stat(_full(rel))
-    except OSError:
+def _remember(conn, rel, result, was=None):
+    """This file has been looked at, as it is now, or as it `was` when it was tried."""
+    st = was or _stat(rel)
+    if not st:
         return
     conn.execute("INSERT INTO intake_seen (path, size, mtime, result) VALUES (%s, %s, %s, %s) "
                  "ON CONFLICT (path) DO UPDATE SET size=EXCLUDED.size, mtime=EXCLUDED.mtime, "
@@ -289,8 +293,9 @@ def process_inbox(conn, limit=5):
     done = 0
     for rel in files[:limit]:
         ext = os.path.splitext(rel)[1].lower()
-        result = "seen"
+        result, was = "seen", None
         if config.OCR_INBOX and (ext == ".pdf" or ext in SCAN_IMAGE_EXT):
+            tried = _stat(rel)
             try:
                 new_rel, original = make_searchable(rel)
                 if new_rel:
@@ -304,8 +309,8 @@ def process_inbox(conn, limit=5):
                 # Whatever it is: a picture too large to be opened isn't an OSError. Left out of here it would end the round
                 # with this file not remembered, and so the next one, and mail and the rest of the inbox would never have their turn
                 log.warning("inbox: couldn't make %s searchable: %s", rel, e)
-                result = f"ocr failed: {e}"[:200]
-        _remember(conn, rel, result)
+                result, was = f"ocr failed: {e}"[:200], tried       # not the next scan, which can have its name by now
+        _remember(conn, rel, result, was)
         done += 1
     if done:
         scanner.scan(conn, sub=inbox)
