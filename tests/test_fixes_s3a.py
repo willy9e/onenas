@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from conftest import client, reset_db
+from conftest import TEST_PASSWORD, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -183,8 +183,10 @@ def test_browse_doesnt_tell_other_accounts_that_a_locked_folder_is_there(cl):
         assert locked == {"path": inside, "folders": [], "files": [], "missing": True}
         assert never == {**locked, "path": inside + "x"}
     assert "missing" not in ed.get("/api/browse?path=S3a/Open").json()
-    mine = cl.get("/api/browse?path=S3a/Vault").json()                 # the owner is shown it's there (and opens it with the password)
-    assert "missing" not in mine and [f["name"] for f in mine["folders"]] == ["Inner"]
+    mine = cl.get("/api/browse?path=S3a/Vault").json()                 # the owner is shown it's there, and what's in it once it's opened with the password
+    assert "missing" not in mine and mine["folders"] == []
+    assert cl.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
+    assert [f["name"] for f in cl.get("/api/browse?path=S3a/Vault").json()["folders"]] == ["Inner"]
 
 
 # ---------------------------------------------------------------- the numbers beside the search filters

@@ -3,7 +3,7 @@ import os
 import time
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from psycopg.types.json import Jsonb
 
 from .. import accounts, config, locked, memo, organize, reading, scanner
@@ -255,7 +255,7 @@ BROWSE_MAX = 3000           # the most files of one folder Browse lists. The iPh
 
 
 @router.get("/api/browse")
-def browse(path: str = "", sort: str = "name", hidden: int = 0):
+def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0):
     folder = organize.safe_rel(path, exact=True) if path else ""
     if path and not folder:
         raise HTTPException(400, "bad path")
@@ -285,10 +285,17 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
             (folder, BROWSE_MAX + 1)).fetchall()          # one more than it lists, to know whether there are more
         _live_pairs(c, files)
         lockd = locked.folders(c)
-    if folder and not accounts.is_owner() and not all(_in_reach(at) and not locked.is_locked(None, at, lockd) for at in (folder, _leads(folder, lockd))):
+        leads = (folder, _leads(folder, lockd)) if folder else ()
+        shut = any(locked.is_locked(None, at, lockd) for at in leads) and not locked.is_open(c, request)
+    if folder and not accounts.is_owner() and not all(_in_reach(at) and not locked.is_locked(None, at, lockd) for at in leads):
         # To other accounts a locked folder isn't there, nor somebody's private one that a link on the NAS leads to:
         # the answer a folder that never was gets, word for word
         return {"path": folder, "folders": [], "files": [], "missing": True}
+    if shut:
+        # The owner is told nothing that's in a locked folder, or in what a link leads to in one, before it was opened
+        # with the password in this browser (locked.py): no folder's name either. Empty and not refused: the iPhone
+        # app takes a folder with nothing in it as the one to ask about, and shows its page for the password.
+        return {"path": folder, "folders": [], "files": []}
     # Folders on disk with nothing indexed yet (a new folder, a locked one) still show
     have = {f["name"] for f in folders}
     full = os.path.join(config.DATA_ROOT, folder) if folder else config.DATA_ROOT
