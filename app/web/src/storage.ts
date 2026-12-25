@@ -77,7 +77,7 @@ export function drivesHTML() {
       ${(S.st?.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to leave it out:</div><div class="chips">${(S.st?.top_folders ?? []).filter(f => !out.includes(f)).map(f => `<button class="chip" data-act="drvExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
     <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use Settings → Rules → Organizing.</p>`;
   if (!st || !st.available) return `<p class="small muted">${st && !st.available ? "The list of drives comes from OneNAS's drive health service, which hasn't reported yet (or is turned off with DRIVE_HEALTH=off). If you just installed or updated, give it a minute. If it's still empty, run install.sh on the NAS once to add the service." : "Couldn't load the drives."} ${st ? '<button class="sm" data-act="drvRefresh">Check again</button>' : ""}</p>
-    <p class="small">The main folder is <code>${esc(st?.main ?? "")}</code>.</p>${exclField}`;
+    ${st?.main ? `<p class="small">The main folder is <code>${esc(st.main)}</code>.</p>` : ""}${exclField}`;
   const sys = st.volumes.filter(v => v.system), showSys = !!S._drvSys;
   const vols = st.volumes.filter(v => showSys || !v.system);
   const rows = vols.map(v => {

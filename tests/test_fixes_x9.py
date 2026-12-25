@@ -517,3 +517,43 @@ def test_a_sign_in_that_ran_out_isnt_an_error_for_every_file(cl):
     assert set(asks) == {"ask.ts", "browse.ts", "dom.ts", "offline.ts", "scan.ts", "security.ts"}, asks
     for name, lines in asks.items():
         assert lines[0].startswith("if (r.status === 401) { ") and "toSignIn(r)" in lines[0], (name, lines[0])
+
+
+# ---------------------------------------------------------------- small ones on Settings and in the setup
+def test_a_part_of_settings_is_drawn_again_only_where_it_is():
+    """A new private link, a cloud drive taken off, "Copy now" and "Check now" draw their part of Settings again when the NAS
+    has answered. With another Settings page open by then, that part took the place of everything on it, and in its own place
+    it lost its heading. The box about moving from another NAS, on the setup's first page, came to stand on the next one."""
+    st, up = _src("settings.ts"), _src("updates.ts")
+    draw = _part(st, "export function drawPart(", "\n}")
+    # its section on a Settings page, or the setup's card while that step is the open one. Anywhere else nothing is drawn.
+    assert '$maybe(`#ws-${k}`) ?? (parseHash().route === "setup" && S.step === k ? $maybe("#wz") : null)' in draw
+    assert draw.index("if (!box) return;") < draw.index(":scope > .wsech, :scope > .wsecsub") < draw.index("box.innerHTML = head + html();")
+    assert '<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">' in st and '<p class="muted small wsecsub">' in st
+    acts = st[st.index("export const actions = {"):]
+    for act, part in (("rotate", "connect"), ("cloudRemove", "cloud"), ("cloudSync", "cloud")):
+        assert f'drawPart("{part}", ' in _part(acts, f"  {act}: ", "\n"), act
+    assert 'if (conn) drawPart("cloud", cloudHTML);' in _part(acts, "  cloudAdd: ", "\n  cloudRemove: ")
+    # Updates: the select in it that says when the NAS's tools are refreshed only saves once it's watched again
+    assert 'const redraw = () => { drawPart("updates", updatesHTML); watchSystem(); };' in up
+    for start, end in (("  updCheck: ", "\n"), ("  updApply: ", "\n  }),"), ("export async function pollUpdate()", "\n}")):
+        assert "redraw();" in _part(up, start, end), start
+    assert "sel.onchange = " in _part(up, "export function watchSystem()", "\n}")
+    # and nothing goes round it
+    web = os.path.join(ROOT, "app", "web", "src")
+    for name in sorted(n for n in os.listdir(web) if n.endswith(".ts")):
+        assert "wzPart" not in _src(name) and not re.search(r'(?<!\$)\$\("#wz"\)', _src(name)), name
+    assert 'loadMove().then(() => { if (here()) $maybe("#wz")?.insertAdjacentHTML(' in _part(st, "export async function viewSettings(", "\n}")
+
+
+def test_a_feature_thats_turned_off_isnt_called_on(cl, monkeypatch):
+    """The setup's last page said "Search by meaning: on" as soon as what it needs was on the NAS, also with the feature turned
+    off. And Drives & folders, when it couldn't load the drives, said "The main folder is ." and named none."""
+    from onenas import meaning
+    monkeypatch.setattr(meaning, "ready", lambda: True)
+    assert cl.put("/api/settings", json={"meaning_search": False}).status_code == 200
+    r = cl.get("/api/meaning").json()
+    assert r["ready"] is True and r["on"] is False
+    assert 'm?.ready && m.on ? "on"' in _part(_src("settings.ts"), "export async function doneChecks()", "\n}")
+    none = _part(_src("storage.ts"), "if (!st || !st.available) return ", "const sys = ")
+    assert '${st?.main ? `<p class="small">The main folder is <code>${esc(st.main)}</code>.</p>` : ""}' in none

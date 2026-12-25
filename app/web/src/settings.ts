@@ -60,7 +60,14 @@ SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of 
 
 export const groupOf = (k: string) => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
 
-export const wzPart = (k: string) => $maybe(`#ws-${k}`) || $("#wz");
+/** Draws a part of Settings again, below its heading: in its section on a Settings page, or on the setup's card while that step is the open one.
+ *  The NAS may only have answered once another page was opened. That part isn't on the screen then, and what is stays as it is. */
+export function drawPart(k: string, html: () => string) {
+  const box = $maybe(`#ws-${k}`) ?? (parseHash().route === "setup" && S.step === k ? $maybe("#wz") : null);
+  if (!box) return;
+  const head = $$(":scope > .wsech, :scope > .wsecsub", box).map(x => x.outerHTML).join("");
+  box.innerHTML = head + html();
+}
 
 /** A setting's current value, typed by name (see settings-types.ts) */
 export const V = <K extends SettingKey>(k: K): SettingValues[K] => need(S.st, "Settings").values[k];
@@ -101,7 +108,7 @@ export async function viewSettings(params: Params, rest?: string) {
       <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
   const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
   tuck();
-  if (wizard && S.step === "welcome") loadMove().then(() => $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`));
+  if (wizard && S.step === "welcome") loadMove().then(() => { if (here()) $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`); });
   if (S.step === "ai") smartDraw();
   if (S.step === "done") doneChecks();
   if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
@@ -302,7 +309,7 @@ export function wzCollect() {
 
 export async function doneChecks() {
   const m = await api<Smart>("/api/meaning").catch(() => null);
-  const out = [`Search by meaning: ${m?.ready ? "on" : m?.downloading ? "downloading" : '<span class="muted">off</span>'}`, `AI: ${hasAddon("ai") ? "added" : '<span class="muted">not added (you can later, in Add-ons)</span>'}`,
+  const out = [`Search by meaning: ${m?.ready && m.on ? "on" : m?.downloading ? "downloading" : '<span class="muted">off</span>'}`, `AI: ${hasAddon("ai") ? "added" : '<span class="muted">not added (you can later, in Add-ons)</span>'}`,
     `Immich: ${V("immich_url") ? "set" : '<span class="muted">skipped</span>'} · Password: on`];
   const el = $("#doneChecks"); if (el) el.innerHTML = out.map(x => `<div class="small" style="margin:4px 0">${x}</div>`).join("");
 }
@@ -378,7 +385,7 @@ export const actions = {
   }),
   smartOn: el => guard(async () => { await api(`/api/${el.dataset.w}/setup`, { method: "POST" }); await smartDraw(); }),
   smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.key ?? ""]: false } }); await smartDraw(); }),
-  rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("connect").innerHTML = connectHTML(); toast("New link made"); }),
+  rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("connect", connectHTML); toast("New link made"); }),
   cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim(), msg = $("#cdMsg");
     msg.innerHTML = '<span class="muted">Checking…</span>';
     try { await api("/api/cloud", { method: "POST", body: { name, type: $<HTMLInputElement>("#cdType").value, folder: $<HTMLInputElement>("#cdFolder").value, dest: $<HTMLInputElement>("#cdDest").value || "", token: $<HTMLInputElement>("#cdTok").value } }); }
@@ -388,10 +395,10 @@ export const actions = {
     const conn = await api<ConnectionsState>("/api/connections").catch(() => null);
     if (conn) S.conn = conn;
     if (msg.isConnected) {                       // the test can take a minute: another page may be open by now
-      if (conn) wzPart("cloud").innerHTML = cloudHTML(); else msg.textContent = "Added. Reload the page to see it.";
+      if (conn) drawPart("cloud", cloudHTML); else msg.textContent = "Added. Reload the page to see it.";
     }
     toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
     if (t.ok) await api("/api/cloud/sync", { method: "POST" }); }),
-  cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}`, { method: "DELETE" }); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); }),
-  cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api<ConnectionsState>("/api/connections"); wzPart("cloud").innerHTML = cloudHTML(); }),
+  cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}`, { method: "DELETE" }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML); }),
+  cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML); }),
 } satisfies Actions;

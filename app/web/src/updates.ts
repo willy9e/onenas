@@ -1,8 +1,7 @@
 import type { UpdateState } from "./state";
 import type { Actions } from "./types";
 import { $, $maybe, api, esc, fmtDateTime, guard, toast } from "./dom";
-import { parseHash } from "./router";
-import { V, wzPart } from "./settings";
+import { V, drawPart } from "./settings";
 import { S } from "./state";
 
 export function refreshUpdatePill() {
@@ -126,14 +125,17 @@ export async function pollUpdate() {
     S.upd = u;
     const busy = !!u.status && ["queued", "running"].includes(u.status.state ?? "");
     if ($("#updStatus")) renderUpdStatus(u);
-    else if (parseHash().rest === "updates") { const wz = wzPart("updates"); if (wz) wz.innerHTML = updatesHTML(); }
+    else redraw();
     if (!busy) { S.updStart = undefined; S.updPct = 0; return; }
   }
 }
 
+/** The Updates part as things are now, if it's the one that's open. The box for the system tools in it is new too, and has to be watched again. */
+const redraw = () => { drawPart("updates", updatesHTML); watchSystem(); };
+
 // What this page's buttons and links do (see events.ts)
 export const actions = {
-  updCheck: () => guard(async () => { const upd = S.upd = await api<UpdateState>("/api/updates/check", { method: "POST" }); if (upd.check && !upd.check.ok) toast(upd.check.message ?? "Couldn't check for updates", 4000); $("#wz").innerHTML = updatesHTML(); S.cfg = await api("/api/config"); refreshUpdatePill(); }),
+  updCheck: () => guard(async () => { const upd = S.upd = await api<UpdateState>("/api/updates/check", { method: "POST" }); if (upd.check && !upd.check.ok) toast(upd.check.message ?? "Couldn't check for updates", 4000); redraw(); S.cfg = await api("/api/config"); refreshUpdatePill(); }),
   updRestart: btn => guard(async () => {
     if (!confirm("Restart OneNAS now? It's back in about half a minute.")) return;
     await api("/api/updates/restart", { method: "POST" });
@@ -151,12 +153,12 @@ export const actions = {
     };
     setTimeout(() => void look(), 3000);
   }),
-  sysNow: () => guard(async () => { const y = await api<UpdateState["system"]>("/api/updates/system", { method: "POST", body: { now: true } }); if (S.upd) S.upd.system = y; $("#sysbox").innerHTML = systemHTML(); watchSystem(); }),
+  sysNow: () => guard(async () => { const y = await api<UpdateState["system"]>("/api/updates/system", { method: "POST", body: { now: true } }); if (S.upd) S.upd.system = y; const b = $maybe("#sysbox"); if (b) b.innerHTML = systemHTML(); watchSystem(); }),
   updApply: () => guard(async () => {
     if (!confirm(`Install ${S.upd?.latest ?? "the update"}? OneNAS will be unavailable for a few minutes while it rebuilds. Your settings and index are kept.`)) return;
     await api("/api/updates/apply", { method: "POST" });
     S.updStart = Date.now(); S.updPct = 0; S.updLogOpen = false;
-    S.upd = await api<UpdateState>("/api/updates"); wzPart("updates").innerHTML = updatesHTML(); pollUpdate();
+    S.upd = await api<UpdateState>("/api/updates"); redraw(); pollUpdate();
   }),
 } satisfies Actions;
 
