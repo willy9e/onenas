@@ -533,6 +533,9 @@ def test_a_files_details_are_boxes_only_for_whoever_may_change_them(cl, tmp_path
     bar = _part(_src("items.ts"), "export function updateBulk() {", "\n}\n")
     assert bar.index("${canManage() ? `<button") < min(bar.index(f'data-act="{a}"') for a in ("bulkAddTag", "bulkRmTag", "bulkCat", "bulkRename"))
     assert '${canManage() ? `<button class="sm" data-act="verRestore"' in _src("safety.ts")
+    # what is read there now can be a long title: it goes on at a word, and only what has no spaces is cut where the line ends
+    css = open(os.path.join(ROOT, "app", "onenas", "static", "app.css")).read()
+    assert "\n.kv div{overflow-wrap:anywhere}\n" in css and ".kv div{word-break" not in css
 
 
 # ---------------------------------------------------------------- Settings, Security

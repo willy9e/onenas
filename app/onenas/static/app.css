@@ -155,7 +155,7 @@ h3{font-size:14px;margin:16px 0 8px;color:var(--muted)}
 .pv pre{white-space:pre-wrap;word-break:break-word;font-size:12.5px;background:var(--bg);padding:10px;border-radius:8px;max-height:300px;overflow:auto;margin:0}
 .kv{display:grid;grid-template-columns:minmax(90px,max-content) 1fr;gap:4px 10px;font-size:13px;margin:10px 0}
 .kv div:nth-child(odd){color:var(--muted)}
-.kv div{word-break:break-all}
+.kv div{overflow-wrap:anywhere}
 .field{margin:12px 0}
 .field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
 .field select,.field input,.field textarea{width:100%}
