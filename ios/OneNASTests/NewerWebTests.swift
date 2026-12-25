@@ -377,6 +377,50 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(row.sensitive, false)
     }
 
+    /// The Library's covers, an episode's still and the rows to carry on with: the NAS says which
+    /// pictures are marked, and those are blurred as a file's square is. An older NAS doesn't say.
+    func testTheLibrarySaysWhichCoversAreSensitive() throws {
+        let read = OneNASClient.decoder
+        func card(_ more: String) throws -> LibCard {
+            try read.decode(LibCard.self, from: Data(#"{"title": "Tide", "grp": "tide", "id": 1, "year": null, "author": null, "rating": null, "added": "2026-12-24T22:45:39-05:00", "n": 1, "seen": 0, "duration": null, "cover": 1, "kind": "show"\#(more)}"#.utf8))
+        }
+        func going(_ more: String) throws -> LibGoing {
+            try read.decode(LibGoing.self, from: Data(#"{"id": 2, "kind": "audiobook", "grp": "g", "title": "The Shore", "series": null, "season": null, "episode": null, "author": "Ada Marsh", "position": 40, "duration": 900\#(more)}"#.utf8))
+        }
+        func one(_ more: String, file: String) throws -> LibOne {
+            try read.decode(LibOne.self, from: Data(#"""
+            {"title": "Tide", "grp": "tide", "id": 1, "n": 1, "seen": 0, "cover": 1, "kind": "show", "genres": [], "overview": null, "next": 1\#(more),
+             "files": [{"id": 1, "title": "Ebb", "season": 1, "episode": 1, "duration": 60, "name": "e1.mkv", "path": "Shows/Tide/e1.mkv", "ext": ".mkv",
+                        "size": 5, "position": 0, "done": false, "place": ""\#(file)}]}
+            """#.utf8))
+        }
+        XCTAssertEqual(try card(#", "sensitive": true"#).sensitive, true)
+        XCTAssertEqual(try card(#", "sensitive": false"#).sensitive, false)
+        XCTAssertEqual(try going(#", "sensitive": true"#).sensitive, true)
+        // A show's poster and an episode's still are two pictures, each with a mark of its own
+        let show = try one(#", "sensitive": false"#, file: #", "sensitive": true"#)
+        XCTAssertEqual(show.sensitive, false)
+        XCTAssertEqual(show.files.map(\.sensitive), [true])
+
+        // An older NAS marks none: every cover is drawn as it comes, as it was
+        XCTAssertNil(try card("").sensitive)
+        XCTAssertNil(try going("").sensitive)
+        let old = try one("", file: "")
+        XCTAssertNil(old.sensitive)
+        XCTAssertEqual(old.files.map(\.sensitive), [nil])
+        for mode in SensitiveMode.allCases {
+            XCTAssertFalse(LibCover.hides(nil, mode: mode, missed: false))
+            XCTAssertFalse(LibCover.hides(false, mode: mode, missed: false))
+        }
+
+        // Blurred unless the account shows them, as a file's square is. Not where there's no picture
+        XCTAssertTrue(LibCover.hides(true, mode: .blur, missed: false))
+        XCTAssertFalse(LibCover.hides(true, mode: .show, missed: false))
+        XCTAssertTrue(LibCover.hides(true, mode: .hide, missed: false))
+        XCTAssertFalse(LibCover.hides(true, mode: .blur, missed: true))
+        XCTAssertFalse(LibCover.hides(true, mode: .hide, missed: true))
+    }
+
     // ---------------------------------------------------------------- a folder that's gone
 
     func testAFolderThatIsNotThereIsNotAnEmptyOne() async throws {

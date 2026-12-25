@@ -409,6 +409,40 @@ struct CoverBlank: View {
     }
 }
 
+/// A cover or a still from the NAS, over `CoverBlank`. One the NAS marked sensitive is drawn under
+/// the veil a file's square has, as this account chose in Photos' options. Not with Photos' "tap to
+/// show": a tap on one here opens the film or plays it, as on the web.
+struct LibCover: View {
+    @Environment(Session.self) private var session
+    var url: URL?
+    var icon: String
+    var big = true
+    /// The NAS marked the picture sensitive. Nil from an older NAS, which doesn't say.
+    var sensitive: Bool?
+    /// The picture's shorter side, for how much it's blurred and how big the mark on it is.
+    var size: CGFloat?
+    /// The mark on a blurred picture. Off where something else stands in its middle, a round to play it by.
+    var eye = true
+    /// For a PDF's first page, which the NAS draws when it has no picture of it yet: see `Pictures.image`.
+    var oneAtATime = false
+    /// The NAS was asked for the picture and had none.
+    @State private var missed = false
+
+    var body: some View {
+        let hides = Self.hides(sensitive, mode: session.config?.sensitiveMode ?? .blur, missed: missed)
+        RemoteImage(url: url, oneAtATime: oneAtATime, missed: $missed) { CoverBlank(icon: icon, big: big) }
+            .veiled(hides, size: size)
+            .overlay { if hides, eye { VeilMark(size: size) } }
+    }
+
+    /// Whether the picture is drawn blurred: one the NAS marked, unless the account shows those. Not
+    /// where the NAS had no picture to give, as it has none for an account that hides them: the blank
+    /// stands as it is. An older NAS marks none, and its covers are drawn as they come.
+    nonisolated static func hides(_ sensitive: Bool?, mode: SensitiveMode, missed: Bool) -> Bool {
+        !missed && mode.veils(sensitive)
+    }
+}
+
 struct LibPoster: View {
     @Environment(Session.self) private var session
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -430,7 +464,10 @@ struct LibPoster: View {
             Color.clear
                 .aspectRatio(card.isSquare ? 1 : 2 / 3, contentMode: .fit)
                 // A PDF's cover is its first page, which the NAS draws when it has no picture of it yet
-                .overlay { RemoteImage(url: session.client?.libraryCoverURL(card.cover), oneAtATime: card.kind == "book") { CoverBlank(icon: card.icon) } }
+                .overlay {
+                    LibCover(url: session.client?.libraryCoverURL(card.cover), icon: card.icon, sensitive: card.sensitive, size: width,
+                             oneAtATime: card.kind == "book")
+                }
                 .frame(width: width)
                 .clipShape(shape)
                 .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))

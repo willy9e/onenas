@@ -118,6 +118,26 @@ struct RemoteImage<Placeholder: View>: View {
     }
 }
 
+extension View {
+    /// Nudity the NAS found is blurred in lists, as the web app blurs it until it's opened: its blur
+    /// and its washed-out colors, opaque so the edges don't fade into the tile. `size` is the
+    /// picture's shorter side, where that's known. `VeilMark` goes over it.
+    func veiled(_ hides: Bool, size: CGFloat?) -> some View {
+        blur(radius: hides ? min(22, max(10, (size ?? 100) * 0.22)) : 0, opaque: hides)
+            .saturation(hides ? 0.6 : 1)
+    }
+}
+
+/// What stands on a picture that's blurred for being sensitive.
+struct VeilMark: View {
+    /// The picture's shorter side, as `veiled` takes it.
+    var size: CGFloat?
+
+    var body: some View {
+        Image(systemName: "eye.slash.fill").font(.system(size: (size ?? 78) * 0.3)).foregroundStyle(.white.opacity(0.9))
+    }
+}
+
 /// A file's square: its picture, its first page as a sheet of paper, or an icon for its kind.
 struct ItemThumb: View {
     @Environment(Session.self) private var session
@@ -148,13 +168,10 @@ struct ItemThumb: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Theme.shared.chip)
                 }
-                // Nudity the NAS found is blurred in lists, as the web app blurs it until it's opened:
-                // its blur and its washed-out colors, opaque so the edges don't fade into the tile.
-                .blur(radius: hides ? min(22, max(10, (size ?? 100) * 0.22)) : 0, opaque: hides)
-                .saturation(hides ? 0.6 : 1)
+                .veiled(hides, size: size)
             }
             .overlay {
-                if hides { Image(systemName: "eye.slash.fill").font(.system(size: (size ?? 78) * 0.3)).foregroundStyle(.white.opacity(0.9)) }
+                if hides { VeilMark(size: size) }
             }
             .overlay(alignment: .bottomLeading) {
                 if item.kind == "video", size == nil || (size ?? 0) >= 60 {

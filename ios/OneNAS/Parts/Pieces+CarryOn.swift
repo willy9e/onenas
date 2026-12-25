@@ -215,7 +215,7 @@ struct GoingTile: View {
         let width = min(coverWidth, LibPoster.widest)
         VStack(alignment: .leading, spacing: 4) {
             Button(action: start) {
-                GoingCover(going: going, width: width)
+                GoingCover(going: going, width: width, eye: false)
                     .overlay { mark }
                     .contentShape(Rectangle())
             }
@@ -306,10 +306,13 @@ private struct GoingCover: View {
     var going: LibGoing
     var width: CGFloat
     var bar = true
+    /// A blurred cover's mark. Off on a tile, where the round that starts it stands in its place.
+    var eye = true
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: width > 80 ? 10 : 8, style: .continuous)
-        RemoteImage(url: session.client?.libraryCoverURL(going.id), oneAtATime: going.kind == "book") { CoverBlank(icon: going.icon, big: width > 80) }
+        LibCover(url: session.client?.libraryCoverURL(going.id), icon: going.icon, big: width > 80, sensitive: going.sensitive, size: width, eye: eye,
+                 oneAtATime: going.kind == "book")
             .frame(width: width, height: going.kind == "audiobook" ? width : width * 1.5)
             .overlay(alignment: .bottom) {
                 if bar, let share = going.share, share > 0 {

@@ -101,7 +101,8 @@ struct LibraryOneView: View {
         let width: CGFloat = 116
         return VStack(alignment: .leading, spacing: 16) {
             layout {
-                RemoteImage(url: session.client?.libraryCoverURL(one.cover), oneAtATime: ref.tab == "books") { CoverBlank(icon: Self.icon(for: ref.tab)) }
+                LibCover(url: session.client?.libraryCoverURL(one.cover), icon: Self.icon(for: ref.tab), sensitive: one.sensitive, size: width,
+                         oneAtATime: ref.tab == "books")
                     .frame(width: width, height: ref.tab == "audiobooks" ? width : width * 1.5)
                     .clipShape(shape)
                     .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))
@@ -606,10 +607,11 @@ private struct EpisodeRow: View {
     }
 
     private var still: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous), width: CGFloat = 112
         return Color.clear
             .aspectRatio(16 / 9, contentMode: .fit)
-            .overlay { RemoteImage(url: session.client?.thumbURL(file.id)) { CoverBlank(icon: "film", big: false) } }
+            // The still is a picture from the episode itself: it's the file that's marked, not a cover
+            .overlay { LibCover(url: session.client?.thumbURL(file.id), icon: "film", big: false, sensitive: file.sensitive, size: width * 9 / 16) }
             .overlay(alignment: .bottomLeading) {
                 Image(systemName: "play.fill").font(.caption2).foregroundStyle(.white).padding(5)
                     .background(.black.opacity(0.55), in: Circle()).padding(5)
@@ -617,7 +619,7 @@ private struct EpisodeRow: View {
             .overlay(alignment: .bottom) {
                 if let share = LibraryOneView.share(of: file) { Meter(share: share, warns: false).padding(.horizontal, 5).padding(.bottom, 4) }
             }
-            .frame(width: 112)
+            .frame(width: width)
             .clipShape(shape)
             .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))
             // Watched is quieter, as the web app dims it

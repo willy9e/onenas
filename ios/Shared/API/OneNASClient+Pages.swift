@@ -320,6 +320,9 @@ struct LibCard: Codable, Sendable, Identifiable, Hashable {
     var seen: Int
     var duration: Double?
     var cover: Int
+    /// The cover is marked sensitive: it's blurred for an account that blurs those. Nil from an
+    /// older NAS, which doesn't say: the cover is drawn as it comes.
+    var sensitive: Bool?
 }
 
 struct LibGoing: Codable, Sendable, Identifiable, Hashable {
@@ -333,6 +336,8 @@ struct LibGoing: Codable, Sendable, Identifiable, Hashable {
     var author: String?
     var position: Double
     var duration: Double?
+    /// Its picture is marked sensitive, as a `LibCard`'s is.
+    var sensitive: Bool?
 }
 
 struct Library: Codable, Sendable {
@@ -364,6 +369,8 @@ struct LibFile: Codable, Sendable, Identifiable, Hashable {
     var done: Bool
     /// Where a book was left, in the reader's own words: a chapter and how far down it, or a page.
     var place: String? = nil
+    /// The file itself is marked sensitive: an episode's still is a picture from it. Nil from an older NAS.
+    var sensitive: Bool? = nil
 
     var item: Item { Item(id: id, path: path, name: name, ext: ext, kind: nil, size: size, title: title) }
 }
@@ -386,6 +393,8 @@ struct LibOne: Codable, Sendable {
     var seen: Int?
     /// All of it, in seconds.
     var duration: Double?
+    /// The cover is marked sensitive, as a `LibCard`'s is.
+    var sensitive: Bool?
 }
 
 struct ComicBook: Codable, Sendable {
