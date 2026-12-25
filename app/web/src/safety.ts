@@ -15,22 +15,25 @@ export function integrityCard(g: Integrity) {
     <div class="small" style="margin-top:4px">${g.checked.toLocaleString()} of ${g.files.toLocaleString()} files (${pct}%) re-read and matched in the last ${g.days} days${g.last ? ` · last ${ago(g.last)}` : ""}.
       <span class="muted">Each file is re-read every ${g.days} days, slowly, and compared with how it was when OneNAS first read it. A file that changed while its size and date didn't was damaged, not edited.</span></div>
     ${g.issues.length ? `<div class="list" style="margin-top:8px">${g.issues.map(x => `<div class="it"><div class="grow"><div class="name">${x.item_id ? `<a href="javascript:void 0" data-act="open" data-id="${x.item_id}">${esc(x.path)}</a>` : esc(x.path)}</div>
-        <div class="path">Found ${fmtDate(x.found_at)}${x.size != null ? ` · ${fmtBytes(x.size)}` : ""} · ${x.has_good_copy ? "OneNAS has a good copy" : "no copy kept: restore it from your backup"}</div></div>
+        <div class="path">Found ${fmtDate(x.found_at)}${x.size != null ? ` · ${fmtBytes(x.size)}` : ""} · ${x.unreadable ? "can't be read · " : ""}${x.has_good_copy ? "OneNAS has a good copy" : "no copy kept: restore it from your backup"}</div></div>
         <div class="row" style="gap:6px">${x.has_good_copy ? `<button class="sm primary" data-act="intgRestore" data-id="${x.id}">Put back the good copy</button>` : ""}
-          <button class="sm" data-act="intgAccept" data-id="${x.id}" title="You changed it with something that kept its date">It's fine</button></div></div>`).join("")}</div>
+          <button class="sm" data-act="intgAccept" data-id="${x.id}" title="${x.unreadable ? "You've put a good copy in its place" : "You changed it with something that kept its date"}">It's fine</button></div></div>`).join("")}</div>
       <p class="small muted" style="margin-top:8px">More than one or two of these, or new ones every month, usually means a disk or memory is failing: check Drives below and the NAS's own disk health.</p>` : ""}</div>`;
 }
 
+/** What the check found of its files: they changed without being saved, or the disk doesn't give them back */
+const found = (g: Integrity) => { const n = g.issues.filter(x => x.unreadable).length; return !n ? "changed by itself" : n === g.issues.length ? "can't be read" : "changed by itself or can't be read"; };
+
 /** Home: a line in Storage & backups when the check found something */
 export const integrityHomeRow = (g: Integrity | null) => g && g.issues.length
-  ? `<div class="hrow">${icon("shield")}<span class="grow"><b class="warnt">${g.issues.length} file${g.issues.length === 1 ? "" : "s"} changed by itself</b></span><a class="small" href="#/status">See</a></div>` : "";
+  ? `<div class="hrow">${icon("shield")}<span class="grow"><b class="warnt">${g.issues.length} file${g.issues.length === 1 ? "" : "s"} ${found(g)}</b></span><a class="small" href="#/status">See</a></div>` : "";
 
 /** A file's details: its kept versions */
 export const versionsHTML = (it: Item) => (it.versions ?? 0) > 1
   ? `<h3>Earlier versions <span class="muted small">${(it.versions ?? 1) - 1}</span></h3><div id="pvver"><button class="sm" data-act="verShow" data-id="${it.id}">Show them</button></div>` : "";
 
 export const damagedHTML = (it: Item) => it.damaged
-  ? `<div class="note small err">${icon("shield")} The bit-rot check found this file changed without being saved, a sign of damage.${mayOpen("status") ? ' <a href="#/status">See Status</a>.' : ""}</div>` : "";
+  ? `<div class="note small err">${icon("shield")} The bit-rot check found this file changed without being saved, or couldn't read it: a sign of damage.${mayOpen("status") ? ' <a href="#/status">See Status</a>.' : ""}</div>` : "";
 
 /** Settings → Backups: the bit-rot check and versions */
 export function safetyHTML(vs: VersionsSummary | null) {

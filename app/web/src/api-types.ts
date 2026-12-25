@@ -1214,13 +1214,14 @@ export interface Artist {
   cover: number | null;
 }
 
-/** A file whose contents changed while its size and date stayed the same. */
+/** A file whose contents changed while its size and date stayed the same, or that can't be read any more. */
 export interface IntegrityIssue {
   id: number;
   item_id: number | null;
   path: string;
   size: number | null;
   found_at: string;
+  unreadable: boolean;
   has_good_copy: boolean;
 }
 

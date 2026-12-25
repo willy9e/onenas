@@ -2,8 +2,9 @@
 taken when OneNAS first read them.
 
 A file whose size and date are unchanged but whose contents differ was changed without anyone
-saving it: a failing disk, a bad cable or memory, or silent corruption. Those are reported on
-Status and as an alert, with the good copy offered back when an earlier version has it.
+saving it: a failing disk, a bad cable or memory, or silent corruption. So was one that's there
+and that the disk doesn't give back any more. Those are reported on Status and as an alert, with
+the good copy offered back when an earlier version has it.
 
 Runs in the worker (which only reads files). Each file is checked every INTEGRITY_DAYS days,
 reading at most about READ_MB_S MB a second so it never slows the NAS down. Files over 64 MB are
@@ -24,15 +25,20 @@ router = APIRouter()
 
 READ_MB_S = 30
 BATCH = 200
+UNREAD = ""             # what a problem says was `found` in a file that couldn't be read at all: nobody knows what it holds
+# For a query on items: is due a check. Never checked, or not for INTEGRITY_DAYS (the query's value); files from before
+# this check existed count from when OneNAS first saw them. One that couldn't be checked at its last try waits a day for
+# the next: it isn't checked, so it stays due, and it would be first in line again each round.
+DUE = """status = 'done' AND hash IS NOT NULL AND size > 0
+         AND coalesce(verified_at, added_at, '2000-01-01') < now() - make_interval(days => %s)
+         AND coalesce(verify_tried, '2000-01-01') < now() - interval '1 day'"""
+_silent: dict[tuple[int, str], float] = {}      # the drives that didn't answer, and when that was (_drive_answers)
 
 
 def due(conn, limit=BATCH) -> list[dict[str, Any]]:
-    """Files due a check: never checked, or not for INTEGRITY_DAYS. Files from before this check
-    existed count from when OneNAS first saw them."""
-    return conn.execute("""SELECT id, path, size, mtime, hash FROM items
-                           WHERE status = 'done' AND hash IS NOT NULL AND size > 0
-                             AND coalesce(verified_at, added_at, '2000-01-01') < now() - make_interval(days => %s)
-                           ORDER BY coalesce(verified_at, added_at, '2000-01-01'), id LIMIT %s""",
+    """Files due a check (DUE), the longest unchecked first."""
+    return conn.execute(f"""SELECT id, path, size, mtime, hash FROM items WHERE {DUE}
+                            ORDER BY coalesce(verified_at, added_at, '2000-01-01'), id LIMIT %s""",
                         (config.INTEGRITY_DAYS, limit)).fetchall()
 
 
@@ -42,8 +48,69 @@ def _same_stat(it, st) -> bool:
     return abs(datetime.fromtimestamp(st.st_mtime, timezone.utc).timestamp() - it["mtime"].timestamp()) < 1.0
 
 
+def _from_disk(f, n: int) -> bytes:
+    """A file's first bytes, read from the disk and not from the NAS's memory, as far as that can be asked for."""
+    drop = getattr(os, "posix_fadvise", None)                   # Linux has it, and not for every kind of drive
+    try:
+        if drop:
+            drop(f.fileno(), 0, n, getattr(os, "POSIX_FADV_DONTNEED", 4))
+    except OSError:
+        pass
+    return f.read(n)
+
+
+def _drive_answers(conn, it, st) -> bool:
+    """After a file couldn't be read: does the drive it's on still give other files back? A drive that's pulled out
+    while OneNAS runs, or a share that goes away, can look for hours as if all its folders and files were there, and
+    reading any of them fails, just as with a damaged file. So a few others that were read not long ago are read again.
+    False when none of them can be: then it isn't this file. True too when there's no other to try."""
+    from . import locked
+    top = it["path"].split("/", 1)[0] if "/" in it["path"] else ""
+    if time.time() - _silent.get((st.st_dev, top), 0) < 600:   # found out for the file before this one
+        return False
+    tried = 0
+    for r in conn.execute("""SELECT path FROM items WHERE id <> %s AND size > 0 AND verify_tried IS NULL AND path LIKE %s
+                             ORDER BY verified_at DESC NULLS LAST, id LIMIT 30""", (it["id"], locked._like(top) if top else "%")).fetchall():
+        try:
+            with open(os.path.join(config.DATA_ROOT, r["path"]), "rb", buffering=0) as f:
+                if os.fstat(f.fileno()).st_dev != st.st_dev:
+                    continue                    # on another drive
+                if _from_disk(f, 64 * 1024):
+                    return True
+                continue                        # empty by now, which says nothing
+        except FileNotFoundError:
+            continue                            # deleted since the last scan: nor does that
+        except OSError:
+            pass
+        tried += 1
+        if tried >= 3:
+            break
+    if tried:
+        _silent[(st.st_dev, top)] = time.time()
+    return not tried
+
+
+def _read(conn, it, full, st) -> str | None:
+    """The file's checksum now. UNREAD when it's there and the disk doesn't give it back, at two tries: a cable that
+    sits loose makes one fail. None when it couldn't be read and that says nothing about the file itself: its drive
+    was pulled out in the middle of this, or OneNAS may not read it any more."""
+    for _ in range(2):
+        try:
+            return extract.file_hash(full, st.st_size)
+        except OSError as e:
+            log.info("couldn't read %s for the bit-rot check: %s", it["path"], e)
+            try:
+                there = _same_stat(it, os.stat(full))
+            except OSError:
+                there = False
+            if not there or isinstance(e, PermissionError) or not _drive_answers(conn, it, st):
+                return None
+    return UNREAD
+
+
 def check_one(conn, it) -> str:
-    """'ok', 'changed' (an ordinary edit: the scanner reads it again), 'gone', or 'bad'."""
+    """'ok', 'changed' (an ordinary edit: the scanner reads it again), 'gone', 'bad' (it changed without its date
+    changing) or 'unreadable' (it's there, and the disk doesn't give it back)."""
     full = os.path.join(config.DATA_ROOT, it["path"])
     try:
         st = os.stat(full)
@@ -51,20 +118,30 @@ def check_one(conn, it) -> str:
         return "gone"
     if not _same_stat(it, st):
         return "changed"
-    try:
-        now = extract.file_hash(full, st.st_size)
-    except OSError as e:
-        log.info("couldn't read %s for the bit-rot check: %s", it["path"], e)
-        return "gone"
+    now = _read(conn, it, full, st)
+    was = conn.execute("SELECT id, found FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (it["id"],)).fetchone()
+    if not now:
+        # It isn't checked, and is tried again in a day. One that's there and can't be read is a problem like one that
+        # changed: reported once, and open until it reads again or its good copy is put back.
+        if now == UNREAD and not was:
+            conn.execute("INSERT INTO integrity_issues (item_id, path, expected, found, size) VALUES (%s, %s, %s, %s, %s)",
+                         (it["id"], it["path"], it["hash"], UNREAD, it["size"]))
+            log.warning("bit-rot check: %s is there and the disk doesn't give it back", it["path"])
+        conn.execute("UPDATE items SET verify_tried = now() WHERE id = %s", (it["id"],))       # its row last, as in accept
+        return "gone" if now is None else "unreadable"
     if now == it["hash"]:
-        conn.execute("UPDATE items SET verified_at = now() WHERE id = %s", (it["id"],))
+        if was and was["found"] == UNREAD:      # the disk gives it back again, as it was
+            conn.execute("UPDATE integrity_issues SET resolved = 'sound', resolved_at = now() WHERE id = %s", (was["id"],))
+        conn.execute("UPDATE items SET verified_at = now(), verify_tried = NULL WHERE id = %s", (it["id"],))
         return "ok"
     # Same size and date, different contents. Report it once (it stays open until you say).
-    if not conn.execute("SELECT 1 FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (it["id"],)).fetchone():
+    if not was:
         conn.execute("INSERT INTO integrity_issues (item_id, path, expected, found, size) VALUES (%s, %s, %s, %s, %s)",
                      (it["id"], it["path"], it["hash"], now, it["size"]))
         log.warning("bit-rot check: %s changed without its date changing", it["path"])
-    conn.execute("UPDATE items SET verified_at = now() WHERE id = %s", (it["id"],))
+    elif was["found"] == UNREAD:                # it reads again, and isn't what it was
+        conn.execute("UPDATE integrity_issues SET found = %s WHERE id = %s", (now, was["id"]))
+    conn.execute("UPDATE items SET verified_at = now(), verify_tried = NULL WHERE id = %s", (it["id"],))
     return "bad"
 
 
@@ -106,7 +183,24 @@ def loop():
 
 
 def new_issues(conn, since_id: int) -> list[dict[str, Any]]:
-    return conn.execute("SELECT id, path FROM integrity_issues WHERE resolved IS NULL AND id > %s ORDER BY id", (since_id,)).fetchall()
+    return conn.execute("SELECT id, path, found FROM integrity_issues WHERE resolved IS NULL AND id > %s ORDER BY id", (since_id,)).fetchall()
+
+
+def alerts(new: list[dict[str, Any]]) -> list[tuple[str, str, str, str, str]]:
+    """What's told of these new problems (new_issues): of the files that changed, and of those that can't be read."""
+    out = []
+    for unread in (False, True):
+        rows = [g for g in new if (g["found"] == UNREAD) == unread]
+        if not rows:
+            continue
+        what = rows[0]["path"] if len(rows) == 1 else f"{len(rows)} files, starting with {rows[0]['path']}"
+        if unread:
+            out.append(("A file can't be read", f"{what}{' is' if len(rows) == 1 else ', are'} there but can't be read: the disk gives an error "
+                        "instead. That's a sign of a failing disk. See Status.", "#/status", "disk", "high"))
+        else:
+            out.append(("A file changed by itself", f"{what} changed without being saved (same size and date). "
+                        "That's a sign of a failing disk or memory. See Status.", "#/status", "disk", "high"))
+    return out
 
 
 # ---------------------------------------------------------------- the API
@@ -114,14 +208,15 @@ def new_issues(conn, since_id: int) -> list[dict[str, Any]]:
 def status():
     """How far the check has got, and what it found."""
     with db.connect() as c:
-        s = c.execute("""SELECT count(*) AS files,
-                                 count(*) FILTER (WHERE verified_at > now() - make_interval(days => %s)) AS checked,
-                                 count(*) FILTER (WHERE coalesce(verified_at, added_at, '2000-01-01') < now() - make_interval(days => %s)) AS due
-                          FROM items WHERE status = 'done' AND hash IS NOT NULL AND size > 0""",
+        s = c.execute(f"""SELECT count(*) AS files,
+                                  count(*) FILTER (WHERE verified_at > now() - make_interval(days => %s)) AS checked,
+                                  count(*) FILTER (WHERE {DUE}) AS due
+                           FROM items WHERE status = 'done' AND hash IS NOT NULL AND size > 0""",
                       (max(1, config.INTEGRITY_DAYS), max(1, config.INTEGRITY_DAYS))).fetchone()
-        issues = c.execute("""SELECT g.id, g.item_id, g.path, g.size, g.found_at,
+        # unreadable: the file is there and the disk doesn't give it back (the others changed without their date changing)
+        issues = c.execute("""SELECT g.id, g.item_id, g.path, g.size, g.found_at, g.found = %s AS unreadable,
                                      EXISTS (SELECT 1 FROM file_versions v WHERE v.item_id = g.item_id AND v.hash = g.expected) AS has_good_copy
-                              FROM integrity_issues g WHERE g.resolved IS NULL ORDER BY g.found_at DESC LIMIT 500""").fetchall()
+                              FROM integrity_issues g WHERE g.resolved IS NULL ORDER BY g.found_at DESC LIMIT 500""", (UNREAD,)).fetchall()
         last = db.get_state(c, "integrity_last")
         fixed = c.execute("SELECT count(*) AS n FROM integrity_issues WHERE resolved IS NOT NULL").fetchone()["n"]
     return {"on": config.INTEGRITY_DAYS > 0, "days": config.INTEGRITY_DAYS, "files": s["files"], "checked": s["checked"],
@@ -150,16 +245,20 @@ def _holds(it, found: str) -> str | None:
 @router.post("/api/integrity/{iid}/accept")
 def accept(iid: int, request: Request):
     """It's fine: you changed the file with something that kept its date, or put it right yourself. What it
-    holds now is what it's checked against from here on."""
+    holds now is what it's checked against from here on. Not a file that still can't be read: nobody knows what
+    that holds, and settled it would be a good copy again for Duplicates."""
     with db.connect() as c:
         g = _issue(c, iid)
         it = c.execute("SELECT path, size, mtime, hash FROM items WHERE id = %s", (g["item_id"],)).fetchone()
         now = _holds(it, g["found"])
+        if now == UNREAD:
+            raise HTTPException(409, "This file still can't be read, so it can't be taken as it is. Put a good copy in its place, from your "
+                                     "own backup if OneNAS has none: the problem goes by itself once the file can be read again.")
         if now and now != it["hash"]:       # nor does a photo look like it did: it's looked at again (similar)
             c.execute("UPDATE items SET hash = %s, phash = NULL WHERE id = %s", (now, g["item_id"]))
         c.execute("UPDATE integrity_issues SET resolved = 'accepted', resolved_at = now() WHERE id = %s", (iid,))
         # a file's row last: the lists it was left out of (Duplicates') are kept until one of those changes (memo)
-        c.execute("UPDATE items SET verified_at = now() WHERE id = %s", (g["item_id"],))
+        c.execute("UPDATE items SET verified_at = now(), verify_tried = NULL WHERE id = %s", (g["item_id"],))
     activity.log("system", f"Marked {g['path']} as changed on purpose", request)
     return {"ok": True}
 
@@ -175,6 +274,6 @@ def restore(iid: int, request: Request):
             raise HTTPException(409, "OneNAS doesn't have a good copy of this file. Restore it from your own backup.")
         versions.restore_version(c, g["item_id"], v["id"])
         c.execute("UPDATE integrity_issues SET resolved = 'restored', resolved_at = now() WHERE id = %s", (iid,))
-        c.execute("UPDATE items SET verified_at = now() WHERE id = %s", (g["item_id"],))        # last, as in accept
+        c.execute("UPDATE items SET verified_at = now(), verify_tried = NULL WHERE id = %s", (g["item_id"],))      # last, as in accept
     activity.log("system", f"Restored the good copy of {g['path']}", request)
     return {"ok": True}

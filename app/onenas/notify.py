@@ -182,9 +182,7 @@ def alerts(conn):
         new = integrity.new_issues(conn, seen)
         if new:
             db.set_state(conn, "integrity_alerted", str(new[-1]["id"]))
-            what = new[0]["path"] if len(new) == 1 else f"{len(new)} files, starting with {new[0]['path']}"
-            out.append(("A file changed by itself", f"{what} changed without being saved (same size and date). "
-                        "That's a sign of a failing disk or memory. See Status.", "#/status", "disk", "high"))
+            out += integrity.alerts(new)        # "A file changed by itself", "A file can't be read"
     if "backup" in ev:
         from . import backups
         v = backups.info().get("verify")

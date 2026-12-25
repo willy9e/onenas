@@ -1192,12 +1192,13 @@ class Artist(TypedDict):
 
 # ---------------------------------------------------------------- bit-rot check and versions
 class IntegrityIssue(TypedDict):
-    """A file whose contents changed while its size and date stayed the same."""
+    """A file whose contents changed while its size and date stayed the same, or that can't be read any more."""
     id: int
     item_id: int | None
     path: str
     size: int | None
     found_at: ISOTime
+    unreadable: bool                # it's there and the disk doesn't give it back (the others changed by themselves)
     has_good_copy: bool             # an earlier version has the contents it should have
 
 

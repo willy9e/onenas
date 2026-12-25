@@ -390,15 +390,16 @@ ALTER TABLE items ALTER COLUMN added_at SET DEFAULT now();
 
 -- The bit-rot check: when each file's contents were last confirmed unchanged, and what it found
 ALTER TABLE items ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS verify_tried TIMESTAMPTZ;     -- when it last couldn't be checked: it's tried again a day later
 CREATE TABLE IF NOT EXISTS integrity_issues (
     id        BIGSERIAL PRIMARY KEY,
     item_id   BIGINT REFERENCES items(id) ON DELETE CASCADE,
     path      TEXT NOT NULL,
     expected  TEXT NOT NULL,                 -- the checksum from when it was read
-    found     TEXT NOT NULL,                 -- the checksum now, with the same size and date
+    found     TEXT NOT NULL,                 -- the checksum now, with the same size and date ('': it couldn't be read at all)
     size      BIGINT,
     found_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    resolved  TEXT,                          -- 'restored', 'accepted' (you changed it) or 'gone'
+    resolved  TEXT,                          -- 'restored', 'accepted' (you changed it), 'sound' (the check found it as it was again) or 'gone'
     resolved_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS integrity_open_idx ON integrity_issues (item_id) WHERE resolved IS NULL;
