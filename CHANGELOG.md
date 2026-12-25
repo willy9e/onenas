@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.25.0 - 2026-12-25
+
 ### Added
 - 44 more document types, so far fewer files end up under "other": business filings, court papers, wills, deeds,
   permits, loans, pay stubs, quotes, vital records, vehicle papers, travel, school, research, photos and
