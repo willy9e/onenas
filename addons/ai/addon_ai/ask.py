@@ -9,7 +9,7 @@ import requests
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import StreamingResponse
 
-from onenas import accounts, config, db, organize, reading
+from onenas import accounts, config, db, faces, organize, pictures, reading
 
 from . import ollama
 
@@ -118,6 +118,90 @@ def totals(c, q, folder=None):
             "rows": rows, "capped": len(rows) == 500}
 
 
+# "Show me all photos with a dog in them" is about what's in the pictures, which the words OneNAS keeps
+# about a file rarely say. These go to picture search and the people named in photos, not to the AI.
+_NOUN = r"(?P<noun>photos?|pictures?|pics?|images?|snapshots?|videos?|clips?)"
+_LEAD = (r"^(?:please\s+)?(?:(?:can|could|would) you\s+(?:please\s+)?)?"
+         r"(?P<lead>show|find|get|give|pull up|bring up|list|see|search(?: for)?|look for|which|what|how many|are there|is there|"
+         r"do (?:i|we) have|i(?:'d| would)? (?:want|like)(?: to see)?|where are)?\s*"
+         r"(?:(?:me|us|my|our|all|of|the|any|some|every|a|an|to|see)\s+)*")
+PHOTOS_OF = re.compile(_LEAD + _NOUN + r"\s+(?:(?:do i have|i have|i took|we took|i've taken|taken|are there|there are)\s+)?"
+                       r"(?:with|of|have|has|show|(?:that|which)\s+(?:have|has|show|contain|include|are of|look like)|showing|containing|featuring|"
+                       r"including|where there(?:'s| is| are))\s+(?P<what>.+)$", re.I)
+OF_PHOTOS = re.compile(_LEAD + r"(?P<what>[^,.;?]{2,60}?)\s+" + _NOUN + r"$", re.I)
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
+_WHEN = re.compile(r"\b(?:taken\s+)?(?:in|from|during)\s+(?:(?P<month>" + "|".join(_MONTHS) + r")\b,?\s*)?(?P<year>(?:19|20)\d\d)?\b", re.I)
+_NOT_SEEN = re.compile(r"\b(\d+|recent|latest|last|newest|oldest|new|old|duplicate|blurry|deleted|shared|favou?rite|other|more|these|those|it|them)\b", re.I)
+
+
+def photo_question(q):
+    """What a request for photos wants to see: {what, kind, year, month}. None when it isn't one."""
+    q = re.sub(r"\s+", " ", q).strip().rstrip("?.! ")
+    m = PHOTOS_OF.match(q)
+    if not m:
+        m = OF_PHOTOS.match(q)
+        if not m or not m["lead"] or _NOT_SEEN.search(m["what"]):
+            return None
+    what, year, month = m["what"], None, None
+    for w in _WHEN.finditer(what):
+        if w["year"] or w["month"]:
+            year = int(w["year"]) if w["year"] else None
+            month = _MONTHS.index(w["month"].lower()) + 1 if w["month"] else None
+            what = what[:w.start()] + what[w.end():]
+            break
+    what = re.sub(r"\s+(?:in|on|inside)\s+(?:them|it|the (?:photos?|pictures?|images?|videos?))$", "", what.strip(), flags=re.I).strip(" ,")
+    if len(what) < 2:
+        return None
+    return {"what": what, "kind": "videos" if re.match("vid|clip", m["noun"], re.I) else "photos", "year": year, "month": month}
+
+
+MOST_PHOTOS = 300
+
+
+def _person(c, what):
+    """The named person a photo question is about ("Sam", "my Sam"), by the names given on the People page."""
+    name = re.sub(r"^(?:my|our)\s+", "", what.strip(), flags=re.I).lower()
+    return [r["id"] for r in c.execute("SELECT id FROM people WHERE NOT hidden AND lower(trim(name)) = %s", (name,))]
+
+
+def find_photos(c, ask, folder=None):
+    """The photos asked for, and what to say about them."""
+    what, kind = ask["what"], ask["kind"]
+    where, args = "", []
+    if folder:
+        where, args = " AND i.path LIKE %s", [folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"]
+    for part in ("year", "month"):
+        if ask[part]:
+            where += f" AND extract({part} FROM i.mtime) = %s"
+            args.append(ask[part])
+    when = " ".join(str(x) for x in (_MONTHS[ask["month"] - 1].capitalize() if ask["month"] else "", ask["year"] or "") if x)
+    there = (f" from {when}" if when else "") + (f" in {folder}" if folder else "")
+    who = _person(c, what)
+    if who:
+        sc, sp = faces._seen()
+        k = "video" if kind == "videos" else "image"
+        rows = c.execute(f"""SELECT i.id, i.name, i.kind, i.sensitive FROM items i WHERE i.kind = '{k}'
+                             AND i.id IN (SELECT item_id FROM faces WHERE person_id = ANY(%s) AND NOT rejected){where} {sc}
+                             ORDER BY i.mtime DESC NULLS LAST, i.id DESC LIMIT {MOST_PHOTOS}""", [who, *args, *sp]).fetchall()
+        if rows:
+            return rows, f"{_count(rows, kind)} of {what}{there}, newest first."
+    if not config.PICTURE_SEARCH or not pictures.ready():
+        own = "Turn it on at the top of the Photos page" if accounts.is_owner() else "The owner of this NAS can turn it on from the Photos page"
+        return [], f"I can't look for things in {kind} yet: search by what's in the picture is off. {own}, then ask again."
+    rows = pictures.search(c, what, MOST_PHOTOS, kind, where, args)
+    left = pictures.state(c)["left"] or 0
+    todo = f" OneNAS is still learning what's in your photos ({left:,} to go), so there may be more later." if left else ""
+    if not rows:
+        return [], f"No {kind}{there} look like “{what}”.{todo}"
+    return rows, (f"{_count(rows, kind)}{there} that look{'s' if len(rows) == 1 else ''} like “{what}”, best matches first. "
+                  f"They're picked by how they look, so a few may be wrong.{todo}")
+
+
+def _count(rows, kind):
+    n = len(rows)
+    return f"{'The first ' if n == MOST_PHOTOS else ''}{n} {kind[:-1] if n == 1 else kind}"
+
+
 def excerpt(text, q, size=1800):
     if len(text) <= size:
         return text
@@ -148,10 +232,19 @@ def ask(body: dict = Body(...)):
     # Use the conversation so follow-ups ("and the year before?") still retrieve well
     search_q = " ".join(str(m["content"]) for m in msgs if m["role"] == "user")[-600:]
 
+    wanted = photo_question(q)
+
     def gen():
         try:
             with db.connect() as c:
                 config.refresh(c)
+                if wanted:
+                    pics, said = find_photos(c, wanted, folder)
+                    if pics:
+                        yield json.dumps({"photos": [{k: r[k] for k in ("id", "name", "kind", "sensitive")} for r in pics]}) + "\n"
+                    yield json.dumps({"t": said}) + "\n"
+                    yield json.dumps({"done": True}) + "\n"
+                    return
                 src = retrieve(c, search_q, folder=folder)
                 tot = totals(c, q, folder)
         except reading.AIDown:

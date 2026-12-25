@@ -29,12 +29,34 @@ to setup or data, MINOR for new features, PATCH for fixes.
 - Many wrong passwords sent at the same moment count one by one. A burst got more than five tries.
 
 ### Changed
+- A new look for the web app. The menu is dark, in light mode too, with rounder cards and buttons and more room
+  around things, still in your own color. The pages that share a menu item, like Videos, People and Albums under
+  Photos, are listed right there while you're on one of them, and the round button on the menu's edge folds it
+  to icons and back.
+- Home leads with what's waiting for your yes, in your color, and shows how much space photos, videos, music and
+  papers take. Move Review down in Home's options and it's an ordinary card again.
+- An open file is easier to find your way in: a clear name, the buttons used most, the rest under More, and tabs for
+  its details, the facts about the file, and the text in it.
 - **A new squid** for the logo: it points up, and its three arms fade into colors made from your accent
   color. The favicon and home-screen icons are the same squid on the green they had.
 - Status says why PDFs couldn't be made searchable. "7 failed" is now "7 need a password", with the files
   listed: click one to type its password or skip it. Anything else that went wrong is listed with its reason.
 - Filing never takes a file out of someone's private folder, and doesn't guess one as the place for a shared
   file. Only a rule or automation you made can put files into one.
+- Moving a file or folder to another drive copies it, reads the copy back and compares it before the original
+  is removed. If anything doesn't match, or the file changes meanwhile, the original stays where it was.
+- A move is written down before it starts. If OneNAS stops halfway (a crash, a power cut), it finishes the
+  record when it's back, so the move is in History and the file keeps its tags. A file whose original had been
+  set aside to make it searchable goes back.
+
+### Fixed
+- Ask finds photos by what's in them. "Show me all photos with a dog in them" only looked through the words
+  kept about files, and said there was nothing; it now uses picture search, shows the photos themselves, and
+  knows the people you've named, and a month or year ("photos of Sam from June 2024").
+- A custom accent color is the exact color you picked, on buttons, bars and badges. It was turned into a paler or
+  darker one. Only words get a shade of it, when the color itself couldn't be read on the page.
+- A move never replaces a file that turns up under the same name at the last moment.
+- The README said nothing is ever deleted, and so did Duplicates. Both now say when the Trash empties itself.
 
 ## 0.23.17 - 2026-12-24
 

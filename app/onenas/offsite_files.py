@@ -112,7 +112,7 @@ def run(conn, force=False) -> bool | None:
             from . import tasks
             with tasks.running("offsite", f):
                 offsite._rclone(["sync", os.path.join(config.DATA_ROOT, f), f"files:current/{f}",
-                                 "--backup-dir", f"files:versions/{today}/{f}", "--exclude", ".onenas-*/**",
+                                 "--backup-dir", f"files:versions/{today}/{f}", "--exclude", ".onenas-*/**", "--exclude", ".onenas-moving-*",
                                  "--exclude", "_to_delete/**"], timeout=24 * 3600)
             tasks.done("offsite", 1)
         gone = prune()

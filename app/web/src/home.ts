@@ -1,11 +1,11 @@
 import { integrityHomeRow } from "./safety";
 import { dueAct } from "./deadlines";
 import type { Due, Integrity } from "./api-types";
-import type { Actions, Changes, DriveHealth, SearchResult, SuggestionGroups } from "./types";
+import type { Actions, Analytics, Changes, DriveHealth, SearchResult, SuggestionGroups } from "./types";
 import { addonHome } from "./addons";
 import { holdHTML } from "./changes";
 import { canManage } from "./browse";
-import { api, esc, fmtBytes, guard, icon, toast } from "./dom";
+import { $maybe, api, esc, fmtBytes, guard, icon, toast } from "./dom";
 import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
 import { renderNav, sidebarData } from "./router";
@@ -14,6 +14,28 @@ import { optsButton, pref } from "./prefs";
 
 /** A card on Home (add-ons use it for theirs) */
 export const homeCard = (title: string, href: string, body: string, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
+
+/** What's waiting for a yes, in the person's color across the top of Home */
+function heroHTML(g: SuggestionGroups) {
+  const one = g.total === 1;
+  return `<section class="hhero"><div class="hhero-t"><h3>${g.total.toLocaleString()} file${one ? " is" : "s are"} waiting for your yes</h3>
+      <p>OneNAS worked out where ${one ? "it belongs" : "they belong"}. Nothing moves until you approve it.</p><a class="btn" href="#/review">Review ${one ? "it" : "them"}</a></div>
+    <div class="hhero-l">${g.groups.slice(0, 4).map(x => `<a href="#/review" data-act="homeGroup" data-k="${esc(x.key)}"><span class="grow">${esc(rvKeyLabel(x.key))}</span><b>${x.n.toLocaleString()}</b></a>`).join("")}</div></section>`;
+}
+
+/** The kinds of file as the few people think in; anything else is Other */
+const SPACE: [string, string[]][] = [["Photos", ["image"]], ["Videos", ["video"]], ["Music", ["audio"]], ["Papers", ["pdf", "document", "spreadsheet", "presentation", "email", "ebook"]]];
+
+/** Space by kind of file, filled in once Home is showing: it can take a moment after files were added */
+async function spaceBars() {
+  if (!$maybe("#hspace")) return;
+  const a = await api<Analytics>("/api/analytics").catch(() => null), el = $maybe("#hspace"); if (!el || !a) return;
+  const size = (kinds: string[]) => a.index.kinds.filter(k => kinds.includes(k.kind ?? "")).reduce((t, k) => t + Number(k.bytes), 0);
+  const rows = SPACE.map(([label, kinds]) => ({ label, bytes: size(kinds) })), all = a.index.kinds.reduce((t, k) => t + Number(k.bytes), 0);
+  rows.push({ label: "Other", bytes: all - rows.reduce((t, x) => t + x.bytes, 0) });
+  const max = Math.max(...rows.map(x => x.bytes)); if (max <= 0) return;
+  el.innerHTML = `<div class="hbars5" role="img" aria-label="${esc(`Space by kind of file: ${rows.map(x => `${x.label} ${fmtBytes(x.bytes)}`).join(", ")}`)}">${rows.map(x => `<div title="${esc(`${x.label}: ${fmtBytes(x.bytes)}, ${(x.bytes / all * 100).toFixed(1)}% of your files`)}"><b>${fmtBytes(x.bytes).replace(/(\d{3})\.\d+/, "$1")}</b><i style="height:${x.bytes ? Math.max(3, x.bytes / max * 100).toFixed(1) : 0}%"></i><span>${x.label}</span></div>`).join("")}</div>`;
+}
 
 /** PDFs that need a password: opening one asks for it */
 function lockedHTML(files: { id: number; name: string; path: string }[]) {
@@ -42,7 +64,7 @@ export async function viewHome() {
       : `<div class="hempty">${icon("review")}<span>All caught up. New files get a suggestion as the AI reads them.</span></div>`);
   cards.due = card("Coming up", "#/deadlines", dueShown.length ? `<div class="hlist">${dueShown.slice(0, 4).map(r => `<a href="javascript:void 0" ${dueAct(r)}><span class="hdate"><b>${new Date(r.expires + "T00:00:00").getDate()}</b>${new Date(r.expires + "T00:00:00").toLocaleDateString(undefined, { month: "short" })}</span><span class="grow">${esc(r.title || r.name)}</span>${dueChip(r.expires)}</a>`).join("")}</div>`
       : `<div class="hempty">${icon("cal")}<span>Nothing in the next ${dueDays} days.</span></div>`);
-  cards.storage = card("Storage &amp; backups", "#/status", `<div class="hstore">
+  cards.storage = card("Storage &amp; backups", "#/status", `<div class="hstore">${S.cfg.me?.role === "owner" || !S.cfg.me ? `<div id="hspace"></div>` : ""}
         ${side && side.disk ? `<div><div class="row small"><b class="grow" style="font-weight:500">Storage</b><span class="muted">${fmtBytes(side.disk.used)} of ${fmtBytes(side.disk.total)}</span></div><span class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></span></div>` : ""}
         ${b ? `<div class="hrow">${icon(b.state === "off" || b.state === "failed" ? "cloudoff" : "cloud")}<span class="grow">${esc(b.label)}</span>${b.verified ? `<span class="chip ${b.verified.ok ? "" : "due over"}">${b.verified.ok ? "restore checked" : "restore check failed"}</span>` : ""}</div>` : ""}
         ${drives.length ? `<div class="hrow">${icon("drive")}<span class="grow">${badDrives.length ? `<b class="warnt">${badDrives.length} drive${badDrives.length === 1 ? "" : "s"} need${badDrives.length === 1 ? "s" : ""} attention</b>` : `${drives.length} drive${drives.length === 1 ? "" : "s"} healthy`}</span></div>`
@@ -54,13 +76,16 @@ export async function viewHome() {
       ${(recent.results || []).length ? `<div class="hthumbs">${recent.results.map(it => `<a href="javascript:void 0" data-act="open" data-id="${it.id}" title="${esc(it.name)}"><span class="tn">${thumbHTML(it)}</span><span class="small">${esc(it.title || it.name)}</span></a>`).join("")}</div>`
         : `<div class="hempty">${icon("folder")}<span>Nothing indexed yet. OneNAS looks for new files every few minutes.</span></div>`}</section>`;
   const order = [...pref("home.cards").filter(c => c in cards), ...Object.keys(cards).filter(c => !pref("home.cards").includes(c))].filter(c => !hide.has(c) && !(c === "recent" && !nRecent));
-  const grid = order.filter(c => c !== "recent").map(c => cards[c]).join(""), wide = order.includes("recent") ? cards.recent : "";
+  // Review leads the page while something waits, unless it was moved down (Options)
+  const hero = order[0] === "review" && g.total > 0;
+  const grid = order.filter(c => c !== "recent" && !(hero && c === "review")).map(c => cards[c]).join(""), wide = order.includes("recent") ? cards.recent : "";
   view().innerHTML = `<div class="home">${pref("home.greeting") ? `<div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span><span class="right">${optsButton("home")}</span></div>` : `<div class="toolbar"><span class="right">${optsButton("home")}</span></div>`}
     ${S.cfg.move_waiting || S.cfg.hold ? holdHTML((await api<Changes>("/api/changes?days=1&limit=1").catch(() => null))?.hold ?? null) : ""}
     ${lockedHTML(lockedPdfs)}
-    <div class="hgrid">${grid}</div>${wide}
+    ${hero ? heroHTML(g) : ""}<div class="hgrid">${grid}</div>${wide}
     ${pref("home.tip") && pref("ui.shortcuts") ? `<p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p>` : ""}</div>`;
   (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });
+  spaceBars();
 }
 
 // What this page's buttons and links do (see events.ts)

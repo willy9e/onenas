@@ -81,7 +81,7 @@ document.addEventListener("input", e => {
   // live while the picker is open; the swatches redraw on "change", when it closes
   if (el.dataset.act === "accentPick" && HEX.test(el.value)) {
     ls("accent", el.value.toLowerCase()); applyTheme();
-    const c = $maybe(".appear-chips span:first-child"); if (c) c.innerHTML = `<i style="background:${el.value}"></i>You picked ${el.value.toUpperCase()}`;
+    const c = $maybe(".appear-chips span:first-child"); if (c) c.innerHTML = `<i style="background:${el.value}"></i>Your color ${el.value.toUpperCase()}`;
   }
 });
 

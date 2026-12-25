@@ -75,6 +75,15 @@ export const groupOf = (r: string) => { const g = pref("menu.group_of")[r]; retu
 /** The merged set a page belongs to, when that merge is on */
 export const mergeOf = (r: string) => MERGES.find(m => pref(m[0]) && m[3].includes(r));
 
+/** The pages of that set this account can open and hasn't hidden; none when there'd be only one */
+function mergePages(route: string) {
+  const m = mergeOf(route); if (!m) return [];
+  const role = meRole(), hidden = new Set(pref("menu.hidden"));
+  const all = new Set(navAll().map(n => n[0]).filter(r => role === "owner" || ROLE_NAV[role].includes(r)).concat(role === "owner" ? ["cleanup"] : []));
+  const pages = m[3].filter(r => all.has(r) && (!hidden.has(r) || r === route));
+  return pages.length < 2 ? [] : pages;
+}
+
 /** Every item the menu could have for this account, in its order, before hiding */
 export function navOrdered() {
   const role = meRole();
@@ -179,7 +188,9 @@ export function renderNav(route: string) {
   const items = navItems(), set = mergeOf(route)?.[3];
   const cur = (set && !items.some(i => i[0] === route) && items.find(i => set.includes(i[0]))?.[0]) || route;
   const addons = new Set(addonNav().map(n => n[0]));
-  const link = ([r, label, ic]: string[]) => `<a href="${hrefOf(r)}" class="${r === cur || (r === "settings" && route === "setup") ? "on" : ""}" title="${esc(label)}">${icon(ic)}<span class="navl">${label}</span>${badge(r)}</a>`;
+  const sub = mergePages(route), here = (r: string) => r === route ? ' class="on" aria-current="page"' : "";
+  const link = ([r, label, ic]: string[]) => `<a href="${hrefOf(r)}" class="${r === cur || (r === "settings" && route === "setup") ? "on" : ""}" title="${esc(label)}"${r === cur && !sub.length ? ' aria-current="page"' : ""}>${icon(ic)}<span class="navl">${label}</span>${badge(r)}</a>${r === cur && sub.length
+    ? `<div class="navsub">${sub.map(p => `<a href="${hrefOf(p)}"${here(p)}>${MERGE_TAB[p] ?? p}</a>`).join("")}</div>` : ""}`;
   const groups = pref("menu.groups"), addonsOwn = pref("addons.group");
   if (groups || (addonsOwn && items.some(i => addons.has(i[0])))) {
     const collapsed = new Set(pref("menu.collapsed"));
@@ -200,6 +211,9 @@ export function renderNav(route: string) {
     return `<a href="${r === "more" ? "javascript:void 0" : hrefOf(r)}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${on ? "on" : ""}">${icon(ic)}${label}${badge(r)}</a>`;
   }).join("");
   $("#filterBtn").innerHTML = icon("filter");
+  const small = pref("menu.compact"), fold = $("#navFold");
+  fold.innerHTML = icon("chevl"); fold.title = small ? "Show names in the menu" : "Fold the menu to icons";
+  fold.setAttribute("aria-label", fold.title); fold.setAttribute("aria-expanded", String(!small));
   $("#themeBtn").innerHTML = icon("palette");
   $("#setBtn").innerHTML = icon("gear");
   $("#setBtn").classList.toggle("on", route === "settings" || route === "setup" || route === "me");
@@ -217,15 +231,10 @@ export function addOptsButton(route: string) {
   else $("#view").insertAdjacentHTML("afterbegin", `<div class="toolbar"><span class="right">${optsButton(route)}</span></div>`);
 }
 
-/** Tabs above a page that shares a menu item with others (Settings → Menu → merge) */
+/** Tabs above a page that shares a menu item with others (Settings → Menu → merge), where the menu can't list them: phones, and a folded menu */
 export function renderMergeTabs(route: string) {
-  const el = $("#mergetabs"), m = mergeOf(route);
-  if (!m) { el.classList.add("hidden"); el.innerHTML = ""; return; }
-  // only pages this account can open and hasn't hidden
-  const role = meRole(), hidden = new Set(pref("menu.hidden"));
-  const all = new Set(navAll().map(n => n[0]).filter(r => role === "owner" || ROLE_NAV[role].includes(r)).concat(role === "owner" ? ["cleanup"] : []));
-  const tabs = m[3].filter(r => all.has(r) && (!hidden.has(r) || r === route));
-  if (tabs.length < 2) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  const el = $("#mergetabs"), tabs = mergePages(route);
+  if (!tabs.length) { el.classList.add("hidden"); el.innerHTML = ""; return; }
   el.classList.remove("hidden");
   el.innerHTML = `<div class="segl">${tabs.map(r => `<a href="${hrefOf(r)}" class="${r === route ? "on" : ""}">${MERGE_TAB[r] ?? r}</a>`).join("")}</div>`;
 }

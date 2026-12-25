@@ -3,6 +3,7 @@ import { hasAddon } from "./addons";
 import { pickFolder } from "./browse";
 import { $, api, errText, esc, fmtDate, guard, icon, isPhone, need, toast } from "./dom";
 import { money } from "./items";
+import { nasTile } from "./photos";
 import { go, meRole, parseHash } from "./router";
 import { S, view } from "./state";
 import { pref } from "./prefs";
@@ -12,7 +13,7 @@ S.chat = [];
 try { if (pref("ask.keep")) S.chat = JSON.parse(sessionStorage.getItem("onenas.chat") || "[]") as ChatMsg[]; } catch { S.chat = []; }
 const keepChat = () => { try { if (pref("ask.keep")) sessionStorage.setItem("onenas.chat", JSON.stringify(S.chat.filter(m => !m.pending).slice(-40))); else sessionStorage.removeItem("onenas.chat"); } catch { /* full or blocked */ } };
 
-export const EXAMPLES = ["When does my car insurance renew?", "How much did I pay for electricity last year?", "Which warranties expire in the next 3 months?", "Find the manual for the dishwasher", "Move all 2024 Duke bills into Bills/Duke"];
+export const EXAMPLES = ["When does my car insurance renew?", "How much did I pay for electricity last year?", "Which warranties expire in the next 3 months?", "Find the manual for the dishwasher", "Show me photos with a dog in them", "Move all 2024 Duke bills into Bills/Duke"];
 
 export async function viewAsk(params: Params = {}) {
   if (!hasAddon("ai")) {
@@ -77,9 +78,11 @@ export function renderChat() {
     return;
   }
   log.innerHTML = S.chat.map((m, i) => m.role === "user" ? `<div class="msg me">${esc(m.content)}</div>`
-    : m.action ? `<div class="msg ai">${actionHTML(m, i)}</div>` : `<div class="msg ai">${fmtAnswer(m)}${m.totals ? totalsHTML(m.totals) : ""}${m.sources && m.sources.length ? srcsHTML(m) : ""}</div>`).join("")
+    : m.action ? `<div class="msg ai">${actionHTML(m, i)}</div>` : `<div class="msg ai">${fmtAnswer(m)}${m.photos?.length ? `<div class="pgrid askpics">${m.photos.map(nasTile).join("")}</div>` : ""}${m.totals ? totalsHTML(m.totals) : ""}${m.sources && m.sources.length ? srcsHTML(m) : ""}</div>`).join("")
     + `<div class="row" style="justify-content:center"><button class="sm ghost" data-act="askClear">New conversation</button></div>`;
-  window.scrollTo(0, document.body.scrollHeight);
+  // a grid of photos is read from its top, where the best matches are; anything else from its end
+  if (S.chat[S.chat.length - 1]?.photos?.length) [...log.querySelectorAll(".msg.me")].pop()?.scrollIntoView({ block: "start" });
+  else window.scrollTo(0, document.body.scrollHeight);
 }
 
 const srcsHTML = (m: ChatMsg) => {
@@ -113,7 +116,7 @@ export async function sendAsk(text: string) {
         while ((i = buf.indexOf("\n")) >= 0) {
           const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line.trim()) continue;
           const d = JSON.parse(line) as AskChunk;
-          if (d.sources) a.sources = d.sources; if (d.totals) a.totals = d.totals; if (d.t) a.content += d.t; if (d.error) a.error = d.error;
+          if (d.sources) a.sources = d.sources; if (d.photos) a.photos = d.photos; if (d.totals) a.totals = d.totals; if (d.t) a.content += d.t; if (d.error) a.error = d.error;
           if (parseHash().route === "ask") renderChat();
         }
       }
