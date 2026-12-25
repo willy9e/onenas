@@ -486,7 +486,7 @@ def test_a_live_photos_video_is_marked_and_unmarked_with_its_photo(cl):
     assert browse(cl)["IMG_0068.MOV"] is False and kid.get(f"/api/file/{clip}").status_code == 200
 
     assert cl.post(f"/api/items/{photo}/sensitive", json={"on": True}).json() == {"ok": True, "sensitive": True}
-    assert _marks(photo, clip, plain, film) == [(True, "you"), (True, "you"), (None, None), (None, None)]
+    assert _marks(photo, clip, plain, film) == [(True, "you"), (True, "photo"), (None, None), (None, None)]
     rest = ["IMG_0001.jpg", "Wedding.jpg", "Wedding.mp4"]
     assert sorted(browse(kid)) == rest and found(kid) == rest
     for i in (photo, clip):
@@ -499,7 +499,7 @@ def test_a_live_photos_video_is_marked_and_unmarked_with_its_photo(cl):
     # an account made to hide can't say it isn't sensitive after all, of either half
     for i in (photo, clip):
         assert kid.post(f"/api/items/{i}/sensitive", json={"on": False}).status_code in (403, 404)
-    assert _marks(photo, clip) == [(True, "you"), (True, "you")]
+    assert _marks(photo, clip) == [(True, "you"), (True, "photo")]
     # not sensitive after all: both again
     assert cl.post(f"/api/items/{photo}/sensitive", json={"on": False}).json() == {"ok": True, "sensitive": False}
     assert _marks(photo, clip) == [(False, "you"), (False, "you")] and kid.get(f"/api/file/{clip}").status_code == 200
@@ -518,14 +518,34 @@ def test_a_video_marked_on_its_own_stays_marked(cl):
     assert _marks(photo, clip) == [(False, "you"), (True, "you")] and ed.get(f"/api/file/{clip}").status_code == 404
     assert cl.post(f"/api/items/{photo}/sensitive", json={"on": False}).status_code == 200          # nor the owner's word
     assert _marks(photo, clip) == [(False, "you"), (True, "you")]
-    # marking the photo takes the video in, and then they are one again
+    # marked too, the photo plays it again. Then the photo is fine after all: that was said of the video by itself, and holds
     assert cl.post(f"/api/items/{photo}/sensitive", json={"on": True}).status_code == 200
     assert _marks(photo, clip) == [(True, "you"), (True, "you")] and cl.get(f"/api/items/{photo}").json()["live_id"] == clip
     assert cl.post(f"/api/items/{photo}/sensitive", json={"on": False}).status_code == 200
-    assert _marks(photo, clip) == [(False, "you"), (False, "you")]
-    # and what's said of the video is said of it alone
-    assert cl.post(f"/api/items/{clip}/sensitive", json={"on": True}).status_code == 200
-    assert _marks(photo, clip) == [(False, "you"), (True, "you")]
+    assert _marks(photo, clip) == [(False, "you"), (True, "you")] and ed.get(f"/api/file/{clip}").status_code == 404
+    # nor does the AI's own mark on a video go with a photo's
+    late, moving = _live("IMG_0071")
+    _rows("UPDATE items SET sensitive = true, sensitive_by = 'ai' WHERE id = %s RETURNING id", moving)
+    for on in (True, False):
+        assert cl.post(f"/api/items/{late}/sensitive", json={"on": on}).status_code == 200
+        assert _marks(late, moving) == [(on, "you"), (True, "ai")]
+    # said of the video itself, it's taken back
+    assert cl.post(f"/api/items/{clip}/sensitive", json={"on": False}).status_code == 200
+    assert _marks(photo, clip) == [(False, "you"), (False, "you")] and ed.get(f"/api/file/{clip}").status_code == 200
+
+
+def test_a_video_that_two_photos_share_stays_marked_while_one_of_them_is(cl):
+    """The HEIC and a JPEG made of it have one video between them. Saying that the JPEG is fine brought the video of the
+    HEIC back, which was still marked."""
+    heic, clip = _live()
+    jpeg = _file("Y1/Trip/IMG_0068.jpg", b"the still, for a computer")
+    kid = _hides(cl, "Kid")
+    say = lambda i, on: cl.post(f"/api/items/{i}/sensitive", json={"on": on}).status_code
+    assert say(heic, True) == say(jpeg, True) == 200 and _marks(heic, jpeg, clip) == [(True, "you"), (True, "you"), (True, "photo")]
+    assert say(jpeg, False) == 200 and _marks(heic, jpeg, clip) == [(True, "you"), (False, "you"), (True, "photo")]
+    assert [kid.get(f"/api/file/{i}").status_code for i in (heic, jpeg, clip)] == [404, 200, 404]
+    assert say(heic, False) == 200 and _marks(heic, jpeg, clip) == [(False, "you"), (False, "you"), (False, "you")]
+    assert kid.get(f"/api/file/{clip}").status_code == 200
 
 
 def test_the_ai_marks_a_live_photos_video_with_its_photo(cl, monkeypatch):
@@ -543,9 +563,11 @@ def test_the_ai_marks_a_live_photos_video_with_its_photo(cl, monkeypatch):
             assert sensitive.next_batch(c, limit=len(ids)) == len(ids)
         return _marks(*ids)
     photo, clip = _live()
-    assert check(photo, clip) == [(True, "ai"), (True, "ai")]              # the video is looked at first: it has the higher number
+    assert check(photo, clip) == [(True, "ai"), (True, "photo")]           # the video is looked at first: it has the higher number
     late, early = _file("Y1/Trip/IMG_0070.MOV", b"the three seconds of video with sound", meta=Jsonb({"Length": "0:03"})), _file("Y1/Trip/IMG_0070.HEIC", b"the still")
-    assert check(early, late) == [(True, "ai"), (True, "ai")]              # the photo first
+    assert check(early, late) == [(True, "ai"), (True, "photo")]           # the photo first
+    # and when somebody says that the photo is fine, it is for both
+    assert cl.post(f"/api/items/{early}/sensitive", json={"on": False}).status_code == 200 and _marks(early, late) == [(False, "you"), (False, "you")]
     # a video that somebody said isn't sensitive stays as they said
     assert cl.post(f"/api/items/{clip}/sensitive", json={"on": False}).status_code == 200
     assert check(photo) == [(True, "ai")] and _marks(clip) == [(False, "you")]
@@ -556,16 +578,19 @@ def test_the_ai_marks_a_live_photos_video_with_its_photo(cl, monkeypatch):
 
 def test_live_photos_marked_before_get_their_video_marked_once(cl):
     from onenas import db
-    by_hand, by_ai, said_no, not_marked = (_live(f"IMG_007{n}") for n in range(4))
+    by_hand, by_ai, said_no, not_marked, both, said_yes = (_live(f"IMG_007{n}") for n in range(6))
     poster, film = _file("Y1/Trip/Wedding.jpg", b"its poster"), _file("Y1/Trip/Wedding.mp4", b"the film", meta=Jsonb({"Length": "1:12:00"}))
     with db.connect() as c:
         c.execute("UPDATE items SET sensitive = true, sensitive_by = 'you' WHERE id = ANY(%s)", ([by_hand[0], said_no[0], poster],))
         c.execute("UPDATE items SET sensitive = true, sensitive_by = 'ai' WHERE id = %s", (by_ai[0],))
         c.execute("UPDATE items SET sensitive = false, sensitive_by = 'ai' WHERE id = ANY(%s)", ([by_ai[1], not_marked[0], not_marked[1]],))
         c.execute("UPDATE items SET sensitive = false, sensitive_by = 'you' WHERE id = %s", (said_no[1],))
+        c.execute("UPDATE items SET sensitive = true, sensitive_by = 'ai' WHERE id = ANY(%s)", ([*both, said_yes[0]],))
+        c.execute("UPDATE items SET sensitive = true, sensitive_by = 'you' WHERE id = %s", (said_yes[1],))
         c.execute("DELETE FROM state WHERE key = 'migrated_live_sensitive'")           # as a NAS from before the update starts
     db.init()
-    assert _marks(by_hand[1], by_ai[1], said_no[1], not_marked[1], film) == [(True, "you"), (True, "ai"), (False, "you"), (False, "ai"), (None, None)]
+    assert _marks(by_hand[1], by_ai[1], said_no[1], not_marked[1], film) == [(True, "photo"), (True, "photo"), (False, "you"), (False, "ai"), (None, None)]
+    assert _marks(both[1], said_yes[1]) == [(True, "photo"), (True, "you")]
     assert _marks(by_hand[0], by_ai[0], not_marked[0]) == [(True, "you"), (True, "ai"), (False, "ai")]
     # once: what's said of a video by itself afterwards holds over the next start
     assert cl.post(f"/api/items/{by_ai[1]}/sensitive", json={"on": False}).status_code == 200
