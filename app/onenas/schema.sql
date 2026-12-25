@@ -788,3 +788,11 @@ CREATE TABLE IF NOT EXISTS moving (
     started_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE moving ADD COLUMN IF NOT EXISTS size BIGINT;          -- 'original': of its replacement (NULL: from before this was kept)
+
+-- Since when the hourly look has found each thing in the Trash there (files._look): what's emptied goes by this. Neither a date
+-- on the disk nor a move's row can tell it later on (files._since). Both are seconds, as the disk has them
+CREATE TABLE IF NOT EXISTS trash_seen (
+    place    BYTEA PRIMARY KEY,               -- where it is: files._place
+    changed  DOUBLE PRECISION NOT NULL,       -- the disk's own date of it: with another one it's something else
+    since    DOUBLE PRECISION NOT NULL
+);

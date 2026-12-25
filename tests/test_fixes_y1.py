@@ -154,7 +154,8 @@ def test_a_rule_saved_before_files_nothing_into_the_trash_any_more(cl, monkeypat
     r = cl.post("/api/suggestions/bulk", json={"action": "approve", "ids": [card]})
     assert r.json()["done"] == [] and r.json()["failed"][0]["error"] in ("OneNAS keeps that folder for itself", "Use the Trash page for things in the Trash")
     # a month and a day on, the Trash is emptied by its days, and a scan has been round
-    monkeypatch.setattr(files, "_when", lambda full: time.time() - 31 * 86400)
+    ago = time.time() - 31 * 86400
+    monkeypatch.setattr(files, "_when", lambda full: ago)
     with db.connect() as c:
         c.execute("UPDATE moves SET moved_at = now() - interval '31 days'")
         assert files.empty_old(c) == 1                      # the old note

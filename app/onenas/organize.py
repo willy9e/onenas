@@ -860,7 +860,7 @@ def _after(conn, m: dict[str, Any]) -> None:
     """What there is to do once a move is recorded."""
     from . import files
     if _trashed(m["from_path"]):
-        files._drop_empty(os.path.join(files._root(), m["from_path"]))
+        files._drop_empty(conn, os.path.join(files._root(), m["from_path"]))
     if m["what"] == "home":
         _home_done(conn, m)
     if m.get("back"):                           # not before the index has the new place: a row a scan made for such a file is on its way there too

@@ -244,6 +244,16 @@ def client(addons=ALL_ADDONS):
     return cl
 
 
+def look_at_trash(monkeypatch, day=0):
+    """The hourly look at the Trash, that many days from now. How many things it deleted for good."""
+    import time
+    from types import SimpleNamespace
+    from onenas import files
+    with monkeypatch.context() as m:
+        m.setattr(files, "time", SimpleNamespace(time=lambda: time.time() + day * 86400, monotonic=time.monotonic, sleep=time.sleep))
+        return files.empty_old()
+
+
 @pytest.fixture(autouse=True)
 def _os_rename_can_be_stood_in_for(monkeypatch):
     """Tests put something of their own in the place of os.rename, to play a disk that's full or another drive. On Linux a

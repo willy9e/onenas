@@ -9,6 +9,7 @@ import time
 from contextlib import contextmanager
 
 import pytest
+from conftest import look_at_trash
 from test_fixes_t1 import cl, _after_a_wait, _at, _full, _in_the_middle, _kept, _known, _knows, _renamed, _restore, _rows, _run, _scan, _settled, _trash, _write  # noqa: F401 (cl is the fixture)
 
 OTHER = "Another-Strong-Pass-88"
@@ -264,7 +265,8 @@ def test_a_face_in_the_trash_goes_with_its_person_into_another(cl):
 def _old_files(monkeypatch):
     """The dates as the disk has them in the Trash: a file in there was last touched years ago, a folder just now."""
     from onenas import files
-    monkeypatch.setattr(files, "_when", lambda full: time.time() - (1000 * 86400 if os.path.isfile(full) else 0))
+    now = time.time()
+    monkeypatch.setattr(files, "_when", lambda full: now - (1000 * 86400 if os.path.isfile(full) else 0))
 
 
 def _listed(cl):
@@ -601,18 +603,6 @@ def test_a_folder_on_a_drive_of_its_own_goes_to_the_trash_and_back_with_all_that
     assert {n for _, ds, fs in os.walk(_full("")) for n in ds + fs if n.startswith(".onenas-")} <= {".onenas-versions"}
 
 
-def _days(monkeypatch, days):
-    """How long ago things came into the Trash, in days, as in test_fixes_s1.py. One that isn't named here is a file last
-    touched years ago, or a folder that has only just changed."""
-    from onenas import config, files
-
-    def when(full):
-        rel = os.path.relpath(full, os.path.realpath(config.DATA_ROOT))
-        return time.time() - 86400 * days.get(rel, 1000 if os.path.isfile(full) else 0)
-    monkeypatch.setattr(files, "_when", when)
-    return days
-
-
 def test_onenas_stopped_right_after_the_folders_row_was_written(cl, monkeypatch):
     """The note that says a folder goes to the Trash is written before the folder is moved (organize.move), and what's known
     about its files is put aside before that too. Stopped right there, the folder is where it always was: started
@@ -641,15 +631,14 @@ def test_onenas_stopped_right_after_the_folders_row_was_written(cl, monkeypatch)
     assert _rows("SELECT 1 FROM moves") == []
 
     files._settle_moves()
-    days = _days(monkeypatch, {})
+    _old_files(monkeypatch)
     assert files.empty_old() + files.empty_old() == 0           # twice: what's kept about a file that isn't there goes at the second look
     _scan()
     assert _listed(cl) == [] and _kept() == [] and _rows("SELECT 1 FROM file_events") == []
     assert _at("T1/Box/a.jpg") == a and _at("T1/Box/Deep/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before
     _trash(cl, folders=["T1/Box"])
     assert _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True)]
-    days["_to_delete/T1/Box"] = 29
-    assert files.empty_old() == 0 and _restore(cl, "_to_delete/T1/Box") == ["T1/Box"]
+    assert look_at_trash(monkeypatch) == look_at_trash(monkeypatch, 29) == 0 and _restore(cl, "_to_delete/T1/Box") == ["T1/Box"]
     assert {i: _knows(i) for i in (a, b)} == before and _kept() == []
 
 
@@ -658,22 +647,23 @@ def test_the_same_folder_goes_to_the_trash_again_and_again(cl, monkeypatch):
     second one of its name that goes in beside it has its own days, and its own files."""
     from onenas import files
     a = _known("T1/Box/a.jpg")
-    before, days = {a: _knows(a)}, _days(monkeypatch, {})
+    before = {a: _knows(a)}
+    _old_files(monkeypatch)
     for _ in range(3):
         _trash(cl, folders=["T1/Box"])
         assert _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True)] and _kept() == ["_to_delete/T1/Box/a.jpg"] and files.empty_old() == 0
         assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box"] and _at("T1/Box/a.jpg") == a and _knows(a) == before[a] and _kept() == []
     _trash(cl, folders=["T1/Box"])
+    assert files.empty_old() == 0
     c = _known("T1/Box/c.jpg")
     before[c] = _knows(c)
     _trash(cl, folders=["T1/Box"])
     assert _kept() == ["_to_delete/T1/Box (2)/c.jpg", "_to_delete/T1/Box/a.jpg"]
-    days.update({"_to_delete/T1/Box": 31, "_to_delete/T1/Box (2)": 2})      # the first one's days are over
-    assert files.empty_old() == 1 and _listed(cl) == [("_to_delete/T1/Box (2)", "T1/Box", True)] and _kept() == ["_to_delete/T1/Box (2)/c.jpg"]
+    assert look_at_trash(monkeypatch, 29) == 0                  # the second one's days begin here, and the first one's are over then
+    assert look_at_trash(monkeypatch, 31) == 1 and _listed(cl) == [("_to_delete/T1/Box (2)", "T1/Box", True)] and _kept() == ["_to_delete/T1/Box (2)/c.jpg"]
     assert _restore(cl, "_to_delete/T1/Box (2)") == ["T1/Box"] and _at("T1/Box/c.jpg") == c and _knows(c) == before[c]
-    days.clear()
     _trash(cl, folders=["T1/Box"])                              # where the first one was, which is gone for good
-    assert _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True)] and files.empty_old() == 0
+    assert _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True)] and look_at_trash(monkeypatch, 40) == 0
     assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box"] and os.listdir(_full("T1/Box")) == ["c.jpg"] and _knows(c) == before[c]
 
 
