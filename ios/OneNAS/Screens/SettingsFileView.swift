@@ -303,7 +303,7 @@ struct SettingsFileView: View {
         if replanning { Offsite.Waiting("Asking again what would change…") }
         if let trouble { DoorNote(icon: "exclamationmark.triangle", text: trouble) }
         Flow {
-            Button("Load it") { confirm(.load(replace: file.replace)) }
+            Button("Load it") { confirm(.load(replace: file.replace, properties: file.replace && (file.plan.properties?.here ?? 0) > 0)) }
                 .buttonStyle(.primary)
                 .disabled(replanning || loading)
                 .accessibilityIdentifier("settingsFileLoad")
@@ -381,7 +381,7 @@ struct SettingsFileView: View {
     }
 
     /// What loading the file would change, kind by kind, in the web's words. The settings are always
-    /// there; of the rest, what the file has none of is left out.
+    /// there; of the rest, what the file has none of is left out, unless what's here of it goes.
     nonisolated static func rows(of plan: SettingsFilePlan, replace: Bool) -> [Row] {
         var rows: [Row] = []
         if let settings = plan.settings {
@@ -397,17 +397,28 @@ struct SettingsFileView: View {
             ("Places in audiobooks and podcasts", plan.playPositions, false),
         ]
         for (label, count, replace) in kinds {
-            guard let count, let inFile = count.inFile, inFile > 0 else { continue }
-            let note = if let add = count.add {
-                add > 0 ? "\(add.formatted()) \(replace ? "replace what's here" : "new")" : "already here"
-            } else {
-                replace ? "replace what's here" : "added if missing"
-            }
-            rows.append(Row(label: label, inFile: inFile.formatted(), note: note))
+            guard let count else { continue }
+            let inFile = count.inFile ?? 0, here = replace ? count.here ?? 0 : 0
+            guard inFile > 0 || here > 0 else { continue }
+            rows.append(Row(label: label, inFile: inFile.formatted(), note: note(count, inFile: inFile, here: here, replace: replace)))
         }
         // The web loads it into the browser it's open in. There's none here, and the app has a look of its own
         if plan.browser == true { rows.append(Row(label: "Look and feel", inFile: "", note: "a browser's: not loaded here")) }
         return rows
+    }
+
+    /// What happens to one kind. Replacing takes away what's here of it, also when the file has none to put
+    /// in its place: a NAS that says how many are here is told of in the web's words.
+    nonisolated private static func note(_ count: SettingsFilePlan.Count, inFile: Int, here: Int, replace: Bool) -> String {
+        if here > 0 {
+            let those = here == 1 ? "the one here" : "the \(here.formatted()) here"
+            guard inFile > 0 else { return "\(those) \(here == 1 ? "is" : "are") removed" }
+            let add = count.add ?? 0
+            return "\(add > 0 ? "\(add.formatted()) " : "")replace\(add == 1 ? "s" : "") \(those)"
+        }
+        guard let add = count.add else { return replace ? "replace what's here" : "added if missing" }
+        // Where the NAS says that there are none of the kind here, the file's are simply new
+        return add > 0 ? "\(add.formatted()) \(replace && count.here == nil ? "replace what's here" : "new")" : "already here"
     }
 
     /// "12 of 40 songs in playlists and audiobooks are on this NAS; the rest are skipped."
@@ -437,25 +448,31 @@ struct SettingsFileView: View {
     enum Question: Equatable {
         /// A file with the passwords and keys in it.
         case make
-        case load(replace: Bool)
+        /// `properties`: there are properties here that would make way for the file's.
+        case load(replace: Bool, properties: Bool = false)
 
         /// The web's words for what would go, asked before the password is.
         static let swaps = "Replace your filing rules, saved searches, properties, playlists and Review views with the ones in this file?"
+        /// Units and tenants aren't in the file: those of a property that it has too stay.
+        static let tenants = "A property that isn't in the file goes, with its units and tenants."
         static let sure = "Type your OneNAS password to go on."
 
         var title: String { self == .make ? "Include passwords and keys in the file" : "Load this settings file" }
 
-        var text: String { replaces ? "\(Self.swaps)\n\n\(Self.sure)" : Self.sure }
+        var text: String {
+            guard case .load(true, let properties) = self else { return Self.sure }
+            return "\(Self.swaps)\(properties ? " \(Self.tenants)" : "")\n\n\(Self.sure)"
+        }
 
         var yes: String {
             switch self {
             case .make: "Download"
-            case .load(let replace): replace ? "Replace and load" : "Load it"
+            case .load(let replace, _): replace ? "Replace and load" : "Load it"
             }
         }
 
         /// What's here makes way for the file's.
-        var replaces: Bool { self == .load(replace: true) }
+        var replaces: Bool { if case .load(true, _) = self { true } else { false } }
     }
 
     /// Asks for the password, in a field that has nothing left in it from the time before.

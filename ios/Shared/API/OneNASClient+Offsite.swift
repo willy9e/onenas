@@ -100,6 +100,9 @@ struct SettingsFilePlan: Decodable, Sendable, Equatable {
     struct Count: Decodable, Sendable, Equatable {
         var inFile: Int?
         var add: Int?
+        /// How many of the kind are on this NAS and make way when the file's replace them: also where the
+        /// file has none to put in their place. A newer NAS says it, and only when asked about replacing.
+        var here: Int?
     }
 
     struct Settings: Decodable, Sendable, Equatable {

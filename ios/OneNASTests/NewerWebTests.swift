@@ -474,6 +474,56 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(Asking.failed(try applied(""), of: plan), 40, "an older NAS doesn't count them")
     }
 
+    // ---------------------------------------------------------------- a settings file that replaces what's here
+
+    /// Replacing takes away what's here of a kind also when the file has none of it: a NAS that counts them is told of.
+    func testReplacingSaysWhatGoesOfEachKind() throws {
+        let plan = try OneNASClient.decoder.decode(SettingsFilePlan.self, from: Data(#"""
+            {"replace": true, "settings": {"in_file": 3, "change": [], "skipped": []},
+             "rules": {"in_file": 12, "add": 12, "here": 5}, "saved_searches": {"in_file": 1, "add": 1, "here": 1},
+             "properties": {"in_file": 0, "add": 0, "here": 2}, "playlists": {"in_file": 2, "add": 2, "here": 0},
+             "review_views": {"in_file": 4, "here": 3}, "play_positions": {"in_file": 9}, "files_found": {"of": 0, "found": 0}}
+            """#.utf8))
+        XCTAssertEqual(plan.properties?.here, 2)
+        XCTAssertEqual(SettingsFileView.rows(of: plan, replace: true).dropFirst(), [
+            .init(label: "Filing rules", inFile: "12", note: "12 replace the 5 here"),
+            .init(label: "Saved searches", inFile: "1", note: "1 replaces the one here"),
+            .init(label: "Properties", inFile: "0", note: "the 2 here are removed"),
+            .init(label: "Playlists", inFile: "2", note: "2 new"),
+            .init(label: "Review views", inFile: "4", note: "replace the 3 here"),
+            .init(label: "Places in audiobooks and podcasts", inFile: "9", note: "added if missing"),
+        ])
+        // One of a kind that the file has none of
+        var one = plan
+        one.playlists = .init(inFile: 0, add: 0, here: 1)
+        XCTAssertEqual(SettingsFileView.rows(of: one, replace: true).first { $0.label == "Playlists" }?.note, "the one here is removed")
+        // Added to what's here, nothing goes, whatever the answer says
+        XCTAssertNil(SettingsFileView.rows(of: plan, replace: false).first { $0.label == "Properties" })
+        XCTAssertEqual(SettingsFileView.rows(of: plan, replace: false).first { $0.label == "Filing rules" }?.note, "12 new")
+
+        // An older NAS doesn't count what's here: as before
+        let older = try OneNASClient.decoder.decode(SettingsFilePlan.self, from: Data(#"""
+            {"rules": {"in_file": 12, "add": 3}, "properties": {"in_file": 0, "add": 0}, "review_views": {"in_file": 1}}
+            """#.utf8))
+        XCTAssertEqual(SettingsFileView.rows(of: older, replace: true), [
+            .init(label: "Filing rules", inFile: "12", note: "3 replace what's here"),
+            .init(label: "Review views", inFile: "1", note: "replace what's here"),
+        ])
+    }
+
+    /// Units and tenants aren't in a settings file, so a property that goes takes them along: said before it's done.
+    func testReplacingPropertiesSaysThatTheirTenantsGoToo() {
+        typealias Question = SettingsFileView.Question
+        let sure = "Type your OneNAS password to go on."
+        let swaps = "Replace your filing rules, saved searches, properties, playlists and Review views with the ones in this file?"
+        XCTAssertEqual(Question.load(replace: true, properties: true).text, "\(swaps) A property that isn't in the file goes, with its units and tenants.\n\n\(sure)")
+        XCTAssertEqual(Question.load(replace: true).text, "\(swaps)\n\n\(sure)")
+        XCTAssertEqual(Question.load(replace: false, properties: true).text, sure, "nothing goes when the file's are added")
+        XCTAssertTrue(Question.load(replace: true, properties: true).replaces)
+        XCTAssertEqual(Question.load(replace: true, properties: true).yes, "Replace and load")
+        XCTAssertFalse(Question.load(replace: false).replaces)
+    }
+
     func testTheListOfAlbumsSaysWhichCoversAreSensitive() throws {
         func album(_ more: String) throws -> FileAlbum {
             try OneNASClient.decoder.decode(FileAlbum.self, from: Data(#"{"id": 1, "name": "Beach", "smart": false, "cover": 7, "files": 3, "mine": true\#(more)}"#.utf8))
