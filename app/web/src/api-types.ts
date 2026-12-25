@@ -1294,6 +1294,7 @@ export interface FilesOffsite {
   days: number;
   status: FilesOffsiteStatus | null;
   putting_back: FilesOffsitePuttingBack[];
+  put_back: FilesOffsiteRestored[];
   other_disk: string[];
 }
 

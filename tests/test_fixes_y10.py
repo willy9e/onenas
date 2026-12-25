@@ -4,11 +4,12 @@ Nothing here reaches a network: test_fixes_x15's stand-in does rclone's work, wi
 import json
 import os
 import shutil
+import threading
 from datetime import date
 
 import pytest
 
-from test_fixes_x15 import NAS, Rclone, Volume, _choose, _file, _night, cl  # noqa: F401  (cl is a fixture)
+from test_fixes_x15 import NAS, Rclone, Volume, _choose, _file, _night, _until, cl  # noqa: F401  (cl is a fixture)
 
 
 class Storage(Rclone):
@@ -553,3 +554,92 @@ def test_a_backup_that_failed_is_on_tasks_while_your_folders_are_on_hold(cl):
     with db.connect() as c:
         changes.release(c)
     assert row() == ("failed", "The storage is full")
+
+
+# ---------------------------------------------------------------- folders put back
+def test_two_folders_put_back_are_both_on_the_page_once_they_ended(cl, there):
+    """Each is fetched by itself and takes as long as it takes. The page had room for how one of them went, the last that ended:
+    that another had failed before it was only in History."""
+    _file("X15/Pics/b.jpg")
+    os.makedirs(f"{NAS}/X15/Empty")                                 # chosen, with nothing in it: so there's nothing of it there
+    _choose(cl, "X15/Docs", "X15/Pics", "X15/Empty")
+    assert _night(cl)[0]
+    ends = {name: threading.Event() for name in ("Docs", "Pics", "Empty")}
+
+    def takes_its_time(args):
+        if args[0] == "copy" and args[1].startswith("files:current/"):
+            assert ends[args[1].rsplit("/", 1)[1]].wait(20), "nobody ended it"
+    there.meanwhile = takes_its_time
+    page = lambda: cl.get("/api/offsite/files").json()
+    going = lambda: sorted(p["folder"] for p in page()["putting_back"])
+
+    def put_back(name):
+        r = cl.post("/api/offsite/files/restore", json={"folder": f"X15/{name}", "night": "current"})
+        assert r.status_code == 200, r.text
+        return r.json()["to"]
+
+    def ended(name):
+        ends[name].set()
+        assert _until(lambda: f"X15/{name}" not in going())
+    nothing, docs = put_back("Empty"), put_back("Docs")
+    assert going() == ["X15/Docs", "X15/Empty"]
+    ended("Empty")
+    ended("Docs")
+    o = page()
+    last = o["status"]["restored"]
+    assert (last["folder"], last["ok"], last["to"]) == ("X15/Docs", True, docs)            # as the iPhone app reads it
+    said = [(p["folder"], p["ok"], p["to"], p.get("error")) for p in o.get("put_back", [])]
+    assert said == [("X15/Docs", True, docs, None), ("X15/Empty", False, nothing, "there's nothing of it in the off-site copy")], (
+        f"the page says how one of the two went, and no more: {last}")
+    assert o["put_back"][0] == last
+    # one of them once more: what its last try came to is no word of this one, here as under "restored"; and the other's stays
+    ends["Empty"].clear()
+    put_back("Empty")
+    put_back("Pics")
+    o = page()
+    assert going() == ["X15/Empty", "X15/Pics"] and [p["folder"] for p in o["put_back"]] == ["X15/Docs"] and o["status"]["restored"] == last
+    ended("Pics")
+    assert [p["folder"] for p in page()["put_back"]] == ["X15/Pics", "X15/Docs"]
+    ended("Empty")
+    o = page()
+    assert [(p["folder"], p["ok"]) for p in o["put_back"]] == [("X15/Empty", False), ("X15/Pics", True), ("X15/Docs", True)]         # each once
+    assert o["status"]["restored"] == o["put_back"][0] and sorted(os.listdir(f"{NAS}/{o['put_back'][1]['to']}")) == ["b.jpg"]
+
+
+def test_the_page_tells_of_the_last_few_folders_put_back_and_of_none_from_long_ago(cl, there, monkeypatch):
+    """What ended long before the next one was asked for was on the page then, for as long as anybody cared to look."""
+    from onenas import db, offsite_files
+    at = lambda day, hour: f"2026-12-{day:02d}T{hour:02d}:00:00+00:00"
+
+    def put_back(folder, began, ended, error=""):
+        monkeypatch.setattr(offsite_files, "_now", lambda: ended)
+        with db.connect() as c:
+            offsite_files._ended(c, {"folder": folder, "night": "current", "to": f"_restored/{folder}", "at": began}, error)
+    listed = lambda: [p["folder"] for p in cl.get("/api/offsite/files").json()["put_back"]]
+    put_back("A", at(1, 10), at(1, 11), "the copy stopped")
+    put_back("B", at(2, 9), at(2, 12))                               # asked for within a day of A's end
+    assert listed() == ["B", "A"]
+    put_back("C", at(3, 11), at(3, 23))                              # A had ended more than a day before, B hadn't
+    assert listed() == ["C", "B"]
+    put_back("B", at(3, 12), at(4, 22))                              # two days it took, and C ended meanwhile
+    assert listed() == ["B", "C"]
+    for i in range(7):
+        put_back(f"D{i}", at(4, 23), at(5, i + 1))
+    assert listed() == ["D6", "D5", "D4", "D3", "D2"]
+    assert cl.get("/api/offsite/files").json()["status"]["restored"]["folder"] == "D6"
+
+
+def test_what_an_older_onenas_wrote_down_of_a_folder_put_back_is_listed_too(cl, there):
+    """It kept the last one alone, and one before that inside the copy's status, with the status's time as its own."""
+    from onenas import db
+    one = {"folder": "X15/Docs", "night": "current", "to": "_restored/2026-12-20 101500 current/X15/Docs", "at": "2026-12-20T10:20:00+00:00", "ok": True}
+    with db.connect() as c:
+        db.set_state(c, "files_offsite_put_backs", json.dumps({"going": [], "last": one}))
+    o = cl.get("/api/offsite/files").json()
+    assert o["put_back"] == [one] and o["status"] == {"at": one["at"], "restored": one}
+    older = {"folder": "X15/Docs", "night": "current", "ok": False, "error": "Couldn't reach the storage"}
+    with db.connect() as c:
+        db.set_state(c, "files_offsite_put_backs", None)
+        db.set_state(c, "files_offsite_status", json.dumps({"restored": older, "at": "2026-12-19T03:00:00+00:00"}))
+    o = cl.get("/api/offsite/files").json()
+    assert o["put_back"] == [{**older, "at": "2026-12-19T03:00:00+00:00"}] == [o["status"]["restored"]]

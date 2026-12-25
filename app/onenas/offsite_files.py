@@ -38,6 +38,7 @@ DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECK_FILES = 3
 CHECK_MAX = 20 * 1024 * 1024
 _began = float("inf")                       # when the round that's under way began to copy (run, which holds _lock all through it)
+PUT_BACKS = 5                               # of how many folders that were put back the page tells
 SAMPLE = 200                                # files of a copy that are looked for on the NAS, to tell whether it's this disk's
 LOOKS = 40                                  # and how many of the copy's folders are listed to find them
 
@@ -533,11 +534,17 @@ def prune() -> int:
 # What's written down of it is kept apart from the copy's status: the two go on side by side, and neither
 # may write over what the other said.
 def _put_backs(conn) -> dict:
-    """The folders being put back now ("going"), and how the one that ended last went ("last")."""
+    """The folders being put back now ("going"), how the one that ended last went ("last"), and that one with the few that
+    ended before it ("ended", the newest first)."""
     try:
         return json.loads(db.get_state(conn, "files_offsite_put_backs") or "null") or {"going": [], "last": None}
     except ValueError:
         return {"going": [], "last": None}
+
+
+def _lately(put: dict) -> list[dict]:
+    """The ones that ended, the newest first. An older OneNAS wrote down the last one only."""
+    return put.get("ended") or [p for p in [put["last"]] if p]
 
 
 def _begun(conn, one: dict) -> dict:
@@ -554,20 +561,26 @@ def _begun(conn, one: dict) -> dict:
 
 
 def _ended(conn, one: dict, error="") -> None:
-    """Write down how it went: on the page until the next one ends, and in History."""
+    """Write down how it went: on the page and in History. The few that ended before it stay on the page beside it: two that
+    were asked for one after the other can both have ended by the time somebody looks, and the first may be the one that
+    failed. Not an earlier try of this same folder and night, which this one is the word on now; nor what had ended a day
+    and more before this one was asked for, which was on the page then."""
     if error and os.path.isdir(os.path.join(config.DATA_ROOT, one["to"])):        # it looks like the whole folder, and isn't
         error = f"{error.rstrip('. ')}. What had come by then is in {one['to']}: put it back again to get all of it."
     went = {**one, "at": _now(), "ok": not error, **({"error": error} if error else {})}
+    since = (datetime.fromisoformat(one["at"]) - timedelta(days=1)).isoformat(timespec="seconds")
     with _put_lock:
-        going = [p for p in _put_backs(conn)["going"] if p["to"] != one["to"]]
-        db.set_state(conn, "files_offsite_put_backs", json.dumps({"going": going, "last": went}))
+        put = _put_backs(conn)
+        going = [p for p in put["going"] if p["to"] != one["to"]]
+        before = [p for p in _lately(put) if (p["folder"], p["night"]) != (one["folder"], one["night"]) and p["at"] >= since]
+        db.set_state(conn, "files_offsite_put_backs", json.dumps({"going": going, "last": went, "ended": [went, *before][:PUT_BACKS]}))
     activity.log("system", f"Putting back {one['folder']} failed: {error}" if error else f"Put back {one['folder']} into {one['to']}", who="", conn=conn)
 
 
-def _shown(conn) -> tuple[dict | None, list[dict]]:
-    """The status as the apps read it, with how the folder put back last went as "restored", and the ones being put
-    back. The iPhone app takes one that failed for the end of the one it asked for when the folder and night are the
-    same, so what the last try came to isn't shown while that same one is tried again."""
+def _shown(conn) -> tuple[dict | None, list[dict], list[dict]]:
+    """The status as the apps read it, with how the folder put back last went as "restored"; the ones being put back; and
+    the last one with the few that ended before it. The iPhone app takes one that failed for the end of the one it asked
+    for when the folder and night are the same, so what the last try came to isn't shown while that same one is tried again."""
     from . import changes
     st, put = status(conn) or {}, _put_backs(conn)
     if st.get("state") == "held":                 # as it is now: that hold may have been lifted since, or be another one
@@ -577,21 +590,23 @@ def _shown(conn) -> tuple[dict | None, list[dict]]:
         st["message"] = f"{st.get('message') or 'Copied'}. {_kept_says(kept)}"
     old = st.pop("restored", None)                # an older OneNAS kept it in the status, whose time was then its own
     last = put["last"] or (old and {**old, "at": st["at"]})
-    if last and not any((p["folder"], p["night"]) == (last["folder"], last["night"]) for p in put["going"]):
+    tried_again = {(p["folder"], p["night"]) for p in put["going"]}
+    ended = [p for p in _lately(put) or ([last] if last else []) if (p["folder"], p["night"]) not in tried_again]
+    if last and (last["folder"], last["night"]) not in tried_again:
         st = {**(st if "state" in st else {"at": last["at"]}), "restored": last}
-    return (st if "state" in st or "restored" in st else None), put["going"]
+    return (st if "state" in st or "restored" in st else None), put["going"], ended
 
 
 # ---------------------------------------------------------------- Settings → Backups
 @router.get("/api/offsite/files")
 def get_files():
     with db.connect() as c:
-        st, putting = _shown(c)
+        st, putting, put_back = _shown(c)
         kept = _kept(c)
     there = folders()
     return {"configured": configured(), "destination_ready": offsite.configured(), "folders": config.FILES_OFFSITE,
             "missing": [f for f in config.FILES_OFFSITE if f not in there], "days": config.FILES_OFFSITE_DAYS,
-            "status": st, "putting_back": putting, "other_disk": kept}
+            "status": st, "putting_back": putting, "put_back": put_back, "other_disk": kept}
 
 
 @router.get("/api/offsite/files/versions")
