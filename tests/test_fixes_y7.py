@@ -467,3 +467,47 @@ def test_files_that_cant_be_checked_go_to_the_back_of_the_line(cl, tmp_path_fact
     with db.connect() as c:                                     # the scan forgets what's gone, and reads what was saved
         scanner.scan(c)
     assert [r["path"] for r in _rows("SELECT path FROM items ORDER BY path")] == ["Docs/notes.txt", "Docs/will.txt"]
+
+
+# ---------------------------------------------------------------- auto-filing, and an automation that asks first
+def _suggested(i, folder, reason, confidence=0.95):
+    """A suggestion in Review for a file, from a rule or from the AI. Its id."""
+    from onenas import db, organize
+    with db.connect() as c:
+        return organize.propose(c, _item(i), {"confidence": confidence, "suggested_folder": folder, "suggested_name": "", "tags": [],
+                                              "reason": reason, "named": reason.startswith("Rule: ")})
+
+
+def test_an_automation_that_asks_first_isnt_carried_out_by_auto_filing(cl, monkeypatch):
+    """"Ask me first, in Review" on an automation, and "File inbox items without asking" on in Settings: what the
+    automation left in Review is as sure as can be (1.0), so auto-filing carried it out, without asking."""
+    from onenas import automations, config, db, intake
+    monkeypatch.setattr(config, "INBOX_FOLDER", "In")
+    monkeypatch.setattr(config, "AUTO_FILE", True)
+    invoice = _file("In/invoice-acme.pdf", b"%PDF-1.4 an invoice")
+    os.makedirs(_full("Bills"))
+    aid = cl.post("/api/automations", json={"name": "Acme", "match": {"field": "name", "pattern": "acme"},
+                                            "actions": {"folder": "Bills/Acme", "review": True}}).json()["id"]
+    assert cl.post(f"/api/automations/{aid}/existing").json() == {"ok": True}
+    with db.connect() as c:
+        assert automations.next_batch(c) == 1
+        assert [r["said"] for r in c.execute("SELECT said FROM automation_runs")] == ["a move waiting in Review"]
+        assert intake.auto_file(c) == 0
+    assert _item(invoice)["path"] == "In/invoice-acme.pdf" and os.path.isfile(_full("In/invoice-acme.pdf"))
+    assert [(s["status"], s["to_path"], s["reason"]) for s in _rows("SELECT * FROM suggestions")] == [("pending", "Bills/Acme/invoice-acme.pdf", "Automation: Acme")]
+    # a yes in Review is what moves it
+    sid = _rows("SELECT id FROM suggestions")[0]["id"]
+    assert cl.post(f"/api/suggestions/{sid}/approve").status_code == 200 and _item(invoice)["path"] == "Bills/Acme/invoice-acme.pdf"
+
+
+def test_auto_filing_still_files_what_a_rule_or_the_ai_is_sure_of(cl, monkeypatch):
+    from onenas import config, db, intake
+    monkeypatch.setattr(config, "INBOX_FOLDER", "In")
+    monkeypatch.setattr(config, "AUTO_FILE", True)
+    for folder in ("Bills", "Letters", "Taxes"):
+        os.makedirs(_full(folder))
+    bill, letter, unsure = _file("In/bill.pdf", b"a bill"), _file("In/letter.pdf", b"a letter"), _file("In/return.pdf", b"a tax return")
+    assert _suggested(bill, "Bills", "Rule: Bills") and _suggested(letter, "Letters", "It reads like a letter") and _suggested(unsure, "Taxes", "Maybe", 0.8)
+    with db.connect() as c:
+        assert intake.auto_file(c) == 2
+    assert [_item(i)["path"] for i in (bill, letter, unsure)] == ["Bills/bill.pdf", "Letters/letter.pdf", "In/return.pdf"]

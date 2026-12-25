@@ -326,10 +326,13 @@ def auto_file(conn):
         "SELECT s.id, s.from_path, s.to_path, s.reason FROM suggestions s JOIN items i ON i.id=s.item_id WHERE s.status='pending' "
         "AND s.confidence >= %s AND i.path LIKE %s ORDER BY s.id",
         (config.AUTO_FILE_MIN, inbox + "/%")).fetchall()
-    # One from before such places were left out waits for somebody's yes or no in Review. A rule's or an automation's
-    # says in its reason that it's theirs.
+    # An automation's isn't the AI's to be sure of: one that moves a file does so itself, so what's waiting from one is
+    # there to be asked about ("Ask me first, in Review"), and with all its certainty it would be carried out unasked.
+    rows = [r for r in rows if not (r["reason"] or "").startswith("Automation: ")]
+    # One from before such places were left out waits for somebody's yes or no in Review. A rule's says in its reason
+    # that it's theirs.
     rows = list(itertools.islice((r for r in rows if organize.allowed(
-        conn, r["from_path"], r["to_path"], named=(r["reason"] or "").startswith(("Rule: ", "Automation: ")))), 50))
+        conn, r["from_path"], r["to_path"], named=(r["reason"] or "").startswith("Rule: "))), 50))
     n = 0
     for r in rows:
         try:
