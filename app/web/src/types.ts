@@ -61,7 +61,7 @@ export interface ActivityRow { id: number; at: ISOTime; kind: string; detail: st
 export interface SimilarGroup { best: number; bytes_saved: number; photos: { id: number; path: string; name: string; sharp: number; px: number | null; size: number; sensitive?: boolean }[] }
 /** `folder`: the one a question was asked about, with "Only in <folder>" */
 export interface ChatMsg { role: "user" | "assistant"; content: string; folder?: string; pending?: boolean; error?: string; action?: AskAction; request?: string; applied?: AskApplied; undone?: boolean; sources?: { n: number; id: number; title: string; path: string; amount?: number | null; date?: string | null }[]; totals?: AskTotals }
-export interface AskTotals { words: string[]; years: number[]; n: number; sum: number; by_year: Record<string, number>; capped: boolean; items: { id: number; title: string; amount: number; date: string | null; n?: number }[] }
+export interface AskTotals { words: string[]; years: number[]; days?: [string, string][]; n: number; sum: number; by_year: Record<string, number>; capped: boolean; items: { id: number; title: string; amount: number; date: string | null; n?: number }[] }
 
 /** The element a click with data-act came from. Buttons, links, inputs and selects all arrive here, so
  *  it's typed as an input: dataset works on all of them, value/checked/files only matter for inputs. */

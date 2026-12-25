@@ -82,9 +82,11 @@ export function fmtAnswer(m: ChatMsg) {
 
 // The total Ask worked out for a "how much" question, with every document it counted
 export function totalsHTML(t: AskTotals) {
-  if (!t.n) return `<div class="asktot muted small">No documents with an amount mention ${esc(t.words.join(" and "))}${t.years.length ? ` in ${t.years.join(", ")}` : ""}.</div>`;
+  // the time it's of: the years the question named, and the days it meant by "last month" or "in the last three years"
+  const when = [...(t.years.length ? [`in ${t.years.join(", ")}`] : []), ...(t.days ?? []).map(([a, b]) => `from ${fmtDate(a)} to ${fmtDate(b)}`)].join(" and ");
+  if (!t.n) return `<div class="asktot muted small">No documents with an amount mention ${esc(t.words.join(" and "))}${when && " " + when}.</div>`;
   const yrs = Object.entries(t.by_year);
-  return `<details class="asktot"><summary><b>${money(t.sum)}</b> across ${t.n.toLocaleString()} document${t.n === 1 ? "" : "s"} mentioning ${esc(t.words.join(" and "))}${t.years.length ? ` in ${t.years.join(", ")}` : ""}${t.capped ? " (first 500)" : ""}
+  return `<details class="asktot"><summary><b>${money(t.sum)}</b> across ${t.n.toLocaleString()} document${t.n === 1 ? "" : "s"} mentioning ${esc(t.words.join(" and "))}${when && " " + when}${t.capped ? " (first 500)" : ""}
       ${yrs.length > 1 ? `<span class="muted small"> · ${yrs.map(([y, v]) => `${y === "null" ? "no date" : y}: ${money(v)}`).join(" · ")}</span>` : ""}</summary>
     <table class="small">${t.items.map(i => `<tr><td>${i.date ? fmtDate(i.date + "T00:00:00") : ""}</td><td><a href="javascript:void 0" data-act="open" data-id="${i.id}">${esc(i.title)}</a></td><td class="num">${money(i.amount)}</td></tr>`).join("")}
     ${t.n > t.items.length ? `<tr><td colspan="3" class="muted">…and ${t.n - t.items.length} more</td></tr>` : ""}</table></details>`;

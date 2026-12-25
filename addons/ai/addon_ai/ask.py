@@ -1,16 +1,17 @@
 """Ask questions of your files: the best matching documents, a total worked out here when the question
 needs one, and the AI's answer from them."""
+import calendar
 import json
 import logging
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import requests
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import StreamingResponse
 
-from onenas import accounts, ask_actions, config, db, organize, reading, sensitive
+from onenas import accounts, ask_actions, config, db, organize, prefs, reading, sensitive
 
 from . import ollama
 
@@ -77,7 +78,58 @@ def retrieve(c, q, k=6, folder=None):
 TOTAL_Q = re.compile(r"\b(how much|total|sum|spent|spend|paid|pay for|cost|costs|expenses?)\b", re.I)
 STOP = set("""how much did does do i we my our me spend spent total sum paid pay for on in the a an of to at all
 cost costs what was were is are been this last year years so far expense expenses money dollars amount altogether
-overall since from between and or with get got have has had there their be by per each month months""".split())
+overall since from between and or with get got have has had there their be by per each month months during over within""".split())
+# "Last month", "this week", "in the last three years": a stretch of days, which no list of years says. How many may be
+# in figures or in a word.
+ONES = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+COUNT = rf"\d{{1,4}}|(?:{'|'.join(TENS)})(?:[ -](?:{'|'.join(ONES[:9])}))?|{'|'.join(ONES)}"
+STRETCH = re.compile(r"\b(?:(?P<since>since) )?(?:the )?(?:(?P<which>this|last) (?P<one>week|month)"
+                     rf"|(?:last|past|previous) (?P<n>{COUNT}) (?P<unit>day|week|month|year)s?|past (?P<past>day|week|month|year))\b", re.I)
+
+
+def _count(said: str) -> int:
+    """ "24", "three" or "twenty-four" as a number."""
+    if said.isdigit():
+        return int(said)
+    tens, _, ones = said.lower().replace("-", " ").partition(" ")
+    return (TENS.index(tens) + 2) * 10 + (ONES.index(ones) + 1 if ones else 0) if tens in TENS else ONES.index(tens) + 1
+
+
+def _months_before(day: date, n: int) -> date:
+    """The same day of the month `n` months earlier, or that month's last when it has no such day: 28 February for 31 May."""
+    y, m = divmod(day.year * 12 + day.month - 1 - n, 12)
+    return date(y, m + 1, min(day.day, calendar.monthrange(y, m + 1)[1])) if y > 0 else date.min
+
+
+def stretches(c, q: str) -> tuple[list[tuple[date, date]], str]:
+    """The stretches of days a question means, the earliest first, and the question without them. "Last month" is the
+    whole month before this one, as "last year" is a whole year; "the last three months" are the three up to today.
+    A week begins on the day the account has chosen for its calendars."""
+    today, found = date.today(), []
+    for m in STRETCH.finditer(q):
+        if m["one"]:
+            back = m["which"].lower() == "last"
+            if m["one"].lower() == "month":
+                first = _months_before(today.replace(day=1), back)
+                end = today if m["since"] else first            # "since last month" goes on to the end of this one
+                last = end.replace(day=calendar.monthrange(end.year, end.month)[1])
+            else:
+                begun = (today.weekday() + (prefs.effective(c)["ui.week"] == "sun")) % 7        # days since this week began
+                first = today - timedelta(days=begun + 7 * back)
+                last = today + timedelta(days=6 - begun) if m["since"] else first + timedelta(days=6)
+        else:
+            n, unit = _count(m["n"] or "1"), (m["unit"] or m["past"]).lower()
+            first, last = (_months_before(today, n * (12 if unit == "year" else 1)) if unit in ("month", "year")
+                           else today - timedelta(days=n * (7 if unit == "week" else 1))), today
+        found.append((first, last))
+    days: list[tuple[date, date]] = []
+    for first, last in sorted(found):                           # two that meet or overlap are one: "last month and this month"
+        if days and first <= days[-1][1] + timedelta(days=1):
+            days[-1] = (days[-1][0], max(days[-1][1], last))
+        else:
+            days.append((first, last))
+    return days, STRETCH.sub(" ", q)
 
 
 def totals(c, q, folder=None):
@@ -85,10 +137,12 @@ def totals(c, q, folder=None):
     folder, the folder's own name ("Gastonia") isn't needed in the documents."""
     if not TOTAL_Q.search(q):
         return None
-    years, rest = ask_actions.years_in(q)
+    q = " ".join(q.split())
+    days, rest = stretches(c, q)                # first: the 2000 of "the last 2000 days" is no year
+    years, rest = ask_actions.years_in(rest)
     if re.search(r"\blast year\b", q, re.I):
         years.add(date.today().year - 1)
-    if re.search(r"\bthis year\b|\bso far\b|\bsince last year\b", q, re.I):
+    if re.search(r"\bthis year\b|\bsince last year\b", q, re.I) or not days and re.search(r"\bso far\b", q, re.I):       # "so far this month" isn't the year
         years.add(date.today().year)
     year_list = sorted(years)
     words = [w for w in re.findall(r"[a-z0-9]{3,}", rest.lower()) if w not in STOP]
@@ -106,9 +160,12 @@ def totals(c, q, folder=None):
     else:                                     # "how much did I spend?" about a folder: all of it
         sql = f"SELECT {COLS}, coalesce(doc_date, mtime::date) AS d FROM items WHERE amount IS NOT NULL{fw}"
         params = list(fp)
-    if year_list:
-        sql += " AND extract(year FROM coalesce(doc_date, mtime::date)) = ANY(%s)"
-        params.append(year_list)
+    # of the years it names or of the days it means, by the day on the document (else the day its file last changed)
+    day = "coalesce(doc_date, mtime::date)"
+    when = [f"extract(year FROM {day}) = ANY(%s)"] * bool(year_list) + [f"{day} BETWEEN %s::date AND %s::date"] * len(days)
+    if when:
+        sql += f" AND ({' OR '.join(when)})"
+        params += [year_list] * bool(year_list) + [d.isoformat() for one in days for d in one]
     try:
         rows = c.execute(sql + " ORDER BY d DESC NULLS LAST LIMIT 500", params).fetchall()
     except Exception:
@@ -119,9 +176,10 @@ def totals(c, q, folder=None):
         by_year[y] = by_year.get(y, 0.0) + float(r["amount"])
     if len(year_list) > 12:           # "before 2020": the ones there was something in, not a hundred of them
         year_list = [y for y in year_list if y in by_year] or year_list[-1:]
+    spans = [[d.isoformat() for d in one] for one in days]
     if not rows:
-        return {"words": words, "years": year_list, "n": 0, "sum": 0.0, "by_year": {}, "rows": []}
-    return {"words": words, "years": year_list, "n": len(rows), "sum": round(sum(float(r["amount"]) for r in rows), 2),
+        return {"words": words, "years": year_list, "days": spans, "n": 0, "sum": 0.0, "by_year": {}, "rows": []}
+    return {"words": words, "years": year_list, "days": spans, "n": len(rows), "sum": round(sum(float(r["amount"]) for r in rows), 2),
             "by_year": {str(k): round(v, 2) for k, v in sorted(by_year.items(), key=lambda kv: (kv[0] is None, kv[0] or 0))},
             "rows": rows, "capped": len(rows) == 500}
 
@@ -193,7 +251,7 @@ def ask(body: dict = Body(...)):
                          default=str) + "\n"
         if tot:
             num = {r["id"]: i + 1 for i, r in enumerate(src)}
-            yield json.dumps({"totals": {k: tot[k] for k in ("words", "years", "n", "sum", "by_year")} | {
+            yield json.dumps({"totals": {k: tot[k] for k in ("words", "years", "days", "n", "sum", "by_year")} | {
                 "capped": tot.get("capped", False),
                 "items": [{"id": r["id"], "title": r["title"] or r["name"], "amount": r["amount"], "date": r["d"], "n": num.get(r["id"])}
                           for r in tot["rows"][:40]]}}, default=str) + "\n"
@@ -209,9 +267,10 @@ def ask(body: dict = Body(...)):
         if tot:
             cites = {r["id"]: i + 1 for i, r in enumerate(src)}
             listed = "; ".join(f"[{cites[r['id']]}] ${float(r['amount']):,.2f}" for r in tot["rows"] if r["id"] in cites)
+            when = " and ".join([f"in {', '.join(map(str, tot['years']))}"] * bool(tot["years"]) + [f"from {a} to {b}" for a, b in tot["days"]])
             context += (f"\n\nTotal OneNAS worked out (use these numbers, don't add them up yourself): "
                         f"{tot['n']} document{'s' if tot['n'] != 1 else ''} with an amount that mention "
-                        f"{' and '.join(tot['words'])}{' in ' + ', '.join(map(str, tot['years'])) if tot['years'] else ''}: "
+                        f"{' and '.join(tot['words'])}{' ' + when if when else ''}: "
                         f"${tot['sum']:,.2f} in all{', by year ' + ', '.join(f'{y}: ${v:,.2f}' for y, v in tot['by_year'].items()) if len(tot['by_year']) > 1 else ''}."
                         f"{' (only the first 500 were counted)' if tot.get('capped') else ''} Some: {listed}. "
                         "If that set clearly includes documents that don't answer the question, say so.")

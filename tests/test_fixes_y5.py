@@ -241,3 +241,140 @@ def test_a_save_of_the_binder_that_fails_leaves_the_folder_in_order(bd, monkeypa
     # the copy that was written before it failed is still known as the binder's own
     _write("Papers/deed.pdf", b"%PDF the deed, with both lots", LONG_AGO + 2 * 86400)
     assert _saved(bd)[0] == 2 and _read(f"{COPIES}/Where things are - deed.pdf") == b"%PDF the deed, with both lots" and len(_tree(COPIES)) == 2
+
+
+# ---------------------------------------------------------------- the time a total is asked for
+@pytest.fixture()
+def ai(tmp_path, monkeypatch):
+    """Signed in as the owner, with the AI add-on, on Monday 15 June 2026."""
+    t = _nas(tmp_path, monkeypatch, "ai")
+    from datetime import date
+
+    from addon_ai import ask
+    from onenas import ask_actions
+
+    class Day(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 6, 15)
+    monkeypatch.setattr(ask, "date", Day)
+    monkeypatch.setattr(ask_actions, "date", Day)
+    return t
+
+
+def _ask(c, q, **more):
+    """A question, answered: the lines of the reply."""
+    r = c.post("/api/ask", json={"messages": [{"role": "user", "content": q}], **more})
+    assert r.status_code == 200, r.text
+    return [json.loads(x) for x in r.text.strip().split("\n")]
+
+
+def _total(c, q):
+    """The total OneNAS worked out for a question."""
+    found = [x["totals"] for x in _ask(c, q) if "totals" in x]
+    assert len(found) == 1, (q, found)
+    return found[0]
+
+
+def _hear(monkeypatch):
+    """What the AI is sent with each question from here on."""
+    from addon_ai import ask
+    real, sent = ask.requests.post, []
+
+    def post(url, **kw):
+        if url.endswith("/api/chat") and kw.get("stream"):
+            sent.append(json.dumps(kw["json"], ensure_ascii=False))
+        return real(url, **kw)
+    monkeypatch.setattr(ask.requests, "post", post)
+    return sent
+
+
+HVAC = ["2016-02-01", "2023-06-14", "2023-06-15", "2024-06-15", "2025-06-14", "2025-06-15", "2026-03-14", "2026-03-15", "2026-04-30", "2026-05-01",
+        "2026-05-16", "2026-05-31", "2026-06-01", "2026-06-07", "2026-06-08", "2026-06-14", "2026-06-15", "2026-06-28"]
+
+
+def _hvac():
+    """An HVAC bill of each of these days, for $1, $2, $4 and so on: a sum tells which of them are in it."""
+    for n, day in enumerate(HVAC):
+        _file(f"Bills/hvac {day}.pdf", title="HVAC repair", text_content="HVAC repair bill", amount=2 ** n, doc_date=day)
+
+
+def _bills(*stretches, years=()):
+    """What the bills of these stretches of days, and of these years, come to."""
+    return sum(2 ** n for n, day in enumerate(HVAC) if int(day[:4]) in years or any(a <= day <= b for a, b in stretches))
+
+
+MAY, JUNE = ("2026-05-01", "2026-05-31"), ("2026-06-01", "2026-06-30")
+STRETCHES = [("last month", [MAY]), ("this month", [JUNE]), ("in the last three years", [("2023-06-15", "2026-06-15")]),
+             ("since last month", [("2026-05-01", "2026-06-30")]), ("last month and this month", [("2026-05-01", "2026-06-30")]),
+             ("in the last 30 days", [("2026-05-16", "2026-06-15")]), ("within the past 3 months", [("2026-03-15", "2026-06-15")]),
+             ("over the last three months", [("2026-03-15", "2026-06-15")]), ("during the past year", [("2025-06-15", "2026-06-15")]),
+             ("in the last twenty-four months", [("2024-06-15", "2026-06-15")]), ("over the previous 2 weeks", [("2026-06-01", "2026-06-15")]),
+             ("in the Last  Twelve Months", [("2025-06-15", "2026-06-15")]), ("in the last 2000 days", [("2020-12-23", "2026-06-15")]),
+             # a week begins on Sunday, unless the account's options say otherwise
+             ("last week", [("2026-06-07", "2026-06-13")]), ("this week", [("2026-06-14", "2026-06-20")]),
+             ("this week and last month", [MAY, ("2026-06-14", "2026-06-20")])]
+
+
+def test_a_total_is_of_the_days_asked_about(ai, monkeypatch):
+    """ "Last month" added up every year there is, and the AI was told to answer with that. "In the last three years"
+    looked for the word "three" as well and came to nothing."""
+    _hvac()
+    sent, wrong = _hear(monkeypatch), {}
+    for when, days in STRETCHES:
+        sent.clear()
+        t = _total(ai, f"How much did I spend on HVAC {when}?")
+        got = (t["sum"], t["words"], t["years"], t.get("days"))
+        if got != (_bills(*days), ["hvac"], [], [list(d) for d in days]):
+            wrong[when] = got
+        told = " and ".join(f"from {a} to {b}" for a, b in days)
+        if f"that mention hvac {told}: ${_bills(*days):,.2f} in all" not in sent[0]:
+            wrong[when + ", as the AI is told"] = sent[0][sent[0].find("Total OneNAS worked out"):][:200]
+    assert not wrong
+    # the card counts them and lists them, the newest first
+    t = _total(ai, "How much did I spend on HVAC last month?")
+    assert (t["n"], [x["date"] for x in t["items"]], t["by_year"]) == (3, ["2026-05-31", "2026-05-16", "2026-05-01"], {"2026": float(_bills(MAY))})
+    # and with no bill in those days it comes to nothing, not to all there is
+    none = _total(ai, "How much did I spend on plumbing and HVAC last month?")
+    assert (none["n"], none["sum"], none["days"]) == (0, 0.0, [list(MAY)])
+
+
+def test_the_card_under_an_answer_says_which_days_its_total_is_of():
+    """It named the years a total was of. Of a stretch of days it would say nothing, as if it were of all there is."""
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "web", "src", "ask.ts"), encoding="utf-8") as f:
+        card = f.read().split("export function totalsHTML(", 1)[1].split("\n}\n", 1)[0]
+    assert "(t.days ?? []).map(([a, b]) => `from ${fmtDate(a)} to ${fmtDate(b)}`)" in card          # a conversation kept from before has none
+    assert card.count('${when && " " + when}') == 2 and "t.years.length ? ` in " not in card         # with a total, and without one
+
+
+def test_a_total_of_years_is_still_of_those_years(ai):
+    """What a question says in years stays as it was, also next to a stretch of days."""
+    _hvac()
+    for when, years, days in (("last year", [2025], []), ("this year", [2026], []), ("so far", [2026], []), ("since 2025", [2025, 2026], []),
+                              ("from 2023 to 2025", [2023, 2024, 2025], []), ("in 2016", [2016], []), ("", [], []), ("in the last year", [2025], []),
+                              ("during 2025", [2025], []), ("within 2025", [2025], []), ("over 2025 and 2026", [2025, 2026], []),
+                              ("in 2016 and last month", [2016], [MAY]), ("last year and this month", [2025], [JUNE]), ("so far this month", [], [JUNE])):
+        t = _total(ai, f"How much did I spend on HVAC {when}?")
+        assert (t["sum"], t["words"], t["years"], t["days"]) == (_bills(*days, years=years) if years or days else 2 ** len(HVAC) - 1,
+                                                                 ["hvac"], years, [list(d) for d in days]), when
+
+
+def test_a_week_begins_on_the_day_the_account_has_chosen(ai):
+    _hvac()
+    assert ai.put("/api/prefs", json={"ui.week": "mon"}).status_code == 200
+    for when, days in (("last week", ("2026-06-08", "2026-06-14")), ("this week", ("2026-06-15", "2026-06-21"))):
+        t = _total(ai, f"How much did I spend on HVAC {when}?")
+        assert (t["sum"], t["days"]) == (_bills(days), [list(days)]), when
+
+
+def test_what_isnt_a_stretch_of_days_is_still_looked_for_as_words(ai):
+    """Only what says a time for certain is taken for one."""
+    from addon_ai import ask
+    from onenas import db
+    _hvac()
+    _file("Bills/week.pdf", title="The Week, last issue", text_content="The Week magazine, past due, the last three issues", amount=7, doc_date="2020-01-01")
+    with db.connect() as c:
+        for q, words in (("how much did I pay for the last three issues of The Week?", ["three", "issues", "week"]),
+                         ("how much is past due for The Week?", ["past", "due", "week"])):
+            t = ask.totals(c, q)
+            assert (t["sum"], t["words"], t["days"]) == (7, words, []), q
