@@ -1197,3 +1197,55 @@ def test_onenas_stopped_right_after_a_folder_went_in_or_came_out(cl, monkeypatch
     assert _rows("SELECT path FROM items") == [] and _kept() == ["T1/Box/a.jpg", "T1/Box/b.jpg"]
     files._finish()                                                       # as it does every hour, and soon after it starts
     assert _at("T1/Box/a.jpg") == a and _at("T1/Box/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before and _kept() == []
+
+
+def _after_a_wait(monkeypatch, place, *meanwhile):
+    """Whoever asks for a turn at this place in the Trash next gets it after `meanwhile`: it had to wait for others."""
+    from onenas import organize
+    real, began = organize.on_its_way, []
+
+    def waits(rel, *a, **k):
+        if rel == place and not began:
+            began.append(1)
+            for do in meanwhile:
+                do()
+        return real(rel, *a, **k)
+    monkeypatch.setattr(organize, "on_its_way", waits)
+    return began
+
+
+def test_what_waited_for_its_turn_is_emptied_by_the_day_it_came_in(cl, monkeypatch):
+    """The hourly emptying finds a file's days over, and waits for its turn at that place (or is busy with a big folder
+    before it gets there). Meanwhile the file is deleted for good by hand, and the folder it was in goes to the Trash
+    whole, to that very place, with a file of the same name in it. After the wait only the file's own date was looked
+    at, which is of long before: it was gone for good, out of a folder deleted a moment ago."""
+    from onenas import files
+    old, pic = _known("T1/Box/a.jpg"), _known("T1/pic.jpg")
+    _trash(cl, old, pic)                                                  # each by itself, long ago
+    a, b = _known("T1/Box/a.jpg"), _known("T1/Box/b.jpg")                 # saved again since
+    before = {i: _knows(i) for i in (a, b)}
+    # as the disk has it: a file was last touched years ago, a folder has changed just now
+    monkeypatch.setattr(files, "_when", lambda full: time.time() - (1000 * 86400 if os.path.isfile(full) else 0))
+    with monkeypatch.context() as m:
+        began = _after_a_wait(m, "_to_delete/T1/Box/a.jpg",
+                              lambda: cl.post("/api/trash/delete", json={"paths": ["_to_delete/T1/Box/a.jpg"]}), lambda: _trash(cl, folders=["T1/Box"]))
+        assert files.empty_old() == 1 and began                           # the other one's days were over, and nothing came in its place
+    assert not os.path.exists(_full("_to_delete/T1/pic.jpg")) and sorted(os.listdir(_full("_to_delete/T1/Box"))) == ["a.jpg", "b.jpg"]
+    assert [(e["path"], e["folder"]) for e in cl.get("/api/trash").json()["items"]] == [("_to_delete/T1/Box", True)]
+    assert files.empty_old() == 0 and _kept() == ["_to_delete/T1/Box/a.jpg", "_to_delete/T1/Box/b.jpg"]
+    assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box"]
+    assert _at("T1/Box/a.jpg") == a and _at("T1/Box/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before and _kept() == []
+
+
+def test_things_in_one_folder_whose_days_are_over_go_in_one_round(cl, monkeypatch):
+    """By the disk's own dates, for once. Deleting a file changes the date of the folder it was in, so the emptying can't
+    read the dates again when a thing's turn has come: of a folder that somebody moved into the Trash by hand, where every
+    file counts from the folder's day, one file would go, and the next one Trash days later."""
+    from onenas import config, files
+    monkeypatch.setattr(config, "TRASH_DAYS", 0.4 / 86400)                # a day is 0.4 s here
+    for name in ("a.txt", "b.txt", "sub/c.txt"):
+        _write(f"T1/Hand/{name}")
+    os.makedirs(_full("_to_delete/T1"))
+    os.rename(_full("T1/Hand"), _full("_to_delete/T1/Hand"))
+    time.sleep(0.5)
+    assert files.empty_old() == 3 and not os.path.exists(_full("_to_delete/T1"))

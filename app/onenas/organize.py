@@ -8,6 +8,7 @@ import stat
 import tempfile
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager, suppress
 from typing import Any, Callable, Iterator
 
@@ -721,12 +722,35 @@ def quarantine(conn, item_id, look=None):
 KEEP_BATCH = 500
 TURN = 30                               # seconds that something else has to wait for its turn, at most
 _moving: list[tuple[str, float]] = []   # what's on its way right now: where it comes from and where it goes to, and since when
+_came: deque[str] = deque(maxlen=1000)  # the places in the Trash that something came to last,
+_arrivals = 0                           # and how many things came there since OneNAS was started
 _settled = threading.Condition()
 
 
 def busy() -> bool:
     """Is anything on its way right now: into the Trash, out of it, or a folder to another place?"""
     return bool(_moving)
+
+
+def _meets(a: str, b: str) -> bool:
+    """Is one of these two places the other, in it, or what it's in?"""
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def arrivals() -> int:
+    """How many things have come into the Trash so far. Who deletes for good in there asks this before looking at what's
+    there, and came_since once its turn at one of them has come."""
+    with _settled:
+        return _arrivals
+
+
+def came_since(before: int, rel: str) -> bool:
+    """Has anything come to this place in the Trash, into it, or with what it's in, since that many things had come? Then
+    it isn't what was looked at before. Asked in one's own turn there, when nothing is on its way. Yes too when it
+    can't be told any more: only the last thousand are remembered."""
+    with _settled:
+        new = _arrivals - before
+        return new > len(_came) or any(_meets(rel, p) for p in list(_came)[len(_came) - new:])
 
 
 @contextmanager
@@ -738,8 +762,7 @@ def on_its_way(rel: str, to: str | Callable[[], str] | None = None, folder: bool
     copied, which can take hours. Nobody waits that long either: MoveError says that it's not done yet.
     `to` can be a function that says the place. It's asked again after each wait: what went first may have changed
     where this one belongs (trash_place: nothing goes where a folder went into the Trash whole)."""
-    def meets(a: str, b: str) -> bool:
-        return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+    global _arrivals
     with _settled:
         while True:
             place = rel
@@ -747,7 +770,7 @@ def on_its_way(rel: str, to: str | Callable[[], str] | None = None, folder: bool
                 taken = {os.path.join(config.DATA_ROOT, m) for m, _ in _moving}
                 want = to() if callable(to) else to
                 place = os.path.relpath(_unique(os.path.join(config.DATA_ROOT, want), folder, taken), config.DATA_ROOT)
-            since = [began for m, began in _moving if meets(rel, m) or meets(place, m)]
+            since = [began for m, began in _moving if _meets(rel, m) or _meets(place, m)]
             if not since:
                 break
             left = min(since) + TURN - time.monotonic()
@@ -762,6 +785,9 @@ def on_its_way(rel: str, to: str | Callable[[], str] | None = None, folder: bool
         with _settled:
             for m in mine:
                 _moving.remove(m)
+            if to is not None and _trashed(place):      # also when the move failed: it can be there all the same (_left)
+                _came.append(place)
+                _arrivals += 1
             _settled.notify_all()
 
 

@@ -793,14 +793,18 @@ def empty_old(conn=None):
     if not config.TRASH_DAYS:
         return 0
     cutoff = time.time() - config.TRASH_DAYS * 86400
-    n = 0
+    n, before = 0, organize.arrivals()
     # Every date is read before anything is deleted: deleting a file changes the date of the folder it was in
     for e in _since([e for e in _entries() if e["at"] < cutoff]):
         full = os.path.join(_root(), e["path"])
         if e["since"] < cutoff and _when(full) < cutoff:
             try:
                 with organize.on_its_way(e["path"]):
-                    if _when(full) < cutoff:                # still, if this had to wait for somebody else
+                    # Still, if this had to wait for somebody else, or the ones before it took long? Its own date doesn't
+                    # tell: what's at that place by now may have come with a folder that went in whole a moment ago,
+                    # and is as old as ever. So not when anything has come there since the dates were read. That waits
+                    # for the next hour, when they're read again (by now they're no good: see above).
+                    if not organize.came_since(before, e["path"]) and _when(full) < cutoff:
                         _delete(full)
                         organize.forget_kept(conn, e["path"])
                         n += 1
