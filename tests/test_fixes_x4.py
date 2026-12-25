@@ -982,3 +982,28 @@ def test_a_number_at_the_end_of_a_name_isnt_taken_for_an_ending(cl):
                        ("Scan 10.30.05", "binary/octet-stream")):          # the last is how the iPhone app says "as it is"
         assert sent(name, kind) == name
     assert sent("Notes 1.2", "application/octet-stream", b"of no kind that's known") == "Notes 1.2"
+
+
+# ---------------------------------------------------------------- filing by itself
+def test_a_file_that_cant_be_moved_doesnt_hold_up_the_other_sure_ones(cl, monkeypatch):
+    """With auto-filing on, one file in the inbox that the disk had no room for elsewhere ended the round there: the other
+    sure ones waited, and so did mail and the inbox itself, until the intake container had rested for half a minute."""
+    from onenas import config, db, intake
+    monkeypatch.setattr(config, "AUTO_FILE", True)
+    monkeypatch.setattr(config, "INBOX_FOLDER", "In")
+    with db.connect() as c:
+        for name in ("a.txt", "b.txt", "c.txt"):
+            c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s, %s, %s, 0.95)", (_file(f"In/{name}"), f"In/{name}", f"Rentals/{name}"))
+        real = os.rename
+
+        def rename(src, dst, **k):
+            if os.path.basename(src) == "a.txt":
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            return real(src, dst, **k)
+        monkeypatch.setattr(os, "rename", rename)
+        assert intake.auto_file(c) == 2
+        assert _names("Rentals") == ["b.txt", "c.txt"] and _names("In") == ["a.txt"]
+        # the one that stayed says why, in Review's history, and isn't tried again by itself
+        said = {r["from_path"]: (r["status"], r["error"]) for r in c.execute("SELECT from_path, status, error FROM suggestions").fetchall()}
+        assert said == {"In/a.txt": ("failed", "[Errno 28] No space left on device"), "In/b.txt": ("approved", None), "In/c.txt": ("approved", None)}
+        assert intake.auto_file(c) == 0

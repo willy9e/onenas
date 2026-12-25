@@ -275,7 +275,7 @@ def auto_file(conn):
         try:
             organize.approve(conn, r["id"])
             n += 1
-        except organize.MoveError as e:
+        except (organize.MoveError, OSError) as e:      # OSError: a full disk, a drive that's gone. The others go on
             log.info("auto-file skipped suggestion %s: %s", r["id"], e)
     return n
 
