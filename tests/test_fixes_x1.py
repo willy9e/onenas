@@ -171,6 +171,55 @@ exec "{shutil.which("psql")}" "$@"
     assert _both(nas) == ("abcd", "")
 
 
+def test_when_the_database_doesnt_answer_for_a_moment_what_is_said_is_so(nas, tmp_path):
+    """Whether the two changed places is told by the new one's number. Where that couldn't be had they did, and the page
+    said that nothing was changed: a second try then threw away what was kept from before the first."""
+    nas.add("d")
+    asked, bin_ = tmp_path / "asked", tmp_path / "busy"
+    bin_.mkdir()
+    (bin_ / "psql").write_text(f"""#!/bin/sh
+case "$*" in *"SELECT oid FROM pg_database WHERE datname = '{nas.db}_"*) echo . >> {asked}
+  [ "$(wc -l < {asked})" -ne $FAILS ] || {{ echo 'psql: error: FATAL:  the database system is in recovery mode' >&2; exit 2; }} ;; esac
+exec "{shutil.which("psql")}" "$@"
+""")
+    (bin_ / "psql").chmod(0o755)
+    usual = {**nas.env}
+    for ask, fails in ((nas.dump, 1), ("undo", 1), ("undo", 2)):        # going back asks for it once more, to see whether there's anything to go back to
+        if ask == "undo" and not _both(nas)[1]:
+            assert nas.script(nas.dump)[0]["state"] == "swapped"
+        asked.write_text("")
+        was = _both(nas)
+        nas.env.update(PATH=f"{bin_}:{os.environ['PATH']}", FAILS=str(fails))
+        said, _ = nas.script(ask)
+        nas.env = {**usual}
+        assert len(asked.read_text()) >= 2 * fails and _both(nas) == was, (ask, fails, said)
+        assert said["state"] == "failed" and "nothing was changed" in said["message"], (ask, fails, said)
+        assert not (nas.st / "restore-swap").exists()
+
+
+def test_a_name_that_cant_be_given_back_yet_is_given_back_later(nas, tmp_path):
+    """OneNAS's database is without its name, as an older version left it, and somebody is in it: that was tried once,
+    and never again."""
+    pg = lambda q: nas.sql(q, "postgres")
+    name, before, _ = nas.names
+    pg(f'ALTER DATABASE "{name}" RENAME TO "{before}"')
+    (nas.st / "restore-status.json").write_text('{"state":"running","message":"Changing places","items":3,"at":"2026-12-01T03:00:00Z"}')
+    held = subprocess.Popen(["psql", "-d", before, "-qAtc", "SELECT pg_sleep(300)"], env=nas.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        while pg(f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{before}'") == "0":
+            assert held.poll() is None
+            time.sleep(0.1)
+        nas.script()
+        assert _both(nas) == ("", "abc")
+    finally:
+        held.kill()
+        held.wait()
+    while pg(f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{before}'") != "0":
+        time.sleep(0.1)
+    nas.script()
+    assert _both(nas) == ("abc", "")
+
+
 def test_what_an_older_version_left_in_the_middle_is_put_right(nas):
     """It changed the names one by one. Stopped in between, it left OneNAS's database closed, or without its name."""
     pg = lambda q: nas.sql(q, "postgres")

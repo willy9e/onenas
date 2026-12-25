@@ -126,7 +126,8 @@ note() { echo "$*" > "$ST/restore-swap" && { sync "$ST/restore-swap" "$ST" 2>/de
 # would be back in straight away; settle opens it again.
 swap() {  # swap DATABASE restore|undo [ITEMS]
   coming=$(number "$1"); coming=${coming:-0}
-  if note "$coming" "$2" "${3:-0}" 2> "$ST/restore.log"; then
+  # Without that number nobody could tell afterwards whether they have changed places, so then they don't
+  if note "$coming" "$2" "${3:-0}" 2> "$ST/restore.log" && [ "$coming" != 0 ]; then
     count_on "$1" || echo "Couldn't carry over which numbers are in use, so new files may be given some that others had. The restore goes on." >&2
     psql -d postgres -qAt -v ON_ERROR_STOP=1 > /dev/null 2>> "$ST/restore.log" <<SQL
 SET client_min_messages TO warning;
@@ -147,7 +148,8 @@ SQL
 
 # Open the door again, say how changing places ended, and clear away what isn't needed any more. Whether they did
 # is told by the number in the note, so also when this service was stopped in the middle: the loop below comes back
-# here for as long as there's a note. Returns 1 while the database doesn't answer, as just after a power cut.
+# here for as long as there's a note. Returns 1 while the database doesn't answer, as just after a power cut, or while
+# the one that's to have its name back can't be given it.
 settle() {  # settle NUMBER restore|undo [ITEMS]. "-" for NUMBER: what there is to say has been said (cut_short)
   # An older version of this script changed the names one by one. What it left without its name gets it back.
   now=$(psql -d postgres -qAt 2>/dev/null <<SQL
@@ -156,7 +158,7 @@ SELECT 'ALTER DATABASE "$new" RENAME TO "$before"' WHERE '$1 $2' = '- undo' AND 
 SELECT format('ALTER DATABASE %I WITH ALLOW_CONNECTIONS true', datname) FROM pg_database WHERE datname IN ('$PGDATABASE', '$before') AND NOT datallowconn \gexec
 SELECT oid FROM pg_database WHERE datname = '$PGDATABASE';
 SQL
-) || return 1
+) && [ -n "$now" ] || return 1
   if [ "$1" = "$now" ]; then
     # Said before anything is cleared away, which can take a moment for something big: stopped in between, the
     # backup would be in place and nothing would say so.
