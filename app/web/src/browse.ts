@@ -57,10 +57,9 @@ export async function uploadFiles(fs: File[], path: string) {
       t.textContent = `Uploading ${i + 1} of ${fs.length}: ${f.name}`;        // its place among them, also after one that wasn't taken
       // A request that gets no answer (the Wi-Fi dropped, the NAS is restarting) is a file that wasn't uploaded, like one the
       // NAS refuses: the next one is tried, and the end says how many went and why the first of the others didn't
-      const r = await fetch(`/api/fs/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } }).catch(() => null);
-      if (!r) { failed.push(`${f.name}: The NAS didn't answer. Check the connection and try again.`); continue; }
+      const r = await fetch(`/api/fs/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } }).catch(() => Response.error());
       if (r.status === 401) { await toSignIn(r); return; }           // the next one would be turned away too
-      if (r.ok) done++; else { let m = r.statusText; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } failed.push(`${f.name}: ${m}`); }
+      if (r.ok) done++; else { let m = r.status ? r.statusText : "The NAS didn't answer. Check the connection and try again."; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } failed.push(`${f.name}: ${m}`); }
     }
   } finally { t.remove(); }            // however it ends: the line doesn't stay as if the upload were still going
   toast(failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})` : `Uploaded ${done} file${done === 1 ? "" : "s"}.`, 5000);

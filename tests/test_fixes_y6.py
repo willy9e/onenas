@@ -24,14 +24,17 @@ def test_an_upload_that_gets_no_answer_says_so_and_goes_on():
     """With the connection gone, "Uploading 1 of 2: a.pdf" stayed on the screen for good: the request's failure went
     nowhere, so the line was never taken away, the other files were never tried and nothing said that anything was wrong."""
     up = _between(_page("browse.ts"), "export async function uploadFiles(", "\n}\n")
-    sent = re.search(r"const r = await fetch\(`/api/fs/upload\?[^\n]*\)\.catch\(\(\) => null\);", up)
+    # no answer is an answer of its own kind, with no number to it (Response.error()), not the end of the upload
+    sent = re.search(r"const r = await fetch\(`/api/fs/upload\?[^\n]*\)\.catch\(\(\) => Response\.error\(\)\);\n", up)
     assert sent, "a request that gets no answer ends the upload without a word"
     # that file wasn't uploaded, for a reason in words, and the next one is tried
-    none = re.search(r"if \(!r\) \{ failed\.push\(`\$\{f\.name\}: ([^`]+)`\); continue; \}", up)
-    assert none and "The NAS didn't answer" in none[1] and sent.end() < none.start() < up.index("r.status === 401")
-    # the line goes however the upload ends: also when the sign-in ran out, which still stops it and goes to the sign-in page
+    none = re.search(r'if \(r\.ok\) done\+\+; else \{ let m = r\.status \? r\.statusText : "([^"]+)"; try \{[^\n]*\} catch \{ \} failed\.push\(`\$\{f\.name\}: \$\{m\}`\); \}', up)
+    assert none and none[1] == "The NAS didn't answer. Check the connection and try again."
+    # the line goes however the upload ends: also when the sign-in ran out, which still stops it and goes to the sign-in page,
+    # and is looked at first (test_fixes_x9: test_a_sign_in_that_ran_out_isnt_an_error_for_every_file)
     loop = up[up.index("try {"):up.index("} finally { t.remove(); }")]
-    assert "for (const " in loop and "if (r.status === 401) { await toSignIn(r); return; }" in loop
+    assert "for (const " in loop and up[sent.end():].lstrip().startswith("if (r.status === 401) { await toSignIn(r); return; }")
+    assert sent.end() < none.start()
     assert up.count("t.remove()") == 1
     # each file's line says its place among them: after one that wasn't taken, the next isn't "1 of 2" once more
     assert "`Uploading ${i + 1} of ${fs.length}: ${f.name}`" in loop and "done + 1" not in up
