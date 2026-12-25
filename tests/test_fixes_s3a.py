@@ -332,8 +332,12 @@ def test_a_size_or_date_that_cant_be_read_is_named(cl):
         for route in ("search", "facets"):
             r = cl.get(f"/api/{route}?folder=S3a/D&{sent}")
             assert r.status_code == 400 and r.json()["detail"].startswith(name + " isn't a "), (route, sent, r.text)
-    # a smart album that was saved with such a date, when it's opened
-    aid = cl.post("/api/albums", json={"name": "S3a dates", "smart": {"folder": "S3a/D", "date_to": "2026-13-40"}}).json()["id"]
+    # a smart album that was saved with such a date, when it's opened. None is saved like that any more
+    # (test_fixes_x5.py), so this one is as an older version left it
+    from onenas import db
+    with db.connect() as c:
+        aid = c.execute("""INSERT INTO albums (name, owner, smart) VALUES ('S3a dates', 'owner', '{"folder": "S3a/D", "date_to": "2026-13-40"}')
+                           RETURNING id""").fetchone()["id"]
     r = cl.get(f"/api/albums/{aid}")
     assert r.status_code == 400 and r.json()["detail"].startswith("date_to isn't a date")
 

@@ -124,14 +124,10 @@ def _rule(smart: dict[str, Any]) -> dict[str, str]:
     """A smart album's search as a request gives it, down to the parts that say something. A part that is
     too long is refused, not cut: a list cut short ends in the middle of a tag or a name, and the album
     would quietly look for something nobody asked for."""
-    from .routes.common import _mb
     rule = {k: str(v) for k, v in smart.items() if k in SMART_KEYS and v is not None and str(v).strip()}
     for k, v in rule.items():
         if len(v) > SMART_MOST:
             raise HTTPException(400, f"{SMART_PART[k]} can't be longer than {SMART_MOST} characters in a smart album")
-    for k in ("size_min", "size_max"):      # one that can't be read is refused now: kept, the album would answer that at every opening
-        if k in rule:
-            _mb(rule, k)
     return rule
 
 
@@ -142,6 +138,16 @@ def _looks_for(rule: dict[str, str]) -> bool:
     from .routes.common import _mb
     return any(organize.safe_rel(v) if k == "folder" else _mb(rule, k) > 0 if k == "size_min" else k == "q" or v.replace(",", " ").strip()
                for k, v in rule.items() if k != "sort")
+
+
+def _readable(rule: dict[str, str]) -> None:
+    """Refuses a smart album's search with a day or a size in it that can't be read, by the part's name. Kept, the
+    album could never be opened: the search answers that at every opening (a day like 2026-13-40 was kept, from
+    an address typed by hand)."""
+    from .routes.common import _day, _mb
+    for k, read in (("date_from", _day), ("date_to", _day), ("size_min", _mb), ("size_max", _mb)):
+        if k in rule:
+            read(rule, k)
 
 
 @router.post("/api/albums")
@@ -156,6 +162,7 @@ def create_album(body: dict = Body(...)):
         smart = _rule(smart)
         if not _looks_for(smart):
             raise HTTPException(400, "A smart album needs something to look for")
+        _readable(smart)
     ids = [int(i) for i in body.get("items") or []][:5000]
     with db.connect() as c:
         aid = c.execute("INSERT INTO albums (name, owner, smart) VALUES (%s, %s, %s) RETURNING id",
@@ -227,6 +234,7 @@ def edit_album(aid: int, body: dict = Body(...)):
         smart = _rule(body["smart"]) if "smart" in body and mine and a["smart"] is not None and isinstance(body["smart"], dict) else {}
         if smart and not _looks_for(smart):         # an empty one changes nothing, as when none is sent
             raise HTTPException(400, "A smart album needs something to look for")
+        _readable(smart)
         cover = _cover(c, a, body["cover"]) if "cover" in body else None
         if "name" in body and mine:
             name = (body.get("name") or "").strip()[:80]

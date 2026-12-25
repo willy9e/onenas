@@ -403,3 +403,20 @@ def test_what_named_a_merged_person_goes_by_the_one_that_stays(cl):
     assert cl.put(f"/api/people/{carl}", json={"name": "anna", "merge": True}).json() == {"ok": True, "id": anna}
     assert page(two)["album"]["smart"] == {"person": str(anna), "sort": "name"} and page(his)["album"]["smart"] == {"person": str(anna), "q": str(ann)}
     assert len(names(his)) == 0 and len(names(two)) == 5
+
+
+# ---------------------------------------------------------------- Smart albums: a day that doesn't exist
+def test_a_smart_album_isnt_saved_with_a_day_that_doesnt_exist(cl):
+    """From an address typed by hand a smart album could be saved with a day like 2026-13-40. It was taken without
+    a word, and the album could never be opened: each time it answered that date_to isn't a date."""
+    _file("X5/D/a.txt", mtime="2026-03-10T12:00:00+00:00")
+    for part, bad in (("date_to", "2026-13-40"), ("date_from", "2026-02-30"), ("date_to", "soon"), ("date_from", "10.03.2026")):
+        r = cl.post("/api/albums", json={"name": "Odd days", "smart": {"folder": "X5/D", part: bad}})
+        assert r.status_code == 400 and r.json()["detail"].startswith(f"{part} isn't a date"), (part, bad, r.text)
+    assert cl.get("/api/albums").json() == []                           # none was made
+    march = {"folder": "X5/D", "date_from": "2026-03-01", "date_to": "2026-03-31"}
+    aid = cl.post("/api/albums", json={"name": "March", "smart": march}).json()["id"]
+    r = cl.put(f"/api/albums/{aid}", json={"name": "Never", "smart": {"folder": "X5/D", "date_to": "2026-13-40"}})
+    assert r.status_code == 400 and r.json()["detail"].startswith("date_to isn't a date")
+    got = cl.get(f"/api/albums/{aid}").json()                           # as it was, name and all, and it opens
+    assert (got["album"]["name"], got["album"]["smart"], [i["name"] for i in got["items"]]) == ("March", march, ["a.txt"])
