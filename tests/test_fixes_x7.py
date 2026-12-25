@@ -1114,11 +1114,11 @@ def test_tasks_knows_when_more_photos_came_to_immich(cl, monkeypatch):
     # two on top
     photos.names[:0] = ["new 0", "new 1"]
     assert _describe(cl, photos, 2, batch=1) == [("waiting", 1, 1), ("idle", 0, 0)]
-    # one on top, and an old one on the page it's at just now: both are counted
+    # one on top, and an old one on the page it's at just now: there may be more like that one, so it looks through them all again
     photos.names.insert(0, "new")
     photos.names.insert(7, "1997")
     _at_page(3)
-    assert _describe(cl, photos, 2, batch=1) == [("waiting", 1, 1), ("idle", 0, 0)]
+    assert _describe(cl, photos, 4, batch=1) == [("waiting", None, n) for n in (1, 0, 0)] + [("idle", 0, 0)]
     # more than fit on the first page
     _at_page(3)
     photos.names[:0] = [f"beach {i}" for i in range(7)]
@@ -1132,7 +1132,22 @@ def test_tasks_knows_when_more_photos_came_to_immich(cl, monkeypatch):
     # old ones, further down: it knows of them when it comes to their page
     photos.names[9:9] = [f"1998 {i}" for i in range(8)]
     _at_page(4)
-    assert _describe(cl, photos, 6) == [("waiting", None, n) for n in (6, 5, 3, 2, 0)] + [("idle", 0, 0)]
+    assert _describe(cl, photos, 7) == [("waiting", None, n) for n in (6, 5, 3, 2, 0, 0)] + [("idle", 0, 0)]
+
+
+def test_tasks_doesnt_say_done_between_the_photos_of_an_old_album(cl, monkeypatch):
+    """Put into Immich once all were described, they go in between the others, by the year. It counted those on the page it was at,
+    and said "Done for now" after each such page, or that one was waiting when it was the first of a thousand."""
+    photos = Photos(monkeypatch, (f"p{i}" for i in range(30)))
+    assert _describe(cl, photos, 22)[-1] == ("idle", 0, 0)
+    for at in (4, 7, 16, 19, 25, 34):                                              # each between two others of its page
+        photos.names.insert(at, f"old {at}")
+    _at_page(3)                                                                     # where "old 7" is; "old 4" is on the one before
+    assert _describe(cl, photos, 8, batch=1) == [("waiting", None, n) for n in (5, 4, 3, 2, 1, 1, 0)] + [("idle", 0, 0)]
+    # on the last page it's no different: whether that was the only one isn't known until it has looked
+    photos.names.append("1931")
+    _at_page(13)
+    assert _describe(cl, photos, 3) == [("waiting", None, 0)] * 2 + [("idle", 0, 0)]
 
 
 def test_a_number_of_immichs_photos_is_right_whatever_comes_in(cl, monkeypatch):
@@ -1173,6 +1188,18 @@ def test_photos_described_before_there_was_a_count_are_gone_through_once(cl, mon
         assert _describe(cl, photos) == [said]
         looks.append(photos.looked)
     assert looks == [20, 5, 1, 2] and photos.asked == 0                                 # and from then on the newest page and one more a turn
+
+
+def test_tasks_doesnt_say_done_when_immich_cant_list_a_page(cl, monkeypatch):
+    """More photos came than fit on the first page, and the page it was at couldn't be had: it went by the number from before, none."""
+    photos = Photos(monkeypatch, (f"p{i}" for i in range(12)))
+    assert _describe(cl, photos, 9)[-1] == ("idle", 0, 0)
+    _at_page(3)
+    photos.names[:0] = [f"beach {i}" for i in range(7)]
+    photos.away = 3
+    assert _describe(cl, photos, 4) == [("waiting", None, n) for n in (5, 4, 4, 4)]
+    photos.away = ""
+    assert _describe(cl, photos, 7)[-1] == ("idle", 0, 0)
 
 
 def test_tasks_says_what_it_knows_of_immichs_photos_when_it_cant_get_on(cl, monkeypatch):

@@ -128,7 +128,8 @@ def captions_next(conn, batch=4):
 
     How many are left is kept for Tasks (captions_left). Immich's list doesn't say how many photos there are, so that's known when
     it comes to the last page and none are left before it. New photos come on the first page. If they're more than fit on it, some
-    may be on pages it has been through already ("behind"), and it takes another round to know."""
+    may be on pages it has been through already ("behind"), and it takes another round to know. So it does when it finds one where
+    none were left: somebody put old photos in, and they go in between the others."""
     if not (config.PHOTO_CAPTIONS and immich.enabled()) or (a_i := reading.ai()) is None:
         return 0
     page = int(db.get_state(conn, "captions_page") or 1)
@@ -142,12 +143,16 @@ def captions_next(conn, batch=4):
             res = immich.timeline(pg, size=100, kind="IMAGE")
         except Exception as e:
             log.info("captions: couldn't list photos (%s)", e)
-            return done
+            if known:
+                return done                              # the number from before stands
+            break
         ids = [a["id"] for a in res["items"]]
         have = {r["asset_id"]: r["at"].timestamp() for r in conn.execute("SELECT asset_id, at FROM photo_captions WHERE asset_id = ANY(%s)", (ids,))}
         todo = [a for a in res["items"] if a["id"] not in have]
         left += len(todo)
-        if todo and res["next"] and not 0 < have.get(ids[-1], 0) <= clean:         # it ends with a new one, so there may be more on the next
+        if known and pg > 1 and todo and (res["next"] or not before):              # none were left here: there may be more on any page
+            known, behind = False, True
+        elif todo and res["next"] and not 0 < have.get(ids[-1], 0) <= clean:       # it ends with a new one, so there may be more on the next
             known, behind = False, behind or pg < page
         elif pg == page and not res["next"] and not behind:
             known = True
