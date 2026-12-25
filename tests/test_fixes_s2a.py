@@ -165,6 +165,22 @@ def test_a_page_read_before_a_rule_cant_send_files_where_the_rule_points():
     assert {s["id"] for s in _waiting(cl).values()} == {a, b, d, new_e["id"]}
 
 
+def test_a_group_approved_from_an_old_page_leaves_out_what_a_rule_sent_elsewhere():
+    c = _setup()
+    cl = client()
+    c.execute("UPDATE items SET correspondent='Duke Energy', text_content='Duke Energy statement' WHERE name IN ('a.pdf', 'b.pdf', 'c.pdf')")
+    page, shown = _waiting(cl), cl.get("/api/suggestions/groups?by=to").json()
+    a = page["S2a/Downloads/a.pdf"]["id"]
+    assert cl.post(f"/api/suggestions/{a}/rule", json={"folder": "S2a/Bills/Utilities"}).json()["retargeted"] == 3
+    # the page read before that presses the button of the group the files were in, then "Approve all"
+    for group in ({"by": "to", "key": "S2a/Bills/Duke"}, {"all": True}):
+        assert cl.post("/api/suggestions/bulk", json={"action": "approve", "group": {**group, "upto": shown["newest"]}}).status_code == 200
+    # b and c go on waiting, now with the place the rule gave them, which that page never showed
+    now = _waiting(cl)
+    assert {f: s["to_path"] for f, s in now.items()} == {f"S2a/Downloads/{n}.pdf": f"S2a/Bills/Utilities/{n}.pdf" for n in "bc"}
+    assert sorted(os.listdir(f"{_root()}/S2a/Downloads")) == ["b.pdf", "c.pdf"]
+
+
 # ---------------------------------------------------------------- a copy to another drive that stops half way
 def _other_drive(monkeypatch):
     """S2a/Other is another drive: a rename into it or out of it is refused, as a disk refuses it."""
