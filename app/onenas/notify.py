@@ -363,7 +363,7 @@ def _size(n):
 def weekly_text(conn):
     """The week in OneNAS, as plain text: new files, what got filed, what's waiting, coming up,
     backups and drives."""
-    from . import backups, expiry, offsite
+    from . import backups, expiry, offsite, offsite_files
     L = []
     new = conn.execute("SELECT count(*) AS n, coalesce(sum(size), 0) AS b FROM items WHERE added_at > now() - interval '7 days'").fetchone()
     tops = conn.execute("""SELECT split_part(path, '/', 1) AS f, count(*) AS n FROM items WHERE added_at > now() - interval '7 days'
@@ -389,6 +389,9 @@ def weekly_text(conn):
         st = offsite.status(conn)
         if offsite.configured() and st:
             L.append(f"Off-site: {st.get('message', '')} ({st.get('state')}).")
+        st = offsite_files._shown(conn)[0] if offsite_files.configured() else None
+        if st and st.get("state"):
+            L.append(f"Your chosen folders off-site: {st.get('message', '')}" + ("" if st["state"] == "held" else f" ({st['state']})."))
     except Exception:
         pass
     try:

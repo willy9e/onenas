@@ -553,7 +553,7 @@ def now():
 def all_tasks():
     """The Tasks page: everything running, waiting (and why), and finished lately."""
     _owner()
-    from . import backups, background, importer, offsite
+    from . import backups, background, importer, offsite, offsite_files
     with db.connect() as c:
         procs = _processes(c)
         jobs = {j["key"]: j for j in _jobs(c, procs)}
@@ -569,6 +569,7 @@ def all_tasks():
         last_scan = db.get_state(c, "last_scan")
         imp = importer.status(c) or {}
         off = _json(db.get_state(c, "offsite_status"))
+        off_files = _json(db.get_state(c, "files_offsite_status")) if offsite_files.configured() else {}
         off_on = offsite.configured()
     t = time.time()
     worker_at = float((procs.get("worker") or {}).get("at") or 0)
@@ -609,8 +610,10 @@ def all_tasks():
                 r["state"] = "off"
             elif on_hold:
                 r["state"], r["why"] = "paused", changes.waits(on_hold)
-            elif off.get("state") == "failed" and r["state"] == "idle":
-                r["state"], r["why"] = "failed", str(off.get("message") or "")
+            elif r["state"] == "idle":       # two copies in one row, the backup's and the one of the chosen folders: either can have failed
+                bad = [who + str(s.get("message") or "") for who, s in (("", off), ("Your chosen folders: ", off_files)) if s.get("state") == "failed"]
+                if bad:
+                    r["state"], r["why"] = "failed", " · ".join(bad)
         elif key in SWITCHED and not SWITCHED[key]() and r["state"] == "idle":
             r["state"] = "off"
         # time left at the last hour's pace (only when it's been going a while, or it's a guess)

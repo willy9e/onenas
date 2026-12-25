@@ -658,3 +658,33 @@ def test_a_hold_that_comes_during_the_copy_stops_it(cl, there, monkeypatch):
         changes.release(c)
     went, page = _night(cl)
     assert went and page["status"]["state"] == "done" and reads() == ["scrambled once more"] * 2 and not os.path.isdir(old)
+
+
+# ---------------------------------------------------------------- what's said of it elsewhere
+def test_tasks_and_the_weekly_mail_tell_how_the_copy_of_your_folders_went_too(cl):
+    """Both went by the backup's alone: with that one there, a copy of your folders that failed every night was "done"."""
+    from onenas import changes, db, notify, offsite, offsite_files
+    row = lambda: next((t["state"], t["why"]) for t in cl.get("/api/tasks").json()["tasks"] if t["key"] == "offsite")
+    cant, sent = "Couldn't reach the storage (no such host)", f"Sent {DUMP} in 5 s"
+
+    def went(backup, files):
+        """How the last two went. Gives back the row on Tasks, and what the mail says of them."""
+        with db.connect() as c:
+            offsite._status(c, state=backup, message=sent if backup == "done" else "The storage is full")
+            offsite_files._status(c, state=files, message=cant if files == "failed" else "Copied 1 folder in 2 s", folders=["X15/Docs"])
+            return row(), [line for line in notify.weekly_text(c).splitlines() if "ff-site" in line]
+    assert went("done", "failed") == (("failed", f"Your chosen folders: {cant}"), [f"Off-site: {sent} (done).", f"Your chosen folders off-site: {cant} (failed)."])
+    assert went("failed", "done") == (("failed", "The storage is full"), ["Off-site: The storage is full (failed).", "Your chosen folders off-site: Copied 1 folder in 2 s (done)."])
+    assert went("failed", "failed")[0] == ("failed", f"The storage is full · Your chosen folders: {cant}")
+    assert went("done", "done")[0] == ("idle", "")
+    # on hold it waits, as before; and so the mail says, as long as it's so
+    with db.connect() as c:
+        changes.hold(c, "300 files changed or disappeared in the last hour (0 gone).")
+        assert offsite_files._held(c)
+        assert row()[0] == "paused" and "Your chosen folders off-site: On hold: a lot of files changed at once." in notify.weekly_text(c)
+        changes.release(c)
+        assert row() == ("idle", "") and "Your chosen folders off-site: On hold no longer: " in notify.weekly_text(c)
+    # none are chosen any more: how the last copy went is nobody's business then
+    went("done", "failed")
+    _choose(cl)
+    assert went("done", "failed") == (("idle", ""), [f"Off-site: {sent} (done)."])
