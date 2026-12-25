@@ -156,6 +156,26 @@ final class DoorMoreTests: XCTestCase {
         """#)
     }
 
+    /// What was here before a restore is kept for longer than the restore's own message is: a newer NAS says so.
+    func testTheWayBackIsOfferedForAsLongAsItIsKept() throws {
+        func move(_ state: String, _ message: String, kept: String = "") throws -> MoveState {
+            try decode(#"{"online": true, "backups": [], "status": {"state": "\#(state)", "message": "\#(message)"}, "waiting": false, "folders": [], "found": 0, "here": [], "uploaded": false, "data_root": "/data"\#(kept)}"#)
+        }
+        // Right after a restore that worked, from any NAS
+        XCTAssertEqual(MoveInView.wayBack(try move("done", "Restored")), "Restored. What was here before is kept.")
+        XCTAssertEqual(MoveInView.wayBack(try move("done", "Restored", kept: #", "kept": true"#)), "Restored. What was here before is kept.")
+        // After a later restore that stopped halfway, and after OneNAS has restarted: only a newer NAS says that it's still there
+        XCTAssertEqual(MoveInView.wayBack(try move("failed", "The backup can't be read", kept: #", "kept": true"#)), "What was here before an earlier restore is still kept.")
+        XCTAssertNil(MoveInView.wayBack(try move("failed", "The backup can't be read")))
+        let quiet: MoveState = try decode(#"{"online": true, "backups": [], "status": null, "waiting": false, "folders": [], "found": 0, "here": [], "uploaded": false, "data_root": "/data", "kept": true}"#)
+        XCTAssertEqual(MoveInView.wayBack(quiet), "What was here before an earlier restore is still kept.")
+        // Gone back to already, or never restored: nothing to go back to
+        XCTAssertNil(MoveInView.wayBack(try move("done", "Went back", kept: #", "kept": false"#)))
+        // Not while a backup is taking its place
+        XCTAssertNil(MoveInView.wayBack(try move("running", "Restoring", kept: #", "kept": true"#)))
+        XCTAssertNil(MoveInView.wayBack(try move("swapped", "Restored", kept: #", "kept": true"#)))
+    }
+
     func testHowAMoveStands() throws {
         let done = try moving(#"{"state": "done", "message": "Restored", "items": 128, "at": "2026-03-14T03:05:00+00:00"}"#)
         XCTAssertFalse(done.isBusy)

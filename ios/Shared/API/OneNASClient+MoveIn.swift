@@ -34,6 +34,9 @@ struct MoveState: Decodable, Sendable {
     var here: [String]
     /// Where on the NAS its files are kept.
     var dataRoot: String
+    /// What was here before a restore is still kept, to go back to: also after OneNAS has restarted, and
+    /// when a later restore stopped halfway. A newer NAS says it.
+    var kept: Bool?
 
     /// A backup is taking its place. The NAS may not answer for a moment meanwhile.
     var isBusy: Bool { status?.state == "running" || status?.state == "swapped" }

@@ -192,13 +192,22 @@ struct MoveInView: View {
                 if !move.backups.isEmpty { ownBackups(move.backups) }
             }
             .disabled(move.isBusy || fetched != nil)
-            if move.status?.state == "done" {
+            if let words = Self.wayBack(move) {
                 VStack(alignment: .leading, spacing: 4) {
-                    quiet("\(move.status?.message ?? "Restored"). What was here before is kept.")
+                    quiet(words)
                     TextButton("Go back to it") { question = .undo }.accessibilityLabel("Go back to what was here before")
                 }
             }
         }
+    }
+
+    /// What's said beside "Go back to it", in the web's words, or nil where no way back is offered: while a
+    /// backup is taking its place, and where nothing from before is kept. A newer NAS says whether it is. An
+    /// older one keeps it right after a restore that worked, and says nothing of it later.
+    nonisolated static func wayBack(_ move: MoveState) -> String? {
+        let done = move.status?.state == "done"
+        guard !move.isBusy, move.kept ?? done else { return nil }
+        return done ? "\(move.status?.message ?? "Restored"). What was here before is kept." : "What was here before an earlier restore is still kept."
     }
 
     @ViewBuilder private func ownBackups(_ backups: [Backups.File]) -> some View {
