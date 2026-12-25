@@ -49,6 +49,8 @@ def forget(conn, f):
                 except (OSError, Exception):
                     pass
     conn.execute("DELETE FROM items WHERE path LIKE %s", (_like(f),))
+    # and about what went from it to the Trash, or is only just back from there
+    conn.execute("DELETE FROM trash_kept WHERE item->>'path' LIKE %s OR path LIKE %s", (_like(f), _like(f)))
     conn.execute("UPDATE shares SET revoked_at = now() WHERE revoked_at IS NULL AND (path = %s OR path LIKE %s)", (f, _like(f)))
     # Nor does anything wait in Review to go in there. One that's being approved at this very moment is left to that
     # (organize._deciding): its lock is tried for a few hundred at a time, as the database has room for only so many.

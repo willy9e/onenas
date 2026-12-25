@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import activity, auth, config, db
+from . import activity, auth, config, db, organize
 
 router = APIRouter()
 log = logging.getLogger("onenas.accounts")
@@ -403,6 +403,8 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
                 # the new name already may be this very folder, where only the spelling of the name is new)
                 if os.path.isdir(a) and (not os.path.exists(b) or _one_folder(a, b)) and not any(_one_folder(a, o) for o in others):
                     os.rename(a, b)
+                    # What's known about files only just back from the Trash goes along, as in files._move_folder_rows
+                    organize.follow(c, *(f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"])))
                     c.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now() WHERE path LIKE %s",     # seen_at: or a scan under way forgets them
                               (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
                                _esc(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + "/%"))

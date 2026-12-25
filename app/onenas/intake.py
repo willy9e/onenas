@@ -197,7 +197,7 @@ def restore(conn, conv_id):
     if locked.is_locked(conn, back, storage.offline(conn)):
         raise organize.MoveError("The drive it's on isn't connected right now")
     if it and os.path.exists(_full(at)):
-        organize.set_aside(conn, at)
+        organize.set_aside(conn, at, known=False)       # its row stays: it's the original's from here on
     final = organize._move(c["original"], back)
     st = os.stat(_full(final))
     ext = os.path.splitext(final)[1].lower() or None

@@ -3,7 +3,8 @@
 Nothing here deletes straight away: "delete" moves into _to_delete/<original path>, the same place
 duplicates and undone conversions already go. The Trash lists what's there, puts things back where
 they were, and empties itself after Trash days (Settings → Rules; 0 keeps everything). Emptying
-by hand asks first. Every move is recorded, so History can undo it too."""
+by hand asks first. Every move is recorded, so History can undo it too. What OneNAS knows about a
+file waits with it in there, and comes back or goes for good with it (organize.keep, put_back)."""
 import contextlib
 import errno
 import heapq
@@ -11,6 +12,7 @@ import os
 import posixpath
 import shutil
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
@@ -25,7 +27,7 @@ MAX_UPLOAD = 20 * 1024 ** 3                      # 20 GB a file
 SHOWN = 5000                                     # the Trash page lists this many things, the newest
 BAD_NAME = set('\\/:*?"<>|')
 TOO_LONG = "That name is too long. Use a shorter one."
-
+WAIT = 20                                        # seconds "Put back" waits for what's known about the files; the rest comes after its answer
 
 
 def _mv(src: str, dst: str) -> None:
@@ -148,6 +150,8 @@ def _move_folder_rows(conn, old, new):
     """Folder moved on disk: move its files in the index too, keeping their ids (and everything linked).
     seen_at says "touched just now": a scan that has already walked past the new place would otherwise take
     these files for gone and forget them (scanner.scan)."""
+    if organize.follow(conn, old, new):         # those just back from the Trash that aren't in the index again yet
+        _finish_soon()
     like = old.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
     conn.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now(), updated_at = now() WHERE path LIKE %s",
                  (new, len(old) + 1, like))
@@ -204,12 +208,17 @@ def rename(request: Request, body: dict = Body(...)):
             accounts.check_whole(rel)
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
-            if os.path.exists(os.path.join(_root(), final)):
-                raise HTTPException(409, "There's already something with that name here")
             _not_drive(c, rel)
-            with _disk():
-                os.rename(full, os.path.join(_root(), final))
-            _move_folder_rows(c, rel, final)
+            try:
+                with organize.on_its_way(rel, final, folder=True) as free, _disk():
+                    if not os.path.isdir(full):         # gone, while this waited for its turn
+                        raise HTTPException(400, "Pick a folder")
+                    if free != final:
+                        raise HTTPException(409, "There's already something with that name here")
+                    os.rename(full, os.path.join(_root(), final))
+                    _move_folder_rows(c, rel, final)
+            except organize.MoveError as e:
+                raise HTTPException(409, str(e)) from None
     activity.log("move", f"Renamed {rel} to {name}", request)
     return {"path": final}
 
@@ -255,12 +264,14 @@ def move(request: Request, body: dict = Body(...)):
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
                     continue
                 _not_ours(posixpath.join(to, posixpath.basename(rel)))
-                dst = organize._unique(os.path.join(to_full, posixpath.basename(rel)), folder=True)
                 _not_drive(c, rel)
-                _mv(full, dst)
-                _move_folder_rows(c, rel, os.path.relpath(dst, _root()))
+                with organize.on_its_way(rel, os.path.relpath(os.path.join(to_full, posixpath.basename(rel)), _root()), folder=True) as dst:
+                    if not os.path.isdir(full):
+                        continue
+                    _mv(full, os.path.join(_root(), dst))
+                    _move_folder_rows(c, rel, dst)
                 done += 1
-            except (HTTPException, OSError) as e:
+            except (HTTPException, organize.MoveError, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
         _rescan(c)
     activity.log("move", f"Moved {done} item{'s' if done != 1 else ''} to {to or 'the top'}", request)
@@ -290,25 +301,27 @@ def to_trash(request: Request, body: dict = Body(...)):
             try:
                 rel, full = _abs(f)
                 _guard(c, rel)
-                if not rel or not os.path.isdir(full):
+                if not rel:
                     continue
-                accounts.check_whole(rel)
-                dst = organize._unique(os.path.join(_root(), organize.trash_place(c, rel)), folder=True)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                _not_drive(c, rel)
-                # The row comes first: it's what says that a folder went in whole. One that is in the Trash without it
-                # (the server stopped in between) would be emptied file by file, by dates from long before it was deleted.
-                m = c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s) RETURNING id",
-                              (rel, os.path.relpath(dst, _root()))).fetchone()
-                try:
-                    _mv(full, dst)
-                except OSError:
-                    c.execute("DELETE FROM moves WHERE id = %s", (m["id"],))
-                    raise
-                like = rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
-                c.execute("DELETE FROM items WHERE path LIKE %s", (like,))
+                with organize.on_its_way(rel, lambda: organize.trash_place(c, rel), folder=True) as into:
+                    if not os.path.isdir(full):             # or not any more, if this had to wait for somebody else
+                        continue
+                    accounts.check_whole(rel)
+                    _not_drive(c, rel)
+                    dst = os.path.join(_root(), into)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    with organize.into_trash(c, rel, into):
+                        # The row comes first: it's what says that a folder went in whole. One that is in the Trash without it
+                        # (the server stopped in between) would be emptied file by file, by dates from long before it was deleted.
+                        m = c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s) RETURNING id", (rel, into)).fetchone()
+                        try:
+                            _mv(full, dst)
+                        except OSError:
+                            c.execute("DELETE FROM moves WHERE id = %s", (m["id"],))
+                            raise
+                    c.execute("DELETE FROM items WHERE path LIKE %s", (_like(rel) + "/%",))
                 done += 1
-            except (HTTPException, OSError) as e:
+            except (HTTPException, organize.MoveError, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
     activity.log("delete", f"Moved {done} item{'s' if done != 1 else ''} to the Trash", request)
     return {"trashed": done, "errors": errors[:20]}
@@ -549,29 +562,62 @@ def restore(request: Request, body: dict = Body(...)):
     back: list[str] = []
     errors: list[str] = []
     first: HTTPException | OSError | None = None
+    left: float = WAIT
     with db.connect() as c:
         for p in paths:
             try:
                 rel, full = _in_trash(p)
                 m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
                 orig = (organize.safe_rel(m["from_path"], exact=True) if m else None) or rel[len(TRASH) + 1:]
-                dst = organize._unique(os.path.join(_root(), orig), folder=os.path.isdir(full))
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                _mv(full, dst)
-                _drop_empty(full)
-                c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
-                back.append(os.path.relpath(dst, _root()))
-            except (HTTPException, OSError) as e:
-                first = first or e
+                with organize.on_its_way(rel, orig, folder=os.path.isdir(full)) as now:
+                    _in_trash(rel)                      # still, if this had to wait for somebody else
+                    dst = os.path.join(_root(), now)
+                    organize.follow(c, rel, now)        # before it's there: a scan leaves it to put_back then
+                    try:
+                        os.makedirs(os.path.dirname(dst), exist_ok=True)
+                        _mv(full, dst)
+                    except BaseException:
+                        if not organize._left(rel, now):        # it's still in the Trash, and so is what's kept
+                            organize.follow(c, now, rel)
+                        raise
+                    _drop_empty(full)
+                    c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, now))
+                back.append(now)
+                if left > 0:
+                    began = time.monotonic()
+                    organize.put_back(c, now, began + left)
+                    left -= time.monotonic() - began
+            except (HTTPException, organize.MoveError, OSError) as e:
+                first = first or (HTTPException(409, str(e)) if isinstance(e, organize.MoveError) else e)
                 errors.append(f"{p}: {getattr(e, 'detail', e)}")
         if back:
             _rescan(c)
+            if organize.waiting(c):                     # a big folder: the answer doesn't wait for all of it
+                _finish_soon()
     if first is not None and not back:
         with _disk():
             raise first
     if back:
         activity.log("move", f"Put back {len(back)} item{'s' if len(back) != 1 else ''} from the Trash", request)
     return {"restored": len(back), "paths": back, "errors": errors[:20]}
+
+
+_finishing = threading.Lock()
+
+
+def _finish() -> None:
+    """Puts back what's known about files that are out of the Trash already: the rest of a big folder, once "Put back"
+    has answered, and what was left of it when OneNAS was stopped."""
+    with _finishing, db.connect() as c:
+        done = 0
+        while n := organize.put_back(c):
+            done += n
+        if done:
+            _rescan(c)
+
+
+def _finish_soon() -> None:
+    threading.Thread(target=_finish, name="trash-back", daemon=True).start()
 
 
 def _delete(full):
@@ -592,26 +638,61 @@ def delete_forever(request: Request, body: dict = Body(...)):
     else:
         paths = [str(p) for p in (body.get("paths") or [])][:5000]
     n, size = 0, 0
-    for p in paths:
-        try:
-            rel, full = _in_trash(p)
-        except HTTPException:
-            continue
-        size += sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(full) for f in fs) if os.path.isdir(full) else os.path.getsize(full)
-        _delete(full)
-        n += 1
+    with db.connect() as c:
+        for p in paths:
+            try:
+                with organize.on_its_way(_in_trash(p)[0]):          # not while it's being put back, or what isn't out yet would be gone
+                    rel, full = _in_trash(p)
+                    size += sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(full) for f in fs) if os.path.isdir(full) else os.path.getsize(full)
+                    _delete(full)
+                    organize.forget_kept(c, rel)
+            except (HTTPException, organize.MoveError):
+                continue
+            n += 1
     activity.log("delete", f"Deleted {n} item{'s' if n != 1 else ''} from the Trash for good ({size / 1e6:.1f} MB)", request)
     return {"deleted": n, "bytes": size}
 
 
+_not_there: set[str] = set()      # in trash_kept, and the file wasn't there when empty_old last looked
+
+
+def _forget_emptied(conn) -> None:
+    """What was kept about files that somebody deleted from the Trash without OneNAS (over the NAS's own file
+    sharing) goes too. Only when they were gone the last time as well: one that's being put back has left the
+    Trash a moment before what was kept about it goes along. And not while the drive one is back on is unplugged."""
+    from . import storage
+    global _not_there
+
+    def gone(rel: str) -> bool:
+        try:
+            os.lstat(os.path.join(_root(), rel))
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:                             # can't be told right now
+            pass
+        return False
+    if organize.busy():                             # a folder of another drive can be on its way there for hours
+        _not_there = set()
+        return
+    off = tuple(v + "/" for v in storage.offline(conn))
+    away = {r["path"] for r in conn.execute("SELECT path FROM trash_kept").fetchall() if gone(r["path"]) and not r["path"].startswith(off)}
+    conn.execute("DELETE FROM trash_kept WHERE path = ANY(%s)", (list(away & _not_there),))
+    _not_there = away - _not_there
+
+
 def empty_old(conn=None):
     """Delete what's been in the Trash longer than Trash days. Called by the worker."""
-    if not config.TRASH_DAYS or not os.path.isdir(_trash_root()):
+    if conn is None:
+        with db.connect() as c:
+            return empty_old(c)
+    if not os.path.isdir(_trash_root()):
         return 0
-    if conn is not None:
-        from . import changes
-        if changes.held(conn):
-            return 0
+    from . import changes
+    if changes.held(conn):
+        return 0
+    _forget_emptied(conn)
+    if not config.TRASH_DAYS:
+        return 0
     cutoff = time.time() - config.TRASH_DAYS * 86400
     n = 0
     # Every date is read before anything is deleted: deleting a file changes the date of the folder it was in
@@ -619,9 +700,12 @@ def empty_old(conn=None):
         full = os.path.join(_root(), e["path"])
         if e["since"] < cutoff and _when(full) < cutoff:
             try:
-                _delete(full)
-                n += 1
-            except OSError:
+                with organize.on_its_way(e["path"]):
+                    if _when(full) < cutoff:                # still, if this had to wait for somebody else
+                        _delete(full)
+                        organize.forget_kept(conn, e["path"])
+                        n += 1
+            except (organize.MoveError, OSError):
                 pass
     if n:
         activity.log("delete", f"Emptied {n} item{'s' if n != 1 else ''} that had been in the Trash over {config.TRASH_DAYS} days", conn=conn, who="")
@@ -629,12 +713,11 @@ def empty_old(conn=None):
 
 
 def start(every=3600):
-    import threading
-
     def loop():
         time.sleep(120)
         while True:
             try:
+                _finish()
                 with db.connect() as c:
                     config.refresh(c)
                     empty_old(c)

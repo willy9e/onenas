@@ -157,11 +157,14 @@ UPDATE items i SET seen_at = %s, status = 'new', hash = NULL, phash = NULL, chan
 FROM unnest(%s::text[], %s::bigint[], %s::timestamptz[]) AS s(path, size, mtime)
 WHERE i.path = s.path AND (i.size IS DISTINCT FROM s.size OR i.mtime IS DISTINCT FROM s.mtime)
 """
+# (A file that's only just back from the Trash is added by organize.put_back, as it was: not here as a new one,
+# without the mark that says it's sensitive.)
 ADDED = """
 INSERT INTO items (path, name, ext, size, mtime, seen_at)
 SELECT s.path, s.name, s.ext, s.size, s.mtime, %s
 FROM unnest(%s::text[], %s::text[], %s::text[], %s::bigint[], %s::timestamptz[]) AS s(path, name, ext, size, mtime)
 WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.path = s.path)
+  AND NOT EXISTS (SELECT 1 FROM trash_kept k WHERE k.path = s.path)
 ON CONFLICT (path) DO NOTHING
 """
 
@@ -307,15 +310,17 @@ def scan(conn, sub=None):
         # versions, and bring it back at the next scan as a new file. Everything that changes a path or adds
         # a file sets seen_at = now(); if such a file is really gone, the next scan finds that out.
         unseen = "NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) AND i.seen_at < %s"
+        what = "i.path, i.size, EXISTS (SELECT 1 FROM trash_kept k WHERE k.item_id = i.id) AS trashed"
         if sub:
-            cur.execute(f"DELETE FROM items i WHERE {unseen} AND (i.path = %s OR i.path LIKE %s) RETURNING i.path, i.size",
+            cur.execute(f"DELETE FROM items i WHERE {unseen} AND (i.path = %s OR i.path LIKE %s) RETURNING {what}",
                         (began, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
         else:
             # a volume that isn't there right now keeps its files in the index until it's back
             keep = " ".join("AND i.path NOT LIKE %s" for _ in away)
             likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in away]
-            cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} RETURNING i.path, i.size", [began, *likes])
-        gone = cur.fetchall()
+            cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} RETURNING {what}", [began, *likes])
+        # What somebody is putting into the Trash at this very moment didn't disappear (organize.into_trash)
+        gone = [g for g in cur.fetchall() if not g["trashed"]]
         removed = len(gone)
         cur.execute("TRUNCATE scan_seen")
         changes.record_scan(conn, start, gone, storage.swapped(conn))
