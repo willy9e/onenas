@@ -12,6 +12,9 @@ S.chat = [];
 // Ask's options: keep the conversation in this browser between visits. The folder it was about comes back with it: the
 // address says one too ("Only in <folder>"), and any other than this one starts a new conversation (viewAsk)
 try { if (pref("ask.keep")) { S.chat = JSON.parse(sessionStorage.getItem("onenas.chat") || "[]") as ChatMsg[]; S.askFolder = S.chat.find(m => m.folder)?.folder; } } catch { S.chat = []; }
+// A kept conversation in which no question names a folder was about everything, and goes on being that: the usual folder
+// (Ask's options) is for a new conversation, not for this one
+if (S.chat.length && S.askFolder === undefined) S.askFolder = "";
 const keepChat = () => { if (forgotten) return; try { if (pref("ask.keep")) sessionStorage.setItem("onenas.chat", JSON.stringify(S.chat.filter(m => !m.pending).slice(-40))); else sessionStorage.removeItem("onenas.chat"); } catch { /* full or blocked */ } };
 
 export const EXAMPLES = ["When does my car insurance renew?", "How much did I pay for electricity last year?", "Which warranties expire in the next 3 months?", "Find the manual for the dishwasher", "Move all 2024 Duke bills into Bills/Duke"];

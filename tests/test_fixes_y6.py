@@ -359,3 +359,25 @@ def test_the_top_line_of_duplicates_and_similar_photos_counts_down_as_sets_are_s
     g = d["groups"][0]
     r = nas.post("/api/similar/keep", json={"keep": g["best"], "remove": [p["id"] for p in g["photos"] if p["id"] != g["best"]]}).json()
     assert r["trashed"] == 1 and not r.get("failed") and nas.get("/api/similar").json()["total"] == 2 - 1
+
+
+# ---------------------------------------------------------------- Ask: a kept conversation about everything
+def test_a_kept_conversation_about_everything_isnt_put_under_the_usual_folder():
+    """With a usual folder in Ask's options and "keep the conversation" on, a conversation about everything (after the ×
+    beside "Only in …") came back after a reload under "Only in <the usual folder>", and the next question in it was asked
+    of that folder only: a conversation that names no folder looked like no conversation at all."""
+    js = _page("ask.ts")
+    start = js[:js.index("export async function viewAsk(")]
+    read = next(line for line in start.splitlines() if line.startswith('try { if (pref("ask.keep"))'))
+    assert "S.askFolder = S.chat.find(m => m.folder)?.folder;" in read            # one that was kept to a folder comes back to it
+    after = start[start.index(read) + len(read):]
+    assert re.search(r'^if \(S\.chat\.length && S\.askFolder === undefined\) S\.askFolder = "";', after, re.M), "kept without a folder, it's given the usual one"
+    # the usual folder is for a conversation of which no folder is known, and none (""): a new one
+    draw = _between(js, "export async function viewAsk(", "\n}\n")
+    assert 'if (params.folder === undefined && S.askFolder === undefined && pref("ask.scope")) S.askFolder = pref("ask.scope");' in draw
+    # what is kept of a question: the folder it was asked of, and nothing for everything
+    assert '{ role: "user", content: text, folder: S.askFolder || undefined }' in js
+    # the × starts a new conversation about everything, which is kept as that from its first question on
+    assert 'askAll: () => { S.askFolder = ""; S.chat = []; keepChat(); go("ask"); },' in js
+    # and an address with another folder in it starts a new one, as before
+    assert 'if (params.folder !== undefined && params.folder !== S.askFolder) { S.askFolder = params.folder || ""; S.chat = []; keepChat(); }' in draw
