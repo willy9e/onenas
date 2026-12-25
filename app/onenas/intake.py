@@ -128,6 +128,19 @@ def _keep_original(rel):
     return _rel(dst)
 
 
+def _put_back(original, rel, why):
+    """The searchable copy couldn't take the scan's place (the disk is full just now, or its folder went): the scan goes
+    back there. Left in _originals it would be gone from its folder, with nothing to say where it is. Returns what to
+    say of it."""
+    try:
+        back = organize._move(original, rel)        # never over a file that has its name by now: beside it, then
+    except (OSError, organize.MoveError) as e:
+        return (f"the scan is in {original} now: its searchable copy couldn't be saved ({why}), "
+                f"and it couldn't be put back where it was ({getattr(e, 'strerror', None) or e})")
+    now = "the scan was left as it was" if back == rel else f"the scan is named {posixpath.basename(back)} now, as another file has taken its name"
+    return f"the searchable copy couldn't be saved ({why}), so {now}"
+
+
 def make_searchable(rel):
     """Turn the scan at `rel` into a searchable PDF. Returns (new_rel, original_rel), or
     (None, None) when the file already has text. Raises OcrError."""
@@ -148,8 +161,11 @@ def make_searchable(rel):
             return None, None
         match_owner(out, full)
         original = _keep_original(rel)
-        # Copied to another drive, the original took minutes to go, and the next scan can have its name by now
-        target = organize.place(out, target)
+        try:
+            # Copied to another drive, the original took minutes to go, and the next scan can have its name by now
+            target = organize.place(out, target)
+        except OSError as e:
+            raise OcrError(_put_back(original, rel, e.strerror or str(e))) from e
     return _rel(target), original
 
 

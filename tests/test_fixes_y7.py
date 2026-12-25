@@ -230,3 +230,114 @@ def test_its_fine_doesnt_settle_a_file_that_still_cant_be_read(cl, monkeypatch):
     # and once the other reads again, "It's fine" looks and finds it so
     assert cl.post(f"/api/integrity/{issues['Docs/beach.jpg']['id']}/accept").json() == {"ok": True}
     assert cl.get("/api/integrity").json()["issues"] == [] and _item(beach)["hash"] == was and lease
+
+
+# ---------------------------------------------------------------- a scan whose searchable copy can't get its place
+def _read(rel):
+    with open(_full(rel), "rb") as f:
+        return f.read()
+
+
+def _under(rel):
+    """The files in a folder and in those below it."""
+    return sorted(os.path.relpath(os.path.join(d, n), _full("")) for d, _, names in os.walk(_full(rel)) for n in names)
+
+
+def _ocr(monkeypatch):
+    """Every PDF is a scan without text, and making one searchable takes no time."""
+    from onenas import intake
+    monkeypatch.setattr(intake, "pdf_needs_ocr", lambda full: True)
+    monkeypatch.setattr(intake, "_ocrmypdf", lambda src, dst, image=False: _write(os.path.relpath(dst, _full("")), b"%PDF-1.7 with text"))
+
+
+def _no_room(monkeypatch):
+    """The disk is full at the moment the searchable copy is to get its name. Undone by the one it gives back."""
+    from onenas import organize
+    real = organize.place
+
+    def place(tmp, want):
+        raise OSError(errno.ENOSPC, "No space left on device", want)
+    monkeypatch.setattr(organize, "place", place)
+    return lambda: monkeypatch.setattr(organize, "place", real)
+
+
+def test_a_scan_whose_searchable_copy_cant_get_its_place_stays_where_it_was(cl, monkeypatch):
+    """The original went to _originals, and then its searchable copy couldn't take its place: the disk was full just
+    then. The scan was gone from its folder, and nothing said where it was: no line to put it back by, and the index
+    forgot it at the next scan."""
+    from onenas import db, intake, scanner
+    scan = _file("Docs/scan.pdf", b"%PDF-1.4 a scan without text")
+    _ocr(monkeypatch)
+    room_again = _no_room(monkeypatch)
+    with db.connect() as c:
+        assert intake.convert_item(c, _item(scan)) is False
+    assert _read("Docs/scan.pdf") == b"%PDF-1.4 a scan without text" and _under("Docs") == ["Docs/scan.pdf"]
+    assert _under("_originals") == [] and _rows("SELECT 1 FROM conversions") == []
+    it = _item(scan)
+    assert (it["path"], it["ocr_state"]) == ("Docs/scan.pdf", "failed") and "No space left" in it["ocr_error"] and "as it was" in it["ocr_error"]
+    with db.connect() as c:
+        scanner.scan(c)
+    assert [r["path"] for r in _rows("SELECT path FROM items")] == ["Docs/scan.pdf"]
+    # and with room again it's made searchable as ever, its original kept
+    room_again()
+    with db.connect() as c:
+        assert intake.convert_item(c, _item(scan)) is True
+    assert _read("Docs/scan.pdf") == b"%PDF-1.7 with text" and _read("_originals/Docs/scan.pdf") == b"%PDF-1.4 a scan without text"
+    assert [(r["path"], r["original"]) for r in _rows("SELECT path, original FROM conversions")] == [("Docs/scan.pdf", "_originals/Docs/scan.pdf")]
+
+
+def test_a_scan_in_the_inbox_stays_there_when_its_searchable_copy_cant_be_saved(cl, monkeypatch):
+    """The same for a scan that has just come: it's still in the inbox, as it came, and listed."""
+    from onenas import config, db, intake
+    monkeypatch.setattr(config, "INBOX_FOLDER", "In")
+    monkeypatch.setattr(config, "OCR_INBOX", True)
+    monkeypatch.setattr(intake, "SETTLE_SECONDS", 0)
+    _write("In/scan.jpg", b"\xff\xd8 a photo of a letter")
+    monkeypatch.setattr(intake, "_image_to_png", lambda src, tmp: src)
+    _ocr(monkeypatch)
+    _no_room(monkeypatch)
+    with db.connect() as c:
+        assert intake.process_inbox(c) == 1
+    assert _read("In/scan.jpg") == b"\xff\xd8 a photo of a letter" and _under("In") == ["In/scan.jpg"] and _under("_originals") == []
+    assert [r["path"] for r in _rows("SELECT path FROM items")] == ["In/scan.jpg"] and _rows("SELECT 1 FROM conversions") == []
+    assert [r["result"][:10] for r in _rows("SELECT result FROM intake_seen WHERE path = 'In/scan.jpg'")] == ["ocr failed"]
+
+
+def test_a_scan_that_cant_go_back_either_is_said_to_be_in_originals(cl, monkeypatch):
+    """The drive went in the middle of it: the copy can't be saved, and the scan can't be put back. It's kept where it
+    is, and the reason that's shown with the file says where that is."""
+    from onenas import db, intake, organize
+    scan = _file("Docs/scan.pdf", b"%PDF-1.4 a scan without text")
+    _ocr(monkeypatch)
+    _no_room(monkeypatch)
+    move = organize._move
+
+    def gone(src, dst):
+        if src.startswith("_originals/"):
+            raise OSError(errno.EIO, "Input/output error")
+        return move(src, dst)
+    monkeypatch.setattr(organize, "_move", gone)
+    with db.connect() as c:
+        assert intake.convert_item(c, _item(scan)) is False
+    assert _read("_originals/Docs/scan.pdf") == b"%PDF-1.4 a scan without text" and _under("Docs") == []
+    assert "_originals/Docs/scan.pdf" in _item(scan)["ocr_error"]
+
+
+def test_a_scan_that_goes_back_doesnt_go_over_the_one_that_took_its_name(cl, monkeypatch):
+    """A scanner that names every scan the same has put the next one there by the time the first can't be made
+    searchable: the first goes back beside it."""
+    from onenas import intake
+    _write("In/scan.pdf", b"%PDF-1.4 a scan without text")
+    _ocr(monkeypatch)
+    _no_room(monkeypatch)
+    keep = intake._keep_original
+
+    def slow(rel):
+        kept = keep(rel)
+        _write(rel, b"%PDF-1.4 the next scan")
+        return kept
+    monkeypatch.setattr(intake, "_keep_original", slow)
+    with pytest.raises(intake.OcrError, match=r"scan \(2\)\.pdf"):
+        intake.make_searchable("In/scan.pdf")
+    assert _read("In/scan.pdf") == b"%PDF-1.4 the next scan" and _read("In/scan (2).pdf") == b"%PDF-1.4 a scan without text"
+    assert _under("In") == ["In/scan (2).pdf", "In/scan.pdf"] and _under("_originals") == []
