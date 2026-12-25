@@ -136,7 +136,7 @@ VISION_MODE = env("VISION_MODE", "scans")
 VISION_MODEL = env("VISION_MODEL", "")          # empty = use OLLAMA_MODEL (Gemma 4 can read images)
 PHOTO_FOLDERS = _list("PHOTO_FOLDERS", "Photos,Immich,DCIM,Pictures,Camera Roll,iCloud Photos")
 DOC_TYPES = ["invoice", "receipt", "bill", "statement", "lease", "contract", "insurance", "tax",
-             "bank", "medical", "warranty", "manual", "letter", "id", "report", "other"]
+             "bank", "medical", "warranty", "manual", "letter", "id", "report", "resume", "other"]
 
 
 # Updates from GitHub (Settings > Updates). The source is set here in .env only, never from the
