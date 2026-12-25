@@ -463,7 +463,17 @@ def test_a_file_that_stays_where_it_is_isnt_said_to_be_in_the_trash():
     refused = re.search(r"if \(r\.errors\.length\) \{ toast\(r\.errors\[0\][^)]*\); return; \}", one)
     assert refused and refused.start() < one.index("closePreview()")               # its details stay open
     assert 'r.trashed ? "In the Trash" : ' in one and 'r.trashed ? "In the Trash" : ' in folder and "r.errors[0]" in folder
-    assert "r.errors[0]" in some and '"20 or more"' in some
+    assert """stayed(r.errors, "couldn't go there")""" in some
+    stayed = _between(js, "const stayed = ", "\n\n")
+    assert "errors[0]" in stayed and '"20 or more"' in stayed
+
+
+def test_moving_several_files_says_which_ones_stay_and_why():
+    """ "Move to…" with several files said "Moved 0; 20 couldn't move. Undo it from History." about 25 that the NAS had refused, and
+    not why it had."""
+    move = _between(_page("browse.ts"), "  fsMoveSel:", "\n  fsTrashItem:")
+    assert """stayed(r.errors, "couldn't be moved")""" in move
+    assert "toast(r.moved ? `Moved ${r.moved}. Undo it from History. ${left}` : left || " in move           # nothing moved: nothing to undo
 
 
 # ---------------------------------------------------------------- the Map: pins that are close together

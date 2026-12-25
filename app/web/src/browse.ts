@@ -61,6 +61,9 @@ export async function uploadFiles(fs: File[], path: string) {
   render();
 }
 
+/** How many of the files somebody picked stay where they are, and why the first one does. The NAS names 20 of them at most */
+const stayed = (errors: string[], why: string) => errors.length ? `${errors.length < 20 ? errors.length : "20 or more"} ${why}: ${errors[0]}` : "";
+
 export const canManage = () => ["owner", "editor"].includes(meRole());
 
 // A folder picker: type to filter every folder OneNAS knows
@@ -133,14 +136,15 @@ export const actions = {
   fsMoveFolder: el => guard(async () => { const to = await pickFolder(`Move ${(el.dataset.path ?? "").split("/").pop()} to…`); if (to === null) return;
     const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { folders: [el.dataset.path], to } }); toast(r.errors.length ? r.errors[0] : r.moved ? "Moved" : "It's in that folder already"); render(); }),
   fsMoveSel: () => guard(async () => { const to = await pickFolder(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to…`, S.browsePath || ""); if (to === null) return;
-    const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { item_ids: [...S.sel], to } }); toast(`Moved ${r.moved}${r.errors.length ? `; ${r.errors.length} couldn't move` : ""}. Undo it from History.`, 4000); S.sel.clear(); updateBulk(); render(); }),
+    const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { item_ids: [...S.sel], to } }), left = stayed(r.errors, "couldn't be moved");
+    toast(r.moved ? `Moved ${r.moved}. Undo it from History. ${left}` : left || "Nothing was moved: it's in that folder already, or isn't there any more", left ? 6000 : 4000); S.sel.clear(); updateBulk(); render(); }),
   fsTrashItem: el => guard(async () => { if (!confirm("Move this file to the Trash? You can put it back from the Trash.")) return;
     const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [Number(el.dataset.id)] } });
     if (r.errors.length) { toast(r.errors[0], 6000); return; }            // it stays where it is, and its details open
     toast(r.trashed ? "In the Trash" : "It isn't there any more"); closePreview(); render(); }),
   fsTrashSel: () => guard(async () => { if (!confirm(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to the Trash? You can put them back from the Trash.`)) return;
-    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [...S.sel] } }), left = r.errors.length;       // the first 20 that stay where they are
-    toast(`${r.trashed} in the Trash${left ? `; ${left < 20 ? left : "20 or more"} couldn't go there: ${r.errors[0]}` : ""}`, left ? 6000 : undefined); S.sel.clear(); updateBulk(); render(); }),
+    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [...S.sel] } }), left = stayed(r.errors, "couldn't go there");
+    toast(`${r.trashed} in the Trash${left && `; ${left}`}`, left ? 6000 : undefined); S.sel.clear(); updateBulk(); render(); }),
   fsTrashFolder: el => guard(async () => { if (!confirm(`Move the folder ${el.dataset.path} and everything in it to the Trash? You can put it back from the Trash.`)) return;
     const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { folders: [el.dataset.path] } }); toast(r.errors.length ? r.errors[0] : r.trashed ? "In the Trash" : "It isn't there any more"); render(); }),
   lockFolder: el => guard(async () => {
