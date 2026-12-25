@@ -29,8 +29,7 @@ def folders(conn):
 
 
 def is_locked(conn, rel, lst=None):
-    rel = (rel or "").strip("/")
-    return any(rel == f or rel.startswith(f + "/") for f in (lst if lst is not None else folders(conn)))
+    return accounts._in((rel or "").strip("/"), lst if lst is not None else folders(conn))
 
 
 def _like(f):

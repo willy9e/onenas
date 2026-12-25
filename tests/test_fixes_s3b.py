@@ -541,6 +541,45 @@ def test_the_main_folder_met_again_in_a_volume_is_no_way_to_private_folders(cl, 
     assert [f["name"] for f in mom.get("/api/browse", params={"path": "S3b Volume"}).json()["folders"]] == ["@home", "Movies"]
 
 
+def test_a_private_or_locked_folder_written_with_other_capitals_is_the_same_one(cl):
+    """Some disks take users/Dad for Users/Dad (a TrueNAS dataset made for SMB, an exFAT or NTFS drive, a Mac's). Every
+    check went by the name as it's written, so an editor had other people's folders with a small letter."""
+    from onenas import config
+    _account(cl, "Mom"); _account(cl, "Dad")
+    mom, links = _signin("Mom"), []
+    for rel in ("S3b/In", "S3b/Vault/Deep", "Users/Dad/Divorce", "_to_delete/Users/Dad/Gone", "_originals/Users/Dad/Scans"):
+        _folder(rel)
+    try:
+        for rel, other in (("Users", "users"), ("S3b/Vault", "S3b/vault"), ("_to_delete", "_To_Delete"), ("_originals", "_Originals")):
+            a, b = (os.path.join(config.DATA_ROOT, *x.split("/")) for x in (rel, other))
+            if not os.path.exists(b):                   # a disk that tells them apart: a link stands in for one that doesn't
+                os.symlink(a, b)
+                links.append(b)
+        assert cl.post("/api/locked", json={"path": "S3b/Vault"}).status_code == 200
+        for path in ("users/Dad/Divorce", "users/Dad", "users", "S3b/vault", "S3b/vault/Deep", "_To_Delete/Users/Dad/Gone", "_Originals/Users/Dad"):
+            assert mom.post("/api/fs/rename", json={"path": path, "name": "Mine"}).status_code in (400, 404), path
+            assert mom.post("/api/fs/move", json={"folders": [path], "to": "S3b/In"}).json()["moved"] == 0, path
+            assert mom.post("/api/fs/trash", json={"folders": [path]}).json()["trashed"] == 0, path
+            assert mom.post("/api/shares", json={"path": path}).status_code in (400, 404), path
+            assert _there(path)
+        # nor does anything get in there that way
+        n = _suggest(_file("S3b/letter.txt"), "S3b/In/letter.txt")
+        for path in ("users/Dad", "S3b/vault"):
+            assert mom.post("/api/fs/folder", json={"path": path, "name": "New"}).status_code in (400, 404), path
+            assert mom.post(f"/api/suggestions/{n}/approve", json={"to_path": f"{path}/letter.txt"}).status_code in (400, 404), path
+        for path in ("users/Dad", "S3b/vault", "_To_Delete/Users/Dad", "_Originals/Users"):
+            r = mom.get("/api/browse", params={"path": path})
+            assert not r.json().get("folders"), (path, r.text)
+        assert _there("S3b/letter.txt")
+        # her own folder is hers however it's written, and the owner still gets at Dad's
+        _folder("Users/Mom/Notes")
+        assert mom.post("/api/fs/rename", json={"path": "users/Mom/Notes", "name": "Diary"}).status_code == 200
+        assert cl.post("/api/fs/rename", json={"path": "users/Dad/Divorce", "name": "Papers"}).status_code == 200
+    finally:
+        for b in links:
+            os.unlink(b)
+
+
 def test_what_was_shared_of_everybodys_private_folders_ends_with_the_update(cl):
     from onenas import accounts, db
     mom_id = _account(cl, "Mom"); dad_id = _account(cl, "Dad"); kid_id = _account(cl, "Kid")

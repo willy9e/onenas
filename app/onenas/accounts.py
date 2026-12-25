@@ -9,10 +9,13 @@ Settings, accounts, security, updates, backups, connections and the activity log
 What each account may call is an allowlist: anything not listed is refused, so a new route is
 closed to other accounts until it is added here."""
 import contextvars
+import functools
 import logging
 import os
+import posixpath
 import re
 import unicodedata
+from collections.abc import Iterable
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -150,18 +153,37 @@ def shared_with(u) -> list[str]:
     return list(u.get("shared") or [])
 
 
-def _in(path: str, folders: list[str]) -> bool:
-    return any(path == f or path.startswith(f + "/") for f in folders)
+@functools.lru_cache(maxsize=4096)
+def _alike(path: str) -> str:
+    """The same for every way of writing a path that some disk takes for one: capitals, an é made of one
+    character or of two, a dot or a space at the end of a name."""
+    return "/".join(n.rstrip(" .") for n in unicodedata.normalize("NFC", path).casefold().split("/"))
+
+
+def _in(path: str, folders: Iterable[str]) -> bool:
+    """One of these folders, or something in one. Also when it's written otherwise and the disk says it's the
+    same folder: some take users/dad for Users/Dad (a TrueNAS dataset made for SMB, an exFAT or NTFS drive),
+    and what's private or locked would be open to whoever leaves out a capital."""
+    for f in folders:
+        if path == f or path.startswith(f + "/"):
+            return True
+        head = "/".join(path.split("/")[:f.count("/") + 1])
+        if _alike(head) == _alike(f):
+            try:
+                if os.path.samefile(os.path.join(config.DATA_ROOT, head), os.path.join(config.DATA_ROOT, f)):
+                    return True
+            except (OSError, ValueError):       # only one of the two is there: this disk tells them apart
+                pass
+    return False
 
 
 def _others_home(path: str, u) -> bool:
     """Inside another account's home folder (and not a folder of it shared with this one)?"""
     if u["role"] == "owner" or _in(path, shared_with(u)):
         return False
-    homes = config.HOMES_FOLDER + "/"
-    if not path.startswith(homes):
+    if not _in(path, [config.HOMES_FOLDER]):
         return False
-    rest = path[len(homes):]
+    rest = "/".join(path.split("/")[config.HOMES_FOLDER.count("/") + 1:])
     if "/" not in rest and not rest:
         return False
     first = rest.split("/", 1)[0]
@@ -235,11 +257,18 @@ def put_away(path: str) -> bool:
     in some folder that this account may not see."""
     if is_owner():
         return False
-    from . import scanner, storage
+    from . import scanner, storage, versions
     with db.connect() as c:
         vols, again = {d["name"] for d in storage.configured(c)}, scanner.main_twice(c)
-    parts = path.split("/")
-    return _in(path, sorted(again)) or any(scanner.excluded(p) or scanner.system_here("/".join(parts[:n]), p, vols) for n, p in enumerate(parts))
+    if _in(path, again):
+        return True
+    aside, above = scanner.ALWAYS_SKIP | scanner.SYSTEM_DIRS | {versions.DIR}, ""
+    for p in path.split("/"):
+        here = posixpath.join(above, p)
+        if scanner.excluded(p) or scanner.system_here(above, p, vols) or _in(here, [posixpath.join(above, a) for a in aside]):
+            return True
+        above = here
+    return False
 
 
 def check_whole(path):
@@ -249,7 +278,7 @@ def check_whole(path):
     check_path(path)
     if put_away(path):
         raise HTTPException(404, "not found")
-    if not is_owner() and (config.HOMES_FOLDER + "/").startswith(path + "/"):
+    if not is_owner() and _in(config.HOMES_FOLDER, [path]):
         raise HTTPException(400, f"Everybody's private folders are in {path}, so only the owner can do that")
 
 
