@@ -140,6 +140,7 @@ struct SettingsFileView: View {
             Toggle(isOn: $secrets) {
                 Text(Self.secretsLabel).font(.subheadline).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
             }
+            .tint(Theme.shared.fill)
             .disabled(making)
             .accessibilityIdentifier("settingsFileSecrets")
             .onChange(of: secrets) { _, on in

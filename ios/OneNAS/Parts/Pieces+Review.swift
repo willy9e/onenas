@@ -516,7 +516,7 @@ extension Filing {
                 Button { answer(.pick) } label: {
                     face
                         .overlay {
-                            if picked { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.shared.accent, lineWidth: 1.5) }
+                            if picked { RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).strokeBorder(Theme.shared.accent, lineWidth: 1.5) }
                         }
                         .contentShape(Rectangle())
                 }

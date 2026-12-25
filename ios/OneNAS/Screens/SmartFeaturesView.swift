@@ -92,7 +92,7 @@ struct SmartFeaturesView: View {
     private func download(_ state: SmartState) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(Self.progress(state)).font(.subheadline).monospacedDigit().foregroundStyle(Theme.ink)
-            ProgressView(value: Self.share(state)).tint(Theme.shared.accent).accessibilityHidden(true)
+            ProgressView(value: Self.share(state)).tint(Theme.shared.fill).accessibilityHidden(true)
             quiet(Self.goesOn)
         }
         .accessibilityElement(children: .combine)

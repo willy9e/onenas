@@ -208,7 +208,7 @@ struct SearchChip: View {
         .padding(.vertical, 5)
         .frame(minHeight: 34)
         .foregroundStyle(on ? theme.accentInk : theme.accent)
-        .background(on ? theme.accent : theme.soft, in: Capsule())
+        .background(on ? theme.fill : theme.soft, in: Capsule())
         // Easier to hit than it looks: the gap around a chip takes the tap too, up to the next chip
         .padding(.horizontal, 4).padding(.vertical, 5)
         .contentShape(Rectangle())

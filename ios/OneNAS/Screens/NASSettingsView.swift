@@ -1308,7 +1308,7 @@ struct SettingsForm: View {
                     Text("\(percent)% sure").font(.subheadline.monospacedDigit()).foregroundStyle(Theme.ink)
                     Slider(value: Binding(get: { Self.slid(percent, in: range) }, set: { set(f.key, Self.sure($0, own: own), s) }),
                            in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
-                        .tint(Theme.shared.accent)
+                        .tint(Theme.shared.fill)
                 }
                 // Read by itself, a slider says how far along it is ("42%" for 70% sure, of 50 to 98), and
                 // it keeps saying so whatever value it's given. So the two are one thing that's read here.

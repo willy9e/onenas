@@ -226,7 +226,7 @@ extension Offsite {
         @ViewBuilder var more: More
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
             HStack(alignment: .top, spacing: 12) {
                 if stage == .running {
                     ProgressView().iconColumn(24).accessibilityHidden(true)

@@ -327,7 +327,7 @@ enum UpdatePieces {
                 }
                 if !done {
                     ProgressView(value: Double(percent(progress)), total: 100)
-                        .tint(failed ? Theme.critical : Theme.shared.accent)
+                        .tint(failed ? Theme.critical : Theme.shared.fill)
                         .accessibilityHidden(true)
                 }
                 Flow(spacing: 14, lineSpacing: 6) {
@@ -509,9 +509,9 @@ enum UpdatePieces {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .frame(minHeight: 44)
-                    .background(Theme.shared.soft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.shared.accent.opacity(0.35)))
+                    .background(Theme.shared.soft, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).strokeBorder(Theme.shared.accent.opacity(0.35)))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

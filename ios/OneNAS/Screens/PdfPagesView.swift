@@ -579,7 +579,7 @@ extension PdfTools {
         @State private var over = false
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
             VStack(spacing: 4) {
                 Button(action: open) {
                     Face(leaf: leaf, width: Face.small)

@@ -644,7 +644,7 @@ private final class PinView: MKAnnotationView {
         if count > 1 {
             badge.text = MapGroups.short(count)
             badge.textColor = UIColor(Theme.shared.accentInk)
-            badge.backgroundColor = UIColor(Theme.shared.accent)
+            badge.backgroundColor = UIColor(Theme.shared.fill)
             let size = badge.intrinsicContentSize
             let width = max(22, size.width + 12)
             badge.frame = CGRect(x: side - width + 10, y: -9, width: width, height: 22)

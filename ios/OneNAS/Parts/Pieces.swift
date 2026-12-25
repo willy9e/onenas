@@ -123,7 +123,7 @@ struct GoDot: View {
             .dynamicTypeSize(.large)
             .foregroundStyle(Theme.shared.accentInk)
             .frame(width: 38, height: 38)
-            .background(Theme.shared.accent, in: Circle())
+            .background(Theme.shared.fill, in: Circle())
             .accessibilityHidden(true)
     }
 }
@@ -252,7 +252,7 @@ struct TitledCard<Link: Hashable, Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
         VStack(alignment: .leading, spacing: 12) {
             if let to {
                 // The name is the way to the page behind the card, and a line of small type is too
@@ -809,7 +809,7 @@ extension View {
     /// The strip the playing song and the files being sent have above the tab bar: a card with a
     /// hairline edge, no wider than reads well.
     func footStrip() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
         return background(Theme.card, in: shape)
             .overlay(shape.strokeBorder(Theme.line.opacity(0.7)))
             .frame(maxWidth: 560)

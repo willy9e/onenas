@@ -627,7 +627,7 @@ struct UploadBar: View {
         let uploads = Uploads.shared
         if uploads.busy, !uploads.waits {
             ProgressView(value: Double(uploads.done), total: Double(max(uploads.total, 1)))
-                .tint(Theme.shared.accent).frame(width: 60)
+                .tint(Theme.shared.fill).frame(width: 60)
         } else {
             let isSaved = !uploads.busy && uploads.failed.isEmpty
             Image(systemName: uploads.waits ? "wifi.exclamationmark" : isSaved ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")

@@ -66,6 +66,17 @@ struct ServerConfig: Codable, Sendable {
 
     /// Whether an add-on is on. A NAS from before there were add-ons had what's in them built in.
     func has(addon id: String) -> Bool { addons?.contains { $0.id == id } ?? true }
+
+    /// Whether the NAS runs this OneNAS or a later one ("0.23.18"). One whose version isn't a number (made
+    /// from the source by hand) is taken for the newest.
+    func isAtLeast(_ wanted: String) -> Bool {
+        func parts(_ text: String) -> [Int]? {
+            let all = text.drop { $0 == "v" }.prefix { $0.isNumber || $0 == "." }.split(separator: ".").map { Int($0) }
+            return all.isEmpty || all.contains(nil) ? nil : all.compactMap { $0 }
+        }
+        guard let mine = parts(version), let other = parts(wanted) else { return true }
+        return !mine.lexicographicallyPrecedes(other)
+    }
 }
 
 struct Item: Codable, Sendable, Identifiable, Hashable {

@@ -40,7 +40,7 @@ final class Theme {
     }
 
     /// The web app's own accents, in its order. The first is the one it starts with.
-    static let accents: [(name: String, hex: UInt32)] = [
+    nonisolated static let accents: [(name: String, hex: UInt32)] = [
         ("Indigo", 0x4f5bd5), ("Sage", 0x3f7d6b), ("Ocean", 0x2f7fa8), ("Plum", 0x8a5a9e), ("Clay", 0xb86a4b),
         ("Rose", 0xb23a6b), ("Sand", 0x8a6a1f), ("Nord", 0x5e81ac), ("Graphite", 0x3a3a40),
     ]
@@ -49,14 +49,17 @@ final class Theme {
     static let pickKey = "look.accent"
 
     var mode: Mode { didSet { defaults.set(mode.rawValue, forKey: Self.modeKey) } }
-    /// The color that was picked. What the app paints with is this color tamed: see `tame`.
-    var pick: UInt32 { didSet { defaults.set(Int(pick), forKey: Self.pickKey) } }
+    /// The color that was picked. What the app paints with is worked out from it: see `Paint`.
+    var pick: UInt32 { didSet { defaults.set(Int(pick), forKey: Self.pickKey); paints = Paints(pick) } }
+    /// What the picked color gives. Worked out once: every icon and button asks for it.
+    private(set) var paints: Paints
 
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        (mode, pick) = Self.kept(in: defaults)
+        let (mode, pick) = Self.kept(in: defaults)
+        (self.mode, self.pick, paints) = (mode, pick, Paints(pick))
     }
 
     private static func kept(in defaults: UserDefaults) -> (Mode, UInt32) {
@@ -76,15 +79,86 @@ final class Theme {
 
     // ---------------------------------------------------------------- the accent
 
-    /// The accent, right for whichever of dark and light is showing.
-    var accent: Color { Color(light: Self.tame(pick, dark: false), dark: Self.tame(pick, dark: true)) }
-    /// The squid's three arms on the accent, left to right: see `arms(on:dark:)`.
-    var arms: [Color] {
-        let light = Self.arms(on: Self.tame(pick, dark: false), dark: false), dark = Self.arms(on: Self.tame(pick, dark: true), dark: true)
-        return zip(light, dark).map { Color(light: $0, dark: $1) }
+    /// The colors a pick gives: what's filled with it, what's written on that, and words in it.
+    struct Paint: Equatable, Sendable {
+        var fill: UInt32
+        var ink: UInt32
+        var text: UInt32
+
+        static let white: UInt32 = 0xffffff, black: UInt32 = 0x0d0d0f
+
+        nonisolated init(fill: UInt32, ink: UInt32, text: UInt32) { (self.fill, self.ink, self.text) = (fill, ink, text) }
+
+        /// The web app's accentColors (app/web/src/appearance.ts), line for line. A ready-made color is
+        /// tamed, and that one is used for everything. Any other is somebody's own: it's used exactly as
+        /// it is on buttons, bars and badges, and words get it too, or the nearest shade that can be read.
+        nonisolated init(_ pick: UInt32, dark: Bool) {
+            if Theme.accents.contains(where: { $0.hex == pick }) {
+                let tamed = Theme.tame(pick, dark: dark)
+                (fill, ink, text) = (tamed, dark ? Self.black : Self.white, tamed)
+                return
+            }
+            let card = Self.parts(dark ? Theme.cardDark : Theme.cardLight), own = Self.parts(pick)
+            var share = 0.0, shade = own
+            // Toward white in dark and black in light, only as far as it takes to be read on a card and on
+            // its own tint there
+            while true {
+                shade = own.map { ($0 + ((dark ? 255 : 0) - $0) * min(1, share)).rounded() }
+                let tint = zip(card, shade).map { $0 + ($1 - $0) * 0.12 }
+                if share >= 1 || Self.contrast(shade, tint) >= 4.5 { break }
+                share += 0.02
+            }
+            text = shade.reduce(0) { $0 << 8 | UInt32($1) }
+            // White on a white page, or black on a black one: a switch that's on couldn't be seen
+            let isLost = Self.contrast(own, card) < 1.2
+            (fill, ink) = isLost ? (text, Self.reads(on: shade)) : (pick, Self.reads(on: own))
+        }
+
+        /// White or near-black, whichever reads better on the color.
+        private nonisolated static func reads(on color: [Double]) -> UInt32 {
+            contrast(color, parts(white)) >= contrast(color, parts(black)) ? white : black
+        }
+
+        private nonisolated static func parts(_ hex: UInt32) -> [Double] { [16, 8, 0].map { Double(hex >> $0 & 255) } }
+
+        /// How well one color reads on another, from 1 to 21, as the web's accessibility rules count it.
+        private nonisolated static func contrast(_ a: [Double], _ b: [Double]) -> Double {
+            func light(_ color: [Double]) -> Double {
+                zip([0.2126, 0.7152, 0.0722], color).reduce(0) { all, one in
+                    let c = one.1 / 255
+                    return all + one.0 * (c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4))
+                }
+            }
+            let x = light(a), y = light(b)
+            return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+        }
     }
-    /// What reads on top of the accent: near-black in dark, white in light.
-    var accentInk: Color { Color(light: 0xffffff, dark: 0x0d0d0f) }
+
+    struct Paints: Equatable, Sendable {
+        var light: Paint, dark: Paint
+
+        nonisolated init(_ pick: UInt32) { (light, dark) = (Paint(pick, dark: false), Paint(pick, dark: true)) }
+
+        /// As the web app of a NAS before 0.23.18 has it: every color is tamed, also somebody's own.
+        nonisolated init(tamed pick: UInt32) {
+            let light = Theme.tame(pick, dark: false), dark = Theme.tame(pick, dark: true)
+            self.light = Paint(fill: light, ink: Paint.white, text: light)
+            self.dark = Paint(fill: dark, ink: Paint.black, text: dark)
+        }
+    }
+
+    /// The accent for words and symbols, right for whichever of dark and light is showing.
+    var accent: Color { Color(light: paints.light.text, dark: paints.dark.text) }
+    /// The accent for what's filled with it: buttons, bars and badges. A color of the person's own is that
+    /// very color here.
+    var fill: Color { Color(light: paints.light.fill, dark: paints.dark.fill) }
+    /// What reads on top of `fill`.
+    var accentInk: Color { Color(light: paints.light.ink, dark: paints.dark.ink) }
+    /// The squid's three arms on the accent, left to right: see `arms(on:deep:)`.
+    var arms: [Color] {
+        func arms(_ paint: Paint) -> [UInt32] { Self.arms(on: paint.fill, deep: paint.ink != Paint.white) }
+        return zip(arms(paints.light), arms(paints.dark)).map { Color(light: $0, dark: $1) }
+    }
     /// The accent, faint, on a card: selected rows and badges. The web app's --soft.
     var soft: Color { tint(0.12) }
     /// Fainter still, for chips. The web app's --chip.
@@ -92,28 +166,51 @@ final class Theme {
 
     /// The accent under words that iOS itself draws in white, on a swiped row: the darker one of the
     /// light look, in both looks.
-    var underWhite: Color { Color(hex: Self.tame(pick, dark: false)) }
+    var underWhite: Color { Color(hex: paints.light.text) }
 
     private func tint(_ share: Double) -> Color {
-        Color(light: Self.mix(Self.tame(pick, dark: false), into: Self.cardLight, share: share),
-              dark: Self.mix(Self.tame(pick, dark: true), into: Self.cardDark, share: share))
+        Color(light: Self.mix(paints.light.text, into: Self.cardLight, share: share),
+              dark: Self.mix(paints.dark.text, into: Self.cardDark, share: share))
     }
 
     // ---------------------------------------------------------------- the fixed colors
 
-    static let cardLight: UInt32 = 0xffffff
-    static let cardDark: UInt32 = 0x161619
+    nonisolated static let cardLight: UInt32 = 0xffffff
+    nonisolated static let cardDark: UInt32 = 0x19181d
+
+    /// One of the colors that are the same whatever the accent is: in light, in dark, and stronger for
+    /// somebody who has turned on Increase Contrast.
+    struct Base: Sendable {
+        var light: UInt32, dark: UInt32
+        var strongLight: UInt32?, strongDark: UInt32?
+
+        nonisolated init(_ light: UInt32, _ dark: UInt32, strong: (light: UInt32, dark: UInt32)? = nil) {
+            (self.light, self.dark, strongLight, strongDark) = (light, dark, strong?.light, strong?.dark)
+        }
+
+        var color: Color { Color(light: light, dark: dark, strongLight: strongLight, strongDark: strongDark) }
+    }
+
+    /// The web app's, by the names it has for them at the top of app.css.
+    nonisolated static let bases = (
+        bg: Base(0xecebee, 0x09090b),
+        card: Base(cardLight, cardDark),
+        ink: Base(0x18171c, 0xeeedf1),
+        muted: Base(0x68666f, 0x94929c, strong: (0x4c4a53, 0xb8b6c0)),
+        line: Base(0xe6e4e9, 0x2a282f, strong: (0x66646c, 0x86848d)),
+        field: Base(0xf4f3f6, 0x222126, strong: (0xe2e0e6, 0x35333b))
+    )
 
     /// Behind everything.
-    static let bg = Color(light: 0xf4f4f2, dark: 0x0d0d0f)
+    static let bg = bases.bg.color
     /// Cards and list rows.
-    static let card = Color(light: cardLight, dark: cardDark)
-    static let ink = Color(light: 0x18181b, dark: 0xededf0)
-    static let muted = Color(light: 0x6b6b73, dark: 0x8e8e98, strongLight: 0x4e4e55, strongDark: 0xb4b4bd)
+    static let card = bases.card.color
+    static let ink = bases.ink.color
+    static let muted = bases.muted.color
     /// Hairlines and card edges.
-    static let line = Color(light: 0xe6e6e3, dark: 0x27272c, strongLight: 0x666663, strongDark: 0x848489)
+    static let line = bases.line.color
     /// Fields and wells set into a card.
-    static let field = Color(light: 0xf4f4f2, dark: 0x1f1f23, strongLight: 0xe4e4e0, strongDark: 0x323238)
+    static let field = bases.field.color
     static let warn = Color(light: 0xb4432a, dark: 0xf08a6c)
 
     // How something is doing, where a page has to say so (a drive, a backup, a check): the web's
@@ -125,22 +222,25 @@ final class Theme {
 
     // ---------------------------------------------------------------- the web app's rule for accents
 
-    /// Any color works as an accent: this keeps its hue, sets its lightness for the mode and caps
-    /// its strength (in OKLCH), stepping the strength down until the result is a real screen color.
-    /// So a loud pick still reads as calm, in dark and in light. Line for line the web app's tameAccent.
+    /// How round a card's corners are: the web's.
+    nonisolated static let corner: CGFloat = 20
+
+    /// What the ready-made colors go through: this keeps a color's hue, sets its lightness for the mode
+    /// and caps its strength (in OKLCH), stepping the strength down until the result is a real screen
+    /// color. So each reads as calm, in dark and in light. Line for line the web app's tameAccent.
     nonisolated static func tame(_ hex: UInt32, dark: Bool) -> UInt32 {
         let (strength, hue) = strengthAndHue(of: hex)
         return screen(lightness: dark ? 0.78 : 0.5, strength: min(strength, 0.12), hue: hue)
     }
 
-    /// The colors of the squid's three arms on a tile of `accent` (an accent already tamed): the
-    /// accent's own hue for the middle arm and the hues 55 degrees to either side of it for the other
-    /// two, light on the tile in light and deeper in dark. A gray accent gives near-gray arms. The
-    /// web app's --arm1, --arm2 and --arm3 (app.css), which a browser works out for itself.
-    nonisolated static func arms(on accent: UInt32, dark: Bool) -> [UInt32] {
-        let (strength, hue) = strengthAndHue(of: accent)
+    /// The colors of the squid's three arms on a tile of `fill`: the tile's own hue for the middle arm
+    /// and the hues 55 degrees to either side of it for the other two, light on a tile that takes white
+    /// and deep on one that takes black. A gray tile gives near-gray arms. The web app's --arm1, --arm2
+    /// and --arm3 (app.css), which a browser works out for itself.
+    nonisolated static func arms(on fill: UInt32, deep: Bool) -> [UInt32] {
+        let (strength, hue) = strengthAndHue(of: fill)
         return [-55.0, 0, 55].map {
-            screen(lightness: dark ? 0.52 : 0.86, strength: min(strength * (dark ? 6 : 4), dark ? 0.17 : 0.12),
+            screen(lightness: deep ? 0.52 : 0.86, strength: min(strength * (deep ? 6 : 4), deep ? 0.17 : 0.12),
                    hue: hue + $0 * .pi / 180)
         }
     }
@@ -234,12 +334,16 @@ extension View {
     func card(padding: CGFloat = 16) -> some View {
         self.padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.line.opacity(0.7)))
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).strokeBorder(Theme.line.opacity(0.7)))
     }
 }
 
-/// The filled button: the accent, with what reads on it (white in light, near-black in dark, as on the web).
+/// The shape of the buttons: the web's, round at both ends. Words that take several lines, in very large
+/// type, keep clear of the corners: they're no rounder than on a button of one line.
+private let buttonShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+
+/// The filled button: the accent, with what reads on it, as on the web.
 struct PrimaryButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.controlSize) private var controlSize
@@ -257,7 +361,7 @@ struct PrimaryButton: ButtonStyle {
             .padding(.vertical, small ? 5 : 8)
             .frame(minHeight: small ? smallHeight : height)
             .foregroundStyle(Theme.shared.accentInk)
-            .background(Theme.shared.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Theme.shared.fill, in: buttonShape)
             .contentShape(Rectangle().inset(by: small ? -7 : -2))
             .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
     }
@@ -285,8 +389,8 @@ struct QuietButton: ButtonStyle {
             .padding(.vertical, small ? 5 : 8)
             .frame(minHeight: small ? smallHeight : height)
             .foregroundStyle(Theme.ink)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line))
+            .background(Theme.card, in: buttonShape)
+            .overlay(buttonShape.strokeBorder(Theme.line))
             .contentShape(Rectangle().inset(by: small ? -7 : -2))
             .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
     }
@@ -323,7 +427,7 @@ struct Meter: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.line)
                 // The least there is still shows; none at all doesn't
-                Capsule().fill(warns && share > 0.9 ? Theme.warn : Theme.shared.accent)
+                Capsule().fill(warns && share > 0.9 ? Theme.warn : Theme.shared.fill)
                     .frame(width: share > 0 ? max(6, box.size.width * min(1, share)) : 0)
             }
         }
@@ -366,7 +470,7 @@ struct Mark: View {
         let theme = Theme.shared
         let unit = size / 512, arms = theme.arms
         ZStack {
-            RoundedRectangle(cornerRadius: size * 15 / 56, style: .continuous).fill(theme.accent)
+            RoundedRectangle(cornerRadius: size * 15 / 56, style: .continuous).fill(theme.fill)
             ForEach(0..<3, id: \.self) { arm in
                 MarkArm(arm: arm)
                     .stroke(LinearGradient(colors: [theme.accentInk, arms[arm]],
@@ -376,7 +480,7 @@ struct Mark: View {
                 MarkArm(arm: arm, tip: true).fill(arms[arm])
             }
             MarkBody().fill(theme.accentInk)
-            MarkEyes().fill(theme.accent)
+            MarkEyes().fill(theme.fill)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)

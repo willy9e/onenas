@@ -285,8 +285,8 @@ extension PdfTools {
                 .padding(.vertical, 7)
                 .frame(minHeight: height)
                 .foregroundStyle(on ? theme.accentInk : Theme.ink)
-                .background(on ? theme.accent : Theme.card, in: shape)
-                .overlay(shape.strokeBorder(on ? theme.accent : Theme.line))
+                .background(on ? theme.fill : Theme.card, in: shape)
+                .overlay(shape.strokeBorder(on ? theme.fill : Theme.line))
                 .contentShape(Rectangle())
                 .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
         }
@@ -573,7 +573,7 @@ extension PdfTools {
             } label: {
                 Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(theme.accentInk)
                     .frame(width: 20, height: 20)
-                    .background(theme.accent, in: Circle())
+                    .background(theme.fill, in: Circle())
                     .padding(6)
                     .frame(width: 44, height: 44, alignment: .bottomLeading)
                     .contentShape(Rectangle())
@@ -582,7 +582,7 @@ extension PdfTools {
             .accessibilityLabel("Take it off")
             .accessibilityIdentifier("pdfPageTakeOff")
             .position(x: right + 18, y: top - 18)
-            RoundedRectangle(cornerRadius: 3, style: .continuous).fill(theme.accent)
+            RoundedRectangle(cornerRadius: 3, style: .continuous).fill(theme.fill)
                 .frame(width: 14, height: 14)
                 .padding(9)
                 .frame(width: 44, height: 44, alignment: .topLeading)
@@ -786,7 +786,7 @@ extension PdfTools {
                                 Text("Remember it on this iPhone (never sent anywhere except onto pages you sign)")
                                     .font(.footnote).foregroundStyle(Theme.ink)
                             }
-                            .tint(Theme.shared.accent)
+                            .tint(Theme.shared.fill)
                             .accessibilityIdentifier("pdfSignRemember")
                             Flow {
                                 if saved != nil {

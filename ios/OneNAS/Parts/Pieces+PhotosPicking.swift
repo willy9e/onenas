@@ -502,7 +502,7 @@ struct OneByOneStrip: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ProgressView(value: min(1, max(0, work.share))).tint(Theme.shared.accent).frame(width: 60)
+            ProgressView(value: min(1, max(0, work.share))).tint(Theme.shared.fill).frame(width: 60)
             Text(work.words).font(.subheadline).foregroundStyle(Theme.ink).lineLimit(3).monospacedDigit()
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button { work.stop() } label: {

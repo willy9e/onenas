@@ -675,7 +675,7 @@ private struct Scrubber: View {
                     dragging = nil
                 }
             }
-            .tint(Theme.shared.accent)
+            .tint(Theme.shared.fill)
             .accessibilityLabel("Position")
             .accessibilityValue(MusicPlayer.clock(dragging ?? music.position))
             HStack {
@@ -720,7 +720,7 @@ private struct Transport: View {
                     .font(.system(size: 26))
                     .foregroundStyle(Theme.shared.accentInk)
                     .frame(width: 64, height: 64)
-                    .background(Theme.shared.accent, in: Circle())
+                    .background(Theme.shared.fill, in: Circle())
             }
             .accessibilityLabel(music.isPlaying ? "Pause" : "Play")
             Spacer(minLength: 0)

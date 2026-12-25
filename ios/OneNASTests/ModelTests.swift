@@ -248,11 +248,74 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(Theme.accents.map(\.hex), web.prefix(9).map(\.0), "the web app's presets, in its order")
         XCTAssertEqual(Theme.mix(0xffffff, into: 0x000000, share: 0.5), 0x808080)
         // the squid's arms: the fixed icons' green in light, the first accent in dark, and a gray one
-        XCTAssertEqual(Theme.arms(on: 0x2f5d50, dark: false), [0xc9dc7f, 0x71ebca, 0x92ddff])
-        XCTAssertEqual(Theme.arms(on: 0xa2b2fd, dark: true), [0x01758e, 0x4f5ac8, 0x9b3b97])
-        XCTAssertEqual(Theme.arms(on: 0x626269, dark: false), [0xb5d7e9, 0xcecded, 0xe6c6da])
-        XCTAssertEqual(Theme.mix(0xa2b2fd, into: 0x161619, share: 0), 0x161619)
+        XCTAssertEqual(Theme.arms(on: 0x2f5d50, deep: false), [0xc9dc7f, 0x71ebca, 0x92ddff])
+        XCTAssertEqual(Theme.arms(on: 0xa2b2fd, deep: true), [0x01758e, 0x4f5ac8, 0x9b3b97])
+        XCTAssertEqual(Theme.arms(on: 0x626269, deep: false), [0xb5d7e9, 0xcecded, 0xe6c6da])
+        XCTAssertEqual(Theme.mix(0xa2b2fd, into: Theme.cardDark, share: 0), Theme.cardDark)
         XCTAssertEqual(Theme.hex(0x0d0d0f), "#0D0D0F")
+    }
+
+    /// A color of the person's own is used as it is, and words get the nearest shade that can be read. The
+    /// numbers are what the web app's accentColors (app/web/src/appearance.ts, OneNAS 0.23.18) gives, run as it is.
+    @MainActor
+    func testAnOwnColorIsUsedExactly() {
+        let web: [(UInt32, light: Theme.Paint, dark: Theme.Paint)] = [
+            (0xffffff, .init(fill: 0x6b6b6b, ink: 0xffffff, text: 0x6b6b6b), .init(fill: 0xffffff, ink: 0x0d0d0f, text: 0xffffff)),
+            (0x000000, .init(fill: 0x000000, ink: 0xffffff, text: 0x000000), .init(fill: 0x8f8f8f, ink: 0x0d0d0f, text: 0x8f8f8f)),
+            (0x0d0d0f, .init(fill: 0x0d0d0f, ink: 0xffffff, text: 0x0d0d0f), .init(fill: 0x909091, ink: 0x0d0d0f, text: 0x909091)),
+            (0x19181d, .init(fill: 0x19181d, ink: 0xffffff, text: 0x19181d), .init(fill: 0x919093, ink: 0x0d0d0f, text: 0x919093)),
+            (0xff0000, .init(fill: 0xff0000, ink: 0x0d0d0f, text: 0xd10000), .init(fill: 0xff0000, ink: 0x0d0d0f, text: 0xff4242)),
+            (0x00ff00, .init(fill: 0x00ff00, ink: 0x0d0d0f, text: 0x007a00), .init(fill: 0x00ff00, ink: 0x0d0d0f, text: 0x00ff00)),
+            (0x0000ff, .init(fill: 0x0000ff, ink: 0xffffff, text: 0x0000ff), .init(fill: 0x0000ff, ink: 0xffffff, text: 0x8080ff)),
+            (0xffff00, .init(fill: 0x6b6b00, ink: 0xffffff, text: 0x6b6b00), .init(fill: 0xffff00, ink: 0x0d0d0f, text: 0xffff00)),
+            (0xffd400, .init(fill: 0xffd400, ink: 0x0d0d0f, text: 0x7f6a00), .init(fill: 0xffd400, ink: 0x0d0d0f, text: 0xffd400)),
+            (0x123456, .init(fill: 0x123456, ink: 0xffffff, text: 0x123456), .init(fill: 0x123456, ink: 0xffffff, text: 0x7f91a4)),
+            (0x8b7cf6, .init(fill: 0x8b7cf6, ink: 0x0d0d0f, text: 0x6a5ebb), .init(fill: 0x8b7cf6, ink: 0x0d0d0f, text: 0x8b7cf6)),
+            (0x808080, .init(fill: 0x808080, ink: 0x0d0d0f, text: 0x696969), .init(fill: 0x808080, ink: 0x0d0d0f, text: 0x8d8d8d)),
+            (0x2a2930, .init(fill: 0x2a2930, ink: 0xffffff, text: 0x2a2930), .init(fill: 0x2a2930, ink: 0xffffff, text: 0x909093)),
+            (0x26252b, .init(fill: 0x26252b, ink: 0xffffff, text: 0x26252b), .init(fill: 0x8e8e91, ink: 0x0d0d0f, text: 0x8e8e91)),
+        ]
+        for (pick, light, dark) in web {
+            XCTAssertEqual(Theme.Paint(pick, dark: false), light, "\(Theme.hex(pick)) in light")
+            XCTAssertEqual(Theme.Paint(pick, dark: true), dark, "\(Theme.hex(pick)) in dark")
+        }
+        // The ready-made ones are tamed, one shade for all
+        for (_, pick) in Theme.accents {
+            let light = Theme.tame(pick, dark: false), dark = Theme.tame(pick, dark: true)
+            XCTAssertEqual(Theme.Paint(pick, dark: false), .init(fill: light, ink: Theme.Paint.white, text: light))
+            XCTAssertEqual(Theme.Paint(pick, dark: true), .init(fill: dark, ink: Theme.Paint.black, text: dark))
+        }
+        // A NAS before 0.23.18 tames all of them in its web pages
+        XCTAssertEqual(Theme.Paints(tamed: 0xff0000).light, .init(fill: 0x9c4439, ink: 0xffffff, text: 0x9c4439))
+        XCTAssertEqual(Theme.Paints(tamed: 0xff0000).dark, .init(fill: 0xfb998a, ink: 0x0d0d0f, text: 0xfb998a))
+    }
+
+    /// The colors are worked out once, when one is picked.
+    @MainActor
+    func testAPickChangesWhatThePagesArePaintedWith() {
+        let name = "look-test-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: name)!
+        defer { store.removePersistentDomain(forName: name) }
+        let look = Theme(defaults: store)
+        XCTAssertEqual(look.paints, Theme.Paints(Theme.accents[0].hex))
+        look.pick = 0xffd400
+        XCTAssertEqual(look.paints.dark.fill, 0xffd400)
+        XCTAssertEqual(Theme(defaults: store).paints, look.paints)
+        // An extension reads them again: the app may have been painted anew since
+        let other = Theme(defaults: store)
+        look.pick = 0x123456
+        other.readAgain()
+        XCTAssertEqual(other.paints, Theme.Paints(0x123456))
+    }
+
+    func testWhichOneNASItIs() throws {
+        func config(_ version: String) throws -> ServerConfig {
+            try decode(#"{"version":"\#(version)","me":{"name":"owner","role":"owner","owner":true,"folders":[]},"immich":false,"inbox":"Inbox","categories":[],"thumb_exts":[]}"#)
+        }
+        for (version, isNew) in [("0.23.18", true), ("0.23.19", true), ("0.24", true), ("1.0", true), ("v0.23.18", true), ("0.23.18-2", true),
+                                 ("0.23.17", false), ("0.23.4", false), ("0.23", false), ("0.9.99", false), ("dev", true), ("", true)] {
+            XCTAssertEqual(try config(version).isAtLeast("0.23.18"), isNew, version)
+        }
     }
 
     @MainActor

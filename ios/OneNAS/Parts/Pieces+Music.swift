@@ -430,7 +430,7 @@ struct TrackList: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
         let playing = MusicPlayer.shared.current?.id
         let tight = Prefs.shared.compact
         LazyVStack(spacing: 0) {

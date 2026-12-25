@@ -265,7 +265,7 @@ struct LibraryOneView: View {
 
     private func seasonCard(_ season: Season, in one: LibOne, open: Bool) -> some View {
         let left = season.files.filter { !$0.done }.count
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Button {

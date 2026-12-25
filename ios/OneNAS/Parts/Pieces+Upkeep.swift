@@ -445,7 +445,7 @@ extension Upkeep {
         @ViewBuilder var actions: Actions
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(warn ? Theme.warn : Theme.muted)
                     .iconColumn(24).accessibilityHidden(true)

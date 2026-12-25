@@ -512,7 +512,7 @@ struct LibPoster: View {
                 .foregroundStyle(Theme.shared.accentInk)
                 .padding(.horizontal, 6)
                 .frame(minWidth: 20, minHeight: 20)
-                .background(Theme.shared.accent, in: Capsule())
+                .background(Theme.shared.fill, in: Capsule())
                 .padding(6)
         }
     }

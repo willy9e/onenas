@@ -331,7 +331,7 @@ extension Insight {
 
     /// The color a part is drawn in, on the bar and on the mark beside its name.
     @MainActor static func color(_ part: Part) -> Color {
-        part.free ? Theme.line : Theme.shared.accent.opacity(shade(part.name))
+        part.free ? Theme.line : Theme.shared.fill.opacity(shade(part.name))
     }
 
     /// One thin bar split into its parts, each as wide as its share. It carries no words: the
@@ -392,7 +392,7 @@ extension Insight {
                     Chart(rows) { row in
                         BarMark(x: .value("Year", row.label), y: .value("Size", row.value), width: .fixed(width))
                             .clipShape(UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4))
-                            .foregroundStyle(Theme.shared.accent.opacity(picked == nil || picked?.id == row.id ? 1 : 0.4))
+                            .foregroundStyle(Theme.shared.fill.opacity(picked == nil || picked?.id == row.id ? 1 : 0.4))
                     }
                     .chartYAxis(.hidden)
                     .chartXAxis {
@@ -452,7 +452,7 @@ extension Insight {
                 Chart {
                     ForEach(points) { point in
                         AreaMark(x: .value("Day", point.date), y: .value("Used", point.value))
-                            .foregroundStyle(Theme.shared.accent.opacity(0.1))
+                            .foregroundStyle(Theme.shared.fill.opacity(0.1))
                         LineMark(x: .value("Day", point.date), y: .value("Used", point.value))
                             .foregroundStyle(Theme.shared.accent)
                             .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
@@ -495,7 +495,7 @@ extension Insight {
     /// clear of the line it ends.
     struct EndDot: View {
         var body: some View {
-            Circle().fill(Theme.shared.accent).frame(width: 8, height: 8)
+            Circle().fill(Theme.shared.fill).frame(width: 8, height: 8)
                 .padding(2)
                 .background(Theme.card, in: Circle())
         }

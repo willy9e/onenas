@@ -173,7 +173,7 @@ struct PictureSearchNote: View {
                         if let error = state.error, !state.works, !state.downloading { Text(error).foregroundStyle(Theme.warn) }
                         Text(words)
                         if state.downloading {
-                            ProgressView(value: min(1, Double(state.percent ?? 0) / 100)).tint(Theme.shared.accent)
+                            ProgressView(value: min(1, Double(state.percent ?? 0) / 100)).tint(Theme.shared.fill)
                         } else if !state.works {
                             offer(state)
                         }

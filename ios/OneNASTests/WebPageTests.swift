@@ -97,6 +97,20 @@ final class WebPageTests: XCTestCase {
         XCTAssertEqual(WebPages.printing, "window.print=function(){location.href='onenas-app:print'}")
     }
 
+    /// The web app keeps three colors for each of light and dark since OneNAS 0.23.18, and kept one before.
+    func testTheColorsArePutAsTheNASsWebAppKeepsThem() {
+        let new = WebPages.Look(mode: .dark, pick: 0xff0000, letters: 100).script
+        XCTAssertTrue(new.contains(##"{ light: { fill: "#FF0000", ink: "#0D0D0F", text: "#D10000" }, dark: { fill: "#FF0000", ink: "#0D0D0F", text: "#FF4242" } }"##))
+        XCTAssertTrue(new.contains(#"setItem("onenas.accentCss", JSON.stringify(accent))"#))
+        let old = WebPages.Look(mode: .dark, pick: 0xff0000, letters: 100, tames: true).script
+        XCTAssertTrue(old.contains(##"{ light: { fill: "#9C4439", ink: "#FFFFFF", text: "#9C4439" }, dark: { fill: "#FB998A", ink: "#0D0D0F", text: "#FB998A" } }"##))
+        XCTAssertTrue(old.contains(#"setItem("onenas.accentCss", JSON.stringify({ light: accent.light.text, dark: accent.dark.text }))"#))
+        for script in [new, old] {
+            XCTAssertTrue(script.contains(##"setItem("onenas.accent", "#FF0000")"##))
+            for name in ["--accent", "--fill", "--accent-ink"] { XCTAssertTrue(script.contains(#"setProperty("\#(name)""#), name) }
+        }
+    }
+
     /// What the app has a page of its own for, or what can't work in here, isn't on the web's page.
     func testWhatIsLeftOutOfAPage() {
         let script = WebPages.Look(mode: .dark, pick: 0x8b7cf6, letters: 100).script

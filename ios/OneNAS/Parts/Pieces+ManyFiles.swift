@@ -410,7 +410,7 @@ extension FilesExtra {
             return VStack(alignment: .leading, spacing: 12) {
                 Text(files.count == 1 ? "Getting 1 file…" : "Getting \(min(done + 1, files.count).formatted()) of \(files.count.formatted())…")
                     .font(.headline).foregroundStyle(Theme.ink)
-                ProgressView(value: min(Double(done) + part, Double(files.count)), total: Double(max(files.count, 1))).tint(Theme.shared.accent)
+                ProgressView(value: min(Double(done) + part, Double(files.count)), total: Double(max(files.count, 1))).tint(Theme.shared.fill)
                 Text([size > 0 ? Words.size(size) : nil, "Then you choose where they go."].compactMap(\.self).joined(separator: ". "))
                     .font(.footnote).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }

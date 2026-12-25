@@ -22,16 +22,19 @@ struct AppearanceView: View {
                 .padding(.vertical, 6)
                 ColorPicker("Any color", selection: custom, supportsOpacity: false)
                     .accessibilityIdentifier("anyColor")
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 14) { picked; used }
-                    VStack(alignment: .leading, spacing: 8) { picked; used }
+                if isOwn {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) { own }
+                        VStack(alignment: .leading, spacing: 8) { own }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityIdentifier("ownColor")
                 }
-                .font(.footnote)
-                .foregroundStyle(Theme.muted)
             } header: {
                 Text("Accent color")
             } footer: {
-                Text("Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud pick stays calm.")
+                Text("Any color you pick is used exactly as it is on buttons, bars and badges. Words get the nearest shade of it that can be read.")
             }
 
             Section("Preview") {
@@ -46,8 +49,14 @@ struct AppearanceView: View {
         Binding(get: { Color(hex: theme.pick) }, set: { theme.pick = $0.hex })
     }
 
-    private var picked: some View { dot(Color(hex: theme.pick), "You picked \(Theme.hex(theme.pick))") }
-    private var used: some View { dot(theme.accent, "OneNAS uses this") }
+    /// Not one of the ready-made ones.
+    private var isOwn: Bool { !Theme.accents.contains { $0.hex == theme.pick } }
+
+    /// A color of the person's own, and the shade words get where that's another one.
+    @ViewBuilder private var own: some View {
+        dot(Color(hex: theme.pick), "Your color \(Theme.hex(theme.pick))")
+        if (scheme == .dark ? theme.paints.dark : theme.paints.light).text != theme.pick { dot(theme.accent, "For words") }
+    }
 
     private func dot(_ color: Color, _ words: String) -> some View {
         HStack(spacing: 6) {
@@ -101,7 +110,7 @@ struct AppearanceView: View {
                 Spacer()
                 Button("Save") {}.buttonStyle(.primary)
             }
-            ProgressView(value: 0.62)
+            ProgressView(value: 0.62).tint(theme.fill)
         }
         .padding(.vertical, 6)
         .allowsHitTesting(false)

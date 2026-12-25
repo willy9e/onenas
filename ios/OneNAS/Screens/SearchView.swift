@@ -757,7 +757,7 @@ struct SearchView: View {
                 rest(found, asked)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
         .card(padding: 0)
         .opacity(fetching == nil ? 1 : 0.45)
     }

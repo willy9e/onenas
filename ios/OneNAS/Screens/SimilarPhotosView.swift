@@ -612,7 +612,7 @@ private struct SimilarViewer: View {
             }
         }
         .padding(14)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
         .frame(maxWidth: flat ? 760 : 560)
         .padding(.horizontal)
         .padding(.bottom, 8)
@@ -657,7 +657,7 @@ private struct SimilarViewer: View {
                 .overlay(alignment: .bottomTrailing) {
                     if canEdit, one.id == kept {
                         Image(systemName: "checkmark.circle.fill").font(.caption)
-                            .foregroundStyle(Theme.shared.accentInk, Theme.shared.accent).padding(3)
+                            .foregroundStyle(Theme.shared.accentInk, Theme.shared.fill).padding(3)
                     }
                 }
                 .contentShape(shape)

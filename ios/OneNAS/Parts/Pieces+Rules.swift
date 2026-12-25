@@ -584,6 +584,7 @@ extension Filing {
         var body: some View {
             if let turn {
                 Toggle(isOn: Binding(get: { on }, set: { turn($0) })) { title }
+                    .tint(Theme.shared.fill)
                     .accessibilityIdentifier(id)
             } else {
                 HStack(spacing: 12) {

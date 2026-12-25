@@ -22,7 +22,8 @@ struct WebPageView: View {
     @ScaledMetric(relativeTo: .body) private var letters = 100.0
 
     var body: some View {
-        let look = WebPages.Look(mode: Theme.shared.mode, pick: Theme.shared.pick, letters: Int(letters.rounded()))
+        let look = WebPages.Look(mode: Theme.shared.mode, pick: Theme.shared.pick, letters: Int(letters.rounded()),
+                                 tames: session.config?.isAtLeast("0.23.18") == false)
         WebPages.Host(web: page.web, page: page)
             // The web view makes room for the keyboard itself; made twice, the page would jump
             .ignoresSafeArea(.keyboard)
@@ -188,6 +189,8 @@ extension WebPages {
         var pick: UInt32
         /// In percent.
         var letters: Int
+        /// The NAS's web app is from before 0.23.18: it tames every color, also one of the person's own.
+        var tames = false
 
         /// Puts the look where the web app keeps its own (appearance.ts and theme-early.ts: the
         /// browser's storage, and the marks on the page's root), and takes away its menu and its
@@ -199,20 +202,26 @@ extension WebPages {
             case .light: "light"
             case .system: "auto"
             }
+            let paints = tames ? Theme.Paints(tamed: pick) : Theme.Paints(pick)
+            func colors(_ paint: Theme.Paint) -> String {
+                "{ fill: \"\(Theme.hex(paint.fill))\", ink: \"\(Theme.hex(paint.ink))\", text: \"\(Theme.hex(paint.text))\" }"
+            }
             return """
             (function () {
               if (location.pathname !== "/") return;
               var root = document.documentElement, mode = "\(name)";
-              var accent = { light: "\(Theme.hex(Theme.tame(pick, dark: false)))", dark: "\(Theme.hex(Theme.tame(pick, dark: true)))" };
+              var accent = { light: \(colors(paints.light)), dark: \(colors(paints.dark)) };
               try {
                 localStorage.setItem("onenas.mode", mode);
                 localStorage.setItem("onenas.accent", "\(Theme.hex(pick))");
-                localStorage.setItem("onenas.accentCss", JSON.stringify(accent));
+                localStorage.setItem("onenas.accentCss", JSON.stringify(\(tames ? "{ light: accent.light.text, dark: accent.dark.text }" : "accent")));
               } catch (e) {}
               if (mode === "auto") mode = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
               root.dataset.mode = mode;
-              root.style.setProperty("--accent", accent[mode]);
-              root.style.setProperty("--accent-ink", mode === "dark" ? "#0d0d0f" : "#ffffff");
+              root.dataset.ink = accent[mode].ink === "\(Theme.hex(Theme.Paint.white))" ? "light" : "dark";
+              root.style.setProperty("--accent", accent[mode].text);
+              root.style.setProperty("--fill", accent[mode].fill);
+              root.style.setProperty("--accent-ink", accent[mode].ink);
               var sheet = document.getElementById("onenas-in-app") || document.createElement("style");
               sheet.id = "onenas-in-app";
               sheet.textContent = `\(styles)`;
@@ -258,6 +267,14 @@ extension WebPages {
             """
         }
 
+        /// This app's own colors under the web app's names for them, so a page is no other shade than the
+        /// bars around it, whichever OneNAS the NAS runs. What the web lies its pages on is behind them here.
+        private nonisolated static func bases(dark: Bool) -> String {
+            let all = Theme.bases
+            return [("bg", all.bg), ("canvas", all.bg), ("card", all.card), ("ink", all.ink), ("muted", all.muted), ("line", all.line), ("field", all.field)]
+                .map { "--\($0.0):\(Theme.hex(dark ? $0.1.dark : $0.1.light))!important" }.joined(separator: ";")
+        }
+
         /// The web app's own names for its frame, from app/onenas/static/index.html and app.css. What
         /// it leaves room for (its top bar, its tabs) isn't there, so what kept clear of them moves up
         /// or down. Its page is the color of this app's, and its cards lie on it as this app's do. A
@@ -265,22 +282,27 @@ extension WebPages {
         /// it there. The list of settings pages and the box that finds a setting are the app's own to
         /// show. So are the password and the passkeys on the web's Security page: a password changed
         /// there ends the app's own session, and no passkey can be added in a web view. The document
-        /// editor's Back has nothing to go back to in here.
+        /// editor's Back has nothing to go back to in here. The panel for a file waits just outside the
+        /// page, where its shadow would show along the edge.
         private nonisolated var styles: String {
             """
             html{-webkit-text-size-adjust:100%}
-            .app>.side,.main>.top,#tabbar,#mergetabs,.setnav,.setfind{display:none!important}
+            html[data-mode="light"]{\(Self.bases(dark: false))}
+            html[data-mode="dark"]{\(Self.bases(dark: true))}
+            .app>.side,.main>.top,.navfold,#tabbar,#mergetabs,.setnav,.setfind{display:none!important}
             #ws-password,#ws-passkeys,.setjump a[href="#/settings/password"],.setjump a[href="#/settings/passkeys"]{display:none!important}
             .toolbar [onclick="history.back()"]{display:none!important}
             .app,.setwrap{grid-template-columns:minmax(0,1fr)!important}
+            .app{padding:0!important}
             .main{margin:0!important;border-radius:0!important;box-shadow:none!important;min-height:100vh!important;background:var(--bg)!important}
             .content{padding:12px 16px 32px!important}
             .tip{margin:10px 16px 0!important}
-            .card{border-radius:16px!important}
+            .card{border-radius:\(Int(Theme.corner))px!important}
             .setjump a,.whobar{background:var(--card)!important}
             .facets{top:12px!important}
             .fmbar{top:0!important}
             .wsec{scroll-margin-top:12px!important}
+            .pv:not(.open){box-shadow:none!important}
             .toast{bottom:24px!important}
             .bulkbar,.askbar{bottom:12px!important}
             input,select,textarea{font-size:max(16px,1em)!important}
@@ -955,7 +977,7 @@ extension WebPages {
         var body: some View {
             GeometryReader { box in
                 if let share {
-                    Rectangle().fill(Theme.shared.accent).frame(width: box.size.width * share).transition(.opacity)
+                    Rectangle().fill(Theme.shared.fill).frame(width: box.size.width * share).transition(.opacity)
                 }
             }
             .frame(height: 2)

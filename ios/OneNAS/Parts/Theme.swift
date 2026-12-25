@@ -8,7 +8,7 @@ extension View {
 
     /// A List or Form on the app's own background, with rows the color of cards.
     func themedList() -> some View {
-        scrollContentBackground(.hidden).background(Theme.bg.ignoresSafeArea())
+        scrollContentBackground(.hidden).background(Theme.bg.ignoresSafeArea()).toggleStyle(FilledSwitch())
     }
 
     /// With room to spare (an iPhone on its side, a folding iPhone opened), a list's rows keep to a
@@ -73,6 +73,15 @@ enum ReadableRoom {
     nonisolated static func gap(under inset: CGFloat) -> CGFloat { max(0, 14 - inset) }
 }
 
+/// A list's switches: one that's on is filled with the accent, as a button is, where iOS would take the
+/// shade of it that words have. It isn't set for the whole app: in a menu, iOS grays out what can be ticked
+/// when it has a style of its own. A switch outside a list is given the color where it stands.
+private struct FilledSwitch: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration).toggleStyle(.switch).tint(Theme.shared.fill)
+    }
+}
+
 private struct Themed: ViewModifier {
     @State private var theme = Theme.shared
 
@@ -131,7 +140,7 @@ extension View {
         buttonStyle(.plain)
             .font(.body.weight(.semibold))
             .foregroundStyle(Theme.shared.accentInk)
-            .listRowBackground(Theme.shared.accent.opacity(enabled ? 1 : 0.45))
+            .listRowBackground(Theme.shared.fill.opacity(enabled ? 1 : 0.45))
             .disabled(!enabled)
     }
 }
@@ -146,6 +155,6 @@ struct Chip: View {
         let theme = Theme.shared
         Text(text)
             .foregroundStyle(filled ? theme.accentInk : theme.accent)
-            .modifier(ChipGround(back: filled ? theme.accent : isTicked ? Theme.card : theme.soft))
+            .modifier(ChipGround(back: filled ? theme.fill : isTicked ? Theme.card : theme.soft))
     }
 }

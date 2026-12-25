@@ -464,7 +464,7 @@ extension DuePieces {
                     .minimumScaleFactor(0.7)
                     .foregroundStyle(today ? Theme.shared.accentInk : isChip ? paint.ink : inMonth ? Theme.ink : Theme.muted)
                     .frame(width: circle, height: circle)
-                    .background { if today { Circle().fill(Theme.shared.accent) } }
+                    .background { if today { Circle().fill(Theme.shared.fill) } }
                 if roomy {
                     ForEach(entries.prefix(2)) { entry in
                         Text(entry.heading)

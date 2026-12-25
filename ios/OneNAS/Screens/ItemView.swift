@@ -336,7 +336,7 @@ struct ItemView: View {
     /// The picture, the name and where the file is, then what's done with a file most: playing
     /// it, opening it, keeping it on the iPhone.
     private var lead: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
         return VStack(alignment: .leading, spacing: 0) {
             picture
             CardDivider()
@@ -441,7 +441,7 @@ struct ItemView: View {
                     Group {
                         if let done = fetch.progress { ProgressView(value: done) } else { ProgressView().progressViewStyle(.linear) }
                     }
-                    .tint(Theme.shared.accent)
+                    .tint(Theme.shared.fill)
                     .accessibilityLabel("Fetching the file")
                     TextButton("Cancel") { fetch.stop() }.accessibilityLabel("Stop fetching the file")
                 }
@@ -465,6 +465,7 @@ struct ItemView: View {
                     if coming { ProgressView().controlSize(.small) }
                 }
             }
+            .tint(Theme.shared.fill)
             .disabled(coming)
             .confirmationDialog(CopyNote.question, isPresented: $removing, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) { offline.remove(it) }

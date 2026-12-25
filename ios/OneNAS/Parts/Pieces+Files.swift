@@ -486,7 +486,7 @@ extension FilesExtra {
             if keeper.busy {
                 strip(tall: false) {
                     ProgressView(value: min(Double(keeper.done) + keeper.part, Double(keeper.total)), total: Double(max(keeper.total, 1)))
-                        .tint(Theme.shared.accent).frame(width: 60)
+                        .tint(Theme.shared.fill).frame(width: 60)
                     words(keeper.total == 1 ? "Keeping 1 file on this iPhone…"
                                             : "Keeping \(min(keeper.done + 1, keeper.total).formatted()) of \(keeper.total.formatted()) on this iPhone…")
                     button("Stop") { keeper.stop() }
