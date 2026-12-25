@@ -51,6 +51,8 @@ struct VideoScreen: View {
     @State private var tap: (place: CGPoint, alone: Task<Void, Never>)?
     /// How tall the bar at the foot is, for what stands above it.
     @State private var foot: CGFloat = 0
+    /// Where the fold runs down the screen of a half-open iPhone.
+    @State private var fold: ClosedRange<CGFloat>?
 
     var body: some View {
         ZStack {
@@ -306,8 +308,11 @@ struct VideoScreen: View {
                     .padding(.top, 84)
             }
         }
-        // In the middle of the picture, which is drawn across the whole screen
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // In the middle of the picture, which is drawn across the whole screen. On a half-open iPhone
+        // that's the fold, where a button is hard to press: then in the middle of the half before it.
+        .frame(maxWidth: fold?.lowerBound ?? .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: ClosedRange<CGFloat>?.self) { $0.fold } action: { fold = $0 }
         .ignoresSafeArea()
     }
 

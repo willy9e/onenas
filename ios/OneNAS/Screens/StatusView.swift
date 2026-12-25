@@ -58,7 +58,7 @@ struct StatusView: View {
                 }
                 if let one = said["scan"] { quiet(one.words).padding(.horizontal, 4) }
                 // A card to each thing, side by side on a wide screen as Home's are
-                CardColumns(spacing: 14) {
+                FoldedCards {
                     if shows("connections"), let immich = s.stats?.immich {
                         TitledCard(title: "Connections") {
                             Upkeep.Fact(label: "Immich", value: immich ? "connected" : "not configured")

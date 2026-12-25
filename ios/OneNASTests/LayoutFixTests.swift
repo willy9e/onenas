@@ -52,6 +52,31 @@ final class LayoutFixTests: XCTestCase {
         XCTAssertEqual(across(.infinity), 1)
     }
 
+    /// Cards read across, but one doesn't go under a long card while there's nothing beside that.
+    func testACardGoesWhereThereIsRoom() {
+        // In turn while the columns are about as long
+        XCTAssertEqual(CardColumns.column(inTurn: 0, tops: [0, 0]), 0)
+        XCTAssertEqual(CardColumns.column(inTurn: 0, tops: [266, 239]), 0)
+        XCTAssertEqual(CardColumns.column(inTurn: 1, tops: [430, 239]), 1)
+        // A picture on the left and two lines on the right: what's next goes under the two lines
+        XCTAssertEqual(CardColumns.column(inTurn: 0, tops: [487, 120]), 1)
+        XCTAssertEqual(CardColumns.column(inTurn: 2, tops: [100, 90, 400]), 1)
+        XCTAssertEqual(CardColumns.column(inTurn: 0, tops: [500]), 0)
+    }
+
+    /// Two columns stand either side of the fold of a half-open iPhone, when both keep a card's width.
+    func testTwoColumnsKeepClearOfTheFold() {
+        func lanes(_ width: CGFloat, _ fold: ClosedRange<CGFloat>?) -> [ClosedRange<CGFloat>] {
+            CardColumns.lanes(in: width, least: 300, spacing: 14, fold: fold)
+        }
+        XCTAssertEqual(lanes(832, nil), [0...409, 423...832])
+        XCTAssertEqual(lanes(832, 440...470), [0...440, 470...832])
+        XCTAssertEqual(lanes(832, 455...455), [0...448, 462...832])     // never closer than cards are
+        XCTAssertEqual(lanes(832, 600...620), [0...409, 423...832])     // too little left beside it
+        XCTAssertEqual(lanes(400, 200...210), [0...400])
+        XCTAssertEqual(lanes(928, 460...470).count, 3)
+    }
+
     /// A film's page has its buttons beside the cover where there's room, and under it on a phone.
     func testATitlesButtonsStandBesideItsCoverOnAWideScreen() {
         XCTAssertFalse(LibraryOneView.isWide(0))

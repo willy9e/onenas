@@ -26,7 +26,7 @@ struct TasksView: View {
                 notices(t)
                 figures(t, running: running.count, waiting: waiting.count)
                 // Side by side on a wide screen, as Home's cards are
-                CardColumns(spacing: 14) {
+                FoldedCards {
                     controlCard(t)
                     TitledCard(title: "Working on now") {
                         if running.isEmpty {

@@ -34,7 +34,7 @@ struct ImportView: View {
     var body: some View {
         LoadedView(state: state, retry: load) { s in
             Upkeep.Scroll {
-                CardColumns(spacing: 14) {
+                FoldedCards {
                     if let status = s.status { progress(status) }
                     if !running || Self.isStuck(s.status) { exports(s) }
                     gettingOne

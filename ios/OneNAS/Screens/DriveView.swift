@@ -36,7 +36,7 @@ struct DriveView: View {
                 if !d.issues.isEmpty { issues(d) }
                 figures(d)
                 // A card to each thing, side by side where there's room
-                CardColumns(spacing: 14) {
+                FoldedCards {
                     overTime(d)
                     selfTests(d)
                     if !d.facts.isEmpty { about(d) }

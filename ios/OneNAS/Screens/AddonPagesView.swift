@@ -17,7 +17,7 @@ struct AddonPagesView: View {
                 if mine.isEmpty {
                     empty(othersHave: !all.isEmpty)
                 } else {
-                    CardColumns {
+                    FoldedCards {
                         ForEach(mine) { AddonPagesCard(addon: $0) }
                     }
                     if isOwner { manage }

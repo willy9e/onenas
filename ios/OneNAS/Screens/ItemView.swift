@@ -81,7 +81,7 @@ struct ItemView: View {
         ScrollView {
             // The same cards in one column or side by side: turning the iPhone, or opening one
             // that folds, moves them and nothing on the page starts over.
-            CardColumns(spacing: gap) {
+            FoldedCards(spacing: gap) {
                 lead
                 if let lock = extras.pdfLock {
                     LockedPdfs.FileCard(file: it, lock: lock) { words in

@@ -22,7 +22,7 @@ struct StoragePoolsView: View {
                 if s.available {
                     figures(s)
                     notices(s)
-                    CardColumns(spacing: 14) {
+                    FoldedCards {
                         pools(s)
                         drives(s)
                         volumes(s).spansColumns()

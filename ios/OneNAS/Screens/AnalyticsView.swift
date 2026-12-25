@@ -26,7 +26,7 @@ struct AnalyticsView: View {
                 if shows(.hero) { hero(a) }
                 if shows(.tiles) { tiles(a) }
                 // A card to each thing, side by side where there's room, as the web app's grid
-                CardColumns(spacing: 14) {
+                FoldedCards {
                     // Only a volume that has been walked says what backups are on it
                     if shows(.backups), let found = a.volume?.backups { backups(found, warnDays: a.backupWarnDays ?? 3) }
                     if shows(.cleanup) { cleanup(a) }

@@ -67,7 +67,7 @@ struct HomeView: View {
                     UpdatePieces.Out()
                     // As the web app lays it out: side by side once there's room (an iPhone on its
                     // side, a foldable's inner screen), with what's new running the full width.
-                    CardColumns(spacing: gap) {
+                    FoldedCards(spacing: gap) {
                         ForEach(cards) { one in card(for: one, home).spansColumns(one == .recent) }
                     }
                     PageLink { HomeCardsView() } label: {

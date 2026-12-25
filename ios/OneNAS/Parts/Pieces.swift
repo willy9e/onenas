@@ -406,6 +406,8 @@ struct CardColumns: Layout {
     /// The narrowest a column may be.
     var least: CGFloat = 300
     var spacing: CGFloat = 14
+    /// Where a half-open iPhone's fold runs down through the cards: see `FoldedCards`.
+    var fold: ClosedRange<CGFloat>?
 
     struct Spans: LayoutValueKey {
         static let defaultValue = false
@@ -415,6 +417,29 @@ struct CardColumns: Layout {
         // A width with no end (inside something that scrolls sideways) has no count: one column
         guard width.isFinite, least + spacing > 0 else { return 1 }
         return max(1, Int((width + spacing) / (least + spacing)))
+    }
+
+    /// Each column's left and right edge: all as wide as each other, or the two either side of the fold.
+    nonisolated static func lanes(in width: CGFloat, least: CGFloat, spacing: CGFloat, fold: ClosedRange<CGFloat>? = nil) -> [ClosedRange<CGFloat>] {
+        let columns = count(in: width, least: least, spacing: spacing)
+        if columns == 2, let fold {
+            let middle = (fold.lowerBound + fold.upperBound) / 2
+            let left = min(fold.lowerBound, middle - spacing / 2), right = max(fold.upperBound, middle + spacing / 2)
+            if left >= least, width - right >= least { return [0...left, right...width] }
+        }
+        let each = max(0, (width - spacing * CGFloat(columns - 1)) / CGFloat(columns))
+        return (0..<columns).map { n in
+            let left = CGFloat(n) * (each + spacing)
+            return left...(left + each)
+        }
+    }
+
+    /// The column a card goes to: the next in turn, so that they read across, unless that one is a good
+    /// deal longer than another. Under a tall picture the next card would be off the screen, with
+    /// nothing beside the picture.
+    nonisolated static func column(inTurn: Int, tops: [CGFloat]) -> Int {
+        guard let shortest = tops.min(), let at = tops.firstIndex(of: shortest) else { return 0 }
+        return tops[inTurn] - shortest > 80 ? at : inTurn
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -431,10 +456,10 @@ struct CardColumns: Layout {
         }
     }
 
-    /// Each card goes to the next column in turn, so they read across; a spanning card starts a new band.
+    /// Where each card goes: see `column`. A spanning card starts a new band.
     private func frames(_ subviews: Subviews, in width: CGFloat) -> [CGRect] {
-        let columns = Self.count(in: width, least: least, spacing: spacing)
-        let each = (width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+        let lanes = Self.lanes(in: width, least: least, spacing: spacing, fold: fold)
+        let columns = lanes.count
         var tops = [CGFloat](repeating: 0, count: columns)
         var next = 0
         return subviews.map { view in
@@ -445,12 +470,38 @@ struct CardColumns: Layout {
                 next = 0
                 return CGRect(x: 0, y: top, width: width, height: height)
             }
+            let column = Self.column(inTurn: next, tops: tops), lane = lanes[column]
+            let each = lane.upperBound - lane.lowerBound
             let height = view.sizeThatFits(ProposedViewSize(width: each, height: nil)).height
-            let frame = CGRect(x: CGFloat(next) * (each + spacing), y: tops[next], width: each, height: height)
-            tops[next] += height + spacing
-            next = (next + 1) % columns
+            let frame = CGRect(x: lane.lowerBound, y: tops[column], width: each, height: height)
+            tops[column] += height + spacing
+            next = (column + 1) % columns
             return frame
         }
+    }
+}
+
+/// `CardColumns` for a page: with an iPhone that folds held half open, its two columns stand either
+/// side of the fold, and no card is bent.
+struct FoldedCards<Content: View>: View {
+    var spacing: CGFloat = 14
+    @ViewBuilder var content: Content
+    @State private var fold: ClosedRange<CGFloat>?
+
+    var body: some View {
+        CardColumns(spacing: spacing, fold: fold) { content }
+            .onGeometryChange(for: ClosedRange<CGFloat>?.self) { $0.fold } action: { fold = $0 }
+    }
+}
+
+extension GeometryProxy {
+    /// Where the fold runs down through the view, while the iPhone is held half open. Nil when it lies
+    /// flat, when the fold is elsewhere, and on every iPhone without one: iOS says where it is.
+    var fold: ClosedRange<CGFloat>? {
+        guard #available(iOS 27.1, *),
+              let place = reservedRegions(kind: .division).first(where: \.isActive)?.frame,
+              place.height > place.width, place.minX > 0, place.maxX < size.width else { return nil }
+        return place.minX...place.maxX
     }
 }
 

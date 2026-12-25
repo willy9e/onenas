@@ -365,7 +365,7 @@ struct ActivityView: View {
             .accessibilityIdentifier("activityMoves")
         if d.total > 0 {
             // Side by side on a wide screen, as the web app has them
-            CardColumns(spacing: 14) {
+            FoldedCards {
                 TitledCard(title: "By day") {
                     Upkeep.Lines {
                         ForEach(allDays ? d.days : Array(d.days.prefix(8))) { day in

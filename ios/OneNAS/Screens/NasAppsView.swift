@@ -32,7 +32,7 @@ struct NasAppsView: View {
                 } else if groups.isEmpty {
                     CardEmpty(icon: "slider.horizontal.3", text: "All of them are hidden. Choose what this page shows from the menu at the top.").card()
                 }
-                CardColumns(spacing: 14) {
+                FoldedCards {
                     ForEach(groups) { group in
                         TitledCard(title: group.name, note: Upkeep.count(group.apps.count, "app", "apps")) {
                             Upkeep.Lines {
@@ -261,7 +261,7 @@ struct AppDetailView: View {
             Upkeep.Scroll {
                 header(one)
                 figures(one)
-                CardColumns(spacing: 14) {
+                FoldedCards {
                     about(one)
                     if !one.ports.isEmpty { ports(one) }
                     recentLog(one).spansColumns()
