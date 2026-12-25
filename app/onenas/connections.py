@@ -170,6 +170,8 @@ def notify_test():
     except notify.NotifyError as e:
         return {"ok": False, "message": str(e)}
     got, failed = [n for n, why in went if not why], [n for n, why in went if why]
+    with db.connect() as c:          # "Last error" is how the last alert went. Without this it stood there until the next one, also when all is well again
+        db.set_state(c, "notify_error", notify.missed(went)[:300])
     if failed:
         # One of several places didn't get it. That was only in the log, and the answer was "Sent": somebody who has just
         # added a second place presses this to see whether it works

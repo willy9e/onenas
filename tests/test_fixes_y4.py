@@ -771,6 +771,22 @@ def test_nor_does_a_place_that_misses_the_alerts_themselves_go_unnoticed(cl, mon
     assert last() == ""
 
 
+def test_the_last_error_goes_when_a_test_gets_through(cl, monkeypatch):
+    """What one place missed isn't sent again, so nothing but the next alert, days later maybe, would have taken "Last error"
+    away. Somebody who has put the address right and seen the test arrive would find it on the page again."""
+    from datetime import datetime, timedelta
+    _put_back(monkeypatch, *ALERTS)
+    at = datetime(2026, 12, 21, 15, 0)
+    _three_things(cl, at)
+    last = lambda: cl.get("/api/connections").json()["notify_error"]
+    missed = "Not sent to ntfy: Couldn't reach the notification service (ConnectionError)."
+    assert cl.put("/api/settings", json={"ntfy_url": "http://127.0.0.1:9/my-nas"}).status_code == 200
+    assert _round(at + timedelta(minutes=5))[0] == 3 and last() == missed
+    assert cl.post("/api/notify/test").json()["failed"] == ["ntfy"] and last() == missed         # still so
+    assert cl.put("/api/settings", json={"ntfy_url": "http://127.0.0.1:8777/ntfy/my-nas"}).status_code == 200
+    assert cl.post("/api/notify/test").json() == {"ok": True, "message": "Sent. Check your phone."} and last() == ""
+
+
 # ---------------------------------------------------------------- automations beside Review
 def _batch():
     """One round of the automations, as the intake container makes one: with a connection of its own."""
