@@ -3,6 +3,7 @@
 Any SMTP account works. Left blank, the user name and password are the email-import account's
 (Settings → Connections), and the server is guessed from its IMAP server (imap.gmail.com →
 smtp.gmail.com). Gmail, iCloud and Outlook need an app password, not your normal one."""
+import base64
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -24,12 +25,27 @@ def account():
                     config.MAIL_HOST.lower(), config.MAIL_HOST.lower().replace("imap.", "smtp.", 1) if config.MAIL_HOST.lower().startswith("imap.") else "")
     user = config.SMTP_USER or config.MAIL_USER
     pw = config.SMTP_PASSWORD or (config.MAIL_PASSWORD if not config.SMTP_USER or config.SMTP_USER == config.MAIL_USER else "")
+    pw = pw.replace("\u00a0", " ")                    # the spaces in an app password, as some pages have them
     return host, config.SMTP_PORT or 587, user, pw, config.SMTP_FROM or user
 
 
 def ready():
     host, _, user, pw, sender = account()
     return bool(host and user and pw and "@" in (sender or ""))
+
+
+def _login(s, user, pw):
+    if (user + pw).isascii():
+        s.login(user, pw)
+        return
+    # smtplib sends plain letters only. A server with PLAIN takes the others too, in UTF-8.
+    s.ehlo_or_helo_if_needed()
+    if "PLAIN" not in s.esmtp_features.get("auth", "").upper().split():
+        raise SendError("The email server doesn't take a user name or password with a letter like ö in it. "
+                        "Use an app password, or change yours to plain letters, digits and signs.")
+    code, said = s.docmd("AUTH", "PLAIN " + base64.b64encode(f"\0{user}\0{pw}".encode()).decode())
+    if code != 235:
+        raise smtplib.SMTPAuthenticationError(code, said)
 
 
 def _connected(then):
@@ -39,16 +55,16 @@ def _connected(then):
     try:
         if port == 465:
             with smtplib.SMTP_SSL(host, port, context=ctx, timeout=20) as s:
-                s.login(user, pw)
+                _login(s, user, pw)
                 then(s)
         else:
             with smtplib.SMTP(host, port, timeout=20) as s:
                 s.starttls(context=ctx)               # never send the password unencrypted
-                s.login(user, pw)
+                _login(s, user, pw)
                 then(s)
     except smtplib.SMTPAuthenticationError:
         raise SendError("The email server didn't accept the user name or password (Gmail and iCloud need an app password)")
-    except (smtplib.SMTPException, OSError) as e:
+    except (smtplib.SMTPException, OSError, UnicodeError) as e:
         raise SendError(f"Couldn't send email through {host}:{port} ({type(e).__name__})")
 
 

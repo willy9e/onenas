@@ -1,12 +1,16 @@
 """Upkeep, and what's beside the files: a volume that takes another one's place, the updater while it's busy, after it was
 away and when Docker refuses it, loops whose database is away for a moment, cloud drives, letters like ö in passwords and
 folders, and PDFs of thousands of pages."""
+import base64
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
+import socketserver
 import subprocess
+import threading
 import time
 
 import pytest
@@ -15,6 +19,7 @@ from conftest import ROOT, reset_db
 from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture, like the last three below)
 from test_fixes_s6b import _until
 from test_fixes_v3 import T7, _choose, _indexed, _mounted, _on_the_list, drive, nas, updater  # noqa: F401
+from test_intake import _mail
 from test_updates import _run
 
 SDD = "/mnt/@usb/sdd1"
@@ -492,3 +497,162 @@ def test_nor_one_that_has_nothing_to_do(restarting, monkeypatch, name):
     with pytest.raises(_Enough):
         getattr(worker, name)()
     assert len(asked) == 2 and asked[0].closed and not asked[1].closed
+
+
+# ---------------------------------------------------------------- email with a letter like ö
+def _served(handler, **about):
+    """A server on a port of its own that answers with this handler, which finds the rest in self.server."""
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+    srv.daemon_threads = True
+    for k, v in about.items():
+        setattr(srv, k, v)
+    threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True).start()
+    return srv
+
+
+class _Mailbox(socketserver.StreamRequestHandler):
+    """A mail server by the book: what it's asked is plain ASCII, folders come in IMAP's own UTF-7, and a password with
+    another letter in it by AUTHENTICATE PLAIN, if it offers that."""
+    def handle(self):
+        srv, here = self.server, ""
+
+        def say(x):
+            self.wfile.write(x.encode() + b"\r\n")
+        say("* OK ready")
+        for line in self.rfile:
+            tag, cmd, *args = shlex.split(line.decode("ascii"))
+            ok, how = True, args[0] if args else ""
+            if cmd == "CAPABILITY":
+                say("* CAPABILITY IMAP4rev1 " + srv.offers)
+            elif cmd == "LOGIN":
+                ok = args == [srv.user, srv.password]
+            elif cmd == "AUTHENTICATE":
+                say("+ ")
+                ok = base64.b64decode(self.rfile.readline()) == f"\0{srv.user}\0{srv.password}".encode()
+            elif cmd in ("SELECT", "EXAMINE"):
+                ok, here = how in srv.folders, how
+                say(f"* {len(srv.folders.get(here, []))} EXISTS")
+            elif cmd == "CREATE":
+                srv.folders.setdefault(how, [])
+            elif how == "SEARCH":
+                say("* SEARCH " + " ".join(str(n + 1) for n in range(len(srv.folders[here]))))
+            elif how == "FETCH":
+                mail = srv.folders[here][int(args[1]) - 1]
+                self.wfile.write(b"* 1 FETCH (UID 1 BODY[] {%d}\r\n%s)\r\n" % (len(mail), mail))
+            elif how == "MOVE":
+                ok = args[2] in srv.folders
+                if ok:
+                    srv.folders[args[2]].append(srv.folders[here].pop(int(args[1]) - 1))
+            say(f"{tag} {'OK' if ok else 'NO'} that's it")
+
+
+@pytest.fixture()
+def mailbox(monkeypatch):
+    """jörg@example.com's, with a bill in the folder Belege/Büro."""
+    from onenas import mail
+    srv = _served(_Mailbox, user="jörg@example.com", password="Käse & Brot", offers="AUTH=PLAIN",
+                  folders={"Belege/B&APw-ro": [_mail("strom@example.com", "Rechnung", [("Rechnung.pdf", b"%PDF-1.4 x", "application/pdf")]).as_bytes()]})
+    plain = mail.imaplib.IMAP4
+    monkeypatch.setattr(mail.imaplib, "IMAP4_SSL", lambda host, port, **k: plain(host, srv.server_address[1], timeout=10))
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def _checked(cl, **settings):
+    """One check for new mail with these settings saved: how many files it brought, and what the Status page says of it."""
+    from onenas import config, db, mail
+    r = cl.put("/api/settings", json={"inbox_folder": "Inbox", "mail_enabled": True, "mail_host": "127.0.0.1", **settings})
+    assert r.status_code == 200, r.text
+    with db.connect() as c:
+        config.refresh(c, max_age=0)
+        n = mail.run(c)
+    return n, cl.get("/api/intake").json()["mail_error"]
+
+
+def _login(srv, **other):
+    """What Settings → Test sends."""
+    return {"service": "mail", "host": "127.0.0.1", "port": 993, "user": srv.user, "token": srv.password, "folder": "Belege/Büro", **other}
+
+
+def test_email_comes_in_with_an_umlaut_in_the_password_and_in_the_folder(nas, mailbox):
+    """The test was an Internal Server Error, and once it was saved every check failed without a word on the Status page."""
+    r = nas.post("/api/setup/test", json=_login(mailbox))
+    assert r.json() == {"ok": True, "message": "Connected: 1 messages in Belege/Büro"}
+    r = nas.post("/api/setup/test", json=_login(mailbox, folder="Belege/März")).json()
+    assert r == {"ok": False, "message": 'Logged in, but there is no folder called "Belege/März"'}
+    r = nas.post("/api/setup/test", json=_login(mailbox, token="Käse & Bier")).json()
+    assert r["ok"] is False and r["message"].startswith("The mail server refused the login.")
+    saved = {"mail_user": mailbox.user, "mail_password": mailbox.password, "mail_folder": "Belege/Büro", "mail_after": "move", "mail_move_to": "Erledigt & März"}
+    assert _checked(nas, **saved) == (1, "")
+    assert {k: len(v) for k, v in mailbox.folders.items()} == {"Belege/B&APw-ro": 0, "Erledigt &- M&AOQ-rz": 1}
+
+
+def test_a_mail_server_that_cant_take_such_a_password_is_said_in_plain_words(nas, mailbox):
+    mailbox.offers = "AUTH=CRAM-MD5"
+    r = nas.post("/api/setup/test", json=_login(mailbox)).json()
+    assert r["ok"] is False and "a letter like ö" in r["message"], r
+    n, said = _checked(nas, mail_user=mailbox.user, mail_password=mailbox.password)
+    assert n == 0 and said == r["message"]
+    # nor is an address that can't be one an Internal Server Error
+    r = nas.post("/api/setup/test", json=_login(mailbox, host="imap..example.com")).json()
+    assert r["ok"] is False and r["message"].startswith("Couldn't reach imap..example.com:993"), r
+
+
+def test_an_app_password_copied_with_its_spaces_is_taken(nas, mailbox):
+    """The spaces between its groups of letters are no-break ones on some pages, and those aren't in ASCII either."""
+    mailbox.user, mailbox.password, mailbox.offers = "me@example.com", "abcd efgh ijkl mnop", ""
+    r = nas.post("/api/setup/test", json=_login(mailbox, token="abcd\u00a0efgh\u00a0ijkl\u00a0mnop")).json()
+    assert r["ok"] is True, r
+
+
+@pytest.mark.parametrize("typed, sent", [
+    ("INBOX", "INBOX"), ("[Gmail]/All Mail", "[Gmail]/All Mail"), ("Bills & Receipts", "Bills &- Receipts"), ("R&DEV-2024", "R&-DEV-2024"),
+    ("~peter/mail/台北/日本語", "~peter/mail/&U,BTFw-/&ZeVnLIqe-"),                 # the standard's own example (RFC 3501, 5.1.3)
+    ("Fotos 📷", "Fotos &2D3c9w-"), ('Die "Neuen"\\ä', r'Die \"Neuen\"\\&AOQ-'),
+    ("Belege/B&APw-ro", "Belege/B&APw-ro"), ("Bills &- Receipts", "Bills &- Receipts"),     # typed as the server has it, which was the only way
+])
+def test_a_mail_folders_name_is_sent_the_way_imap_writes_it(typed, sent):
+    from onenas import mail
+    assert mail._q(typed) == f'"{sent}"'
+
+
+class _Outbox(socketserver.StreamRequestHandler):
+    """The other way round: it takes mail to send."""
+    def handle(self):
+        srv = self.server
+
+        def say(x):
+            self.wfile.write(x.encode() + b"\r\n")
+        say("220 ready")
+        for line in self.rfile:
+            cmd, *args = line.decode("ascii").split()
+            if cmd.upper() == "EHLO":
+                say("250-here")
+                say("250 AUTH " + srv.offers)
+            elif cmd.upper() == "AUTH":
+                ok = args[0] == "PLAIN" and base64.b64decode(args[1]) == f"\0{srv.user}\0{srv.password}".encode()
+                say("235 welcome" if ok else "535 no")
+            else:
+                say("221 bye" if cmd.upper() == "QUIT" else "250 ok")
+
+
+def test_email_goes_out_with_an_umlaut_in_the_password(monkeypatch):
+    """Left blank, the account for sending is the one for email import, with the same password."""
+    from onenas import config, mailer
+    srv = _served(_Outbox, user="jörg@example.com", password="Käse & Brot", offers="LOGIN PLAIN")
+    for k, v in {"SMTP_HOST": "smtp.example.com", "SMTP_PORT": 465, "SMTP_USER": "", "SMTP_PASSWORD": "", "SMTP_FROM": "", "MAIL_USER": srv.user, "MAIL_PASSWORD": srv.password}.items():
+        monkeypatch.setattr(config, k, v)
+    plain = mailer.smtplib.SMTP
+    monkeypatch.setattr(mailer.smtplib, "SMTP_SSL", lambda host, port, **k: plain("127.0.0.1", srv.server_address[1], local_hostname="here", timeout=10))
+    try:
+        mailer.sign_in()
+        srv.offers = "CRAM-MD5"
+        with pytest.raises(mailer.SendError, match="a letter like ö"):
+            mailer.sign_in()
+        srv.offers, srv.password = "PLAIN", "Käse & Bier"
+        with pytest.raises(mailer.SendError, match="didn't accept the user name or password"):
+            mailer.sign_in()
+    finally:
+        srv.shutdown()
+        srv.server_close()

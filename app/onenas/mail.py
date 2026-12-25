@@ -4,6 +4,7 @@ Works with any IMAP account. Gmail, iCloud and Outlook need an app password, not
 Messages are read with BODY.PEEK so nothing changes on the server unless you chose "mark as read"
 or "move to a folder" for imported emails. OneNAS never deletes email.
 """
+import base64
 import email
 import hashlib
 import imaplib
@@ -27,6 +28,8 @@ ATTACH_EXT = {".pdf", ".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff"
               ".xls", ".xlsx", ".csv", ".odt", ".ods", ".rtf", ".txt", ".eml", ".zip"}
 MIN_IMAGE_BYTES = 30_000        # smaller images are logos and signatures
 MAX_PER_RUN = 200
+# A piece of a folder's name that is written IMAP's way already: &- for an &, or whole letters between & and -
+CODED = re.compile(r"&(?:[A-Za-z0-9+,]{8})*(?:[A-Za-z0-9+,]{2}[AEIMQUYcgkosw048]|[A-Za-z0-9+,]{5}[AQgw])?-")
 
 
 class MailError(Exception):
@@ -39,7 +42,8 @@ def enabled():
 
 def connect(host=None, port=None, user=None, password=None):
     host, port = host or config.MAIL_HOST, int(port or config.MAIL_PORT)
-    user, password = user or config.MAIL_USER, password or config.MAIL_PASSWORD
+    user = user or config.MAIL_USER
+    password = (password or config.MAIL_PASSWORD).replace("\u00a0", " ")     # the spaces in an app password, as some pages have them
     c: imaplib.IMAP4
     try:
         if port == 993:
@@ -47,16 +51,26 @@ def connect(host=None, port=None, user=None, password=None):
         else:
             c = imaplib.IMAP4(host, port, timeout=30)
             c.starttls(ssl_context=ssl.create_default_context())
-    except (OSError, imaplib.IMAP4.error) as e:
+    except (OSError, UnicodeError, imaplib.IMAP4.error) as e:          # UnicodeError: an address like imap..example.com
         raise MailError(f"Couldn't reach {host}:{port} ({type(e).__name__})")
     try:
-        c.login(user, password)
+        if (user + password).isascii():
+            c.login(user, password)
+        elif "AUTH=PLAIN" in c.capabilities:                           # the way that takes other letters too, in UTF-8
+            c.authenticate("PLAIN", lambda _: f"\0{user}\0{password}".encode())
+        else:
+            raise MailError("This mail server doesn't take a user name or password with a letter like ö in it. "
+                            "Use an app password, or change yours to plain letters, digits and signs.")
     except imaplib.IMAP4.error:
         raise MailError("The mail server refused the login. Gmail, iCloud and Outlook need an app password.")
     return c
 
 
 def _q(folder):
+    """A folder's name as IMAP writes it: "Belege/Büro" is "Belege/B&APw-ro" there. One that was typed like that stays."""
+    if re.search(r"&|[^ -~]", CODED.sub("", folder)):
+        folder = re.sub(r"[^ -~]+", lambda m: "&" + base64.b64encode(m[0].encode("utf-16-be")).decode().rstrip("=").replace("/", ",") + "-",
+                        folder.replace("&", "&-"))
     return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
