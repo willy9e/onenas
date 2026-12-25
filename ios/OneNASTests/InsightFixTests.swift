@@ -107,4 +107,31 @@ final class InsightFixTests: XCTestCase {
         XCTAssertEqual(try read(#"{"candidates": [], "status": null}"#).sources, [])
         XCTAssertEqual(try read(#"{"candidates": [], "status": {"state": "done"}}"#).sources, [])
     }
+
+    /// The NAS lists the first fifty files it couldn't import, and a newer one says how many there
+    /// were: the page says that number, in the web's words (app/web/src/import.ts).
+    func testAnImportSaysHowManyFilesItCouldntTake() throws {
+        func status(_ more: String, listed: Int = 50) throws -> Insight.ImportState.Status {
+            let errors = (0..<listed).map { #""Photos/IMG_\#($0).heic: unreadable""# }.joined(separator: ", ")
+            return try OneNASClient.decoder.decode(Insight.ImportState.Status.self, from: Data(#"{"state": "done", "done": 900, "total": 900, "errors": [\#(errors)]\#(more)}"#.utf8))
+        }
+        func words(_ status: Insight.ImportState.Status) -> String { ImportView.failed(status.failed, listed: status.errors?.count ?? 0) }
+        let many = try status(#", "failed": 137"#)
+        XCTAssertEqual(many.failed, 137)
+        XCTAssertEqual(words(many), "137 files couldn't be imported (the first 50 are listed)")
+        XCTAssertEqual(words(try status(#", "failed": 1200"#)), "\(1200.formatted()) files couldn't be imported (the first 50 are listed)")
+        // All of them are listed
+        XCTAssertEqual(words(try status(#", "failed": 50"#)), "50 files couldn't be imported")
+        XCTAssertEqual(words(try status(#", "failed": 1"#, listed: 1)), "1 file couldn't be imported")
+        // An older NAS doesn't say how many there were: the listed ones are counted, as before
+        let old = try status("")
+        XCTAssertNil(old.failed)
+        XCTAssertEqual(words(old), "50 files couldn't be imported")
+        XCTAssertEqual(words(try status("", listed: 1)), "1 file couldn't be imported")
+    }
+
+    /// The web's words for what the NAS looks for, with the folders an iCloud export is unpacked into.
+    func testNoExportFoundSaysWhatTheNASLooksFor() {
+        XCTAssertEqual(ImportView.noneFound, "None found yet. OneNAS looks for files named takeout-….zip or iCloud ….zip, and the folders they were unpacked into (Takeout, iCloud Photos Part 1 of 3). They show up here after the next scan.")
+    }
 }

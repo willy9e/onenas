@@ -125,13 +125,21 @@ struct ImportView: View {
                     }
                 }
             }
-            if let errors = status.errors, !errors.isEmpty { failures(errors) }
+            if let errors = status.errors, !errors.isEmpty { failures(errors, of: status.failed) }
             if running { stop(status) }
         }
     }
 
+    /// How many files couldn't be imported, in the web app's words. The NAS lists the first fifty of
+    /// them and a newer one says how many there were. An older one doesn't: then it's the listed ones
+    /// that are counted.
+    nonisolated static func failed(_ all: Int?, listed: Int) -> String {
+        let failed = all ?? listed
+        return "\(Upkeep.count(failed, "file", "files")) couldn't be imported" + (failed > listed ? " (the first \(listed.formatted()) are listed)" : "")
+    }
+
     /// The files that couldn't be imported, each with why, behind their count.
-    private func failures(_ errors: [String]) -> some View {
+    private func failures(_ errors: [String], of all: Int?) -> some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(errors.enumerated()), id: \.offset) { _, error in
@@ -144,7 +152,7 @@ struct ImportView: View {
             .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .padding(.top, 8)
         } label: {
-            Text("\(Upkeep.count(errors.count, "file", "files")) couldn't be imported")
+            Text(Self.failed(all, listed: errors.count))
                 .font(.footnote.weight(.medium)).foregroundStyle(Theme.warn).multilineTextAlignment(.leading)
         }
         .tint(Theme.shared.accent)
@@ -188,11 +196,14 @@ struct ImportView: View {
         return gone.count == all.count ? [] : gone
     }
 
+    /// What's said where the NAS has found no export: the web app's words for what it looks for.
+    nonisolated static let noneFound = "None found yet. OneNAS looks for files named takeout-….zip or iCloud ….zip, and the folders they were unpacked into (Takeout, iCloud Photos Part 1 of 3). They show up here after the next scan."
+
     private func exports(_ s: Insight.ImportState) -> some View {
         let ticked = s.candidates.map(\.path).filter { !unticked.contains($0) }
         return TitledCard(title: "Exports on the NAS") {
             if s.candidates.isEmpty {
-                Insight.Note("None found yet. OneNAS looks for files named takeout-….zip or iCloud ….zip, and folders called Takeout. They show up here after the next scan.")
+                Insight.Note(Self.noneFound)
             } else {
                 Upkeep.Lines {
                     ForEach(s.candidates) { one in row(one) }

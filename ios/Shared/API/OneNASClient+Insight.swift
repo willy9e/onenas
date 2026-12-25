@@ -602,7 +602,8 @@ extension Insight {
 }
 
 extension Insight.ImportState {
-    /// An archive named like Takeout's or iCloud's, or a folder called Takeout.
+    /// An archive named like Takeout's or iCloud's, or a folder one was unpacked into: an older NAS
+    /// finds those called Takeout, a newer one iCloud's too.
     struct Candidate: Decodable, Sendable, Hashable, Identifiable {
         var path: String
         var size: Insight.Amount?
@@ -623,6 +624,8 @@ extension Insight.ImportState {
         var bytes: Insight.Amount?
         /// The first 50 files that couldn't be imported, each with why.
         var errors: [String]?
+        /// How many couldn't be imported in all. Nil from an older NAS, and for an import that one did.
+        var failed: Int?
         /// Where the files went.
         var folders: [String]?
         var message: String?
