@@ -248,6 +248,26 @@ def test_a_settings_file_keeps_each_rules_place_in_the_order(cl):
     assert [here()[n] for n in ("far", "under", "word", "none")] == [2 ** 31 - 1, -2 ** 31, 100, 100]
 
 
+def test_a_number_beyond_all_bounds_in_a_settings_file_costs_only_itself(cl):
+    """Only a file written by hand has one. Looking at it or loading it ended in a bare "Internal Server Error", and as a
+    place in a recording it was kept, after which "Continue listening" ended in one every time."""
+    book, more = _file("X8/book.m4b"), _file("X8/more.m4b")
+    settings = lambda: {k: cl.get("/api/settings").json()["values"][k] for k in ("scan_interval_min", "music_folder")}
+    every = settings()["scan_interval_min"]
+    for much in (float("inf"), float("-inf"), float("nan"), 10 ** 400):
+        odd = {"scan_interval_min": much} if isinstance(much, float) else {}
+        f = _made(settings={**odd, "music_folder": "Tunes"}, rules=[{"name": "a", "pattern": "b", "priority": much}],
+                  review_views=[{"name": "Odd", "min": much}, {"name": "Good", "min": 0.5}],
+                  play_positions=[{"path": "X8/book.m4b", "position": much}, {"path": "X8/book.m4b", "position": 60, "duration": much}, {"path": "X8/more.m4b", "position": 70}])
+        assert _preview(cl, f)["settings"]["skipped"] == list(odd), much
+        assert _load(cl, f, replace=True)["done"]["play_positions"] == 1, much
+        assert settings() == {"scan_interval_min": every, "music_folder": "Tunes"}, much
+        assert {"name": "Good", "min": 0.5} in cl.get("/api/review/views").json() and len(cl.get("/api/rules").json()) == 1, much
+        assert _going(cl) == [(more, 70)] and _place(cl, book) == 0, much
+        assert cl.put("/api/settings", json={"music_folder": "Music"}).status_code == 200
+        _rows("DELETE FROM listen_progress RETURNING who")
+
+
 def test_a_settings_file_carries_how_a_browser_looks_and_nothing_of_a_person(cl):
     """It took along the recent searches, and the saved signature cut off at 2,000 characters: loaded, that broken one
     went over the good one."""

@@ -207,7 +207,7 @@ def _views(f):
     for v in _list(f, "review_views"):
         try:
             out += review_routes.clean_review_views([v])
-        except HTTPException:
+        except (HTTPException, OverflowError):
             pass
     return out
 
@@ -228,7 +228,7 @@ def _clean_settings(raw, allow_secret=False):
             continue
         try:
             config.SETTINGS[k][1](v)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):          # the last: a number beyond all bounds (1e999), as only a file written by hand has
             skipped.append(k)
             continue
         out[k] = v
@@ -316,7 +316,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
             mt = r.get("match_type") if r.get("match_type") in ("contains", "regex", "ext") else "contains"
             try:
                 prio = max(-2 ** 31, min(2 ** 31 - 1, int(r.get("priority", 100))))      # what the column holds: 0 or less is a place too
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 prio = 100
             conn.execute("""INSERT INTO rules (name, enabled, field, match_type, pattern, set_category, add_tags, target_folder, priority)
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
@@ -390,7 +390,9 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
             try:
                 at, dur = float(x.get("position")), (
                     float(x["duration"]) if x.get("duration") else None)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not (abs(at) < 1e9 and abs(dur or 0) < 1e9):          # no recording is thirty years long, and one such place breaks the whole list
                 continue
             n += conn.execute("""INSERT INTO listen_progress (who, item_id, position, duration) SELECT 'owner', id, %s, %s FROM items WHERE path = %s
                                  ON CONFLICT (who, item_id) DO NOTHING""", (max(0.0, at), dur, _str(x.get("path"), 4000))).rowcount
