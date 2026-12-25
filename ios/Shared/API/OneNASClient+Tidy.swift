@@ -832,14 +832,19 @@ enum Tidy {
     static func size(of files: [Listed]) -> Int64 { files.reduce(0) { $0 + ($1.size ?? 0) } }
 
     /// Which of these files are in the Trash and where, by History, which has the newest first. One
-    /// that was put back since, from the Trash or from History, isn't.
+    /// that was put back since, from the Trash or from History, isn't. One whose put-back was undone
+    /// is: that took it there again.
     static func whereabouts(of ids: [Int], in moves: [Filing.Move]) -> [Int: String] {
         var open = Set(ids), back: Set<String> = []
         return moves.reduce(into: [:]) { all, move in
-            if move.fromPath.hasPrefix("_to_delete/") { back.insert(move.fromPath) }
+            // A put-back names no file. Undone, it's no put-back: an older NAS writes down no more of
+            // that than this, and the move that took the file to the Trash stands again
+            if move.fromPath.hasPrefix("_to_delete/"), move.undoneAt == nil { back.insert(move.fromPath) }
             // Only the last thing that happened to a file counts
             guard let id = move.itemId, open.remove(id) != nil else { return }
-            if move.undoneAt == nil, move.toPath.hasPrefix("_to_delete/"), !back.contains(move.toPath) { all[id] = move.toPath }
+            // A move that was undone left the file where it came from
+            let place = move.undoneAt == nil ? move.toPath : move.fromPath
+            if place.hasPrefix("_to_delete/"), !back.contains(place) { all[id] = place }
         }
     }
 

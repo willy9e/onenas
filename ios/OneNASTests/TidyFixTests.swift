@@ -363,6 +363,22 @@ final class TidyFixTests: XCTestCase {
         XCTAssertEqual(Tidy.whereabouts(of: [1, 2, 3, 4], in: moves), [1: "_to_delete/a (2)"])
     }
 
+    /// A put-back that was undone took the file to the Trash again. An older NAS only marks the
+    /// put-back as undone; a newer one also writes down that the file went there.
+    func testAnUndonePutBackLeavesTheFileInTheTrash() {
+        func move(_ id: Int?, _ from: String, _ to: String, undone: Bool = false) -> Filing.Move {
+            Filing.Move(id: 0, itemId: id, fromPath: from, toPath: to, movedAt: .now, undoneAt: undone ? .now : nil)
+        }
+        let went = move(1, "a", "_to_delete/a"), back = move(nil, "_to_delete/a", "a"), undone = move(nil, "_to_delete/a", "a", undone: true)
+        XCTAssertEqual(Tidy.whereabouts(of: [1], in: [undone, went]), [1: "_to_delete/a"])
+        XCTAssertEqual(Tidy.whereabouts(of: [1], in: [move(1, "a", "_to_delete/a (2)"), undone, went]), [1: "_to_delete/a (2)"])
+        // Put back once more after that, it's out again. And a put-back that stands is one
+        XCTAssertEqual(Tidy.whereabouts(of: [1], in: [back, undone, went]), [:])
+        XCTAssertEqual(Tidy.whereabouts(of: [1], in: [back, went]), [:])
+        // A move that names its file and was undone left it where it came from
+        XCTAssertEqual(Tidy.whereabouts(of: [6, 7], in: [move(6, "_to_delete/g", "g", undone: true), move(7, "h", "_to_delete/h", undone: true)]), [6: "_to_delete/g"])
+    }
+
     // ---------------------------------------------------------------- Similar photos
 
     private func shot(_ ids: [Int]) -> SimilarSet {
