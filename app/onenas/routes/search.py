@@ -113,6 +113,11 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
             if not note:
                 note = ("Nothing here has been read for its meaning yet, so these are matches by words." if reading.can_embed()
                         else "Search by meaning isn't turned on, so these are matches by words.")
+        if mode == "semantic" and order:
+            # "Smart only" in an order that was chosen (an account's usual order comes with every search). By meaning
+            # there's one order, the nearest first, so these are the matches by words: not what was asked for, so it says so
+            note = ("Search by meaning can only show the best match first, so in this order these are matches by words." if reading.can_embed()
+                    else "Search by meaning isn't turned on, so these are matches by words.")
     fix = {"corrected": corrected, "original": original} if corrected else {}
     if order or mode == "keyword" or not sem:
         return {"results": kw[offset:offset + limit], "total": total, "note": note, **fix}

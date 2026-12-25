@@ -174,6 +174,34 @@ def test_search_by_meaning_looks_past_the_forty_nearest(cl, monkeypatch):
     assert [x["name"] for x in both["results"]] == [f"f{g}.txt" for g in range(1, 61)]
 
 
+def test_smart_only_in_another_order_says_these_are_matches_by_words(cl, monkeypatch):
+    """By meaning there is one order, the closest first. "Smart only" in any other (an account's usual order is sent
+    with every search) listed the files with the words in them, and didn't say so."""
+    from onenas import reading
+    _meant(monkeypatch)
+    _read_files("X5/Read", 5)
+    _file("X5/Words/power bill.txt", mtime="2026-03-10T12:00:00+00:00")
+    _file("X5/Words/power cut.txt", mtime="2026-04-10T12:00:00+00:00")
+    look = lambda **how: cl.get("/api/search", params={"q": "power", "exact": "1", **how}).json()
+    by_words = "Search by meaning can only show the best match first, so in this order these are matches by words."
+    for order in ("newest", "oldest", "added", "largest", "smallest", "name"):
+        got = look(mode="semantic", sort=order)
+        assert got["total"] == 2 and sorted(r["name"] for r in got["results"]) == ["power bill.txt", "power cut.txt"], order
+        assert got["note"] == by_words, order                           # it was None
+    assert [r["name"] for r in look(mode="semantic", sort="newest")["results"]] == ["power cut.txt", "power bill.txt"]
+    # Best match is by meaning, with nothing to say
+    for best in ({}, {"sort": "relevance"}, {"sort": ""}):
+        got = look(mode="semantic", **best)
+        assert (got["total"], got["note"]) == (5, None), best
+    # where nobody asked for meaning alone there's nothing to say either
+    assert look(mode="keyword", sort="newest")["note"] is None and look(mode="hybrid", sort="newest")["note"] is None and look(sort="name")["note"] is None
+    # switched off, that is the reason, in any order
+    monkeypatch.setattr(reading, "can_embed", lambda: False)
+    monkeypatch.setattr(reading, "embed", lambda text, kind="document": (_ for _ in ()).throw(reading.AIDown("off")))
+    off = "Search by meaning isn't turned on, so these are matches by words."
+    assert look(mode="semantic", sort="newest")["note"] == off and look(mode="semantic")["note"] == off
+
+
 # ---------------------------------------------------------------- Similar photos and Duplicates, for an account that isn't the owner
 def _photo(rel, look, sharp=10.0, size=1000, **cols):
     """A photo as the index has it once its fingerprint was taken. `look` is what it looks like: photos with the same
