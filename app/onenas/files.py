@@ -385,8 +385,11 @@ def to_trash(request: Request, body: dict = Body(...)):
                         try:
                             _mv(full, dst)
                         except OSError:
-                            c.execute("DELETE FROM moves WHERE id = %s", (m["id"],))
-                            raise
+                            if not organize._left(full, dst):
+                                c.execute("DELETE FROM moves WHERE id = %s", (m["id"],))
+                                raise
+                            # It's in there all the same: a network drive has done it, and its answer got lost. So it
+                            # went, and its row stays, or it would be emptied file by file
                     c.execute("DELETE FROM items WHERE path LIKE %s", (_like(rel) + "/%",))
                 done += 1
             except (HTTPException, organize.MoveError, OSError) as e:

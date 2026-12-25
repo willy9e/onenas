@@ -1,5 +1,6 @@
 """Where what OneNAS keeps about the files in the Trash (test_fixes_t1.py) meets the newer rules for what may go
 there, and for where a thing goes when it comes back: each test here needs both."""
+import errno
 import json
 import os
 import stat
@@ -224,6 +225,12 @@ def test_a_face_in_the_trash_goes_with_its_person_into_another(cl):
     assert _faces(j) == [(None, True), (None, False)] and _rows("SELECT 1 FROM faces WHERE item_id = %s AND person_id IS NOT NULL", j) == []
 
 
+def _old_files(monkeypatch):
+    """The dates as the disk has them in the Trash: a file in there was last touched years ago, a folder just now."""
+    from onenas import files
+    monkeypatch.setattr(files, "_when", lambda full: time.time() - (1000 * 86400 if os.path.isfile(full) else 0))
+
+
 def _listed(cl):
     """The Trash page: (its place there, where it was, whether it's a folder that went in whole)."""
     return sorted((e["path"], e["from"], e["folder"]) for e in cl.get("/api/trash").json()["items"])
@@ -251,3 +258,32 @@ def test_what_is_deleted_for_good_by_hand_is_what_was_in_the_trash_when_it_was_a
         began = _after_a_wait(m, "_to_delete/T1/b.jpg", lambda: _trash(cl, c))
         assert cl.post("/api/trash/delete", json={"all": True}).json()["deleted"] == 1 and began
     assert _listed(cl) == [("_to_delete/T1/c.jpg", "T1/c.jpg", False)]
+
+
+def test_a_folder_that_went_although_the_disk_said_no_is_one_thing_in_the_trash(cl, monkeypatch):
+    """A network drive can move a folder and lose its answer on the way: the server takes that for a no. What's known
+    about the folder's files stays with it in the Trash then (organize.into_trash). But the row that says it went in
+    whole was taken back, as after every no (files.to_trash), and without that the next hourly look emptied the folder
+    file by file, by dates from long before."""
+    from onenas import files
+    a, b = _known("T1/Box/a.jpg"), _known("T1/Box/Deep/b.jpg")
+    before = {i: _knows(i) for i in (a, b)}
+    real = files._mv
+
+    def loses_the_answer(src, dst):
+        real(src, dst)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    with monkeypatch.context() as m:
+        m.setattr(files, "_mv", loses_the_answer)
+        _trash(cl, folders=["T1/Box"])                          # it's in there, and that's the answer
+    _old_files(monkeypatch)
+    assert files.empty_old() == 0 and _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True)]
+    assert _rows("SELECT path FROM items") == [] and _kept() == ["_to_delete/T1/Box/Deep/b.jpg", "_to_delete/T1/Box/a.jpg"]
+    assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box"]
+    assert _at("T1/Box/a.jpg") == a and _at("T1/Box/Deep/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before and _kept() == []
+    # and when it said no and meant it, there's no row, and nothing in the Trash
+    with monkeypatch.context() as m:
+        m.setattr(files, "_mv", lambda src, dst: (_ for _ in ()).throw(OSError(errno.EIO, os.strerror(errno.EIO))))
+        assert cl.post("/api/fs/trash", json={"folders": ["T1/Box"]}).json()["trashed"] == 0
+    assert _listed(cl) == [] and _rows("SELECT from_path FROM moves ORDER BY id DESC LIMIT 1") == [{"from_path": "_to_delete/T1/Box"}]
+    assert {i: _knows(i) for i in (a, b)} == before and _kept() == []
