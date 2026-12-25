@@ -281,9 +281,17 @@ function putBack(box: HTMLInputElement, refused: unknown, t: typeof S.prefTarget
   else if (box.tagName === "SELECT") box.value = String(v);
 }
 
+/** The lists of ticks as they are now, in their boxes. A save takes along what was ticked meanwhile in another tab or on the phone, so the boxes
+ *  have to show that too. And a tick that couldn't be saved is still in its box when the next one was made before that was known (putBack). */
+const showTicks = (t: typeof S.prefTarget) => $$<HTMLInputElement>("input[data-pref][data-listv]").forEach(c => {
+  const k = c.dataset.pref as PrefKey;
+  c.checked = ((t ? t.prefs[k] ?? PREF_DEFAULTS[k] : pref(k)) as string[]).includes(c.dataset.listv ?? "");
+});
+
 let pend: ReturnType<typeof setTimeout> | undefined;
 const changed = new Map<PrefKey, HTMLInputElement>();        // the boxes the next save takes
 const ticked = new Map<HTMLInputElement, boolean>();         // and, of a list of ticks, each box that was ticked or unticked, with what it was set to
+let turns = 0;                                               // the saves so far: the last of them, when it's through, shows the lists as they are then
 
 /** What is sent for the lists of ticks among the options to save: each as the NAS has it now, with only the boxes that were ticked or
  *  unticked changed in it. What the boxes show is the list from when the page was drawn: sent whole, it took back a tick made since in
@@ -315,10 +323,13 @@ document.addEventListener("change", e => {
     if (!changed.size) return;                                // put back to the defaults meanwhile (prefReset)
     const boxes = [...changed.values()], patch = Object.fromEntries([...changed].map(([k, box]) => [k, valueOf(box)]));
     changed.clear();
+    const turn = ++turns;
     // In line with the menu's own changes: each answer brings all the options, and one that's late would show them as they were before the next change
     await inTurn(async () => {
       try { await setPrefs(await withTicks(patch, ticks, whose) as Partial<PrefValues>, whose); }
       catch (e) { boxes.forEach(b => putBack(b, patch[b.dataset.pref ?? ""], whose)); throw e; }
+      // Not while another tick is on its way, which would go out of its box until it's saved, nor in somebody else's form that's open by now
+      finally { if (turn === turns && !ticked.size && (S.prefTarget ?? null) === whose) showTicks(whose); }
     });
     toast("Saved", 1200);
     if (!whose && rerender && $maybe(".optpop")) rerender();

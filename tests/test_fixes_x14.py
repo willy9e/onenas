@@ -509,3 +509,25 @@ def test_a_tick_is_saved_into_the_list_as_the_nas_has_it_now(cl):
     # as folding a heading of the menu is saved (main.ts)
     fold = _part(_src("main.ts"), "  navGroup: el => guard(async () => {", "\n  }),")
     assert "await inTurn(async () => {" in fold and '(await api<{ prefs: PrefValues }>("/api/prefs")).prefs["menu.collapsed"]' in fold
+
+
+def test_after_a_save_the_boxes_show_the_lists_as_they_are_saved(cl):
+    """A tick was saved into the list as the NAS has it now, and the page went on showing the list it had: what was ticked
+    on the phone meanwhile was hidden, and its box here said it wasn't. And a tick that got no answer stayed in its box
+    when the next one was made at once: that one was saved, the page said "Saved", and the first was on no list."""
+    ed = cl.post("/api/accounts", json={"name": "Ed", "role": "editor", "folders": "", "password": OTHER}).json()["id"]
+    # what a save answers with is the list as it is saved: one's own, and that of an account the owner is setting up
+    kinds = ["document", "lease"]
+    assert cl.put("/api/prefs", json={"due.hidden_sources": kinds}).json()["prefs"]["due.hidden_sources"] == kinds
+    assert cl.put(f"/api/accounts/{ed}/prefs", json={"prefs": {"due.hidden_sources": kinds}}).json()["prefs"]["due.hidden_sources"] == kinds
+
+    web = _src("prefs.ts")
+    keep = _part(web, "export async function setPrefs(", "\n}\n")
+    assert "t.prefs = r.prefs;" in keep and "S.cfg.ui = r.prefs;" in keep
+    show = _part(web, "const showTicks = (t: typeof S.prefTarget) => ", "\n});\n")
+    assert '$$<HTMLInputElement>("input[data-pref][data-listv]").forEach(c => {' in show
+    assert 'c.checked = ((t ? t.prefs[k] ?? PREF_DEFAULTS[k] : pref(k)) as string[]).includes(c.dataset.listv ?? "");' in show
+    save = _part(web, 'document.addEventListener("change", e => {', "\n});")
+    # once the last save in line is through, whichever way it went; not while another tick is waiting, and not in somebody else's form
+    assert "finally { if (turn === turns && !ticked.size && (S.prefTarget ?? null) === whose) showTicks(whose); }" in save
+    assert save.index("if (!changed.size) return;") < save.index("const turn = ++turns;") < save.index("await inTurn(async () => {") < save.index("finally {")
