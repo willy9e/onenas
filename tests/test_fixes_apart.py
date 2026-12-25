@@ -452,3 +452,23 @@ def test_a_show_says_nothing_of_episodes_in_somebody_elses_private_folder(cl):
         return [f["id"] for f in d["files"]], d["genres"], d["overview"]
     assert page(_signin("Bob")) == ([here], ["Drama"], None)
     assert page(_signin("Ann")) == page(cl) == ([hers, here], ["Drama", "Family"], "Filmed by us")
+
+
+def test_no_spelling_is_offered_that_only_somebody_elses_files_have(cl):
+    """When nothing is found, Search looks for the nearest word it knows, and says so. That word could be one that is
+    in somebody's private files alone, or in the name of a picture the account hides."""
+    from onenas import db, spell
+    _account(cl, "Ann"), _account(cl, "Bob")
+    teen = _account(cl, "Teen")
+    assert cl.put(f"/api/accounts/{teen}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    _file("Users/Ann/diary.txt", text_content="the chrysanthemum festival"), _file("Apart/manual.txt", text_content="a thermostat for the hall")
+    _photo("Apart/harbourside.jpg", sensitive=True)
+    with db.connect() as c:
+        while spell.index_words(c):
+            pass
+        c.execute("INSERT INTO search_words (word, ndoc) VALUES ('harbourside', 1) ON CONFLICT DO NOTHING")
+
+    def offered(who):
+        return [who.get("/api/search", params={"q": q}).json().get("corrected") for q in ("chrysanthemun", "thermostaat", "harbourslde")]
+    assert offered(cl) == offered(_signin("Ann")) == ["chrysanthemum", "thermostat", "harbourside"]
+    assert offered(_signin("Bob")) == [None, "thermostat", "harbourside"] and offered(_signin("Teen")) == [None, "thermostat", None]
