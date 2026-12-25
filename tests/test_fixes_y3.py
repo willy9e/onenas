@@ -1906,8 +1906,9 @@ while [ ! -f '{tmp_path}/enough' ]; do sleep 0.05; done""")
         _wait(lambda: (tmp_path / "half").exists(), "the copy never began")
         assert own.delete("/api/cloud/GDrive").status_code == 200
         assert copy.ends(), "the drive is off the list, and its copy goes on"
-        film = open(_full("Cloud/GDrive/film.mkv")).read()
+        film = open(_full("Cloud/GDrive/film.mkv" if done else "_to_delete/Cloud/GDrive/film.mkv")).read()
     assert film == ("the first half, and the rest" if done else "the first half, ")          # a file that takes too long is not waited for
+    assert _brought() == (["film.mkv"] if done else [])                                     # and its half doesn't stay there under its name
     assert ("in the middle of Cloud/GDrive/film.mkv. Only a part" in caplog.text) is not done         # but the log says which it was
 
 

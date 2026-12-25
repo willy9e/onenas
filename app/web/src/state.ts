@@ -33,7 +33,7 @@ export interface ConfigFileState { text: string; name: string; replace: boolean;
  *  the next one goes on with the rest) */
 export interface CloudDrive {
   name: string; type: string; folder: string | null; dest: string | null; label: string;
-  status: { ok: boolean; at: string; copied?: number; error?: string; more?: boolean } | null;
+  status: { ok: boolean; at: string; copied?: number; error?: string; more?: boolean; part?: string[]; cut?: boolean } | null;
 }
 /** /api/connections */
 export interface ConnectionsState {

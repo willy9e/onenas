@@ -14,8 +14,10 @@ import contextlib
 import json
 import logging
 import os
+import posixpath
 import re
 import secrets
+import signal
 import subprocess
 import tempfile
 import time
@@ -26,7 +28,7 @@ import requests
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-from . import config, db, organize
+from . import activity, config, db, organize
 
 log = logging.getLogger("onenas.cloud")
 
@@ -51,6 +53,7 @@ class Unreachable(CloudError):
 
 # How rclone (a Go program) says that it didn't get as far as the cloud
 OFFLINE = re.compile(r"\bdial (tcp|udp)\b|no such host|server misbehaving|i/o timeout|TLS handshake timeout|network is unreachable|connection reset|deadline exceeded")
+CAME = "(?:Multi-thread )?(?:Copied|Updated)"      # what rclone writes behind the name of a file that has come: all of it
 
 
 def remotes(conn):
@@ -216,37 +219,64 @@ def _rclone(args, conf, timeout):
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     out, err = p.communicate(timeout=wait)
                     return subprocess.CompletedProcess(p.args, p.returncode, out.decode(errors="replace"), err.decode(errors="replace"))
-            raise subprocess.TimeoutExpired(p.args, timeout, stderr=_end(p))
+            said, at = _end(p)
+            raise CutShort(p.args, timeout, said, at)
         finally:
             if p.returncode is None:
                 p.kill()
 
 
+class CutShort(subprocess.TimeoutExpired):
+    """rclone was ended before it was through. `at`: the files (in the main folder) that it was in the middle of."""
+    def __init__(self, cmd, timeout, said, at):
+        super().__init__(cmd, timeout, stderr=said)
+        self.at = at
+
+
 def _at_files(p):
-    """The files in the NAS's folders that rclone has open at this moment. (Linux tells; elsewhere none are known.)"""
+    """The files in the NAS's folders that rclone is writing at this moment. (Linux tells; elsewhere none are known.) Not
+    the ones it only reads, to see whether they're still the same as in the cloud: those are whole."""
     top, at = os.path.realpath(config.DATA_ROOT) + os.sep, []
     with contextlib.suppress(OSError):
         for n in os.listdir(f"/proc/{p.pid}/fd"):
             with contextlib.suppress(OSError):          # it has been closed since
-                at.append(os.readlink(f"/proc/{p.pid}/fd/{n}"))
+                fd = f"/proc/{p.pid}/fd/{n}"
+                if os.lstat(fd).st_mode & 0o200:        # the link says what it's open for
+                    at.append(os.readlink(fd))
     return sorted(f.removeprefix(top) for f in at if f.startswith(top))
 
 
+def _only_in_part(r, at, said):
+    """Of the files rclone was in the middle of when it was ended, those that haven't come whole. It says of each file when
+    it's through with it, by the file's place in the drive."""
+    def whole(rel):
+        inside, parts = rel.removeprefix(r["dest"] + "/"), rel.split("/")
+        # (reached by way of a link its folder has another name: then one that may be whole is taken for whole)
+        names = [inside] if inside != rel else ["/".join(parts[n:]) for n in range(len(parts))]
+        return any(re.search(rf": {re.escape(name)}: {CAME}", said) for name in names)
+    at = [rel for rel in at if os.path.isfile(os.path.join(config.DATA_ROOT, rel)) and not whole(rel)]
+    if at:
+        log.warning("cloud: ended in the middle of %s. Only a part of that is on the NAS now", ", ".join(at))
+    return at
+
+
 def _end(p):
-    """Ends rclone before it's through, and gives what it had said by then. Between two files, if there's such a moment
-    soon: the one Debian has writes a file under its own name from the start, and half of it would stay there looking like
-    all of it, for good when its drive is off the list. (Newer ones tidy up what they were at when they're told to end.)"""
+    """Ends rclone before it's through, and gives what it had said by then, and which files it was in the middle of. Between
+    two files, if there's such a moment soon: the one Debian has writes a file under its own name from the start, and half
+    of it would stay there looking like all of it. (Newer ones tidy up what they were at when they're told to end.)"""
     until = time.time() + END_WITHIN
     while (at := _at_files(p)) and time.time() < until:
         time.sleep(0.05)
-    if at:
-        log.warning("cloud: ended in the middle of %s. Only a part of that is on the NAS now", ", ".join(at))
+    if at:                                      # it's held still for the last look: between that and its end it could get to other files
+        p.send_signal(signal.SIGSTOP)
+        at = _at_files(p)
     p.terminate()
+    p.send_signal(signal.SIGCONT)
     try:
-        return p.communicate(timeout=10)[1]
+        return p.communicate(timeout=10)[1], at
     except subprocess.TimeoutExpired as e:
         p.kill()
-        return e.stderr
+        return e.stderr, at
 
 
 def test(conn, name):
@@ -290,20 +320,40 @@ def _while_its_there(conn, r):
             pass
 
 
-def _into(conn, dest):
-    """Writes down which folder files are being copied into, and since when; None once it's done."""
-    db.set_state(conn, "cloud_into", json.dumps({"dest": dest, "since": time.time() - 1}) if dest else "")
+def _set_aside(conn, name, at):
+    """A drive was taken off the list while some of its files were on their way. No later copy puts those right, and under
+    its own name half a file looks like all of it: whoever goes on to delete it in the cloud has lost it. So they go to the
+    Trash, and the activity log says which they are."""
+    gone = []
+    for rel in at:
+        try:
+            organize.trash(conn, rel)
+            gone.append(rel)
+        except (organize.MoveError, OSError, psycopg.Error) as e:
+            log.warning("cloud: %s has come only in part, and couldn't be put in the Trash: %s", rel, e)
+            activity.log("system", f"Only a part of {rel} has come from the cloud drive {name}, which was removed during its copy. It couldn't be put in the Trash: {e}", conn=conn, who="")
+    if gone:
+        names = ", ".join(organize.cut(posixpath.basename(rel), 70) for rel in gone)
+        activity.log("delete", f"The cloud drive {name} was removed during its copy. Only a part of {names} had come by then: that's in the Trash", conn=conn, who="")
+
+
+def _into(conn, r):
+    """Writes down which drive's files are being copied, into which folder, and since when; None once it's done."""
+    db.set_state(conn, "cloud_into", json.dumps({"dest": r["dest"], "name": r["name"], "since": time.time() - 1}) if r else "")
 
 
 def cut_short(conn):
     """When OneNAS was restarted in the middle of a copy, which can take hours: what had come by then is given to whom its
-    folder belongs to, as at the end of any other. The next copy takes it for something that was there before."""
+    folder belongs to, as at the end of any other. The next copy takes it for something that was there before. It begins by
+    itself, a minute later (intake.cloud_loop), but what was on its way is there only in part until it gets to that: the page says so."""
     try:
         at = json.loads(db.get_state(conn, "cloud_into") or "null")
     except ValueError:
         at = None
     if at:
         organize.hand_over(os.path.join(config.DATA_ROOT, at["dest"]), since=at["since"])
+        if any(r["name"] == at.get("name") for r in remotes(conn)):
+            _note(conn, at["name"], {**_failed("OneNAS was restarted in the middle of it"), "cut": True})
         _into(conn, None)
 
 
@@ -314,7 +364,7 @@ def _failed(why):
 def _arrived(said):
     """How many files came, new or changed, by the line rclone writes for each. (A large one it fetches in several pieces at
     once, and calls that "Multi-thread Copied".)"""
-    return len(re.findall(r": (?:Multi-thread )?(?:Copied|Updated)", said))
+    return len(re.findall(rf": {CAME}", said))
 
 
 def sync_all(conn):
@@ -333,11 +383,11 @@ def sync_all(conn):
                 conf = os.path.join(td, "rclone.conf")
                 write_conf([r], conf)
                 dest = os.path.join(config.DATA_ROOT, r["dest"])
-                t0 = time.time()
+                t0, at = time.time(), []
                 try:
                     organize.make_dirs(dest)
                     was = organize.inside(dest)
-                    _into(conn, r["dest"])
+                    _into(conn, r)
                     try:
                         res = _rclone(["copy", f"{_rid(r['name'])}:{r['folder']}", dest, "--transfers", "4", "--checkers", "8",
                                        "--stats-one-line", "--stats", "0", "-v", "--drive-acknowledge-abuse"], conf, _while_its_there(conn, r))
@@ -351,8 +401,10 @@ def sync_all(conn):
                 except subprocess.TimeoutExpired as e:
                     # The next drive's turn, and nothing went wrong: what came is there, and the next copy goes on with the
                     # rest ("more"). Unless nothing came at all: a file that takes longer than that never gets through
-                    n = _arrived((e.stderr or b"").decode(errors="replace"))
-                    st = {**_failed("took longer than 6 hours"), **({"ok": True, "copied": n, "error": None, "more": True} if n else {})}
+                    out = (e.stderr or b"").decode(errors="replace")
+                    at, n = _only_in_part(r, e.at if isinstance(e, CutShort) else [], out), _arrived(out)
+                    st = {**_failed("took longer than 6 hours"), **({"ok": True, "copied": n, "error": None, "more": True} if n else {}),
+                          **({"part": [posixpath.basename(rel) for rel in at]} if at else {})}
                 except NoRclone as e:
                     st = _failed(str(e))
                 except OSError as e:                  # one drive's folder says nothing about the next one's
@@ -363,6 +415,7 @@ def sync_all(conn):
                 log.info("cloud %s: %s", name, st)
             else:
                 log.info("cloud %s: removed during its copy, so it's copied no further", name)
+                _set_aside(conn, name, at)
     finally:
         db.set_state(conn, "cloud_running", "0")
         db.set_state(conn, "cloud_last", str(int(time.time())))
