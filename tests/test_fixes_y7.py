@@ -79,11 +79,12 @@ def _cant_read(monkeypatch, *endings):
     return lambda: monkeypatch.setattr(extract, "file_hash", real)
 
 
-def _drive_gone(monkeypatch, folder):
+def _drive_gone(monkeypatch, folder, drive=True):
     """A drive that was pulled out while OneNAS runs: its folders and files still look as if they were there, and
-    nothing on it can be read."""
+    nothing on it can be read. Undone by the one it gives back. With drive=False it's a folder on the NAS's own disk
+    in which every file is damaged."""
     from onenas import extract, integrity
-    real, opened = extract.file_hash, open
+    real, opened, looks = extract.file_hash, open, os.stat
 
     def file_hash(path, size):
         if f"/{folder}/" in str(path):
@@ -94,8 +95,20 @@ def _drive_gone(monkeypatch, folder):
         if f"/{folder}/" in str(path):
             raise OSError(errno.EIO, "Input/output error")
         return opened(path, *a, **k)
+
+    def stat(path, *a, **k):
+        st = looks(path, *a, **k)
+        if drive and f"/{folder}/" in str(path):                # a disk of its own
+            return os.stat_result([*st[:2], st.st_dev + 1, *st[3:]], {"st_mtime": st.st_mtime})
+        return st
+
+    def back():
+        monkeypatch.setattr(extract, "file_hash", real)
+        monkeypatch.setattr(integrity, "open", opened, raising=False)
     monkeypatch.setattr(extract, "file_hash", file_hash)
     monkeypatch.setattr(integrity, "open", no_open, raising=False)
+    monkeypatch.setattr(os, "stat", stat)
+    return back
 
 
 def _check(n=1):
@@ -181,7 +194,45 @@ def test_a_drive_pulled_out_in_the_middle_of_a_read_is_passed_over(cl, monkeypat
     assert _check() == [1] and cl.get("/api/integrity").json()["issues"] == [] and gone
 
 
-def test_a_file_onenas_may_not_read_any_more_is_no_sign_of_a_failing_disk(cl, monkeypatch):
+def test_a_drive_thats_still_gone_the_next_day_is_passed_over_too(cl, monkeypatch):
+    """By then each of its files has been tried, and there was no other left to tell by: every one of them became a
+    file that can't be read, with an alert for each round of the check."""
+    from onenas import integrity
+    films = [_file(f"USB/film{n}.mkv", b"a film %d" % n, days=90) for n in range(5)]
+    _file("Docs/will.txt", b"my last will", days=60)
+    back = _drive_gone(monkeypatch, "USB")
+    assert _check(2) == [6, 0]
+    for _ in range(2):
+        _a_day_later()
+        integrity._silent.clear()                   # the ten minutes for which the drive's silence is remembered are long over
+        assert _check(2) == [5, 0]
+        assert cl.get("/api/integrity").json()["issues"] == [] and not _alerts("A file can't be read")
+    # and once it's back, its files are checked like any others
+    back()
+    _a_day_later()
+    integrity._silent.clear()
+    assert _check(2) == [5, 0]
+    assert cl.get("/api/integrity").json()["checked"] == 6 and all(_item(i)["verified_at"] for i in films)
+
+
+def test_a_folder_in_which_every_file_is_damaged_is_reported(cl, monkeypatch):
+    """There's no other file in it to tell by, but the disk it's on gives back what's in the folders beside it."""
+    _file("Wills/mine.txt", b"my last will", days=60)
+    _file("Wills/yours.txt", b"your last will", days=60)
+    _file("Docs/list.txt", b"a shopping list", days=50)
+    for n in range(31):                             # checked more lately than those, but on another drive: they tell nothing
+        _file(f"USB/film{n}.mkv", b"a film %d" % n, verified_at="now")
+    _drive_gone(monkeypatch, "USB")()               # it's there, and a disk of its own
+    _drive_gone(monkeypatch, "Wills", drive=False)
+    assert _check(2) == [3, 0]
+    issues = cl.get("/api/integrity").json()["issues"]
+    assert sorted((g["path"], g["unreadable"]) for g in issues) == [("Wills/mine.txt", True), ("Wills/yours.txt", True)]
+    assert len(_alerts("A file can't be read")) == 1
+
+
+@pytest.mark.parametrize("no", [errno.EACCES, errno.EBUSY])
+def test_a_file_onenas_may_not_read_any_more_is_no_sign_of_a_failing_disk(cl, monkeypatch, no):
+    """Its rights were taken away, or it's on another computer's share, where a program has it open."""
     from onenas import extract
     will = _file("Docs/will.txt", b"my last will", days=60)
     _file("Docs/list.txt", b"a shopping list", days=50)
@@ -189,7 +240,7 @@ def test_a_file_onenas_may_not_read_any_more_is_no_sign_of_a_failing_disk(cl, mo
 
     def shut(path, size):
         if str(path).endswith("Docs/will.txt"):
-            raise PermissionError(errno.EACCES, "Permission denied")
+            raise OSError(no, os.strerror(no))
         return real(path, size)
     monkeypatch.setattr(extract, "file_hash", shut)
     assert _check(2) == [2, 0]

@@ -10,6 +10,7 @@ Runs in the worker (which only reads files). Each file is checked every INTEGRIT
 reading at most about READ_MB_S MB a second so it never slows the NAS down. Files over 64 MB are
 checksummed in three places (the start, the middle and the end), as when they were first read.
 """
+import errno
 import logging
 import os
 import time
@@ -75,39 +76,47 @@ def _from_disk(f, n: int) -> bytes:
 
 def _drive_answers(conn, it, st) -> bool:
     """After a file couldn't be read: does the drive it's on still give other files back? A drive that's pulled out
-    while OneNAS runs, or a share that goes away, can look for hours as if all its folders and files were there, and
-    reading any of them fails, just as with a damaged file. So a few others that were read not long ago are read again.
-    False when none of them can be: then it isn't this file. True too when there's no other to try."""
+    while OneNAS runs, or a share that goes away, can look for days as if all its folders and files were there, and
+    reading any of them fails, just as with a damaged file. So a few others are read again. First of its own top
+    folder, which can be a drive by itself; then, as all of a small folder can be damaged, one of each other folder
+    on the same drive. Those that gave trouble themselves come last, but they do count: the day after, that's all of
+    a drive that's gone. False when none can be read: then it isn't this file. True too when there's no other to try."""
     from . import locked
     top = it["path"].split("/", 1)[0] if "/" in it["path"] else ""
     if time.time() - _silent.get((st.st_dev, top), 0) < 600:   # found out for the file before this one
         return False
-    tried = 0
-    for r in conn.execute("""SELECT path FROM items WHERE id <> %s AND size > 0 AND verify_tried IS NULL AND path LIKE %s
-                             ORDER BY verified_at DESC NULLS LAST, id LIMIT 30""", (it["id"], locked._like(top) if top else "%")).fetchall():
-        try:
-            with open(os.path.join(config.DATA_ROOT, r["path"]), "rb", buffering=0) as f:
-                if os.fstat(f.fileno()).st_dev != st.st_dev:
+    silent = False
+    for others in ("""SELECT path FROM items WHERE id <> %s AND size > 0 AND path LIKE %s
+                      ORDER BY verify_tried NULLS FIRST, verified_at DESC NULLS LAST, id LIMIT 30""",
+                   """SELECT DISTINCT ON (split_part(path, '/', 1)) path FROM items WHERE id <> %s AND size > 0 AND path NOT LIKE %s
+                      ORDER BY split_part(path, '/', 1), verify_tried NULLS FIRST, verified_at DESC NULLS LAST, id"""):
+        tried = 0
+        for r in conn.execute(others, (it["id"], locked._like(top) if top else "%")).fetchall():
+            full = os.path.join(config.DATA_ROOT, r["path"])
+            try:
+                if os.stat(full).st_dev != st.st_dev:
                     continue                    # on another drive
-                if _from_disk(f, 64 * 1024):
-                    return True
+                with open(full, "rb", buffering=0) as f:
+                    if _from_disk(f, 64 * 1024):
+                        return True
                 continue                        # empty by now, which says nothing
-        except FileNotFoundError:
-            continue                            # deleted since the last scan: nor does that
-        except OSError:
-            pass
-        tried += 1
-        if tried >= 3:
-            break
-    if tried:
+            except (FileNotFoundError, PermissionError):
+                continue                        # deleted since the last scan, or not OneNAS's to read: nor does that
+            except OSError:
+                pass
+            tried += 1
+            if tried >= 3:
+                break
+        silent = silent or tried > 0
+    if silent:
         _silent[(st.st_dev, top)] = time.time()
-    return not tried
+    return not silent
 
 
 def _read(conn, it, full, st) -> str | None:
     """The file's checksum now. UNREAD when it's there and the disk doesn't give it back, at two tries: a cable that
     sits loose makes one fail. None when it couldn't be read and that says nothing about the file itself: its drive
-    was pulled out in the middle of this, or OneNAS may not read it any more."""
+    was pulled out in the middle of this, OneNAS may not read it any more, or it's on a share and in use there."""
     for _ in range(2):
         try:
             return extract.file_hash(full, st.st_size)
@@ -117,7 +126,7 @@ def _read(conn, it, full, st) -> str | None:
                 there = _same_stat(it, os.stat(full))
             except OSError:
                 there = False
-            if not there or isinstance(e, PermissionError) or not _drive_answers(conn, it, st):
+            if not there or isinstance(e, PermissionError) or e.errno in (errno.EBUSY, errno.ETXTBSY) or not _drive_answers(conn, it, st):
                 return None
     return UNREAD
 
