@@ -835,3 +835,34 @@ def test_a_private_folder_keeps_its_place_and_its_accounts_name(cl):
     assert cl.delete(f"/api/accounts/{uid}").status_code == 200
     assert cl.post("/api/fs/rename", json={"path": "Users/Eddie", "name": "Ed's old files"}).json() == {"path": "Users/Ed's old files"}
     assert cl.post("/api/fs/move", json={"folders": ["Users/Ed's old files"], "to": "Family"}).json() == {"moved": 1, "errors": []}
+
+
+# ---------------------------------------------------------------- the original of a scan
+def test_the_note_about_an_original_follows_an_account_to_its_new_name(cl):
+    """A scan that was made searchable has its original kept, and the file's page says so to who may know where the file was then.
+    That went by the folder among the originals, which keeps the old name: the account itself wasn't told any more, and whoever
+    had the old name next was, of a file that can be seen by all by now."""
+    dad = _account(cl, "Dad")
+    scan, lost = (_file(f"Users/Dad/{n}.pdf", b"%PDF searchable") for n in ("scan", "lost"))
+    for i, n in ((scan, "scan"), (lost, "lost")):
+        _write(f"_originals/Users/Dad/{n}.pdf", b"%PDF as it was")
+        _rows("INSERT INTO conversions (item_id, path, original, size) VALUES (%s, %s, %s, 15) RETURNING id", i, f"Users/Dad/{n}.pdf", f"_originals/Users/Dad/{n}.pdf")
+    told = lambda who, i=scan: (who.get(f"/api/items/{i}").json()["conversion"] or {}).get("original")
+    assert told(_signin("Dad")) == told(cl) == "_originals/Users/Dad/scan.pdf"
+    assert cl.put(f"/api/accounts/{dad}", json={"name": "Papa"}).status_code == 200
+    _account(cl, "Dad"), _account(cl, "Bob")
+    papa = _signin("Papa")
+    _folder("Family")
+    assert told(papa) == told(cl) == "_originals/Users/Dad/scan.pdf"
+    assert papa.post("/api/fs/move", json={"item_ids": [scan], "to": "Family"}).json()["moved"] == 1
+    assert told(papa) == told(cl) == "_originals/Users/Dad/scan.pdf" and told(_signin("Dad")) is None and told(_signin("Bob")) is None
+    assert set(papa.get(f"/api/items/{scan}").json()["conversion"]) == {"id", "original", "at"}
+    # The original goes back in place of the copy, wherever that is now. One whose copy is gone goes to where it came from:
+    # that's Papa's folder, and not the one of who is called Dad now
+    ids = {r["path"]: r["id"] for r in _rows("SELECT id, path FROM conversions")}
+    assert sorted(ids) == ["Users/Papa/lost.pdf", "Users/Papa/scan.pdf"]
+    assert cl.post(f"/api/conversions/{ids['Users/Papa/scan.pdf']}/restore").json() == {"ok": True, "path": "Family/scan.pdf"}
+    os.unlink(_full("Users/Papa/lost.pdf"))
+    _scan()
+    assert cl.post(f"/api/conversions/{ids['Users/Papa/lost.pdf']}/restore").json() == {"ok": True, "path": "Users/Papa/lost.pdf"}
+    assert open(_full("Users/Papa/lost.pdf"), "rb").read() == b"%PDF as it was" and told(papa) is None

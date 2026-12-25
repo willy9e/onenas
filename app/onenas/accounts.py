@@ -588,7 +588,8 @@ def _home_renamed(conn, old: str, new: str) -> None:
 
 
 def _past_follows(conn, old: str, new: str) -> None:
-    """What was put in the Trash from a private folder, moved, suggested or changed there: it's private by where it was."""
+    """What was put in the Trash from a private folder, moved, suggested, changed or made searchable there: it's private by where
+    it was."""
     # What's kept about those in the Trash says where they were, too: that's how it's forgotten when a folder is locked
     # (locked.forget). It goes first: what's put back at this very moment is among the others by the time those follow
     conn.execute("UPDATE trash_kept SET item = jsonb_set(item, '{path}', to_jsonb(%s || substr(item->>'path', %s))) WHERE item->>'path' LIKE %s",
@@ -600,7 +601,8 @@ def _past_follows(conn, old: str, new: str) -> None:
                          SELECT jsonb_agg(s || jsonb_build_object({to}) ORDER BY n) FROM jsonb_array_elements(linked->'suggestions') WITH ORDINALITY AS e(s, n)))
                      WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(linked->'suggestions') s WHERE s->>'from_path' LIKE %(like)s OR s->>'to_path' LIKE %(like)s)""", was)
     follow = (new, len(old) + 1, _esc(old) + "/%")
-    for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path")):
+    for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path"),
+                       ("conversions", "path")):
         conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", follow)
 
 

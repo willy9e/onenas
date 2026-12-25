@@ -28,10 +28,11 @@ def item(item_id: int):
                 (row["hash"], item_id, *sp)).fetchall()
         # The newest only: once that one's original is back, one from before is of another scan that had this name
         row["conversion"] = c.execute(
-            "SELECT id, original, at FROM (SELECT * FROM conversions WHERE item_id=%s ORDER BY id DESC LIMIT 1) newest WHERE restored_at IS NULL",
+            "SELECT id, path, original, at FROM (SELECT * FROM conversions WHERE item_id=%s ORDER BY id DESC LIMIT 1) newest WHERE restored_at IS NULL",
             (item_id,)).fetchone()
-        # Its original is kept under the folder the file was in then, which may be a private one. Only the owner puts it back.
-        if row["conversion"] and not accounts.in_view(c, row["conversion"]["original"]):
+        # Its original is kept under the folder the file was in then, which may be a private one: `path` says whose that is, also
+        # when the account has another name since (accounts._past_follows). Only the owner puts it back.
+        if row["conversion"] and not accounts.in_view(c, row["conversion"].pop("path")):
             row["conversion"] = None
         sc, sp = accounts.view_sql(c, "from_path", "to_path")      # it may point into someone else's private folder
         row["suggestion"] = c.execute(
