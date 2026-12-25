@@ -230,12 +230,17 @@ export const CFG_LABEL: Record<string, string> = { settings: "Settings", rules: 
 /** This browser's own choices (theme, layout…), which a settings file carries too */
 export const browserPrefs = () => { const o: Record<string, string> = {}; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k?.startsWith("onenas.")) o[k] = localStorage.getItem(k) ?? ""; } } catch { } return o; };
 
+/** Goes up each time the NAS is asked what a settings file would do: for another file, for "Add" or "Replace". "Load it" loads the
+ *  file picked last, the way that's ticked: only what was answered for that is shown, and nothing once it was cancelled */
+let cfgAsked = 0;
+
 export async function cfgPreview() {
-  const box = $("#cfgPlan"), c = S.cfgFile; if (!box || !c) return;
+  const box = $("#cfgPlan"), c = S.cfgFile, n = ++cfgAsked, late = () => n !== cfgAsked || S.cfgFile !== c; if (!box || !c) return;
   const body = { file: c.text, replace: c.replace, passphrase: c.phrase || undefined };
   let p: ConfigPlan;
   try { p = await api<ConfigPlan>("/api/config-backup/preview", { method: "POST", body }); }
-  catch (e) { box.innerHTML = `<div class="err small" style="margin-top:12px">${esc(errText(e))}</div>`; if (c.phrase) { c.phrase = ""; } return; }
+  catch (e) { if (late()) return; box.innerHTML = `<div class="err small" style="margin-top:12px">${esc(errText(e))}</div>`; if (c.phrase) { c.phrase = ""; } return; }
+  if (late()) return;
   c.plan = p;
   // Replace takes away what's here of a kind (v.here says how many), also when the file has none to put in its place
   const theHere = (n: number) => n === 1 ? "the one here" : `the ${n.toLocaleString()} here`;

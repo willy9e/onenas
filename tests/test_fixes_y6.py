@@ -131,6 +131,18 @@ def test_show_more_adds_to_the_list_it_stands_under_and_to_no_other(cl):
         assert len({r[name] for p in parts for r in p["rows"]}) == 7, path
 
 
+def test_whats_said_of_a_settings_file_is_of_the_one_load_it_would_load():
+    """A second settings file picked while the NAS was still looking at the first ended with the first one's name and counts
+    above "Load it", which loads the second. Cancelled in that moment, the box came back."""
+    look = _between(_page("security.ts"), "export async function cfgPreview() {", "\n}\n")
+    late = "n = ++cfgAsked, late = () => n !== cfgAsked || S.cfgFile !== c;"
+    assert late in look and "let cfgAsked = 0;" in _page("security.ts")
+    # neither what the file has nor why it can't be read is shown for one that isn't the one to load any more
+    ask, plan = look.index('await api<ConfigPlan>("/api/config-backup/preview"'), look.index("c.plan = p;")
+    assert look.index(late) < ask < look.index("catch (e) { if (late()) return; box.innerHTML =") < look.index("\n  if (late()) return;\n") < plan < look.index("box.innerHTML = `<div style=")
+    assert "cfgCancel: () => { S.cfgFile = null;" in _page("security.ts") and "body: { file: c.text, replace: c.replace," in _between(_page("security.ts"), "  cfgLoad: () =>", "\n  }),\n")
+
+
 # ---------------------------------------------------------------- Browse and Search: what plays under the mouse
 def test_a_files_picture_plays_only_where_the_options_for_photos_and_videos_say_so():
     """In Browse and in Search the mouse on a video's picture played the video, over and over, and a Live Photo played its
