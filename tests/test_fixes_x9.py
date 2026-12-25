@@ -205,12 +205,12 @@ def test_what_a_button_brings_late_isnt_put_over_the_page_opened_since():
     in, whatever page was open by then: Scan under the Trash's address, one album or PDF form over another, a film that started
     to play a page further on. (Tried in a browser, with an answer that took a second.) The page's name isn't enough to go by
     there: another album is a page of the same name."""
-    assert "export const sameAddress = () => { const at = location.hash; return () => location.hash === at; };" in _src("state.ts")
+    assert "export const sameAddress = () => { const at = before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };" in _src("state.ts")
 
     def in_turn(part, *lines):               # noted before the wait, and asked after it, before anything is drawn
         at = [part.index(x) for x in lines]
         assert at == sorted(at), lines
-    in_turn(_part(_src("form.ts"), "  fmSave:", "\n} satisfies"), "here = sameAddress();", '"/api/pdf/fill"', "if (D === d && here()) draw();",
+    in_turn(_part(_src("form.ts"), "  formSave:", "\n} satisfies"), "here = sameAddress();", '"/api/pdf/fill"', "if (D === d && here()) draw();",
             "if (!here()) return;", "await viewForm({}", "draw(); }", "if (here()) openPreview(r.id);")
     pdf = _src("pdf.ts")
     in_turn(_part(pdf, "  pdSave:", "  pdReplace:"), 'here = onPage("pdf")', "await saved(", "if (here()) { changed = false; redraw(); }")

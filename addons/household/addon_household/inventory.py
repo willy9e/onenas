@@ -63,12 +63,16 @@ def _clean(body, new):
 def _with_files(c, rows):
     """Each thing with its files, those this account may see. A file is there by its number alone: one in somebody's
     private folder, or a picture this account hides, was in the list by its folder and name all the same, and in the
-    claim pack as itself. The owner has every one."""
+    claim pack as itself. The owner has every one. How many are kept back is said: a thing whose receipt this account
+    isn't shown counted as one without a receipt, and the claim pack went without it and said nothing. One that isn't on
+    the NAS any more is no receipt."""
     ids = sorted({i for r in rows for i in (r["files"] or [])})
     found = {r["id"]: r for r in accounts.visible(c.execute(
         f"SELECT id, path, name, title, ext, kind, sensitive FROM items WHERE id = ANY(%s){sensitive.sql()}", (ids,)).fetchall())} if ids else {}
+    there = {r["id"] for r in c.execute("SELECT id FROM items WHERE id = ANY(%s)", (ids,)).fetchall()} if len(found) < len(ids) else set(found)
     for r in rows:
         r["file_rows"] = [found[i] for i in (r["files"] or []) if i in found]
+        r["hidden_files"] = sum(1 for i in (r["files"] or []) if i in there and i not in found)
     return rows
 
 
@@ -86,7 +90,7 @@ def list_items():
         rows = _with_files(c, c.execute("SELECT * FROM inventory ORDER BY lower(category), lower(name)").fetchall())
     total = sum(float(r["price"] or 0) for r in rows)
     return {"items": rows, "total": round(total, 2), "categories": CATEGORIES,
-            "missing_receipts": sum(1 for r in rows if not r["file_rows"])}
+            "missing_receipts": sum(1 for r in rows if not r["file_rows"] and not r["hidden_files"])}
 
 
 @router.post("/api/inventory")
@@ -151,7 +155,8 @@ def _csv(rows):
     for r in rows:
         w.writerow([r["name"], r["category"], r["room"], r["brand"], r["model"], r["serial"], r["purchased"] or "",
                     f"{float(r['price']):.2f}" if r["price"] is not None else "", r["warranty_until"] or "", r["notes"],
-                    "; ".join(f["name"] for f in r["file_rows"])])
+                    "; ".join([f["name"] for f in r["file_rows"]]
+                              + ([f"({r['hidden_files']} more not included: hidden from the account that made this list)"] if r["hidden_files"] else []))])
     w.writerow([])
     w.writerow(["Total", "", "", "", "", "", "", f"{sum(float(r['price'] or 0) for r in rows):.2f}"])
     return "\ufeff" + buf.getvalue()

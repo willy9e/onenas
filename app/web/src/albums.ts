@@ -212,7 +212,8 @@ export const actions = {
   albumRemove: el => guard(async () => { if (!S.sel.size) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { remove: [...S.sel] } }); toast(`Took out ${S.sel.size}`); S.sel.clear(); S.selecting = false; again(Number(el.dataset.id)); }),
   albumMore: el => guard(() => viewAlbum(Number(el.dataset.id), true)),
   albumRename: el => guard(async () => { const name = prompt("New name:", A.page?.album.name ?? ""); if (!name?.trim()) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { name: name.trim() } }); again(Number(el.dataset.id)); }),
-  albumDelete: el => guard(async () => { if (!confirm("Delete this album? The files in it stay where they are.")) return; const here = sameAddress(); await api(`/api/albums/${el.dataset.id}`, { method: "DELETE" }); if (here()) location.hash = "#/albums"; }),
+  albumDelete: el => guard(async () => { if (!confirm("Delete this album? The files in it stay where they are.")) return; const here = sameAddress(); await api(`/api/albums/${el.dataset.id}`, { method: "DELETE" });
+    if (here()) location.hash = "#/albums"; else $maybe(`a.albumcard[href="#/albums/${el.dataset.id}"]`)?.remove(); }),        // back at the list by then: its card goes
   albumShare: el => guard(async () => {
     const ids = await pickUsers("Share this album", (A.page?.shared_with ?? []).map(u => u.id), "They'll see it under Shared and Albums, with its photos, even ones outside their own folders."); if (!ids) return;
     await api(`/api/albums/${el.dataset.id}/share`, { method: "PUT", body: { users: ids } }); toast(ids.length ? "Shared" : "Not shared with anyone now"); again(Number(el.dataset.id));

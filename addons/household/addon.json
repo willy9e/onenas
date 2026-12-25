@@ -7,9 +7,9 @@
   "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
   "files": {
     "addon_household/__init__.py": "505be0e79f7e47c96c335e3eba7225f13619050aec441a0e3c5fecd79662cc22",
-    "addon_household/inventory.py": "c8730a947925a1d8e91d4a29639e9d9b4f0b9e6c12fb26e0cadf143963d23cf6",
+    "addon_household/inventory.py": "756b70c6946140980549205061650e103eb61edbdef45aad4bb9dc1fc8cc69a5",
     "addon_household/schema.sql": "467cd4d2610f574506ef400ee21326c03e86c8ce07ded82adfd486ac72a823c8",
     "addon_household/upkeep.py": "e0752663522fb04b0b63afc3065c4f47c28562ec43a6b66a5e5063541cada299",
-    "web.js": "6d9b30798c5138c8997d58fb05796fd071c0540eb614e2c9c89321e3a4adc147"
+    "web.js": "78883d680c525b9e2933a4bb5930da6c0866bb4d6cbbde359a3a46c2da6ddd50"
   }
 }

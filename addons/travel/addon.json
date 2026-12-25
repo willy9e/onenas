@@ -9,6 +9,6 @@
     "addon_travel/__init__.py": "6d16346ed00aa3ef8c286754979895aafb72d32a29c801ca48ca962c169c1a9a",
     "addon_travel/schema.sql": "c99834fb393d40e1306f23bb520b0faf7682c299efe4e6b287c1ea732efb1ca8",
     "addon_travel/travel.py": "b874be9489597f011f3471af208138a81a4df8a7e149172685b99ee68f05d7cb",
-    "web.js": "8addbb880f01a83a0336dc8524b60ead17f56db5a67c5c587247aec3aab783a8"
+    "web.js": "a31f71d5479b519a7ac787bed2a28e9a1f42184e24b177ae9754db3f96f90ee7"
   }
 }

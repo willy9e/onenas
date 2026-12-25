@@ -54,7 +54,7 @@ export async function viewTrip(id: number) {
         <div class="path">${[d(b.on_date), b.confirmation && `confirmation ${b.confirmation}`, b.notes].filter(Boolean).map(x => esc(x)).join(" · ")}</div></div>
         <select class="sm" data-act="trKind" data-id="${b.id}" aria-label="Kind">${p.kinds.map(k => `<option value="${k.kind}" ${k.kind === b.kind ? "selected" : ""}>${esc(k.label)}</option>`).join("")}</select>
         <a href="javascript:void 0" data-act="trBkDel" data-id="${b.id}" aria-label="Remove">✕</a></div>`).join("")}</div>`).join("") || `<p class="muted">No bookings yet.</p>`}
-    <div style="margin-top:16px"><div class="row"><button class="sm primary" data-act="trFind">Find its bookings</button><button class="sm" data-act="trBkNew">${icon("plus")} Add one by hand</button></div><div id="trfound"></div></div>`;
+    <div style="margin-top:16px"><div class="row"><button class="sm primary" data-act="trFind">Find its bookings</button><button class="sm" data-act="trBkNew">${icon("plus")} Add one by hand</button></div><div id="trbkform"></div><div id="trfound"></div></div>`;
 }
 
 // What a button does once the NAS has answered, it does only when its page is still the open one (sameAddress, noted as the
@@ -78,8 +78,10 @@ export const actions = {
   // back at the list before the NAS has answered: only its card goes there, and what's being typed stays
   trDel: el => guard(async () => { if (!confirm("Delete this trip? Its documents stay where they are.")) return; const here = sameAddress(); await api(`/api/trips/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("trips"); else $maybe(`.propgrid [href="#/trips/${el.dataset.id}"]`)?.remove(); }),
   trFind: el => guard(async () => {
-    if (!T.page) return; const id = T.page.trip.id; el.disabled = true; const found = await api<Found[]>(`/api/trips/${id}/find`); el.disabled = false;
-    // listed only on the page of the trip they were found for: Add goes by the page that's open
+    if (!T.page) return; const id = T.page.trip.id; let found: Found[]; el.disabled = true;
+    try { found = await api<Found[]>(`/api/trips/${id}/find`); } finally { el.disabled = false; }
+    // listed only on the page of the trip they were found for: Add goes by the page that's open. And in a place of its own: in the
+    // form's, the answer took away what was being typed there
     const box = T.page.trip.id === id ? $maybe("#trfound") : null; if (!box) return;
     T.found = found;
     const kinds = T.page.kinds;
@@ -89,9 +91,10 @@ export const actions = {
   }),
   trUse: el => guard(async () => { if (!T.page) return; const i = Number(el.dataset.i), f = T.found[i];
     await api(`/api/trips/${T.page.trip.id}/bookings`, { method: "POST", body: { item_id: f.item_id, kind: v(`trk${i}`) } }); el.closest(".it")?.remove(); toast("Added"); }),
-  trBkNew: () => { if (!T.page) return; $("#trfound").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>What</label><input id="tbTitle" placeholder="Flight to Lisbon"></div>
+  trBkCancel: () => { $("#trbkform").innerHTML = ""; },
+  trBkNew: () => { if (!T.page) return; $("#trbkform").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>What</label><input id="tbTitle" placeholder="Flight to Lisbon"></div>
       <div class="field"><label>Kind</label><select id="tbKind">${T.page.kinds.map(k => `<option value="${k.kind}">${esc(k.label)}</option>`).join("")}</select></div>
-      <div class="field"><label>Date</label><input id="tbDate" type="date"></div><div class="field"><label>Confirmation number</label><input id="tbConf"></div></div><button class="primary sm" data-act="trBkSave">Add</button>`; },
+      <div class="field"><label>Date</label><input id="tbDate" type="date"></div><div class="field"><label>Confirmation number</label><input id="tbConf"></div></div><div class="row"><button class="primary sm" data-act="trBkSave">Add</button><button class="sm" data-act="trBkCancel">Cancel</button></div>`; },
   trBkSave: () => guard(async () => { if (!T.page) return; const here = sameAddress(); await api(`/api/trips/${T.page.trip.id}/bookings`, { method: "POST", body: { title: v("tbTitle"), kind: v("tbKind"), on_date: v("tbDate") || null, confirmation: v("tbConf") } }); if (here()) reload(); }),
   trBkDel: el => guard(async () => { const here = sameAddress(); await api(`/api/trip-bookings/${el.dataset.id}`, { method: "DELETE" }); if (here()) reload(); }),
 } satisfies Actions;

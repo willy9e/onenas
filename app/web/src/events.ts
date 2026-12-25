@@ -85,6 +85,15 @@ document.addEventListener("input", e => {
   if (el.dataset.act === "accentPick" && HEX.test(el.value)) pickAccent(el.value);      // live while the picker is open
 });
 
+// A box for a search says what's typed in it when it's left, and so it does as its page is taken off the screen: gone Back without
+// pressing Enter, one landed on that search, and had to go Back once more. Nobody asked for it, so nothing hears of it.
+let typedAt = "";
+document.addEventListener("input", () => { typedAt = location.hash; }, true);
+document.addEventListener("change", e => {
+  const el = tgt(e);
+  if ((el.type === "search" || el.dataset.act === "fin") && typedAt !== location.hash) e.stopImmediatePropagation();
+}, true);
+
 document.addEventListener("change", e => {
   const el = tgt(e), act = el.dataset.act;
   // a choice is kept in the address unless it is what this account's Search options give anyway

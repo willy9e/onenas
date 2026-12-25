@@ -7,7 +7,7 @@
       "icon": "ask",
       "summary": "Summaries, better details and filing, hard scans read, and Ask: questions answered from your own files. Runs on this NAS or another computer; nothing leaves your network.",
       "description": "OneNAS already sorts files by rules, finds faces and searches photos and files by meaning without this. The AI reads better: it writes a summary of each file, copes with odd layouts and messy scans, picks a folder and a name, describes Immich photos, checks photos for nudity if you want them blurred, and answers questions in Ask with links to the files. Two ways to run it: on this NAS, with one click (a small model; about 8 GB to download and 13 GB on disk, for a NAS with 8 GB of memory or more; it reads a file in roughly 15 to 30 seconds, in the background), or with Ollama on another computer on your network, like a Mac or a PC with a graphics card, which is faster and can use a bigger model.",
-      "sha256": "c8d0e6ccf21ff79e3a9714d8036110740cf80d3becc71da200f191f21df292c2"
+      "sha256": "f8bc539f6dc2ae9d354593fe3a64bb491a6d7249f00e2d42166ce338f5534e18"
     },
     {
       "id": "binder",
@@ -39,7 +39,7 @@
       "icon": "people",
       "summary": "Vaccines, school papers, IDs and medical documents for each person, and each pet's vet records, with a one-page summary.",
       "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance, and one for each pet with vaccines, vet visits, medicines, microchip and insurance. OneNAS suggests documents that mention them. IDs and passports that end, and vaccines due again, show in Coming up, and each has a printable one-page summary for a new doctor, a school, a trip or a pet sitter.",
-      "sha256": "f3db5f5e2c2a002811bb8f075f9cde4a66bd491e2b51e0596bb84b191aaccab4"
+      "sha256": "a7a3da984bd71f5c14e32e5fdba941979c5b676c6c6ffde3c5b74f4dfc9f7749"
     },
     {
       "id": "household",
@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "63e51b21a87381a982a4e7e63a6756a9a168f2ca7423eb54d4bc02c6acbe6e97"
+      "sha256": "57601b0aec3fa3e29a0918e77f1cf3345df6a5f89f5704af9ae4e67b830a7586"
     },
     {
       "id": "recipes",
@@ -55,7 +55,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "8d24a88bd338723c83f04482758018b0aa9fba5a8a266e756f4bc1180946cf92"
+      "sha256": "3433e65d00c4879819c8aa79d2c1a72c314ba77921a11c98160920e541c78436"
     },
     {
       "id": "remote",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "26efb2d605935219fc94e39ff124f156ff99d3356af2326f1045b61d233b9cec"
+      "sha256": "f35250276e75d4dedce7d40a9ab2fe4e2759b53adab92171af54a60b90182154"
     },
     {
       "id": "resumes",
@@ -79,7 +79,7 @@
       "icon": "briefcase",
       "summary": "Every resume and cover letter on the NAS by person, what changed between versions, a check against a job posting, and your applications.",
       "description": "Finds the resumes, CVs and cover letters on the NAS and groups them by person, newest first, with the current one marked. Compare two versions to see what changed, and paste a job posting to see which of its keywords your resume covers and which it's missing. Track your applications (company, role, date, status, the resume and cover letter you sent), with follow-ups and interviews in Coming up.",
-      "sha256": "720f5f8c10790ff8e4aa3822c394dc1f97a1ad223335e9c52d42a7396a819c6a"
+      "sha256": "7368f08cf32cd6cfa5c8a9747cf16f4e197af03ee8df7d8a87704cc2efbbc029"
     },
     {
       "id": "shipping",
@@ -111,7 +111,7 @@
       "icon": "plane",
       "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
       "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
-      "sha256": "5464b6a390fd70bc0ee8d25862e0a782e697804ae5643aef340c5f702c8b97b0"
+      "sha256": "4b213326224ccd32516577e8c138c18bbd200acef597d8f82a602f9939c5267d"
     },
     {
       "id": "vehicles",
@@ -119,7 +119,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "641fd0abeac65ec636b3616c051b14c5a3f63f4ab7f191b146d222fd49d8115f"
+      "sha256": "72c8e76a4e6ab6f44fd00be7b76a8f9e7f685002e95a9821994b08dd52d2cb3c"
     }
   ]
 }

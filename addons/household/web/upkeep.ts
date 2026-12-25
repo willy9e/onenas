@@ -18,7 +18,7 @@ export async function viewUpkeep() {
   const here = onPage("upkeep"), s = await api<UpkeepState>("/api/upkeep");
   if (!here()) return;
   U.d = s;
-  const days = (t: UpkeepTask) => t.next_due ? Math.round((new Date(t.next_due + "T00:00:00").getTime() - Date.now()) / 864e5) : null;
+  const days = (t: UpkeepTask) => t.next_due ? Math.round((new Date(t.next_due + "T00:00:00").getTime() - new Date(localDay() + "T00:00:00").getTime()) / 864e5) : null;
   view().innerHTML = `${homeTabs("upkeep")}<div class="toolbar"><h2 style="margin:0">Upkeep</h2><span class="muted small">${s.tasks.length} job${s.tasks.length === 1 ? "" : "s"}${s.spent_year ? ` · ${money(s.spent_year)} in the last year` : ""}</span>
       <button class="primary sm right" data-act="upNew">${icon("plus")} Add a job</button></div>
     <p class="muted small">Jobs that come round again, how often, and each time's cost and who did it. The next time for each shows in Coming up.</p>

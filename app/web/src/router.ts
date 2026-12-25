@@ -34,7 +34,7 @@ import { closeFacets, viewSearch } from "./search";
 import { viewMe } from "./security";
 import { viewSettings } from "./settings";
 import { viewSimilar } from "./similar";
-import { S, onPage, opening } from "./state";
+import { S, arrived, onPage, opening } from "./state";
 import { PAGE_SECTION, onPrefsChange, optsButton, pref } from "./prefs";
 import { viewHistory, viewStatus } from "./status";
 import { viewTrash } from "./trash";
@@ -287,6 +287,7 @@ export async function render() {
   // Left while it loaded: each page asks that itself (onPage), an add-on's too, and has drawn nothing. The page that's open now
   // isn't drawn again for it either: somebody may be typing there.
   if (!here()) return;
+  arrived();
   addOptsButton(route);
   if (Number(params.open)) guard(() => openPreview(Number(params.open)));        // an alert's link to one file
 }

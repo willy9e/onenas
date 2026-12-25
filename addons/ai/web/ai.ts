@@ -85,9 +85,11 @@ export const actions: Actions = {
   }),
   aiCheck: el => guard(async () => {
     el.disabled = true; el.textContent = "Checking…";
-    const r = await api<{ ok: boolean; message: string }>("/api/ai/check", { method: "POST" });
-    toast(r.message, 5000);
-    if (r.ok) { await new Promise(done => setTimeout(done, 12000)); if ($maybe("#aipage")) await viewAI(); } else { el.disabled = false; el.textContent = "Check now"; }
+    try {
+      const r = await api<{ ok: boolean; message: string }>("/api/ai/check", { method: "POST" });
+      toast(r.message, 5000);
+      if (r.ok) { await new Promise(done => setTimeout(done, 12000)); if ($maybe("#aipage")) await viewAI(); }
+    } finally { el.disabled = false; el.textContent = "Check now"; }
   }),
   aiRetry: () => guard(async () => { await api("/api/ai/local", { method: "POST", body: { on: false } }); await api("/api/ai/local", { method: "POST", body: { on: true } }); await viewAI(); }),
   aiTest: () => guard(async () => {

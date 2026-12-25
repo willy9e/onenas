@@ -68,8 +68,8 @@ export const actions = {
   ckOne: el => guard(async () => { if (!running) { await one(el.dataset.key ?? ""); paint(); } }),
   dbCompact: el => guard(async () => {
     if (!confirm("Compact the database?\n\nIt gives the empty room in it back to the drive. Search and the lists pause for a few minutes while it runs. Nothing is lost.")) return;
-    el.disabled = true; el.textContent = "Compacting…";
-    await api("/api/database/compact", { method: "POST" });
+    const label = el.textContent; el.disabled = true; el.textContent = "Compacting…";
+    try { await api("/api/database/compact", { method: "POST" }); } catch (e) { el.disabled = false; el.textContent = label; throw e; }
     toast("Compacting. This page says when it's done.", 6000);
     for (let i = 0; i < 240 && parseHash().route === "check"; i++) {
       await new Promise(done => setTimeout(done, 5000));

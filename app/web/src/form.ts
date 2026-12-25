@@ -72,7 +72,7 @@ function draw() {
     ${!d.fields.length ? `<div class="empty">This PDF has no boxes to fill in. <a href="#/pdf/${d.id}">Type on its pages</a> instead.</div>` : `
     <div class="toolbar pdbar fmbar"><div class="seg"><button data-act="fmView" data-v="" class="${list ? "" : "on"}">On the page</button><button data-act="fmView" data-v="1" class="${list ? "on" : ""}">As a list</button></div>
       <button class="sm" data-act="fmMine">${icon("users")} Use my details</button><button class="sm" data-act="fmSign">${icon("pen")} Sign</button>
-      <span class="right row"><span class="small muted" id="fmN"></span><button class="primary" data-act="fmSave">Save…</button></span></div>
+      <span class="right row"><span class="small muted" id="fmN"></span><button class="primary" data-act="formSave">Save…</button></span></div>
     <div class="fmtray">${chipsHTML()}<span class="small muted">Tap a box, then one of these.</span></div>
     ${d.sums ? `<div class="note small">This form adds things up by itself in Adobe Reader. Here it doesn't, so check the totals and type them in.</div>` : ""}
     ${d.more ? `<div class="note small">This form has more boxes than can be shown here: only the first ${d.fields.length.toLocaleString()} are. Fill in the others in Adobe Reader.</div>` : ""}
@@ -202,7 +202,7 @@ export const actions = {
     const [x, y, w, h] = (el.dataset.r ?? "").split(",").map(Number), page = Number(el.dataset.p), [pw, ph] = D.form.pages[page];
     const ww = Math.min(w, h * 1.4 * ph / pw * g.ratio), hh = ww * pw / ph / g.ratio;
     D.stamps.push({ page, image: g.url, x: x + (w - ww) / 2, y: y + (h - hh) / 2, w: ww, h: hh }); again(); }),
-  fmSave: () => guard(async () => {
+  formSave: () => guard(async () => {
     const d = D, here = sameAddress(); if (!d) return;
     if (!d.values.size && !d.stamps.length) { toast("Nothing filled in yet"); return; }
     const o = await askSave(); if (!o) return;

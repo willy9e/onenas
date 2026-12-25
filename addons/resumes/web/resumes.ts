@@ -36,9 +36,10 @@ export async function viewResumes(params: Params) {
 
 async function viewApps() {
   const here = onPage("resumes"), a = await api<JobApps>("/api/job-apps");
-  if (!R.d) R.d = await api<Resumes>("/api/resumes").catch(() => ({ people: [], hidden: 0 }));
+  // the resumes the form offers. When they don't come, that isn't kept as "there are none": they're asked for again the next time
+  const docs = R.d ?? await api<Resumes>("/api/resumes").catch(() => undefined);
   if (!here()) return;
-  R.apps = a;
+  R.apps = a; R.d = docs;
   const open = a.apps.filter(x => !["rejected", "withdrawn"].includes(x.status));
   view().innerHTML = `${tabs("apps")}<div class="toolbar"><h2 style="margin:0">Applications</h2>
       <span class="muted small">${a.statuses.filter(s => a.counts[s]).map(s => `${a.counts[s]} ${STATUS[s][0].toLowerCase()}`).join(" · ") || "none yet"}</span>
@@ -53,9 +54,12 @@ async function viewApps() {
       : `<div class="empty">No applications yet. Add each one you send to keep track of where it stands and when to follow up.</div>`}`;
 }
 
-function docOpts(kind: "resumes" | "covers", sel: number | null) {
+/** The resumes or cover letters to pick from. The one that's set stays on offer when it isn't on the list: marked "not a resume" since,
+ *  or not listed just now. Without it the box said None, and the next Save took it off the application. */
+function docOpts(kind: "resumes" | "covers", sel: number | null, name?: string | null) {
   const all = (R.d?.people ?? []).flatMap(p => p[kind].map(x => [x.item_id, `${p.name}: ${x.title}${x.dated ? ` (${d(x.dated)})` : ""}`] as const));
-  return `<option value="">None</option>${all.map(([id, l]) => `<option value="${id}" ${id === sel ? "selected" : ""}>${esc(l)}</option>`).join("")}`;
+  const own = sel && !all.some(([id]) => id === sel) ? `<option value="${sel}" selected>${esc(name || "A file that isn't on the NAS any more")}</option>` : "";
+  return `<option value="">None</option>${own}${all.map(([id, l]) => `<option value="${id}" ${id === sel ? "selected" : ""}>${esc(l)}</option>`).join("")}`;
 }
 
 function appForm(x: Partial<JobApp> = {}) {
@@ -68,8 +72,9 @@ function appForm(x: Partial<JobApp> = {}) {
     <div class="field"><label>Follow up on</label><input id="jaFu" type="date" value="${x.follow_up ?? ""}"></div>
     <div class="field"><label>Interview on</label><input id="jaIv" type="date" value="${x.interview_on ?? ""}"></div>
     <div class="field"><label>Contact (recruiter, hiring manager)</label><input id="jaContact" value="${esc(x.contact ?? "")}"></div>
-    <div class="field"><label>Resume sent</label><select id="jaRes">${docOpts("resumes", x.id ? x.resume_id ?? null : cur?.item_id ?? null)}</select></div>
-    <div class="field"><label>Cover letter sent</label><select id="jaCov">${docOpts("covers", x.cover_id ?? null)}</select></div></div>
+    <div class="field"><label>Resume sent</label><select id="jaRes">${docOpts("resumes", x.id ? x.resume_id ?? null : cur?.item_id ?? null, x.resume_name)}</select></div>
+    <div class="field"><label>Cover letter sent</label><select id="jaCov">${docOpts("covers", x.cover_id ?? null, x.cover_name)}</select></div></div>
+    ${R.d ? "" : `<div class="small muted">Your resumes couldn't be listed just now. Open this page again to pick another one.</div>`}
     <div class="field"><label>Notes</label><textarea id="jaNotes" rows="2">${esc(x.notes ?? "")}</textarea></div>
     <div class="row"><button class="primary sm" data-act="jaSave" data-id="${x.id ?? ""}">Save</button><button class="sm" data-act="jaCancel">Cancel</button>${x.id ? `<button class="sm ghost right" data-act="jaDel" data-id="${x.id}">Delete</button>` : ""}</div></div>`;
 }

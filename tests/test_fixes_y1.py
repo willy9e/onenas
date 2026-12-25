@@ -1076,19 +1076,20 @@ def test_the_list_of_resumes_leaves_out_what_the_owner_chose_not_to_be_shown(rs)
     assert [(x["item_id"], x["current"]) for x in _listed(rs)] == [(marked, True), (plain, False), (cover, False)]
 
 
-def test_an_application_keeps_the_resume_it_was_sent_with_while_the_form_cant_offer_it(rs):
-    """The form offers the resumes of the list, and sends "none" for one that isn't there. With a resume left out of
-    the list for who hides such files, every Save of the application would take it off, and nothing would say so."""
+def test_an_application_keeps_the_resume_it_was_sent_with_while_the_list_leaves_it_out(rs):
+    """The form offered the resumes of the list, and sent "none" for one that isn't there. With a resume left out of
+    the list for who hides such files, every Save of the application took it off, and nothing said so. The form offers the
+    one that's set as well (test_fixes_z8.py), so what it sends is what was chosen, and "none" means none."""
     plain, marked, cover = _resumes(rs)
     job = rs.post("/api/job-apps", json={"company": "Acme", "resume_id": marked, "cover_id": cover}).json()
     sent = lambda r: (r.json()["resume_id"], r.json()["cover_id"])
     save = lambda **what: rs.put(f"/api/job-apps/{job['id']}", json={"company": "Acme", **what})
     assert rs.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
-    r = save(status="interview", resume_id=None, cover_id=None)
+    assert sorted(x["item_id"] for x in _listed(rs)) == [plain]
+    kept = next(a for a in rs.get("/api/job-apps").json()["apps"] if a["id"] == job["id"])        # what the form fills its boxes from
+    assert (kept["resume_id"], kept["cover_id"]) == (marked, cover) and kept["resume_name"] and kept["cover_name"]
+    r = save(status="interview", resume_id=kept["resume_id"], cover_id=kept["cover_id"])
     assert r.json()["status"] == "interview" and sent(r) == (marked, cover)
-    # one that is offered is picked in its place, and taken off again, as before
-    assert sent(save(resume_id=plain, cover_id=None)) == (plain, cover)
-    assert sent(save(resume_id=None, cover_id=None)) == (None, cover)
-    # shown again, the cover letter is in the form, and "none" means none
-    assert rs.put("/api/prefs", json={"photos.sensitive": "blur"}).status_code == 200
+    # another one is picked in its place, or none: also while the marked ones are hidden
+    assert sent(save(resume_id=plain)) == (plain, cover)
     assert sent(save(resume_id=None, cover_id=None)) == (None, None)

@@ -69,7 +69,7 @@ export async function viewProperty(id: number, params: Params) {
     ${yrs.length ? `<div class="card proptot"><h3 style="margin-top:0">Amounts found on documents, by year</h3><div class="tablewrap"><table class="small"><tr><th>Year</th>${keys.map(k => `<th class="num">${esc(d.labels[k])}</th>`).join("")}<th class="num">All</th><th></th></tr>
       ${yrs.map(y => `<tr class="${y.year === d.year ? "on" : ""}"><td><a href="#/properties/${id}?year=${y.year}">${y.year}</a></td>${keys.map(k => `<td class="num">${y.by[k] ? money(y.by[k]) : ""}</td>`).join("")}<td class="num"><b>${money(y.total)}</b></td><td class="muted">${y.n} doc${y.n === 1 ? "" : "s"}</td></tr>`).join("")}</table></div>
       <div class="small muted" style="margin-top:6px">These add up every amount the AI read off a document, income and spending alike, so check them before you rely on them.</div></div>` : ""}
-    <div id="unitbox"></div>
+    <div id="unitbox"></div><div id="unitfound"></div>
     ${rep ? repHTML(rep, id) : ""}
     ${bankCard}
     ${d.upcoming.length ? `<h3>Coming up</h3><div class="list">${d.upcoming.map(dlRow).join("")}</div>` : ""}
@@ -141,15 +141,17 @@ export const actions = {
       lease_start: $<HTMLInputElement>("#unStart").value || null, lease_end: $<HTMLInputElement>("#unEnd").value || null, notes: $<HTMLInputElement>("#unNotes").value, ...(el.dataset.lease ? { lease_item_id: Number(el.dataset.lease) } : {}) };
     const here = sameAddress();
     if (el.dataset.id) await api(`/api/units/${el.dataset.id}`, { method: "PUT", body }); else await api(`/api/properties/${R.propId}/units`, { method: "POST", body });
-    toast("Saved"); if (here()) unitsLoad(); }),
+    toast("Saved"); if (el.dataset.lease) $maybe(`#unitfound [data-lease="${el.dataset.lease}"]`)?.remove();        // that one's in now
+    if (here()) unitsLoad(); }),
   unitDelete: el => guard(async () => { if (!confirm("Delete this unit? The lease and rent documents stay where they are.")) return; const here = sameAddress(); await api(`/api/units/${el.dataset.id}`, { method: "DELETE" }); if (here()) unitsLoad(); }),
   unitFind: el => guard(async () => { const pid = R.propId; el.disabled = true; el.textContent = "Reading leases…";
     try { const r = await api<{ suggestions: Unit[]; used_ai: boolean; leases_found: number }>(`/api/properties/${pid}/units/find`, { method: "POST" });
-      // listed only on the page of the property they were found for: a unit made from one goes to the property that's open
-      const box = R.propId === pid ? $maybe("#unitform") : null; if (!box) return;
+      // listed only on the page of the property they were found for: a unit made from one goes to the property that's open. And in a
+      // place of its own: in the form's, the answer (with the AI it can take minutes) took away what was being typed there
+      const box = R.propId === pid ? $maybe("#unitfound") : null; if (!box) return;
       R.unitSug = r.suggestions;
       box.innerHTML = r.suggestions.length ? `<div class="card" style="padding:12px;margin-top:10px"><b class="small">Found ${r.suggestions.length} lease${r.suggestions.length === 1 ? "" : "s"}${r.used_ai ? "" : " (set up the AI to read tenants and rent off them too)"}</b>
-        <div class="list">${r.suggestions.map((x, i) => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.tenant ? ` · ${esc(x.tenant)}` : ""}</div><div class="path">${esc(x.document)}${x.lease_end ? ` · ends ${x.lease_end}` : ""}${x.rent ? ` · ${money(x.rent)}` : ""}</div></div>
+        <div class="list">${r.suggestions.map((x, i) => `<div class="it" data-lease="${x.lease_item_id ?? ""}"><div class="grow"><div class="name">${esc(x.name)}${x.tenant ? ` · ${esc(x.tenant)}` : ""}</div><div class="path">${esc(x.document)}${x.lease_end ? ` · ends ${x.lease_end}` : ""}${x.rent ? ` · ${money(x.rent)}` : ""}</div></div>
         <button class="sm" data-act="unitUse" data-i="${i}">Check and add</button></div>`).join("")}</div></div>` : `<div class="small muted" style="margin-top:8px">No new leases found in this property's folders.</div>`;
     } finally { el.disabled = false; el.textContent = "Find leases"; } }),
   unitUse: el => unitForm({ ...R.unitSug[Number(el.dataset.i)], id: undefined }, true),

@@ -46,7 +46,7 @@ export async function viewPerson(id: number, params: Params) {
       ${g.records.map(r => `<tr><td>${r.item_id ? `<a href="javascript:void 0" data-act="open" data-id="${r.item_id}">${esc(r.title)}</a>` : esc(r.title)}${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ""}</td><td>${d(r.on_date)}</td><td>${d(r.expires)}</td>
         <td class="noprint"><select class="sm" data-act="fmKind" data-id="${r.id}" aria-label="Kind">${p.kinds.map(k => `<option value="${k.kind}" ${k.kind === r.kind ? "selected" : ""}>${esc(k.label)}</option>`).join("")}</select> <a href="javascript:void 0" data-act="fmRecDel" data-id="${r.id}" aria-label="Remove">✕</a></td></tr>`).join("")}</table></div>`).join("")
       || `<p class="muted">No records yet.</p>`}
-    <div class="noprint" style="margin-top:16px"><div class="row"><button class="sm primary" data-act="fmFind">Find their documents</button><button class="sm" data-act="fmRecNew">${icon("plus")} Add a record without a document</button></div><div id="fmsug"></div></div>
+    <div class="noprint" style="margin-top:16px"><div class="row"><button class="sm primary" data-act="fmFind">Find their documents</button><button class="sm" data-act="fmRecNew">${icon("plus")} Add a record without a document</button></div><div id="fmrec"></div><div id="fmsug"></div></div>
     <p class="small muted onlyprint">From OneNAS, ${fmtDate(Date.now())}.</p>`;
   if (print) setTimeout(() => window.print(), 300);
 }
@@ -75,8 +75,10 @@ export const actions = {
   fmDel: el => guard(async () => { if (!confirm("Remove this person and their records? The documents stay where they are.")) return; const here = sameAddress(); await api(`/api/family/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("family"); else $maybe(`.propgrid [href="#/family/${el.dataset.id}"]`)?.remove(); }),
   fmPrint: () => window.print(),
   fmFind: el => guard(async () => {
-    if (!F.page) return; const id = F.page.person.id; el.disabled = true; const sug = await api<Suggestion[]>(`/api/family/${id}/find`); el.disabled = false;
-    // listed only on the page of the person they were found for: Add goes by the page that's open
+    if (!F.page) return; const id = F.page.person.id; let sug: Suggestion[]; el.disabled = true;
+    try { sug = await api<Suggestion[]>(`/api/family/${id}/find`); } finally { el.disabled = false; }
+    // listed only on the page of the person they were found for: Add goes by the page that's open. And in a place of its own:
+    // in the form's, the answer took away what was being typed there
     const box = F.page.person.id === id ? $maybe("#fmsug") : null; if (!box) return;
     F.sug = sug;
     const kinds = F.page.kinds;
@@ -89,8 +91,9 @@ export const actions = {
     await api(`/api/family/${F.page.person.id}/records`, { method: "POST", body: { item_id: s.item_id, kind: v(`fmk${i}`) } });
     el.closest(".it")?.remove(); toast("Added");
   }),
-  fmRecNew: () => { if (!F.page) return; $("#fmsug").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>What</label><input id="frTitle" placeholder="${F.page.person.kind === "pet" ? "Rabies vaccine" : "Flu shot"}"></div><div class="field"><label>Kind</label><select id="frKind">${F.page.kinds.map(k => `<option value="${k.kind}">${esc(k.label)}</option>`).join("")}</select></div>
-      <div class="field"><label>Date</label><input id="frDate" type="date"></div><div class="field"><label>Ends, or due again</label><input id="frEnds" type="date"></div></div><button class="primary sm" data-act="fmRecSave">Add</button>`; },
+  fmRecCancel: () => { $("#fmrec").innerHTML = ""; },
+  fmRecNew: () => { if (!F.page) return; $("#fmrec").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>What</label><input id="frTitle" placeholder="${F.page.person.kind === "pet" ? "Rabies vaccine" : "Flu shot"}"></div><div class="field"><label>Kind</label><select id="frKind">${F.page.kinds.map(k => `<option value="${k.kind}">${esc(k.label)}</option>`).join("")}</select></div>
+      <div class="field"><label>Date</label><input id="frDate" type="date"></div><div class="field"><label>Ends, or due again</label><input id="frEnds" type="date"></div></div><div class="row"><button class="primary sm" data-act="fmRecSave">Add</button><button class="sm" data-act="fmRecCancel">Cancel</button></div>`; },
   fmRecSave: () => guard(async () => { if (!F.page) return; const here = sameAddress(); await api(`/api/family/${F.page.person.id}/records`, { method: "POST", body: { title: v("frTitle"), kind: v("frKind"), on_date: v("frDate") || null, expires: v("frEnds") || null } }); if (here()) reload(); }),
   fmRecDel: el => guard(async () => { const here = sameAddress(); await api(`/api/family-records/${el.dataset.id}`, { method: "DELETE" }); if (here()) reload(); }),
 } satisfies Actions;

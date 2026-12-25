@@ -58,9 +58,9 @@ def test_an_addons_date_box_is_filled_in_with_the_day_it_is_here():
     boxes = {
         ("business", "business"): ['id="ivIssued" type="date" value="${pre.issued || localDay()}"', 'prompt("Paid on (YYYY-MM-DD):", localDay())',
                                    'id="tpDay" type="date" value="${localDay()}"'],
-        ("household", "upkeep"): ['id="udOn${id}" type="date" value="${localDay()}"'],
+        ("household", "upkeep"): ['id="udOn${id}" type="date" value="${localDay()}"', 'new Date(localDay() + "T00:00:00")'],
         ("resumes", "resumes"): ['id="jaOn" type="date" value="${x.applied_on ?? (x.id ? "" : localDay())}"'],
-        ("vehicles", "vehicles"): ['id="svDay" type="date" value="${localDay()}"'],
+        ("vehicles", "vehicles"): ['id="svDay" type="date" value="${localDay()}"', 'new Date(localDay() + "T00:00:00")'],
         # the Monday of this week, and the weeks before and after the one that's shown: days here too, at whatever hour
         ("recipes", "recipes"): ["x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return localDay(x); };",
                                  'const x = new Date(start + "T12:00:00"); x.setDate(x.getDate() + n); return localDay(x); };'],
@@ -175,7 +175,7 @@ def test_what_an_addons_button_brings_late_isnt_put_over_the_page_opened_since()
     another page was opened drew the add-on's page over that one, or led off it: to the list after a Delete, to the new
     vehicle after Add, back to Recipes when Look again was done. (Run on the built files, with answers that came late:
     "Car 3" under Home's address; and Car 4's page under Car 3's address, when both had been looked at.)"""
-    assert "export const sameAddress = () => { const at = location.hash; return () => location.hash === at; };" in _src("state.ts")
+    assert "export const sameAddress = () => { const at = before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };" in _src("state.ts")
     brings = re.compile(r"(?<![\w.])(?:go\(|reload\(\)|view[A-Z]\w*\(|unitsLoad\(\))|location\.hash = ")
     found = []
     for xid in IDS:
@@ -244,10 +244,10 @@ def test_what_an_addon_finds_late_isnt_listed_on_another_page():
     was open. (Run on the built files: Car 3's receipt went to /api/vehicles/4/service.) With any other page open, or the
     form closed, the answer ended in "Cannot set properties of null"."""
     for xid, file, act, then, noted, asks, kept in (
-            ("vehicles", "vehicles", "vhFind", "vhUse", "const id = V.page.vehicle.id;", 'const box = V.page.vehicle.id === id ? $maybe("#vhsvcform") : null; if (!box) return;', "V.found = found;"),
+            ("vehicles", "vehicles", "vhFind", "vhUse", "const id = V.page.vehicle.id;", 'const box = V.page.vehicle.id === id ? $maybe("#vhfound") : null; if (!box) return;', "V.found = found;"),
             ("family", "family", "fmFind", "fmUse", "const id = F.page.person.id;", 'const box = F.page.person.id === id ? $maybe("#fmsug") : null; if (!box) return;', "F.sug = sug;"),
             ("travel", "travel", "trFind", "trUse", "const id = T.page.trip.id;", 'const box = T.page.trip.id === id ? $maybe("#trfound") : null; if (!box) return;', "T.found = found;"),
-            ("rentals", "properties", "unitFind", "unitUse", "const pid = R.propId;", 'const box = R.propId === pid ? $maybe("#unitform") : null; if (!box) return;', "R.unitSug = r.suggestions;")):
+            ("rentals", "properties", "unitFind", "unitUse", "const pid = R.propId;", 'const box = R.propId === pid ? $maybe("#unitfound") : null; if (!box) return;', "R.unitSug = r.suggestions;")):
         part = _part(_page(xid, file), f"  {act}: ", f"  {then}: ")
         # which one is asked about is noted first; what was found is kept, and listed, only on that one's page
         _in_turn(part, noted, "await api<", asks, kept, "box.innerHTML = ")
