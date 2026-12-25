@@ -251,3 +251,19 @@ def test_nobody_is_told_who_is_in_somebody_elses_private_photos(cl):
     r = bob.get(f"/api/people/{doc}")
     assert (r.status_code, r.text) == (never.status_code, never.text) and never.status_code == 404
     assert bob.get(f"/api/people/{pals}").json()["total"] == 1
+
+
+def test_browse_counts_what_the_account_may_see(cl):
+    """The folder all private folders are in said how many files are in them and how big they are, everybody's, and above
+    the folder an account is kept to, the same of all that is beside it."""
+    _account(cl, "Ann"), _account(cl, "Bob"), _account(cl, "Kit", "viewer", folders=["Apart/Kit"])
+    _file("Users/Ann/diary.txt", b"x" * 1000), _file("Users/Ann/More/list.txt", b"x" * 100), _file("Users/Bob/own.txt", b"x" * 10)
+    _file("Apart/tax.txt", b"x" * 2000), _file("Apart/Kit/song.txt", b"x")
+
+    def told(who, path=""):
+        return {f["name"]: (f["files"], f["bytes"]) for f in who.get("/api/browse", params={"path": path}).json()["folders"] if f["name"] in ("Apart", "Kit", "Users", "Ann", "Bob")}
+    ann, bob, kit = _signin("Ann"), _signin("Bob"), _signin("Kit")
+    assert told(cl) == {"Apart": (2, 2001), "Users": (3, 1110)}
+    assert told(ann) == {"Apart": (2, 2001), "Users": (2, 1100)} and told(bob) == {"Apart": (2, 2001), "Users": (1, 10)}
+    assert told(ann, "Users") == {"Ann": (2, 1100)} and told(bob, "Users") == {"Bob": (1, 10)}
+    assert told(kit)["Apart"] == (1, 1) and told(kit, "Apart") == {"Kit": (1, 1)}
