@@ -723,6 +723,8 @@ def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool 
                 place = to
             if check:
                 check()
+            if not folder:
+                more.setdefault("size", os.lstat(_full(src)).st_size)           # tells it from the next one of its name (_settle)
             m = _begin(conn, what, src, place, until, passed, more)
             if m:
                 try:
@@ -1172,6 +1174,12 @@ def _settle_original(conn, m: dict[str, Any], here: bool, there: bool) -> str:
     return f"Making {src} searchable was cut short. " + ("Both it and its original were left alone" if here else "It's missing")
 
 
+def _one_drive(src: str, dst: str) -> bool:
+    """Are both on the same drive? Nothing is copied then, and a file that has its new place is gone from the old one."""
+    a, b = (os.stat(os.path.dirname(_full(p))).st_dev for p in (src, dst))
+    return a == b
+
+
 def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
     """One move that was cut short. Only what's plain from the disk is acted on; no file of yours is removed. What to say of
     it, "" when nothing had happened. None when it has to wait: it had to do with a drive that's away, and isn't plainly at
@@ -1189,6 +1197,8 @@ def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
         _discard(_tmp(m, _full(end)))
     if what == "original":
         return _settle_original(conn, m, here, there)
+    if here and there and m["size"] is not None and os.lstat(_full(dst)).st_size == m["size"] != os.lstat(_full(src)).st_size and _one_drive(src, dst):
+        here = False                            # a scanner calls each of its files the same: this is the next one
     if what == "home" and here and there:
         with suppress(OSError):                 # an empty one, made for the account when it was there again under its new name
             os.rmdir(_full(dst))

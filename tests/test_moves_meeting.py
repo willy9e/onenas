@@ -75,6 +75,29 @@ def test_what_is_kept_couldnt_go_ahead(nas, monkeypatch, kind):
     _settled(nas, way, way.known, "", False)
 
 
+@pytest.mark.parametrize("kind", ["filed", "undone", "put_back_undone"])
+def test_the_next_one_of_that_name_has_come_since(nas, other, monkeypatch, kind):
+    """A scanner calls everything it makes scan.jpg, and goes on while OneNAS is being updated. So what's there by that name isn't what
+    was just on its way when OneNAS was stopped: it would get all that's known about that one, and that one nothing."""
+    from onenas import files, organize
+    way = KINDS[kind][0](nas, "K0", "")
+    [(i, (old, new))] = way.files.items()
+    known = _about(i)
+    known[1].pop("suggestions", None)
+    stops(other, nas, "_record", way.do)
+    _write(old, b"the next one, and not as long")
+    _settle(monkeypatch)
+    if organize._trashed(new):
+        assert _kept() == [new] and nas.post("/api/trash/restore", json={"paths": [new]}).json()["errors"] == []
+        files._finish()
+        _scan()
+        new = old.replace(".jpg", " (2).jpg")
+    now = _about(i)
+    now[1].pop("suggestions", None)
+    assert _at(new) == i and now == known and _places()[0][way.holds[i]] == [new]
+    assert _rows("SELECT sensitive, title FROM items WHERE path = %s", old) == [{"sensitive": None, "title": None}]
+
+
 # ---------------------------------------------------------------- a file, and the folder it goes into
 FOLDER = {"trash": "cl.post('/api/fs/trash', json={'folders': ['C/Box']})", "rename": "cl.post('/api/fs/rename', json={'path': 'C/Box', 'name': 'Case'})",
           "move": "cl.post('/api/fs/move', json={'folders': ['C/Box'], 'to': 'C/To'})", "undo": ""}
