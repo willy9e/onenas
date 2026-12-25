@@ -698,6 +698,16 @@ def _in_trash(rel):
     return rel, full
 
 
+def _goes_back(c, rel: str) -> None:
+    """Whether this can still be put back, asked in its turn. A folder can't that things lie in which went there one by one: it's
+    OneNAS's own, called as there was room ("Docs (2)"), and each of them was somewhere else. The page lists those, so only a
+    request by hand asks for the folder."""
+    _, full = _in_trash(rel)
+    if os.path.isdir(full) and not os.path.islink(full) and not organize.moved_to(c, [rel]) \
+            and organize.moved_to(c, [e["path"] for e in _entries() if e["path"].startswith(rel + "/")]):
+        raise HTTPException(409, "That folder didn't go into the Trash as a whole. Put back what's in it one by one")
+
+
 def _drop_empty(conn, path):
     """Something has gone from this place in the Trash. The folders that are empty without it go too, and what comes to any of
     these places next isn't what was there, or has only just come again (_look)."""
@@ -738,7 +748,7 @@ def restore(request: Request, body: dict = Body(...)):
                     raise HTTPException(409, NOT_TEXT)
                 # Where it was is asked in its turn, and again after a wait, as is whether it's still in there: what went
                 # first may have been this very thing, put back, and something else at its place in here by now
-                now = organize.move(c, rel, partial(_was_in, c, rel), "restored", check=partial(_in_trash, rel))
+                now = organize.move(c, rel, partial(_was_in, c, rel), "restored", check=partial(_goes_back, c, rel))
                 back.append(now)
                 if left > 0:
                     began = time.monotonic()

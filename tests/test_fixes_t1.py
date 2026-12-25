@@ -1016,7 +1016,7 @@ def test_what_is_being_put_back_isnt_deleted_for_good(cl, monkeypatch):
 def test_what_meets_in_the_trash_isnt_mixed_up(cl, monkeypatch):
     """There's a Box in the Trash already, so the next one becomes Box (2) in there. And at that very moment another folder
     goes there, or a file from it, that's really called that."""
-    from onenas import organize
+    from onenas import db, organize
     a, b, c, d = (_known(f"T1/{n}.jpg") for n in ("Box/a", "Box/b", "Box (2)/c", "Box (2)/d"))
     before = {i: _knows(i) for i in (a, b, c, d)}
 
@@ -1044,7 +1044,12 @@ def test_what_meets_in_the_trash_isnt_mixed_up(cl, monkeypatch):
     # beside it, into Box (2) (2) (organize.trash_place). That one is put back while the next file is on its way into it.
     _trash(cl, d)
     assert sorted(os.listdir(_full("_to_delete/T1"))) == ["Box", "Box (2)", "Box (2) (2)"]
-    done = _in_the_middle(monkeypatch, organize, "_transfer", lambda: _restore(cl, "_to_delete/T1/Box (2) (2)"))
+    # (Not by "Put back", which takes no folder that didn't go in whole.)
+    def out():
+        with db.connect() as conn:
+            organize.move(conn, "_to_delete/T1/Box (2) (2)", "T1/Box (2) (2)", "restored")
+            organize.put_back(conn, "T1/Box (2) (2)")
+    done = _in_the_middle(monkeypatch, organize, "_transfer", out)
     _trash(cl, c)
     done()
     assert _at("T1/Box (2) (2)/c.jpg") == c and _at("T1/Box (2) (2)/d.jpg") == d      # both came out with it

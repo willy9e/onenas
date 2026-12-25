@@ -609,3 +609,23 @@ def test_a_copy_on_its_way_into_the_trash_isnt_in_there_yet(cl, monkeypatch):
     assert said == [([], {"detail": "It's not in the Trash any more"}, 0, True)] * 2
     assert _listed(cl) == [("_to_delete/Drive/Box", "Drive/Box", True)] and sorted(os.listdir(_full("_to_delete/Drive/Box"))) == ["a.txt", "b.txt"]
     assert not _here("Drive/Box")
+
+
+def test_a_folder_that_holds_single_things_isnt_put_back_as_one(cl):
+    """The page lists what's in such a folder, not the folder, which is OneNAS's own. Asked for by its path it came out under the
+    name it has in the Trash, with those things in it, and not each of them where it was."""
+    back = lambda p: cl.post("/api/trash/restore", json={"paths": [p]})
+    _file("T/Box/Sub/k.txt")
+    _trash(cl, folders=["T/Box"])
+    _trash(cl, _file("T/Box/a.txt"))                    # Box is one thing in there, so this goes beside it
+    assert _listed(cl) == [("_to_delete/T/Box", "T/Box", True), ("_to_delete/T/Box (2)/a.txt", "T/Box/a.txt", False)]
+    for folder in ("_to_delete/T/Box (2)", "_to_delete/T"):
+        r = back(folder)
+        assert (r.status_code, r.json()) == (409, {"detail": "That folder didn't go into the Trash as a whole. Put back what's in it one by one"})
+    assert len(_listed(cl)) == 2 and os.listdir(_full("T")) == ["Box"] and os.listdir(_full("T/Box")) == []
+    assert back("_to_delete/T/Box (2)/a.txt").json()["paths"] == ["T/Box/a.txt"]
+    # a folder in one that did go in whole can come out of it, and so can one that somebody moved in by hand
+    assert back("_to_delete/T/Box/Sub").json()["paths"] == ["T/Box/Sub"] and _here("T/Box/Sub/k.txt")
+    _file("Hand/In/a.txt")
+    _by_hand("Hand")
+    assert back("_to_delete/Hand").json()["paths"] == ["Hand"] and _here("Hand/In/a.txt")
