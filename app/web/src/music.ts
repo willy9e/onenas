@@ -150,7 +150,9 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
   part('[data-act="muShufToggle"]').setAttribute("aria-pressed", player.shuffle ? "true" : "false");
   const au = part<HTMLAudioElement>("audio");
   bar.classList.toggle("book", !!player.book); if (!player.book) au.playbackRate = 1;
-  part(".pcov").innerHTML = player.book ? `<span class="mucover"><img src="/api/library/cover/${x.id}" alt="" data-fallback="♪"></span>` : coverHTML(x.id);
+  // A book's cover that's marked sensitive is blurred until tapped for an account that blurs them, as a file's picture is in a list
+  const veiled = !!x.sensitive && pref("photos.sensitive") === "blur", cover = `<img src="/api/library/cover/${x.id}" alt="" data-fallback="♪">`;
+  part(".pcov").innerHTML = player.book ? `<span class="mucover tn">${veiled ? `<span class="sens" style="width:100%;height:100%">${cover}</span>` : cover}</span>` : coverHTML(x.id);
   part(".pmeta b").textContent = x.title || x.name.replace(/\.[^.]+$/, "");
   part(".pmeta span").textContent = [x.track_artist || x.artist, x.album].filter(Boolean).join(" · ");
   player.saved = Date.now();
@@ -158,7 +160,8 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
   au.defaultPlaybackRate = player.book ? Number(ls("bookrate")) || 1 : 1;
   au.src = `/api/file/${x.id}`; au.play().catch(() => {});
   if ("mediaSession" in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: x.title || x.name, artist: x.track_artist || x.artist || "", album: x.album || "", artwork: [{ src: `/api/thumb/${x.id}`, sizes: "400x400", type: "image/jpeg" }] });
+    // The phone's lock screen shows the picture to whoever picks the phone up: it gets none of a marked one, unless the account shows them
+    navigator.mediaSession.metadata = new MediaMetadata({ title: x.title || x.name, artist: x.track_artist || x.artist || "", album: x.album || "", artwork: x.sensitive && pref("photos.sensitive") !== "show" ? [] : [{ src: `/api/thumb/${x.id}`, sizes: "400x400", type: "image/jpeg" }] });
     navigator.mediaSession.setActionHandler("nexttrack", () => A.muNext());
     navigator.mediaSession.setActionHandler("previoustrack", () => A.muPrev());
   }

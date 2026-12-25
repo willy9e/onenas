@@ -115,3 +115,28 @@ def test_a_rules_count_of_matching_files_goes_to_its_own_form_or_nowhere():
     assert re.search(r'\} catch \(e\) \{ if \(!late\(\)\) line\.innerHTML = `<span class="err">\$\{esc\(errText\(e\)\)\}</span>`; \}', test)
     assert test.count("line.innerHTML =") == 2 and "let asked = 0;" in form[:form.index("const test = debounce(")]
     assert "form.oninput = test; test();" in form            # counted as it's typed, and once for a rule that's opened to be changed
+
+
+# ---------------------------------------------------------------- the player: a book whose cover is marked sensitive
+def test_the_players_bar_blurs_a_marked_cover_and_the_lock_screen_gets_none():
+    """An audiobook's cover that's marked sensitive is blurred in the Library for an account that blurs such pictures
+    (test_fixes_x6: the NAS says which are). While the book played, the bar at the bottom showed it sharp on every page,
+    and the phone's lock screen was handed the picture too: what plays carried no mark."""
+    listen = _between(_page("library.ts"), "async function listen(", "\n}\n")
+    # every part takes the mark along: the book's cover is marked, or the part itself
+    made = re.search(r"const q = d\.files\.map\(\(f\): Item => \(\{ id: f\.id, [^\n]*, sensitive: d\.sensitive \|\| f\.sensitive \}\)\);", listen)
+    assert made, "what plays doesn't say that its cover is marked"
+    play = _between(_page("music.ts"), "export function playQueue(", "\n}\n")
+    veiled = re.search(r'const veiled = !!x\.sensitive && pref\("photos\.sensitive"\) === "blur", cover = `<img src="/api/library/cover/\$\{x\.id\}" alt="" data-fallback="♪">`;', play)
+    assert veiled, "the bar shows a marked cover sharp"
+    # blurred until tapped, as a file's picture in a list (.tn .sens in app.css, and the tap in photos.ts): nothing new to style
+    bar = re.search(r'part\("\.pcov"\)\.innerHTML = player\.book \? `<span class="mucover tn">\$\{veiled \? `<span class="sens" style="[^"]*">\$\{cover\}</span>` : cover\}</span>` : coverHTML\(x\.id\);', play)
+    assert bar and veiled.end() < bar.start()
+    css = open(os.path.join(ROOT, "app", "onenas", "static", "app.css"), encoding="utf-8").read()
+    assert ".sens img,.sens video{filter:blur(" in css and '.tn .sens::after{content:"";padding:0}' in css
+    assert 'closest<HTMLElement>(".sens")' in _page("photos.ts")
+    # the lock screen shows what it's given to whoever picks the phone up: nothing of a marked one, unless the account shows them
+    art = re.search(r'artwork: x\.sensitive && pref\("photos\.sensitive"\) !== "show" \? \[\] : \[\{ src: `/api/thumb/\$\{x\.id\}`, sizes: "400x400", type: "image/jpeg" \}\]', play)
+    assert art, "the lock screen gets a marked picture"
+    # a song's cover in Music is as it was
+    assert "coverHTML(x.id)" in bar[0] and 'export const coverHTML = (id: number | null | undefined, cls = "") => id ? `<span class="mucover ${cls}"><img loading="lazy" src="/api/thumb/${id}" alt="" data-fallback="♪"></span>`' in _page("music.ts")

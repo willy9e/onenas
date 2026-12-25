@@ -151,7 +151,8 @@ export async function playVideo(id: number, at?: number, next = false) {
 async function listen(id: number, at?: number, next = false) {
   const d = at != null && one?.files.some(f => f.id === id) ? one : await api<LibOne>(`/api/library/audiobooks/one?id=${id}`);
   if (next) id = d.next ?? id;
-  const q = d.files.map((f): Item => ({ id: f.id, name: f.name, path: f.path, title: d.files.length > 1 ? f.title : d.title ?? f.title, artist: d.author ?? "", album: d.title ?? "" }));
+  // each part takes along whether the book's cover is marked sensitive: the player's bar shows the cover on every page
+  const q = d.files.map((f): Item => ({ id: f.id, name: f.name, path: f.path, title: d.files.length > 1 ? f.title : d.title ?? f.title, artist: d.author ?? "", album: d.title ?? "", sensitive: d.sensitive || f.sensitive }));
   const i = Math.max(0, q.findIndex(x => x.id === id)), f = d.files[i], left = f.done ? 0 : f.position;
   if (at == null && playOn(id, left)) return;
   playQueue(q, i, { book: true, at: at ?? left });
