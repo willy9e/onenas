@@ -393,3 +393,39 @@ def test_a_request_that_gets_no_answer_is_said_in_onenas_words(cl):
     assert "const r = await get(`/api/file/${it.id}`).catch(async () => { await listed(); return noAnswer(); });" in keep
     assert keep.index("return noAnswer(); });") < keep.index("if (r.status === 401) { await listed(); await toSignIn(r); return; }")
     # (Browse's upload says the same sentence since test_fixes_y6.py, in its own way: a file that got no answer wasn't uploaded)
+
+
+# ---------------------------------------------------------------- Settings: a part that is drawn again
+def test_what_was_typed_in_a_part_of_settings_stays_when_the_part_is_drawn_again(cl):
+    """A part of Settings is drawn from what is saved. "New link", "Copy now", a cloud drive taken off and "Check now"
+    draw theirs again, and so emptied what had been typed there and not saved yet: the speech-to-text boxes, a cloud
+    drive half filled in, a GitHub token typed just before the check."""
+    # what the boxes are drawn from: the settings as they are saved, which only Save changes
+    saved = cl.get("/api/settings").json()["values"]
+    assert saved["transcribe_url"] == "" and saved["github_token"] == {"set": False}
+    st = _src("settings.ts")
+    draw = _part(st, "export function drawPart(", "\n}\n")
+    # the boxes that hold something else than they were drawn with are looked up before, and filled in again after
+    assert draw.index("const typed = new Map(") < draw.index("box.innerHTML = head + html();") < draw.index("const was = typed.get(nameOf(now));")
+    assert ".filter(b => b instanceof HTMLInputElement && b.type === \"checkbox\" ? b.checked !== b.defaultChecked : b.value !== drawnWith(b))" in draw
+    assert "if (now instanceof HTMLInputElement && was instanceof HTMLInputElement && now.type === \"checkbox\") now.checked = was.checked; else now.value = was.value;" in draw
+    # a box is known by the setting it is for, or by its id; one that picks a file can't be filled in by a page
+    assert 'const BOXES = "input[data-k]:not([type=file]), select[data-k], textarea[data-k], input[id]:not([type=file]), select[id], textarea[id]";' in st
+    assert "const nameOf = (b: Box) => b.dataset.k ? `setting ${b.dataset.k}` : `id ${b.id}`;" in st
+    # what a list was drawn with is the choice marked in it, or its first
+    assert "b instanceof HTMLSelectElement ? ([...b.options].find(o => o.defaultSelected) ?? b.options[0])?.value ?? \"\" : b.defaultValue" in st
+    # the heading stays and a late answer draws nothing over another page, as before (test_fixes_x9.py)
+    assert draw.index("if (!box) return;") < draw.index(":scope > .wsech, :scope > .wsecsub") < draw.index("box.innerHTML = head + html();")
+    # the boxes in the three parts are such boxes
+    conn, up = _src("connections.ts"), _src("updates.ts")
+    for box in ('<input data-k="transcribe_url" value="', '<input data-k="transcribe_model" value="', '<input type="password" data-k="transcribe_key" ',
+                '<select data-k="transcribe_scope">', '<input id="cdName" ', '<select id="cdType">', '<input id="cdFolder" ', '<input id="cdDest" ', '<textarea id="cdTok" ',
+                'data-k="cloud_interval_hours" data-num="1" value="'):
+        assert box in conn, box
+    assert '<input type="password" data-k="github_token" autocomplete="off"' in up and '<select data-k="update_check">' in up
+    # A cloud drive that was added is on the list: what was typed for it is done with, and its boxes are empty again
+    acts = st[st.index("export const actions = {"):]
+    add = _part(acts, "  cloudAdd: ", "\n  cloudRemove: ")
+    assert 'if (conn && $<HTMLInputElement>("#cdName").value.trim() === name) settle("#cdName, #cdType, #cdFolder, #cdDest, #cdTok");' in add
+    assert add.index("settle(") < add.index('if (conn) drawPart("cloud", cloudHTML);')
+    assert "const settle = (boxes: string) => $$<Box>(boxes).forEach(b => { b.value = drawnWith(b); });" in st

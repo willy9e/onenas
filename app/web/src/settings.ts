@@ -60,13 +60,32 @@ SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of 
 
 export const groupOf = (k: string) => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
 
+// The boxes of a part of Settings that somebody can fill in. One is known by the setting it is for, or by its id; one that picks a file
+// can't be filled in by a page.
+type Box = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+const BOXES = "input[data-k]:not([type=file]), select[data-k], textarea[data-k], input[id]:not([type=file]), select[id], textarea[id]";
+const nameOf = (b: Box) => b.dataset.k ? `setting ${b.dataset.k}` : `id ${b.id}`;
+/** What a box was drawn with, which is what is saved: for a list, the choice marked in it, or its first */
+const drawnWith = (b: Box) => b instanceof HTMLSelectElement ? ([...b.options].find(o => o.defaultSelected) ?? b.options[0])?.value ?? "" : b.defaultValue;
+/** Boxes back to what they were drawn with: what was typed in them has been dealt with, and isn't kept when their part is drawn again */
+const settle = (boxes: string) => $$<Box>(boxes).forEach(b => { b.value = drawnWith(b); });
+
 /** Draws a part of Settings again, below its heading: in its section on a Settings page, or on the setup's card while that step is the open one.
- *  The NAS may only have answered once another page was opened. That part isn't on the screen then, and what is stays as it is. */
+ *  The NAS may only have answered once another page was opened. That part isn't on the screen then, and what is stays as it is.
+ *  What was typed in the part and isn't saved yet stays in its box, as in Drives & folders (storage.ts). The part is drawn from what is saved:
+ *  a token typed just before "Check now", or a cloud drive half filled in when another was taken off, was emptied. */
 export function drawPart(k: string, html: () => string) {
   const box = $maybe(`#ws-${k}`) ?? (parseHash().route === "setup" && S.step === k ? $maybe("#wz") : null);
   if (!box) return;
   const head = $$(":scope > .wsech, :scope > .wsecsub", box).map(x => x.outerHTML).join("");
+  const typed = new Map($$<Box>(BOXES, box)
+    .filter(b => b instanceof HTMLInputElement && b.type === "checkbox" ? b.checked !== b.defaultChecked : b.value !== drawnWith(b)).map(b => [nameOf(b), b]));
   box.innerHTML = head + html();
+  for (const now of $$<Box>(BOXES, box)) {
+    const was = typed.get(nameOf(now));
+    if (!was || was.tagName !== now.tagName) continue;
+    if (now instanceof HTMLInputElement && was instanceof HTMLInputElement && now.type === "checkbox") now.checked = was.checked; else now.value = was.value;
+  }
 }
 
 /** A setting's current value, typed by name (see settings-types.ts) */
@@ -395,6 +414,8 @@ export const actions = {
     const conn = await api<ConnectionsState>("/api/connections").catch(() => null);
     if (conn) S.conn = conn;
     if (msg.isConnected) {                       // the test can take a minute: another page may be open by now
+      // the drive is on the list now: what was typed for it is done with, and its boxes are empty again when the part is drawn
+      if (conn && $<HTMLInputElement>("#cdName").value.trim() === name) settle("#cdName, #cdType, #cdFolder, #cdDest, #cdTok");
       if (conn) drawPart("cloud", cloudHTML); else msg.textContent = "Added. Reload the page to see it.";
     }
     toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
