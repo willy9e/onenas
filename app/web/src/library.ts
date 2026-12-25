@@ -62,7 +62,7 @@ export async function viewLibrary(params: Params, rest?: string) {
   const d = await api<LibList>(`/api/library/${tab}/list?q=${encodeURIComponent(q)}&sort=${sort}&genre=${encodeURIComponent(genre)}`);
   if (!here()) return;
   const sorts: [string, string][] = [["title", "Title"], ["added", "Newest here"], ["year", "Year"], ...(tab === "books" || tab === "audiobooks" ? [["author", "Author"] as [string, string]] : [["rating", "Rating"] as [string, string]])];
-  view().innerHTML = `${head(`<input type="search" id="libq" placeholder="Search ${TABS.find(x => x[0] === tab)?.[1].toLowerCase()}…" value="${esc(q)}" aria-label="Search" style="max-width:220px">
+  view().innerHTML = `${head(`<input type="search" id="libq" placeholder="Search ${TABS.find(x => x[0] === tab)?.[1].toLowerCase()}…" value="${esc(q)}" maxlength="100" aria-label="Search" style="max-width:220px">
       ${d.genres.length ? `<select id="libg" aria-label="Genre"><option value="">Every genre</option>${d.genres.map(g => `<option ${g === genre ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>` : ""}
       <select id="libs" aria-label="Sort">${sorts.map(([k, l]) => `<option value="${k}" ${k === sort ? "selected" : ""}>${l}</option>`).join("")}</select>
       ${tab === "movies" || tab === "shows" ? `<button class="sm" data-act="libRandom" title="Pick one for me">${icon("shuffle")}<span class="hide-sm">Surprise me</span></button>` : ""}`)}

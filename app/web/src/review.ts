@@ -34,7 +34,7 @@ export async function viewReviewHistory() {
   const undoable = h.rows.filter(r => r.can_undo), filtered = h.status || h.q;
   view().innerHTML = `<h2>Review</h2>${rvTabs("history", S.pending)}
     <div class="toolbar"><label class="small">Show <select data-act="rvhStatus">${[["", `All (${all.toLocaleString()})`], ["approved", `Approved (${(c.approved || 0).toLocaleString()})`], ["rejected", `Rejected (${(c.rejected || 0).toLocaleString()})`], ["failed", `Failed (${(c.failed || 0).toLocaleString()})`]].map(([v, l]) => `<option value="${v}" ${v === h.status ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-      <input type="search" class="rvhq" data-act="rvhQ" placeholder="Filter by folder or name" value="${esc(h.q || "")}" aria-label="Filter History by folder or name">
+      <input type="search" class="rvhq" data-act="rvhQ" placeholder="Filter by folder or name" value="${esc(h.q || "")}" maxlength="300" aria-label="Filter History by folder or name">
       <span class="muted small">Undo an approval to move the file back; undo a rejection to see the suggestion again.</span></div>
     ${undoable.length ? `<div class="rvbulk"><label class="small"><input type="checkbox" data-act="rvhAll" ${sel.size && undoable.every(r => sel.has(r.id)) ? "checked" : ""}> Select all shown</label>
       <button class="sm" data-act="rvhUndoSel" ${sel.size ? "" : "disabled"}>Undo selected${sel.size ? ` (${sel.size.toLocaleString()})` : ""}</button>
@@ -185,8 +185,8 @@ export async function viewReview() {
     <div class="toolbar rvfilters"><label class="small">Group by <select data-act="rvBy">${Object.entries(RV_BY).map(([k, v]) => `<option value="${k}" ${k === S.rv.by ? "selected" : ""}>${v}</option>`).join("")}</select></label>
       <select data-act="rvSure" aria-label="Confidence">${RV_SURE.map(([v, l]) => `<option value="${v}" ${v === `${S.rv.min}-${S.rv.max}` ? "selected" : ""}>${l}</option>`).join("")}</select>
       <select data-act="rvKind" aria-label="Type">${RV_KIND.map(([v, l]) => `<option value="${v}" ${v === S.rv.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <input type="search" data-act="rvSrc" placeholder="In folder…" value="${esc(S.rv.src)}" aria-label="Only files in a folder">
-      <input type="search" data-act="rvQ" placeholder="Name contains…" value="${esc(S.rv.q)}" aria-label="Only names containing"></div>
+      <input type="search" data-act="rvSrc" placeholder="In folder…" value="${esc(S.rv.src)}" maxlength="200" aria-label="Only files in a folder">
+      <input type="search" data-act="rvQ" placeholder="Name contains…" value="${esc(S.rv.q)}" maxlength="200" aria-label="Only names containing"></div>
     <div class="toolbar" id="rvn">${rvWaiting(g)}</div>
     ${g.groups.length ? `<div class="card rvgroups"><table>${g.groups.map(rvGroupHTML).join("")}</table>
       ${g.groups.length >= 200 ? '<div class="muted small">Showing the 200 biggest groups.</div>' : ""}</div>` : ""}

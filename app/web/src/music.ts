@@ -34,7 +34,7 @@ export async function viewMusic(params: Params) {
   const here = onPage("music");
   const tab = params.tab || ({ tracks: "songs" } as Record<string, string>)[pref("music.tab")] || pref("music.tab"), q = params.q || "", artist = params.artist, album = params.album;
   const head = (n: string) => `<div class="toolbar"><h2 style="margin:0">Music</h2>${n}
-      <input type="search" class="right" data-act="muQ" placeholder="Search music…" value="${esc(q)}" aria-label="Search music" style="max-width:260px">
+      <input type="search" class="right" data-act="muQ" placeholder="Search music…" value="${esc(q)}" maxlength="100" aria-label="Search music" style="max-width:260px">
       ${meRole() === "owner" ? `<button class="sm" data-act="muOrganize" title="Suggest where audio files outside your music folder belong">Find where music belongs</button>` : ""}</div>`;
   if (params.playlist) {
     const pl = await api<PlaylistDetail>(`/api/music/playlists/${Number(params.playlist)}`), t = pl.tracks;

@@ -22,7 +22,7 @@ export function actHTML() {
   const d = S.act.d || { rows: [], total: 0, failed_7d: 0 };
   return `<div id="actbox">${d.failed_7d ? `<p class="small warn-note">${d.failed_7d} failed sign-in${d.failed_7d === 1 ? "" : "s"} in the last 7 days. <a href="javascript:void 0" data-act="actFails">Show them</a></p>` : ""}
     <div class="toolbar"><select data-act="actKind" aria-label="Show">${ACT_KINDS.map(([k, l]) => `<option value="${k}" ${k === S.act.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <input type="search" data-act="actQ" placeholder="Filter by file, address or browser" value="${esc(S.act.q)}" style="flex:1 1 220px;max-width:360px">
+      <input type="search" data-act="actQ" placeholder="Filter by file, address or browser" value="${esc(S.act.q)}" maxlength="200" style="flex:1 1 220px;max-width:360px">
       <span class="muted small right">${d.total.toLocaleString()} event${d.total === 1 ? "" : "s"} · kept for a year</span></div>
     ${d.rows.length ? `<div class="card tablewrap acttab"><table class="small">${d.rows.map(r => `<tr class="${r.kind === "signin_failed" ? "bad" : ""}"><td class="nowrap">${fmtDateTime(r.at)}</td>
       <td><span class="chip ${r.kind === "signin_failed" ? "due over" : ""}">${ACT_LABEL[r.kind] || esc(r.kind)}</span></td><td class="wrap">${esc(r.detail)}</td><td class="muted nowrap">${esc(r.agent || "")}<br>${esc(r.ip || "")}</td></tr>`).join("")}</table></div>

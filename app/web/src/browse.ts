@@ -1,5 +1,5 @@
 import type { Actions, BrowseResult, FsResult, LockedFile, LockedList, Params } from "./types";
-import { $, SORT_LABEL, api, esc, fmtBytes, fmtDate, guard, icon, ls, toast } from "./dom";
+import { $, SORT_LABEL, api, esc, fmtBytes, fmtDate, guard, icon, ls, refusal, toast } from "./dom";
 import { rerenderItems } from "./events";
 import { itemsHTML, layoutButtons, updateBulk } from "./items";
 import { closePreview, stillOpen } from "./preview";
@@ -59,7 +59,7 @@ export async function uploadFiles(fs: File[], path: string) {
       // NAS refuses: the next one is tried, and the end says how many went and why the first of the others didn't
       const r = await fetch(`/api/fs/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } }).catch(() => Response.error());
       if (r.status === 401) { await toSignIn(r); return; }           // the next one would be turned away too
-      if (r.ok) done++; else { let m = r.status ? r.statusText : "The NAS didn't answer. Check the connection and try again."; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } failed.push(`${f.name}: ${m}`); }
+      if (r.ok) done++; else { let m = r.status ? r.statusText : "The NAS didn't answer. Check the connection and try again."; try { m = refusal(((await r.json()) as { detail?: unknown }).detail, m); } catch { } failed.push(`${f.name}: ${m}`); }
     }
   } finally { t.remove(); }            // however it ends: the line doesn't stay as if the upload were still going
   toast(failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})` : `Uploaded ${done} file${done === 1 ? "" : "s"}.`, 5000);

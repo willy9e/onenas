@@ -4,7 +4,16 @@ only a browser runs is pinned here by reading the page's source, and whatever it
 import os
 import re
 
-from conftest import ROOT
+import pytest
+
+from conftest import ROOT, client, reset_db
+
+
+@pytest.fixture()
+def cl():
+    """A signed-in owner on an empty library."""
+    reset_db()
+    return client(addons=())
 
 
 def _page(name):
@@ -214,3 +223,42 @@ def test_history_offers_what_changed_only_to_who_can_open_it():
     assert re.search(r'^import \{ [^}]*\bmayOpen\b[^}]* \} from "\./router";$', _page("status.ts"), re.M)
     # the page that's opened from there has its own way back, for whoever got there
     assert '<a class="btn sm" href="#/history">Moves and approvals</a>' in _page("changes.ts")
+
+
+# ---------------------------------------------------------------- a search the NAS finds too long
+def test_a_search_thats_too_long_is_refused_in_words_and_cant_be_typed(cl):
+    """Music's and the Library's search, Review's two filters, the search in its list of decisions, the activity log's and
+    the words Photos looks for pictures by have a limit that only the NAS knew. Something longer pasted in was refused with
+    a list (which value, why), where the pages expect a sentence, and the page said "[object Object]"."""
+    most = {}
+    for box, url, key in (("muQ", "/api/music/albums", "q"), ("muQ", "/api/music/artists", "q"), ("muQ", "/api/music/tracks", "q"), ("libq", "/api/library/movies/list", "q"),
+                          ("rvSrc", "/api/suggestions/groups", "src"), ("rvQ", "/api/suggestions/groups", "q"), ("rvSrc", "/api/suggestions", "src"), ("rvQ", "/api/suggestions", "q"),
+                          ("rvhQ", "/api/suggestions/history", "q"), ("actQ", "/api/activity", "q"), ("pform", "/api/pictures/search", "q")):
+        r = cl.get(url, params={key: "x" * 5000})
+        said = r.json()["detail"]
+        assert r.status_code == 422 and isinstance(said, list) and said[0]["type"] == "string_too_long" and said[0]["loc"] == ["query", key], (url, said)
+        n = said[0]["ctx"]["max_length"]
+        assert cl.get(url, params={key: "x" * n}).status_code == 200 and cl.get(url, params={key: "x" * (n + 1)}).status_code == 422, url
+        assert most.setdefault(box, n) == n, (box, url)              # one box, one limit, whichever list it's asking
+    assert most == {"muQ": 100, "libq": 100, "rvSrc": 200, "rvQ": 200, "rvhQ": 300, "actQ": 200, "pform": 300}
+    # the boxes don't take more than the NAS does
+    boxes = {"muQ": ("music.ts", 'data-act="muQ"'), "libq": ("library.ts", 'id="libq"'), "rvSrc": ("review.ts", 'data-act="rvSrc"'), "rvQ": ("review.ts", 'data-act="rvQ"'),
+             "rvhQ": ("review.ts", 'data-act="rvhQ"'), "actQ": ("security.ts", 'data-act="actQ"')}
+    for box, (page, name) in boxes.items():
+        tag = re.search(rf'<input type="search"[^\n]*{re.escape(name)}[^\n]*', _page(page))[0]         # the box, to the end of its line
+        assert tag.count("<input") == 1 and f' value="${{esc(' in tag and f' maxlength="{most[box]}" ' in tag, (box, tag)
+    # Photos' one box asks Immich or the NAS: the limit is the NAS's own, for when it's the NAS that's asked
+    assert f'value="${{esc(q)}}" ${{nas ? `maxlength="{most["pform"]}"` : ""}}><button class="primary">Search</button></form>' in _page("photos.ts")
+    # and a list, wherever one still comes from (an address typed by hand, a number that isn't one), is put into words
+    dom = _page("dom.ts")
+    words = _between(dom, "export function refusal(detail: unknown, or: string): string {", "\n}\n")
+    assert 'if (typeof detail === "string") return detail || or;' in words and "if (!Array.isArray(detail)) return or;" in words
+    assert 'd?.type === "string_too_long"' in words and "characters at most.`" in words and "d.msg" in words
+    call = _between(dom, "export async function api<T>(", "\n}\n")
+    assert "m = refusal(((await r.json()) as { detail?: unknown }).detail, m);" in call, "what the NAS says is taken for a sentence, whatever it is"
+    assert "{ detail?: string }" not in call
+    up = _between(_page("browse.ts"), "export async function uploadFiles(", "\n}\n")
+    assert "m = refusal(((await r.json()) as { detail?: unknown }).detail, m);" in up and "{ detail?: string }" not in up
+    # the NAS's own sentences come through as they are: the name of an upload that's too long (X4's)
+    r = cl.post("/api/fs/upload", params={"path": "", "name": "n" * 300 + ".txt"}, content=b"x")
+    assert r.status_code == 400 and r.json()["detail"] == "That name is too long. Use a shorter one."

@@ -62,8 +62,19 @@ export async function api<T>(path: string, opts: ApiOpts = {}): Promise<T> {
   const body = opts.body === undefined ? undefined : typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
   const r = await fetch(path, { method: opts.method ?? "GET", headers: { "Content-Type": "application/json", ...opts.headers }, ...(body === undefined ? {} : { body }) }).catch(noAnswer);
   if (r.status === 401) { await toSignIn(r); throw new Error("Please sign in"); }
-  if (!r.ok) { let m = r.statusText; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { /* not JSON */ } throw new Error(m); }
+  if (!r.ok) { let m = r.statusText; try { m = refusal(((await r.json()) as { detail?: unknown }).detail, m); } catch { /* not JSON */ } throw new Error(m); }
   return (await r.json()) as T;
+}
+
+/** Why the NAS refused, in words: `or` when it didn't say. Nearly always it says so in a sentence. A value it won't look at at all
+ *  (a search that's too long, a number that isn't one) is refused with a list instead, an entry for each thing wrong with what
+ *  was sent: the first is said, as a sentence too. Shown as it comes, a list reads "[object Object]". */
+export function refusal(detail: unknown, or: string): string {
+  if (typeof detail === "string") return detail || or;
+  if (!Array.isArray(detail)) return or;
+  const d = detail[0] as { type?: string; msg?: string; ctx?: { max_length?: number } } | null | undefined;
+  if (d?.type === "string_too_long" && d.ctx?.max_length) return `That's too long. Use ${d.ctx.max_length} characters at most.`;
+  return typeof d?.msg === "string" && d.msg ? d.msg : or;
 }
 
 export const errText = (e: unknown): string => e instanceof Error ? e.message : String(e);
