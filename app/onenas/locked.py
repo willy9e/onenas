@@ -81,6 +81,16 @@ def follow(conn) -> None:
         conn.execute("UPDATE state SET value = %s WHERE key = 'locked_folders' AND value = %s", (json.dumps(now), kept))
 
 
+def volumes_renamed(conn, called: set[tuple[str, str]]) -> None:
+    """The folders of volumes that get another name, each as it was and as it will be: what's locked on one is locked by its new
+    path as well, or the next scan would read it in for everybody. By the old one too: the volume is there until OneNAS has
+    started again, and What changed and History name its files by it."""
+    lst = folders(conn)
+    now = {new + f[len(old):] for old, new in called for f in lst if f"{f}/".startswith(f"{old}/")}
+    if now - set(lst):
+        db.set_state(conn, "locked_folders", json.dumps(sorted({*lst, *now})))
+
+
 def _like(f):
     return f.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
 
