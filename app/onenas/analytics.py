@@ -23,7 +23,7 @@ VOLUME = os.environ.get("VOLUME_MOUNT", "/volume")          # the whole volume, 
 VOLUME_HOST = os.environ.get("VOLUME_ROOT", "/volume1")      # the same path on the NAS itself
 SKIP = {"proc", "sys", "dev"}                                # never walk these
 SNAPSHOT_DIRS = {".snapshots", "@snapshots", "#snapshot", "@sharesnap", ".snapshot", "@snapshot"}
-RECYCLE = {"#recycle", "@recycle", ".recycle", "$RECYCLE.BIN", ".Trash", ".Trashes"}
+RECYCLE = {"#recycle", "@recycle", "@Recycle", ".recycle", ".Recycle.Bin", "$RECYCLE.BIN", ".Trash", ".Trashes"}
 THUMB_CACHE = {"@eaDir", ".@__thumb", "@Recently-Snapshot"}
 MAX_SECONDS = 45 * 60
 

@@ -350,3 +350,60 @@ def test_what_arrives_while_the_main_folder_is_away_doesnt_make_it_be_there(cl, 
     # back: the files from before are met again, and that's what lifts it
     assert _scan() == MANY and {p: v for p, v in _known().items()} == before and _hold() is None
     assert _gone() == ["Phone/IMG_1.jpg"]                   # it's under the main folder now, where OneNAS can't see it
+
+
+# ---------------------------------------------------------------- the recycle bins of other NASes
+BINS = (".recycle", ".Recycle.Bin")         # Samba's own name for it (OpenMediaVault, TrueNAS), and Unraid's
+
+
+def test_the_recycle_bins_of_other_nases_are_left_out(cl):
+    """What somebody deleted over the network from a private folder lay in the share's recycle bin, and was indexed
+    there like any other file: every account's search found it."""
+    from onenas import scanner
+    for rel in ("Shared/.recycle/ann/Private/letter.txt", ".recycle/bob/Taxes/2024.txt", "Media/.Recycle.Bin/Media/Holiday/a.txt",
+                "Shared/kept.txt", "Media/Holiday/b.txt"):
+        _write(rel)
+    assert _scan() == 2 and sorted(_known()) == ["Media/Holiday/b.txt", "Shared/kept.txt"]
+    # nor are they shown, or offered to file into: Browse and the folders agree with the scan, as for @Recycle and #recycle
+    for path, shown in (("", {"Media", "Shared"}), ("Shared", set()), ("Media", {"Holiday"})):
+        got = cl.get("/api/browse", params={"path": path, "hidden": 1}).json()
+        assert {f["name"] for f in got["folders"]} == shown, (path, got["folders"])
+    assert not any(b in f.split("/") for f in scanner.list_folders(depth=3) for b in BINS)
+    # and nothing new is put into one by hand: it would be nobody's at the next scan
+    r = cl.post("/api/fs/upload", params={"path": "Shared/.recycle/ann", "name": "x.txt"}, content=b"x")
+    assert r.status_code == 200 and r.json()["id"] is None and sorted(_known()) == ["Media/Holiday/b.txt", "Shared/kept.txt"], r.text
+
+
+def test_what_an_older_version_indexed_in_a_recycle_bin_goes_without_an_alarm(cl, monkeypatch):
+    """Those files are all still there, and nobody deleted them now: forgotten quietly, as what was indexed of
+    Docker's storage was."""
+    from onenas import changes, config, db, scanner
+    old = ["Shared/.recycle/ann/Private/letter.txt", "Shared/.recycle/ann/Private/scan.txt", "Media/.Recycle.Bin/Media/a.txt", "Media/.Recycle.Bin/Media/b.txt"]
+    for rel in (*old, "Shared/kept.txt"):
+        _write(rel)
+    with monkeypatch.context() as m:                    # the version before: it didn't know these names
+        m.setattr(scanner, "SYSTEM_DIRS", scanner.SYSTEM_DIRS - set(BINS))
+        assert _scan() == 5 and sorted(_known()) == sorted([*old, "Shared/kept.txt"])
+        _write("Shared/.recycle/ann/Private/newer.txt")
+        assert _scan() == 6                             # and What changed heard of one of them
+    assert [r["path"] for r in _rows("SELECT path FROM file_events")] == ["Shared/.recycle/ann/Private/newer.txt"]
+    monkeypatch.setattr(config, "MASS_CHANGE", 3)
+    assert _scan() == 1 and sorted(_known()) == ["Shared/kept.txt"]
+    assert _rows("SELECT path FROM file_events") == []  # neither deleted now, nor ever added
+    with db.connect() as c:
+        assert changes.watch(c) is None and changes.held(c) is None
+    assert _scan() == 1 and _gone() == []
+
+
+def test_analytics_counts_those_recycle_bins_as_one(cl):
+    """Its "Recycle bin" figure is what's deleted over the network and still takes space: on an Unraid or a QNAP it was
+    counted with your files."""
+    from onenas import analytics, db
+    for rel in ("Media/.Recycle.Bin/Media/a.bin", "Shared/.recycle/ann/b.bin", "Shared/@Recycle/c.bin", "Shared/#recycle/d.bin"):
+        _write(rel, os.urandom(40_000))
+    _write("Shared/kept.bin", os.urandom(40_000))
+    with db.connect() as c:
+        got = analytics.scan_volume(c)
+    groups = {g["name"]: g["bytes"] for g in got["groups"]}
+    assert 160_000 <= got["recycle"] < 200_000 and groups["Recycle bin"] == got["recycle"], (got["recycle"], groups)
+    assert 40_000 <= groups["Your files"] < 50_000

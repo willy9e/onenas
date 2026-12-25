@@ -19,9 +19,11 @@ ALWAYS_SKIP = {"_to_delete", "_originals"}
 # Where a NAS keeps its own things inside a volume (Docker's storage, installed apps, snapshots, recycle
 # bins, thumbnail caches): never your files, and Docker's holds whole system images, a million files of them.
 # Left out wherever they are, whatever the "leave out" settings say.
+# The recycle bins: what was deleted over the network from a private or a locked folder lies in its share's bin,
+# outside that folder. .recycle is the name Samba gives it (OpenMediaVault, TrueNAS), .Recycle.Bin is Unraid's.
 SYSTEM_DIRS = {"@docker", "@appstore", "@appdata", "@apphome", "@appconf", "@apptemp", "@appshare", "@database", "@tmp", "@eaDir", "@sharesnap", "@S2S",
-               "@synologydrive", "@SynoDrive", "@img_bkp_cache", "@Recycle", "#recycle", "#snapshot", ".snapshots", ".@__thumb", ".qpkg", ".@qsys",
-               "lost+found", "$RECYCLE.BIN", "System Volume Information", ".zfs", "overlay2", ".fscrypt"}
+               "@synologydrive", "@SynoDrive", "@img_bkp_cache", "@Recycle", "#recycle", ".recycle", ".Recycle.Bin", "#snapshot", ".snapshots", ".@__thumb",
+               ".qpkg", ".@qsys", "lost+found", "$RECYCLE.BIN", "System Volume Information", ".zfs", "overlay2", ".fscrypt"}
 AT_KEPT = {"@home", "@homes"}             # at the top of a volume every other "@…" folder is the system's too
 # Not files at all: the kernel's and containers' own views, which can show up inside a volume through Docker's storage
 PSEUDO_FS = {"proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "ramfs", "cgroup", "cgroup2", "overlay", "squashfs", "mqueue", "debugfs", "tracefs", "securityfs",
