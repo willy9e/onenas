@@ -68,3 +68,29 @@ def test_reviews_lists_show_the_answer_asked_for_last():
     log = _between(_page("security.ts"), "export async function actReload(", "\n}\n")
     assert "n = more ? actAsked : ++actAsked" in log, "the activity log shows whichever answer came last"
     assert log.index("await api<") < log.index("if (n !== actAsked) return;") < log.index("S.act.d =")
+
+
+# ---------------------------------------------------------------- Browse and Search: what plays under the mouse
+def test_a_files_picture_plays_only_where_the_options_for_photos_and_videos_say_so():
+    """In Browse and in Search the mouse on a video's picture played the video, over and over, and a Live Photo played its
+    motion, whatever the options under "Photos & videos" said: "Videos: Don't", which is how it comes, and "Live Photos:
+    Show them as stills". Each such video was then in the activity log as opened. Photos' own tiles asked the options."""
+    from onenas import prefs
+    assert prefs.SPEC["photos.autoplay"][:2] == ("bool", False) and prefs.SPEC["photos.live"][:2] == ("bool", True)
+    items = _page("items.ts")
+    tn = _between(items, "export const tnHTML = ", ";\n")
+    asks, live, video, plain = [part.strip() for part in re.split(r"\n\s*[?:] ", tn.split("=> ", 1)[1])]
+    # the class is what the mouse and a held finger go by (liveEvents in photos.ts), the address is what's then played
+    assert asks == 'it.live_id && pref("photos.live")', "a Live Photo plays whatever the option says"
+    assert live.startswith('`<div class="tn islive" data-live-src="/api/file/${it.live_id}">') and "LIVE" in live
+    assert video.startswith('it.kind === "video" && pref("photos.autoplay") ? `<div class="tn hoverplay" data-live-src="/api/file/${it.id}">'), "a video plays whatever the option says"
+    assert plain == '`<div class="tn">${thumbHTML(it)}</div>`'            # and so does every other file, and these two with the option off
+    assert re.search(r'^import \{ pref \} from "\./prefs";$', items, re.M)
+    # as Photos' own tiles do, for the NAS's files and for Immich's
+    photos = _page("photos.ts")
+    assert 'const live = a.live_id && pref("photos.live") ? a.live_id : null;' in photos
+    assert 'const live = a.live && pref("photos.live") ? a.live : null, hov = a.type === "VIDEO" && pref("photos.autoplay");' in photos
+    # the options' own words say no more than "Photos & videos": not the Photos page only
+    opts = _between(_page("prefs.ts"), '["photos", "Photos & videos", [', "\n  ]],")
+    assert '{ k: "photos.live", label: "Live Photos", opts: yes("Play their motion when you hover or press", "Show them as stills") }' in opts
+    assert '{ k: "photos.autoplay", label: "Videos", opts: yes("Play a preview when you hover", "Don\'t") }' in opts

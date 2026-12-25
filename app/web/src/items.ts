@@ -2,6 +2,7 @@ import type { Actions, Item } from "./types";
 import { canManage } from "./browse";
 import { $, UI, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, snip, tgtEl, toast } from "./dom";
 import { rerenderItems } from "./events";
+import { pref } from "./prefs";
 import { render } from "./router";
 import { S } from "./state";
 
@@ -50,10 +51,12 @@ export function chipsHTML(it: Item) {
 
 export function where(it: Item) { return esc(dirOf(it.path) || "/"); }
 
-// A NAS photo with a same-named short video next to it (iPhone export) plays like a Live Photo
-export const tnHTML = (it: Item) => it.live_id
+// A NAS photo with a same-named short video next to it (iPhone export) plays like a Live Photo, and a video plays a preview
+// under the mouse: where the options for photos and videos say so, as on the Photos page (nasTile, photoTile in photos.ts).
+// As they come, a video doesn't
+export const tnHTML = (it: Item) => it.live_id && pref("photos.live")
   ? `<div class="tn islive" data-live-src="/api/file/${it.live_id}">${thumbHTML(it)}<span class="livebadge">LIVE</span></div>`
-  : it.kind === "video" ? `<div class="tn hoverplay" data-live-src="/api/file/${it.id}">${thumbHTML(it)}</div>`
+  : it.kind === "video" && pref("photos.autoplay") ? `<div class="tn hoverplay" data-live-src="/api/file/${it.id}">${thumbHTML(it)}</div>`
   : `<div class="tn">${thumbHTML(it)}</div>`;
 
 export function itemHTML(it: Item) {
