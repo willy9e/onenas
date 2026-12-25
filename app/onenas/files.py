@@ -86,6 +86,15 @@ def _whole(conn, rel: str) -> None:
             raise HTTPException(400, LOCKED_INSIDE)
 
 
+def _not_a_home(conn, rel: str) -> None:
+    """Nor does somebody's private folder get another name or another place here, from the owner either: it's found by the
+    account's name, and would be nobody's. (It may go to the Trash: the account has it in its own list there, and can put it
+    back.)"""
+    if name := accounts.whose_home(conn, rel):
+        raise HTTPException(400, f"That's {name}'s private folder, called after the account, so it stays where it is. "
+                                 "Give the account another name (Settings → People & sharing) and the folder gets it too")
+
+
 def _abs(rel):
     """The real path of a relative one, refusing anything outside the NAS, in the Trash, or locked.
     An empty path (or just "/") is the top of the NAS; a request that names no place at all is refused."""
@@ -305,6 +314,7 @@ def rename(request: Request, body: dict = Body(...)):
             if not rel or not os.path.isdir(full):
                 raise HTTPException(400, "Pick a folder")
             _whole(c, rel)
+            _not_a_home(c, rel)
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
             _not_drive(c, rel)
@@ -347,6 +357,7 @@ def move(request: Request, body: dict = Body(...)):
                 if not rel or not os.path.isdir(full):
                     continue
                 _whole(c, rel)
+                _not_a_home(c, rel)
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file

@@ -796,3 +796,42 @@ def test_a_folder_thats_only_called_nearly_the_same_is_everybodys(cl):
     _scan()
     assert config.HOMES_FOLDER == "Users" and _finds(_signin("Bob")) == ["Users./b.txt", "Users/Bob/mine.txt"]
     assert cl.put("/api/settings", json={"homes_folder": "Users."}).status_code == 200 and config.HOMES_FOLDER == "Users."
+
+
+# ---------------------------------------------------------------- a private folder stays where it is
+def test_a_private_folder_keeps_its_place_and_its_accounts_name(cl):
+    """An account could rename its own private folder in Browse, and its files were somebody else's from then on. That was cured
+    with v0.23.18; but the owner could still do it to anybody's: give it another name, or another place."""
+    uid = _account(cl, "Ed")
+    diary, ed = _file("Users/Ed/Notes/diary.txt"), _signin("Ed")
+    _file("Users/For all/x.txt"), _folder("Family")
+    said = "That's Ed's private folder, called after the account, so it stays where it is. Give the account another name (Settings → People & sharing) and the folder gets it too"
+
+    def stays(who, why, path="Users/Ed"):
+        r = who.post("/api/fs/rename", json={"path": path, "name": "Mine"})
+        assert (r.status_code, r.json()) == (400, {"detail": why})
+        assert who.post("/api/fs/move", json={"folders": [path], "to": "Family"}).json() == {"moved": 0, "errors": [f"{path}: {why}"]}
+        assert os.listdir(_full("Users/Ed/Notes")) == ["diary.txt"] and _known()["Users/Ed/Notes/diary.txt"][0] == diary
+    stays(cl, said)
+    if _one_for_both():
+        stays(cl, said, "users/ed")
+    own = "That's your own folder: it stays where it is"
+    stays(ed, own)
+    assert ed.post("/api/fs/trash", json={"folders": ["Users/Ed"]}).json() == {"trashed": 0, "errors": [f"Users/Ed: {own}"]}
+    assert cl.put(f"/api/accounts/{uid}", json={"disabled": True}).status_code == 200
+    stays(cl, said)                                         # it's turned off for a while, and keeps its own
+    assert cl.put(f"/api/accounts/{uid}", json={"disabled": False}).status_code == 200
+    ed = _signin("Ed")
+    # From the Trash he gets it back himself, so that way stays open to the owner
+    assert cl.post("/api/fs/trash", json={"folders": ["Users/Ed"]}).json() == {"trashed": 1, "errors": []}
+    assert ed.post("/api/trash/restore", json={"paths": ["_to_delete/Users/Ed"]}).json()["paths"] == ["Users/Ed"]
+    # What's in it goes where they like, and so does a folder in Users that's no account's
+    assert ed.post("/api/fs/rename", json={"path": "Users/Ed/Notes", "name": "Diary"}).json() == {"path": "Users/Ed/Diary"}
+    assert cl.post("/api/fs/rename", json={"path": "Users/Ed/Diary", "name": "Notes"}).json() == {"path": "Users/Ed/Notes"}
+    assert cl.post("/api/fs/move", json={"folders": ["Users/For all"], "to": "Family"}).json() == {"moved": 1, "errors": []}
+    # Another name for the account is another one for the folder. Once there's no such account it's a folder like any other
+    assert cl.put(f"/api/accounts/{uid}", json={"name": "Eddie"}).status_code == 200
+    assert os.listdir(_full("Users")) == ["Eddie"] and ed.get(f"/api/items/{diary}").status_code == 200
+    assert cl.delete(f"/api/accounts/{uid}").status_code == 200
+    assert cl.post("/api/fs/rename", json={"path": "Users/Eddie", "name": "Ed's old files"}).json() == {"path": "Users/Ed's old files"}
+    assert cl.post("/api/fs/move", json={"folders": ["Users/Ed's old files"], "to": "Family"}).json() == {"moved": 1, "errors": []}

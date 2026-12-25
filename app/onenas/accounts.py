@@ -250,6 +250,15 @@ def home_in(path: str) -> str | None:
     return homes + name if inside else None
 
 
+def whose_home(conn, path: str) -> str | None:
+    """The account that has this folder as its private one, turned off or not. None when it's nobody's, or no longer: that of
+    an account that was deleted is a folder like any other."""
+    if path.count("/") != config.HOMES_FOLDER.count("/") + 1:
+        return None
+    names = [r["name"] for r in conn.execute("SELECT name FROM users ORDER BY id").fetchall()]
+    return next((n for n in names if _in(path, [f"{config.HOMES_FOLDER}/{home_name(n)}"])), None)
+
+
 def my_folders(u=None) -> list[str]:
     """A folder-limited account's folders, and its home."""
     u = u or CURRENT.get()
