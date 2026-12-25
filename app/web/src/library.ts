@@ -54,6 +54,7 @@ export async function viewLibrary(params: Params, rest?: string) {
       ${TABS.filter(([k]) => d.recent[k]?.length).map(([k, l]) => `<a class="hhead librow" href="#/library/${k}?sort=added"><h3>New in ${l === "TV shows" ? "TV" : l}</h3>${icon("arrow")}</a><div class="libline">${(d.recent[k] ?? []).map(cardHTML).join("")}</div>`).join("")}
       ${any ? "" : emptyHTML()}
       ${d.waiting ? `<p class="muted small">${d.waiting.toLocaleString()} more file${d.waiting === 1 ? " is" : "s are"} being sorted. They show up here as they're done.</p>` : ""}
+      ${d.tmdb_said ? `<p class="muted small">${esc(d.tmdb_said)}</p>` : ""}
       ${d.tmdb ? `<p class="muted small">Some posters and descriptions come from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>` : ""}`;
     return;
   }

@@ -876,3 +876,132 @@ def test_a_place_in_a_film_that_isnt_a_number_is_refused(cl, body):
     assert (r.status_code, r.json()) == (400, {"detail": "bad position"}) and _rows("SELECT 1 FROM library_progress") == []
     assert cl.put(f"/api/library/progress/{film}", json={"position": 65.5, "duration": 4200}).json() == {"done": False, "next": None}
     assert [(p["position"], p["duration"]) for p in _rows("SELECT position, duration FROM library_progress")] == [(65.5, 4200)]
+
+
+# ---------------------------------------------------------------- the Library: a themoviedb.org key that isn't taken
+GOOD_KEY, BAD_KEY = "a1" * 16, "b2" * 16
+
+
+@pytest.fixture()
+def tmdb(cl, monkeypatch, tmp_path):
+    """A themoviedb.org of this test's own, on this computer: it knows GOOD_KEY, and can be told to answer badly. What it
+    was asked is in its list. Nothing here asks the real one."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+    from onenas import config, library
+    asked: list[str] = []
+    mood = {"status": 0}
+
+    class Fake(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            asked.append(u.path)
+            status, said = 200, {"genres": [{"id": 1, "name": "Animation"}]}
+            if mood["status"]:
+                status, said = mood["status"], {"success": False}
+            elif parse_qs(u.query).get("api_key") != [GOOD_KEY]:
+                status, said = 401, {"status_code": 7, "status_message": "Invalid API key: You must be granted a valid key.", "success": False}
+            elif "search" in u.path:
+                said = {"results": [{"id": 7, "title": "Up", "release_date": "2009-05-28", "overview": "Balloons.", "genre_ids": [1], "poster_path": None}]}
+            body = json.dumps(said).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(library, "API", f"http://127.0.0.1:{srv.server_address[1]}")
+    monkeypatch.setattr(library, "IMG", f"http://127.0.0.1:{srv.server_address[1]}/img")
+    monkeypatch.setattr(library, "CACHE", str(tmp_path / "posters"))
+    monkeypatch.setattr(library, "_wait_until", 0.0)
+    monkeypatch.setattr(library, "_genres", {})
+    monkeypatch.setattr(config, "TMDB_KEY", "")
+    yield type("Tmdb", (), {"asked": asked, "mood": mood})
+    srv.shutdown()
+    srv.server_close()
+
+
+def _film(rel="Movies/Up (2009).mp4"):
+    """A film the Library has sorted and themoviedb.org hasn't been asked about. Its id."""
+    from onenas import db, library
+    i = _file(rel)
+    with db.connect() as c:
+        library._swept = 0
+        assert library.next_batch(c) == 1
+    return i
+
+
+def _looked_up():
+    """One turn of the Library's job, as the worker gives it. How many films it got from themoviedb.org."""
+    from onenas import db, library
+    with db.connect() as c:
+        return library.next_batch(c)
+
+
+def _said(cl):
+    return cl.get("/api/library").json().get("tmdb_said")
+
+
+def test_the_library_says_that_themoviedb_didnt_accept_the_key(cl, tmdb, monkeypatch):
+    """A key that themoviedb.org refuses was said in the log and nowhere else: posters and descriptions never came, and
+    the Library gave no reason."""
+    from onenas import config, library
+    film = _film()
+    assert _said(cl) is None and _looked_up() == 0 and tmdb.asked == []         # without a key nobody is asked, and nothing is said
+    monkeypatch.setattr(config, "TMDB_KEY", BAD_KEY)
+    assert _said(cl) is None                                                     # nor before it has been tried
+    assert _looked_up() == 0 and library._wait_until > time.time()
+    assert _said(cl) == "themoviedb.org didn't accept the key in Settings → Rules → Library, so no posters or descriptions come from it."
+    assert cl.get("/api/library").json()["tmdb"] is True
+    # the other accounts can't change the key: they aren't told about it
+    assert cl.post("/api/accounts", json={"name": "Kid", "password": "Another-Horse-43-Battery", "role": "viewer"}).status_code == 200
+    from fastapi.testclient import TestClient
+    from onenas import api
+    kid = TestClient(api.app)
+    assert kid.post("/api/login", json={"name": "Kid", "password": "Another-Horse-43-Battery"}).status_code == 200
+    assert "tmdb_said" not in kid.get("/api/library").json() and _said(cl)
+    # the right key is tried at once, not half an hour later, and nothing is said of the one before it
+    monkeypatch.setattr(config, "TMDB_KEY", GOOD_KEY)
+    assert _said(cl) is None
+    assert _looked_up() == 1 and _said(cl) is None
+    assert cl.get(f"/api/library/movies/one?id={film}").json()["overview"] == "Balloons."
+
+
+def test_the_library_says_that_themoviedb_didnt_answer(cl, tmdb, monkeypatch):
+    from onenas import config, library
+    _film()
+    monkeypatch.setattr(config, "TMDB_KEY", GOOD_KEY)
+    tmdb.mood["status"] = 503
+    assert _looked_up() == 0
+    assert _said(cl) == "themoviedb.org didn't answer as expected, so posters and descriptions wait. It's asked again within half an hour."
+    asked = len(tmdb.asked)
+    assert _looked_up() == 0 and len(tmdb.asked) == asked       # the same key isn't tried again before that
+    tmdb.mood["status"] = 0
+    monkeypatch.setattr(library, "_wait_until", 0.0)            # half an hour later
+    assert _looked_up() == 1 and _said(cl) is None
+    # nobody answers at all
+    _film("Movies/Heat (1995).mkv")
+    monkeypatch.setattr(library, "API", "http://127.0.0.1:9")
+    assert _looked_up() == 0
+    assert _said(cl) == "themoviedb.org couldn't be reached, so posters and descriptions wait. It's asked again within half an hour."
+    assert _rows("SELECT value FROM state WHERE value LIKE %s", f"%{GOOD_KEY}%") == []         # the key itself is kept in Settings only
+
+
+def test_nothing_is_said_of_themoviedb_when_nothing_waits_for_it(cl, tmdb, monkeypatch):
+    """The film it couldn't be asked about is gone since: there's nothing to ask, so nothing would ever take the
+    sentence away again."""
+    from onenas import config, db, library
+    film = _film()
+    monkeypatch.setattr(config, "TMDB_KEY", BAD_KEY)
+    assert _looked_up() == 0 and _said(cl)
+    with db.connect() as c:
+        c.execute("DELETE FROM items WHERE id = %s", (film,))
+    assert _rows("SELECT 1 FROM library") == [] and _said(cl)   # until its turn comes again
+    monkeypatch.setattr(library, "_wait_until", 0.0)
+    assert _looked_up() == 0 and _said(cl) is None

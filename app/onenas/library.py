@@ -11,6 +11,7 @@ How far each person got is their own (library_progress). Playing is in player.py
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -334,10 +335,16 @@ API = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p/w500"
 
 
+class Refused(requests.HTTPError):
+    """themoviedb.org doesn't know the key. (A poster that isn't there is an HTTPError too, and says nothing of the key.)"""
+
+
 def _tmdb(path: str, **q: Any) -> dict[str, Any]:
     key = config.TMDB_KEY
     h = {"Authorization": f"Bearer {key}"} if len(key) > 40 else {}
     r = requests.get(API + path, params={**q, **({} if h else {"api_key": key})}, headers=h, timeout=15)
+    if r.status_code in (401, 403):
+        raise Refused(f"{r.status_code} from themoviedb.org", response=r)
     r.raise_for_status()
     return r.json()
 
@@ -347,21 +354,53 @@ def test_key() -> str | None:
         _tmdb("/configuration")
         return None
     except requests.HTTPError as e:
-        return "themoviedb.org didn't accept that key" if e.response is not None and e.response.status_code in (401, 403) else "themoviedb.org didn't answer as expected"
+        return "themoviedb.org didn't accept that key" if isinstance(e, Refused) else "themoviedb.org didn't answer as expected"
     except requests.RequestException:
         return "Couldn't reach themoviedb.org"
 
 
+# Why nothing came at the last try, for the Library's first page: in the log alone, a key that themoviedb.org refuses was
+# a Library whose posters and descriptions never come, and nobody told why.
+SAID = "tmdb_said"
+LATER = "so posters and descriptions wait. It's asked again within half an hour."
+
+
+def _mark(key: str) -> str:
+    """Which key a sentence is about, without keeping the key a second time."""
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def _why(e: Exception) -> str:
+    if isinstance(e, (Refused, UnicodeError)):          # UnicodeError: a long key goes in a header, which takes plain letters only
+        return "themoviedb.org didn't accept the key in Settings → Rules → Library, so no posters or descriptions come from it."
+    if isinstance(e, requests.HTTPError):
+        return "themoviedb.org didn't answer as expected, " + LATER
+    return "themoviedb.org couldn't be reached, " + LATER
+
+
+def said(conn) -> str | None:
+    """What the Library tells the owner while themoviedb.org gives nothing. Nothing once the key is another one, or gone."""
+    try:
+        was = json.loads(db.get_state(conn, SAID) or "null")
+    except ValueError:
+        return None
+    if not isinstance(was, dict) or not config.TMDB_KEY or was.get("key") != _mark(config.TMDB_KEY):
+        return None
+    return str(was.get("said") or "") or None
+
+
 _genres: dict[str, dict[int, str]] = {}
 _wait_until = 0.0
+_wait_key = ""                  # the key that has to wait: another one, just saved in Settings, is tried at once
 
 
 def look_up(conn, n: int = 5) -> int:
-    global _wait_until
-    if not config.TMDB_KEY or time.time() < _wait_until:
+    global _wait_until, _wait_key
+    if not config.TMDB_KEY or (time.time() < _wait_until and _wait_key == config.TMDB_KEY):
         return 0
     rows = conn.execute("""SELECT kind, grp, min(coalesce(series, title)) AS title, min(title) AS movie, max(year) AS year FROM library
                            WHERE kind IN ('movie', 'episode') AND grp <> '' AND looked_up IS NULL GROUP BY kind, grp ORDER BY max(added_at) DESC LIMIT %s""", (n,)).fetchall()
+    key = config.TMDB_KEY
     for r in rows:
         tv = r["kind"] == "episode"
         what, name = ("tv", r["title"]) if tv else ("movie", r["movie"])
@@ -401,8 +440,10 @@ def look_up(conn, n: int = 5) -> int:
                 conn.execute("UPDATE library SET looked_up = now() WHERE kind = %s AND grp = %s", (r["kind"], r["grp"]))
         except (requests.RequestException, UnicodeError) as e:    # UnicodeError: a long key goes in a header, which takes plain letters only
             log.info("themoviedb.org: %s", type(e).__name__)      # its message can hold the address, with the key in it
-            _wait_until = time.time() + 1800
+            _wait_until, _wait_key = time.time() + 1800, key
+            db.set_state(conn, SAID, json.dumps({"key": _mark(key), "said": _why(e)}))
             return 0
+    db.set_state(conn, SAID, None)          # it answered, or nothing waits for it: there's nothing to tell
     return len(rows)
 
 
@@ -483,7 +524,9 @@ def front():
         going = _continue(c)
         new = {k: _cards(c, v, sort="added", limit=14) for k, v in KIND.items() if counts.get(v)}
         waiting_ = left(c) if accounts.is_owner() else 0
-    return {"counts": {k: int(counts.get(v, 0)) for k, v in KIND.items()}, "going": going, "recent": new, "waiting": waiting_, "tmdb": bool(config.TMDB_KEY)}
+        why = said(c) if accounts.is_owner() else None      # the key is the owner's to put right
+    return {"counts": {k: int(counts.get(v, 0)) for k, v in KIND.items()}, "going": going, "recent": new, "waiting": waiting_, "tmdb": bool(config.TMDB_KEY),
+            **({"tmdb_said": why} if why else {})}
 
 
 def _continue(c) -> list[dict[str, Any]]:

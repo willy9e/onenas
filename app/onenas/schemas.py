@@ -1656,6 +1656,7 @@ class Library(TypedDict):
     recent: LibRecent
     waiting: int
     tmdb: bool
+    tmdb_said: NotRequired[str]         # for the owner: why themoviedb.org gave nothing at the last try
     going: list[LibGoing]
 
 

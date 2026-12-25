@@ -1681,6 +1681,7 @@ export interface Library {
   recent: LibRecent;
   waiting: number;
   tmdb: boolean;
+  tmdb_said?: string;
   going: LibGoing[];
 }
 
