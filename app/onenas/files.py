@@ -68,20 +68,29 @@ def _in_reach(at: str) -> bool:
     return accounts.in_scope(at) or not accounts._others_home(at, accounts.current()) and accounts._in(at, [_leads(f) for f in accounts.my_folders()])
 
 
-LOCKED_INSIDE = "There's a locked folder inside. Stop locking it first (Settings → Security)"
+def _locked_inside(inside: list[str], done: str) -> HTTPException:
+    """Why a folder stays where it is that has these locked ones in it. The owner is told which they are, and what to do.
+    To anybody else a locked folder isn't there: that it can't be `done` from their account is all they're told."""
+    if not accounts.is_owner():
+        return HTTPException(400, f"That folder can't be {done} from your account")
+    if len(inside) == 1:
+        return HTTPException(400, f"There's a locked folder inside: {inside[0]}. Choose \"Stop locking\" in its menu first")
+    which = ", ".join(inside[:3]) + (f" and {len(inside) - 3} more" if len(inside) > 3 else "")
+    return HTTPException(400, f'There are locked folders inside: {which}. Choose "Stop locking" in their menus first')
 
 
 def _whole(conn, rel: str) -> None:
     """For a folder about to go somewhere with everything in it, as it's asked for and as the one that leads to: not one
     with others' private folders in it (accounts.check_whole), not an account's own, and not one with a locked folder
-    inside (it would be unlocked where it lands)."""
+    inside (it would be unlocked where it lands). A locked one that isn't there any more is in nobody's way: the owner
+    couldn't stop locking it either, as Browse doesn't show it."""
     shut = locked.folders(conn)
     for at in (rel, _leads(rel, shut)):
         accounts.check_whole(at)
         if at == accounts.home_of():
             raise HTTPException(400, "That's your own folder: it stays where it is")
-        if any(accounts._in(f, [at]) for f in shut):
-            raise HTTPException(400, LOCKED_INSIDE)
+        if inside := [f for f in shut if accounts._in(f, [at]) and not _gone(f)]:
+            raise _locked_inside(inside, "renamed, moved or deleted")
 
 
 def _abs(rel):
@@ -251,18 +260,17 @@ def _like(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _still(conn, rel: str, full: str, to: str = "", whole: bool = False) -> None:
+def _still(conn, rel: str, full: str, to: str = "") -> None:
     """Asked again for a folder in its turn, right before it goes: whether the path still leads to the one that was looked
-    at (a link on the way can lead elsewhere by now), and whether it, or where it goes, was locked while this waited.
-    With `whole`, also whether it's one that's put away by now, or a drive of its own."""
+    at (a link on the way can lead elsewhere by now), whether it, one in it, or where it goes, was locked while this
+    waited, and whether it's one that's put away by now, or a drive of its own."""
     if _abs(rel)[1] != full:
         raise organize.Gone(f"source no longer exists: {rel}")
     _guard(conn, rel)
     if to:
         _guard(conn, to)
-    if whole:
-        _whole(conn, rel)
-        _not_drive(conn, rel)
+    _whole(conn, rel)
+    _not_drive(conn, rel)
 
 
 # ---------------------------------------------------------------- Browse
@@ -442,7 +450,7 @@ def to_trash(request: Request, body: dict = Body(...)):
                 # Before its turn, as in rename and move: `full` is where the path led a moment ago (_abs). And once more in it
                 _whole(c, rel)
                 _not_drive(c, rel)
-                organize.move(c, rel, partial(organize.trash_place, c, rel), "folder_trash", check=partial(_still, c, rel, full, whole=True))
+                organize.move(c, rel, partial(organize.trash_place, c, rel), "folder_trash", check=partial(_still, c, rel, full))
                 done += 1
             except organize.Gone:                       # not there any more, as this had to wait for somebody else
                 missing += 1
@@ -687,7 +695,7 @@ def _was_seen(rel: str) -> None:
         if not accounts.in_view(c, was, *inside):
             raise HTTPException(404, NOT_IN_TRASH)
         if shut:
-            raise HTTPException(400, LOCKED_INSIDE)
+            raise _locked_inside(shut, "put back")
     accounts.check_whole(was)
 
 

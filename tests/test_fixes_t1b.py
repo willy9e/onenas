@@ -730,7 +730,8 @@ def test_a_folder_with_a_locked_one_in_it_goes_to_the_trash_and_back(cl, monkeyp
     a, _ = _known("T1/Box/a.jpg"), _known("T1/Box/Private/p.jpg")
     before = _knows(a)
     assert cl.post("/api/locked", json={"path": "T1/Box/Private"}).status_code == 200
-    assert cl.post("/api/fs/trash", json={"folders": ["T1/Box"]}).json() == {"trashed": 0, "errors": [f"T1/Box: {files.LOCKED_INSIDE}"]}
+    said = "T1/Box: There's a locked folder inside: T1/Box/Private. Choose \"Stop locking\" in its menu first"
+    assert cl.post("/api/fs/trash", json={"folders": ["T1/Box"]}).json() == {"trashed": 0, "errors": [said]}
     for way in ("the Trash page", "Undo"):
         with monkeypatch.context() as m:
             m.setattr(files, "_whole", lambda c, rel: None)

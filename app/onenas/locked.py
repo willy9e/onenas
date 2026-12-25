@@ -98,15 +98,22 @@ def list_locked(request: Request):
 def lock(request: Request, body: dict = Body(...)):
     _owner()
     rel = organize.safe_rel(str(body.get("path") or "").strip("/"), exact=True)
-    if not rel or not os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
+    if not rel:
         raise HTTPException(400, "Pick a folder inside OneNAS")
-    with db.connect() as c:
-        lst = folders(c)
-        if is_locked(c, rel, lst):
-            return {"folders": lst}
-        lst = [f for f in lst if not f.startswith(rel + "/")] + [rel]
-        db.set_state(c, "locked_folders", json.dumps(sorted(lst)))
-        n = forget(c, rel)
+    try:
+        # In its turn: it, or a folder it's in, may be on its way to another place (to another drive that takes a while),
+        # and the old one would be locked
+        with organize.on_its_way(rel), db.connect() as c:
+            if not os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
+                raise HTTPException(400, "Pick a folder inside OneNAS")
+            lst = folders(c)
+            if is_locked(c, rel, lst):
+                return {"folders": lst}
+            lst = [f for f in lst if not f.startswith(rel + "/")] + [rel]
+            db.set_state(c, "locked_folders", json.dumps(sorted(lst)))
+            n = forget(c, rel)
+    except organize.MoveError as e:
+        raise HTTPException(409, str(e)) from None
     activity.log("security", f"Locked {rel} (forgot {n} indexed file{'s' if n != 1 else ''})", request)
     return {"folders": sorted(lst), "forgot": n}
 
