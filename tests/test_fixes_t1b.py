@@ -510,6 +510,34 @@ def test_what_waits_in_review_for_a_file_in_the_trash_follows_its_accounts_new_n
     assert bea.post(f"/api/suggestions/{said[0]}/approve", json={}).json() == {"to_path": "Users/Bea/Filed/a.jpg"} and _at("Users/Bea/Filed/a.jpg") == a
 
 
+def test_what_was_suggested_follows_the_new_name_also_when_its_file_is_put_back_right_then(cl, monkeypatch):
+    """The file is only just back, and what's known about it is put into the index again at the very moment the new name is
+    written down (accounts._home_renamed): what's kept comes first there, so that it's among the others by then."""
+    from onenas import accounts, files, organize
+    uid = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
+    a = _known("Users/Ann/a.jpg")
+    before = _knows(a)
+    _trash(cl, a)
+    with monkeypatch.context() as m:
+        m.setattr(organize, "put_back", lambda *a: 0)
+        _restore(cl, "_to_delete/Users/Ann/a.jpg")
+        time.sleep(0.2)
+    real, met = accounts._home_renamed, []
+
+    class Meanwhile:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, sql, *args):
+            if "UPDATE trash_kept" in sql and not met:
+                files._finish()
+                met.append(_at("Users/Bea/a.jpg"))
+            return self.conn.execute(sql, *args)
+    monkeypatch.setattr(accounts, "_home_renamed", lambda conn, *a: real(Meanwhile(conn), *a))
+    assert cl.put(f"/api/accounts/{uid}", json={"name": "Bea"}).status_code == 200
+    assert met == [a] and _kept() == [] and _knows(a) == _renamed(before, "Ann", "Bea")
+
+
 def test_nothing_waits_in_review_to_go_into_a_folder_that_was_locked_meanwhile(cl):
     """Locking a folder takes away what waits in Review to go in there: nobody could say yes to it, and it names the
     folder (locked.forget). What was suggested for a file in the Trash is kept with it, and came back all the same."""

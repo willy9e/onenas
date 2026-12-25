@@ -320,10 +320,8 @@ def _home_renamed(conn, old: str, new: str) -> None:
     """A home folder has another name now: what's written down of the files that were in it follows, as the index
     does. By these paths an account is shown what it put in the Trash, moved, or has waiting in Review. Left as they
     were, it would lose sight of all that, and who gets the old name next would see it."""
-    for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path"),
-                       ("upload_links", "folder")):
-        conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", (new, len(old) + 1, _esc(old) + "/%"))
-    # And what's kept about those in the Trash says where they were: that's how it's forgotten when a folder is locked (locked.forget)
+    # What's kept about those in the Trash says where they were, too: that's how it's forgotten when a folder is locked
+    # (locked.forget). It goes first: what's put back at this very moment is among the others by the time those follow
     conn.execute("UPDATE trash_kept SET item = jsonb_set(item, '{path}', to_jsonb(%s || substr(item->>'path', %s))) WHERE item->>'path' LIKE %s",
                  (new, len(old) + 1, _esc(old) + "/%"))
     # What was suggested for one comes back to Review with it
@@ -332,6 +330,9 @@ def _home_renamed(conn, old: str, new: str) -> None:
     conn.execute(f"""UPDATE trash_kept SET linked = jsonb_set(linked, '{{suggestions}}', (
                          SELECT jsonb_agg(s || jsonb_build_object({to}) ORDER BY n) FROM jsonb_array_elements(linked->'suggestions') WITH ORDINALITY AS e(s, n)))
                      WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(linked->'suggestions') s WHERE s->>'from_path' LIKE %(like)s OR s->>'to_path' LIKE %(like)s)""", was)
+    for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path"),
+                       ("upload_links", "folder")):
+        conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", (new, len(old) + 1, _esc(old) + "/%"))
 
 
 # ---------------------------------------------------------------- the owner manages accounts
