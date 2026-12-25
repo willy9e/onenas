@@ -2,6 +2,7 @@
 The web app has no tests of its own, so what only a browser runs is pinned here by reading its source (as
 test_fixes_x9.py does), and whatever it leans on at the NAS is run for real."""
 import os
+import re
 
 import pytest
 
@@ -13,6 +14,12 @@ T7 = "/mnt/@usb/sdc1"
 
 def _src(name):
     with open(os.path.join(ROOT, "app", "web", "src", name)) as f:
+        return f.read()
+
+
+def _static(name):
+    """A file the web app is served with as it is (its styles)."""
+    with open(os.path.join(ROOT, "app", "onenas", "static", name), encoding="utf-8") as f:
         return f.read()
 
 
@@ -133,3 +140,20 @@ def test_a_volume_on_the_list_thats_inside_the_main_folder_now_has_a_tick_of_its
     # and taking it off, which the page asks about as for any other volume, is what the NAS does take
     assert nas.post("/api/storage/drives", json={"drives": []}).status_code == 200
     assert nas.get("/api/storage").json()["drives"] == []
+
+
+# ---------------------------------------------------------------- a toolbar's buttons
+def test_a_toolbars_buttons_go_on_to_a_second_line_when_they_dont_fit():
+    """Browse has up to ten buttons on the right of its toolbar. In a window some 1,000 px wide, and on a phone, they stayed on
+    one line that ran off the page's right edge, and the whole page could be pushed sideways. System check had the answer,
+    for itself alone."""
+    css = _static("app.css")
+    assert ".row{display:flex;gap:8px;align-items:center}" in css                 # a row is one line, wherever else it's used
+    # a toolbar's own buttons on the right go on to the next line, and stay on the right there
+    assert "\n.toolbar>.right.row{flex-wrap:wrap;justify-content:flex-end}\n" in css
+    assert css.index("\n.toolbar{display:flex;") < css.index("\n.toolbar>.right.row{")
+    # that's where Browse has them, and the other pages with buttons on the right of their toolbar
+    bar = _part(_src("browse.ts"), '<div class="toolbar">', "\n    ${dfold.length")
+    assert '\n      <span class="right row">${layoutButtons()}' in bar and bar.count("<div") == 1
+    for name in ("albums.ts", "search.ts", "trash.ts", "pdf.ts", "status.ts", "people.ts"):
+        assert '<span class="right row">' in _src(name), name

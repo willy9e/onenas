@@ -69,6 +69,9 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stro
 .facet .two{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .facet .two input{width:100%;padding:6px 8px;font-size:13px}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+/* A toolbar's buttons on the right go on to a second line when there are more than fit beside each other (Browse has ten): in a
+   window some 1,000 px wide, and on a phone, the one line of them ran off the page's edge, and the page could be pushed sideways */
+.toolbar>.right.row{flex-wrap:wrap;justify-content:flex-end}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;padding:2px 9px;border-radius:12px;background:var(--chip);color:var(--accent);border:0}
 .chip.cat{background:transparent;border:1px solid var(--accent)}
