@@ -48,8 +48,8 @@ private struct ReadableWidth: ViewModifier {
         // iOS's bars down one side, a margin that leaves those out was lost to them there, and the cards
         // ran up to the bars with their corners cut off.
         content
-            .contentMargins(.leading, ReadableRoom.margin(in: room.width, most: most, inset: room.leading) ?? margin, for: .scrollContent)
-            .contentMargins(.trailing, ReadableRoom.margin(in: room.width, most: most, inset: room.trailing) ?? margin, for: .scrollContent)
+            .contentMargins(.leading, ReadableRoom.margin(in: room.width, most: most, inset: room.leading) ?? margin.map { $0 + room.leading }, for: .scrollContent)
+            .contentMargins(.trailing, ReadableRoom.margin(in: room.width, most: most, inset: room.trailing) ?? margin.map { $0 + room.trailing }, for: .scrollContent)
             .onGeometryChange(for: Room.self) {
                 Room(width: $0.size.width, leading: $0.safeAreaInsets.leading, trailing: $0.safeAreaInsets.trailing)
             } action: { room = $0 }
