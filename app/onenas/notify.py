@@ -273,7 +273,13 @@ def watch_alerts(conn):
     watched = conn.execute("SELECT id, name, params, watch_last_id FROM saved_searches WHERE watch").fetchall()
     if not watched:
         return out
+    from . import prefs
     from .routes import common
+    # Search's options, "Never show these kinds" and categories: the search page leaves those out unless the search itself
+    # asks for a kind, an ending or a category (withDefaults in search.ts). The bell counts what that page lists, so it does
+    # the same. Saved searches are everybody's, and the alerts are the owner's: so are the options
+    mine = prefs.owner_prefs(conn)
+    no_kinds, no_categories = (",".join(str(x) for x in mine.get(k) or []) for k in ("search.exclude_kinds", "search.exclude_categories"))
     for s in watched:
         last = s["watch_last_id"]
         first = conn.execute("SELECT min(id) AS m FROM items WHERE id > %s AND added_at > now() - make_interval(days => %s)",
@@ -287,8 +293,10 @@ def watch_alerts(conn):
         if not first:
             continue
         p: dict[str, Any] = {k: str(v) for k, v in (s["params"] or {}).items() if k in WATCH_KEYS}   # its filters, as text
+        usual = {**({"not_kind": no_kinds} if no_kinds and not (p.get("kind") or p.get("ext")) else {}),
+                 **({"not_category": no_categories} if no_categories and not p.get("category") else {})}
         try:
-            where, params = common.build_where(common._filters(**{**p, "q": p.get("q", "").strip(), "_kw_filter": True}))
+            where, params = common.build_where(common._filters(**{**p, **usual, "q": p.get("q", "").strip(), "_kw_filter": True}))
             new = conn.execute(f"""WITH told AS (INSERT INTO watch_told (search_id, item_id)
                                                  SELECT %s, id FROM items WHERE id > %s AND added_at > now() - make_interval(days => %s) {where}
                                                  ON CONFLICT DO NOTHING RETURNING item_id)

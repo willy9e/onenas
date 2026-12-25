@@ -707,3 +707,28 @@ def test_an_automation_still_puts_its_own_suggestion_in_the_place_of_the_ais(cl,
     r = _quiet(cl).post(f"/api/suggestions/{sid}/approve", json={})
     assert r.status_code == 200 and met == [1], (r.status_code, r.text[:200], met)
     assert _rows("SELECT path, tags FROM items WHERE id = %s", item) == [{"path": "Y4/Bills/duke in may.pdf", "tags": ["duke"]}]
+
+
+# ---------------------------------------------------------------- watched searches and Search's options
+def test_a_watched_search_counts_what_the_search_page_lists(cl):
+    """Search's options say "Never show these kinds", or categories, and the search page leaves them out unless the search
+    itself asks for a kind, an ending or a category. A saved search with its bell on counted them all the same: the alert
+    said "2 new" and named a file, and the page it led to showed one."""
+    assert cl.put("/api/prefs", json={"search.exclude_kinds": ["archive"], "search.exclude_categories": ["Finance"]}).status_code == 200
+    for name, looks_for in (("Backups", {"q": "backup"}), ("Zips", {"ext": "zip"}), ("Archives", {"kind": "archive"}), ("Money", {"category": "Finance"}),
+                            ("Paid backups", {"q": "backup", "category": "Finance"})):
+        _saved(cl, name, bell=True, **looks_for)
+    assert _look() == []
+    _file("Y4/backup notes.pdf", text_content="backup of the laptop", title="Backup notes")
+    _file("Y4/backup.zip", text_content="backup of the laptop", title="Backup archive")
+    _file("Y4/backup drive.pdf", text_content="backup drive, paid", title="Backup drive receipt", category="Finance")
+    # the page's own request for "backup", with the options (withDefaults in search.ts)
+    page = cl.get("/api/search", params={"q": "backup", "not_kind": "archive", "not_category": "Finance"}).json()["results"]
+    assert [x["name"] for x in page] == ["backup notes.pdf"]
+    # and whoever asks for .zip files, for archives or for that category wants to hear of them, left out or not
+    assert dict(_look()) == {"1 new in “Backups”": "Backup notes", "1 new in “Zips”": "Backup archive", "1 new in “Archives”": "Backup archive",
+                             "1 new in “Money”": "Backup drive receipt", "1 new in “Paid backups”": "Backup drive receipt"}
+    assert _look() == []                                               # and nothing is told twice
+    # the options are the search page's of this moment: without them, what was left out is news after all
+    assert cl.put("/api/prefs", json={"search.exclude_kinds": [], "search.exclude_categories": []}).status_code == 200
+    assert _look() == [("2 new in “Backups”", "Backup drive receipt, Backup archive")] and _look() == []
