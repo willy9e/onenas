@@ -934,3 +934,44 @@ def test_a_check_whose_result_couldnt_be_written_down_is_said_once_it_can(tmp_pa
         os.killpg(p.pid, signal.SIGKILL)
         p.wait()
 
+
+# ---------------------------------------------------------------- adding a cloud drive
+def _add(cl, **more):
+    return cl.post("/api/cloud", json={"name": "GDrive", "type": "drive", "token": TOKEN, **more})
+
+
+@pytest.mark.parametrize("dest, why", [
+    ("_to_delete/Cloud", "OneNAS keeps that folder for itself"), ("_originals", "OneNAS keeps that folder for itself"), ("_originals/Drive", "OneNAS keeps that folder for itself"),
+    (".onenas-versions/x", "OneNAS keeps that folder for itself"), ("Docs/.onenas-upload-1", "OneNAS keeps that folder for itself"),
+    ("@eaDir/Cloud", "The NAS keeps that folder for itself"), ("Private/Cloud", "That's in a locked folder"),
+    ("Docs/letter.txt", "Docs/letter.txt is a file, and files can only go into a folder"), ("Docs/letter.txt/Cloud", "Docs/letter.txt is a file, and files can only go into a folder")])
+def test_a_cloud_drives_folder_cant_be_one_that_scans_pass_by(own, dest, why):
+    """The folder on the NAS that a cloud drive is copied into could be typed as the Trash, the originals of scans or a hidden
+    folder of OneNAS's own. Each copy then said it went well, and its files were nowhere in OneNAS: scans pass those by, and
+    what's in the Trash's folder is cleared with it."""
+    from onenas import cloud, db
+    _write("Docs/letter.txt")
+    with db.connect() as c:
+        db.set_state(c, "locked_folders", json.dumps(["Private"]))
+    r = _add(own, dest=dest)
+    assert r.status_code == 400 and r.json()["detail"] == f"The NAS folder can't be {dest}. {why}", r.text
+    with db.connect() as c:
+        assert cloud.remotes(c) == []
+    assert not os.path.lexists(_full(dest)) or dest == "Docs/letter.txt"       # and nothing was made for it
+
+
+def test_a_cloud_drive_is_still_added_where_its_files_are_seen(own, monkeypatch):
+    from onenas import cloud, db
+    _write("Docs/letter.txt")
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": "Vol2"}]))         # a drive that was added: its folders are places like any other
+    for name, dest, at in (("GDrive", None, "Cloud/GDrive"), ("Second", "Docs/From the cloud", "Docs/From the cloud"), ("Third", "Vol2/Cloud", "Vol2/Cloud"),
+                           ("Fourth", "/Docs//", "Docs")):
+        r = _add(own, name=name, **({"dest": dest} if dest else {}))
+        assert r.status_code == 200 and r.json()["dest"] == at, (name, r.text)
+    # One that's on the list from before goes on as it did: it's for its owner to move
+    with db.connect() as c:
+        cloud.save_remotes(c, [{"name": "Old", "type": "drive", "token": json.loads(TOKEN), "folder": "", "dest": "_originals/Old", "id": "0ld"}])
+    _copied(monkeypatch, lambda folder: _put(folder, "a.txt"))
+    assert os.path.exists(_full("_originals/Old/a.txt"))
+    assert [(d["name"], d["dest"], d["status"]["ok"]) for d in own.get("/api/connections").json()["cloud"]] == [("Old", "_originals/Old", True)]

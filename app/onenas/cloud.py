@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timezone
 
 import requests
+from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 from . import config, db, organize
@@ -114,6 +115,15 @@ def add(conn, body):
     dest = organize.safe_rel(body.get("dest") or f"Cloud/{name}")
     if not dest:
         raise CloudError("The NAS folder must be inside your OneNAS folder")
+    # Nor a folder that OneNAS or the NAS keeps for itself (the Trash, the originals of scans), a locked one or a file's
+    # name: as for a phone's folder (files._into). Each copy would say it went well, with its files nowhere in OneNAS,
+    # since scans pass those by, and in the Trash's folder cleared away with it. Asked when a drive is added: one that's
+    # on the list goes on as it did.
+    from . import files
+    try:
+        files._into(conn, dest)
+    except HTTPException as e:
+        raise CloudError(f"The NAS folder can't be {dest}. {e.detail}")
     tok = parse_token(body.get("token"))
     r = {"name": name, "type": typ, "token": tok, "folder": (body.get("folder") or "").strip().strip("/"), "dest": dest,
          "id": secrets.token_hex(4)}     # tells it from another one of its name: the token changes, and the rest can be the same
