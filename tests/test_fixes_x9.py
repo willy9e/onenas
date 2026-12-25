@@ -616,8 +616,11 @@ def test_a_feature_thats_turned_off_isnt_called_on(cl, monkeypatch):
     from onenas import meaning
     monkeypatch.setattr(meaning, "ready", lambda: True)
     assert cl.put("/api/settings", json={"meaning_search": False}).status_code == 200
-    r = cl.get("/api/meaning").json()
-    assert r["ready"] is True and r["on"] is False
+    try:
+        r = cl.get("/api/meaning").json()
+        assert r["ready"] is True and r["on"] is False
+    finally:                                    # the test files after this one count on it, as it is on a new NAS
+        assert cl.put("/api/settings", json={"meaning_search": True}).status_code == 200
     assert 'm?.ready && m.on ? "on"' in _part(_src("settings.ts"), "export async function doneChecks()", "\n}")
     none = _part(_src("storage.ts"), "if (!st || !st.available) return ", "const sys = ")
     assert '${st?.main ? `<p class="small">The main folder is <code>${esc(st.main)}</code>.</p>` : ""}' in none
