@@ -69,17 +69,60 @@ turns on what you want and connects Immich, email and the rest.
 Run the same command again any time to repair or reinstall. Your settings, database and index are
 kept.
 
-### Option 2: your NAS's Docker app (Container Manager, Portainer, …)
+### Option 2: paste a YAML file into your NAS's Docker app
 
-1. Download this repository (Code → Download ZIP) and unzip it into your app-data folder, named
-   `onenas`. Common app-data folders: Synology/UGREEN/Asustor `/volume1/docker`, QNAP
-   `/share/Container`, Unraid `/mnt/user/appdata`, TrueNAS SCALE `/mnt/<pool>/apps`.
-2. Copy `.env.example` to `.env` and edit the first block: `NAS_ROOT` (the folder to organize),
-   `APPDATA`, `DB_PASSWORD` (any long random text), `VOLUME_ROOT` and `TZ`.
-3. Create the folders `postgres`, `cache` and `state` inside `onenas`.
-4. Create a project (Synology Container Manager → Project, UGREEN Docker → Project, Portainer →
-   Stacks) from `docker-compose.yml` in that folder, and start it. It builds the images the first
-   time.
+For UGREEN's Docker app, Synology's Container Manager, Portainer and others that take a Docker Compose
+file. No SSH and nothing to download first.
+
+1. In the Docker app, create a project (Portainer calls it a stack) named `onenas-install`.
+2. Paste this in ([`onenas-install.yml`](onenas-install.yml)) and change the lines marked `<--`:
+
+```yaml
+# Installs OneNAS from your NAS's Docker app: paste this in as a new project called onenas-install,
+# change the lines marked "<--" and start it. It sets everything up in APPDATA/onenas, starts OneNAS's
+# own containers and then stops, which is normal: its log ends with the address to open.
+# Start it again any time to repair OneNAS or bring it up to date; your settings and index are kept.
+name: onenas-install
+services:
+  install:
+    image: docker:29-cli
+    restart: "no"
+    network_mode: host          # to see when OneNAS answers, and at which address
+    environment:
+      NAS_ROOT: /volume1/your-folder      # <-- the folder to organize
+      APPDATA: /volume1/docker            # <-- where your containers keep their data (it has to exist)
+      ONENAS_PORT: "8484"                 # <-- the port for the web page
+      TZ: UTC                             # <-- your time zone, like America/New_York
+      NONINTERACTIVE: "1"
+    volumes:
+      # <-- The volume both folders are on, the same on each side of the colon. If they're on
+      #     different volumes, add a line for the other one.
+      - /volume1:/volume1
+      # Lets it build and start OneNAS's containers
+      - /var/run/docker.sock:/var/run/docker.sock
+    command:
+      - sh
+      - -c
+      - >-
+        apk add --no-cache bash &&
+        wget -qO /install.sh https://raw.githubusercontent.com/willy9e/onenas/main/install.sh &&
+        bash /install.sh
+```
+
+3. Start it. The first time takes 5 to 15 minutes; the project's log shows how far it is and ends with
+   the address to open, `http://your-nas:8484`.
+
+`onenas-install` then stops, and OneNAS runs in containers of its own, in a project called `onenas`. You
+can delete `onenas-install`, or keep it and start it again to repair OneNAS. Updates install from
+Settings → Updates.
+
+- **On a UGREEN**, a shared folder is `/volume1/<its name>`. Your personal folder is `/home/<you>`: to
+  organize that one, also add `- /home:/home` under `volumes:`.
+- **On other NASes**, `/volume1` and `/volume1/docker` are also right for Synology and Asustor. On QNAP use
+  `/share` and `/share/Container`, on Unraid `/mnt/user` and `/mnt/user/appdata`, on TrueNAS SCALE
+  `/mnt/<pool>` and `/mnt/<pool>/apps`.
+- It's given Docker's socket, which is full control of Docker, because it builds and starts the other
+  containers. OneNAS's updater has it for the same reason.
 
 ### Option 3: by hand on any Linux machine
 

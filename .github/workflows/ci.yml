@@ -136,6 +136,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - run: timeout 1500 bash tests/remote_smoke.sh
 
+  install-yaml:
+    # The YAML people paste into their NAS's Docker app, with real Docker: installs this branch from GitHub
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - run: timeout 2400 bash tests/install_yaml_smoke.sh
+        env:
+          REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+
   upkeep:
     # Health checks, the document reader's rest, restarts of what hangs, and volumes on LVM, with real Docker
     runs-on: ubuntu-latest
@@ -156,7 +166,7 @@ jobs:
   tag:
     # Each version gets its tag on main, so a NAS downloads add-ons from exactly its own version
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [web, test, docker, remote, upkeep]
+    needs: [web, test, docker, remote, upkeep, install-yaml]
     runs-on: ubuntu-latest
     permissions:
       contents: write
