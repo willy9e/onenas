@@ -117,7 +117,7 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
   if (!same) { player.shuffle = false; player.orig = undefined; }
   // Where to start and whether its place is kept are for each file anew: one that hadn't loaded yet (its disk was
   // waking up) would hand its place to this one, or have 0:00 saved over the place this one is at
-  player.long = false; player.resumeAt = how?.at ?? null;
+  player.long = false; player.resumeAt = how?.at ?? null; player.kept = undefined;
   let bar = $maybe("#player");
   if (!bar) {
     bar = document.createElement("div"); bar.id = "player"; bar.className = "player";
@@ -169,12 +169,16 @@ export const LONG_GENRES = /audiobook|podcast|spoken|lecture|speech/i;
 
 export const isLong = (x: Item, dur: number) => /\.m4b$/i.test(x.name || "") || LONG_GENRES.test(x.genre || "") || dur >= 20 * 60;
 
-/** Another file is about to play: the place in the one playing until now is kept, as Pause keeps it. The audio itself says
- *  nothing when it's handed another file. One that has just ended is kept as finished already */
+/** Another file is about to play, or the player closed: the place in the one playing until now is kept, as Pause keeps it. The
+ *  audio itself says nothing when it's handed another file. One that has just ended is kept as finished already, and one
+ *  that's paused was kept then: once more would take back a "Mark as finished" that was pressed since */
 function leaveOff() {
   const au = $maybe<HTMLAudioElement>("#player audio");
-  if (au && !au.ended) savePos(false);
+  if (au && !au.ended && !(au.paused && isKept(au.currentTime))) savePos(false);
 }
+
+/** Whether this is the place the NAS was last told of for what's in the player */
+const isKept = (at: number) => S.player?.kept != null && Math.abs(at - S.player.kept) < 1;
 
 /** Go on with a book that's in the player already. It knows the place there to the second; the NAS is told of it now and
  *  then. False when that part isn't the one in the player, or has come to its end there */
@@ -188,8 +192,9 @@ export function playOn(id: number) {
 export function savePos(done: boolean) {
   const p = S.player, au = $maybe<HTMLAudioElement>("#player audio"); if (!p || !p.cur || !au || !p.long) return;
   p.saved = Date.now();
-  if (p.book) { api(`/api/library/progress/${p.cur.id}`, { method: "PUT", body: done ? { done: true } : { position: au.currentTime, duration: au.duration || null } }).catch(() => {}); return; }
-  api(`/api/music/position/${p.cur.id}`, { method: "PUT", body: { position: done ? au.duration : au.currentTime, duration: au.duration || null } }).catch(() => {});
+  const at = au.currentTime, told = () => { p.kept = at; };
+  if (p.book) { api(`/api/library/progress/${p.cur.id}`, { method: "PUT", body: done ? { done: true } : { position: at, duration: au.duration || null } }).then(told).catch(() => {}); return; }
+  api(`/api/music/position/${p.cur.id}`, { method: "PUT", body: { position: done ? au.duration : at, duration: au.duration || null } }).then(told).catch(() => {});
 }
 
 export function pickPlaylist(ids: number[]) {
@@ -237,7 +242,7 @@ export const actions = {
     await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { ids } }); render(); }),
   muPrev: () => { const p = S.player; if (!p) return; const au = $maybe<HTMLAudioElement>("#player audio"); if (au && au.currentTime > 3) au.currentTime = 0; else if (p.i > 0) playQueue(p.queue, p.i - 1); },
   muSkip: el => { const a = $maybe<HTMLAudioElement>("#player audio"); if (a) a.currentTime = Math.max(0, a.currentTime + Number(el.dataset.s)); },
-  muClose: () => { savePos(false); clearTimeout(S.player?.sleep); const b = $maybe("#player"); if (b) { b.querySelector("audio")?.pause(); b.remove(); } document.body.classList.remove("hasplayer"); S.player = null; },
+  muClose: () => { leaveOff(); clearTimeout(S.player?.sleep); const b = $maybe("#player"); if (b) { b.querySelector("audio")?.pause(); b.remove(); } document.body.classList.remove("hasplayer"); S.player = null; },
   muOrganize: () => guard(async () => {
     const r = await api<{ suggested: number }>("/api/music/organize", { method: "POST" });
     toast(r.suggested ? `${r.suggested.toLocaleString()} suggestion${r.suggested === 1 ? "" : "s"} waiting in Review. Nothing moves until you approve.` : "Your audio files are already where they belong.", 5000);

@@ -289,6 +289,31 @@ def test_starting_another_file_keeps_the_place_in_the_one_playing():
     assert loaded.rfind("p.long = false;", 0, ask) > loaded.index("p.long = p.book || ") and ".finally(() => { p.long = true; })" in loaded[ask:]
 
 
+def test_a_paused_books_place_isnt_told_again_when_the_player_is_left(cl):
+    """Pausing a book tells the NAS its place. Told once more when a song was started or the player closed, it took back a "Mark as
+    finished" that had been pressed in between: any place but the end says that the book isn't finished."""
+    from onenas import db
+    book = _file("X10/Audiobooks/Night Ferry.m4b")
+    with db.connect() as c:
+        c.execute("INSERT INTO library (item_id, kind, path, title, grp) SELECT id, 'audiobook', path, 'Night Ferry', path FROM items WHERE id = %s", (book,))
+    done = lambda: cl.get("/api/library/audiobooks/one", params={"id": book}).json()["files"][0]["done"]
+    place = {"position": 600.0, "duration": 3600.0}
+    cl.put(f"/api/library/progress/{book}", json=place)
+    cl.post("/api/library/seen", json={"ids": [book], "done": True})
+    assert done() is True
+    cl.put(f"/api/library/progress/{book}", json=place)
+    assert done() is False
+    js = _page("music.ts")
+    leave = _between(js, "function leaveOff(", "\n}\n")
+    assert "!(au.paused && isKept(au.currentTime))" in leave
+    assert "leaveOff();" in js[js.index("  muClose: "):].split("\n")[0]
+    # kept is what the NAS has answered to: a place that couldn't be told at the pause is told when the player's left
+    save = _between(js, "export function savePos(", "\n}\n")
+    assert "told = () => { p.kept = at; };" in save and save.count(".then(told).catch(") == 2
+    # and it's one file's: the next one, paused at the same second, has its own to tell
+    assert "player.kept = undefined;" in _between(js, "export function playQueue(", "let bar = ")
+
+
 def test_listen_goes_on_where_the_book_is_by_now():
     """The player goes on below a book's page. Pressing Carry on there again, an hour later, started at the place, and in the part,
     the book was at when the page was opened."""
