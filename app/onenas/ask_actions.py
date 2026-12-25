@@ -410,13 +410,13 @@ def undo(aid: int, request: Request):
         a = c.execute("SELECT * FROM ask_actions WHERE id = %s AND undone_at IS NULL", (aid,)).fetchone()
         if not a:
             raise HTTPException(404, "Nothing to undo")
-        n = 0
+        n = mine = 0            # how many files went back, and how many of them now: somebody else may be undoing it too
         skipped: list[dict[str, Any]] = []
         # What of it is out of this account's sight stays as it is, and can be taken back by who may see it
         if a["kind"] == "move":
             from . import rename
             back = rename.undo_batch(a["batch"])       # only the moves not yet undone, so a second try does just the rest
-            n, skipped = back["done"], back["skipped"]
+            n, mine, skipped = back["done"], back["mine"], back["skipped"]
             left = bool(c.execute("SELECT 1 FROM moves WHERE batch = %s AND undone_at IS NULL LIMIT 1", (a["batch"],)).fetchone())
         else:
             # Only what the change did goes back: the one tag it added (the rest of the list may have been
@@ -443,12 +443,13 @@ def undo(aid: int, request: Request):
                     cur = c.execute(f"UPDATE items SET category = %s, {mark} WHERE id = %s AND category IS NOT DISTINCT FROM %s",
                                     (x.get("category"), *was, x["id"], a["target"]))
                 n += cur.rowcount
+            mine = n
             _pass_on(c, a, items)
             if left:                # what's still to be taken back, so that a second go leaves these alone
                 c.execute("UPDATE ask_actions SET items = %s WHERE id = %s", (Jsonb(rest), aid))
         if not left:
             c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
-    if n:
+    if mine:
         activity.log("move" if a["kind"] == "move" else "settings",
                      f"Undid an Ask change ({n:,} of {_files(n + len(skipped))})" if skipped else f"Undid an Ask change ({_files(n)})", request)
     return {"undone": n, "skipped": skipped}

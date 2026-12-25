@@ -1,6 +1,7 @@
 """Names: those the AI suggests, those people type, and those that are looked up with a pattern. And what Browse is
 answered when there was nothing to do. Each test here failed before its fix."""
 import os
+import threading
 from urllib.parse import urlparse
 
 import pytest
@@ -346,3 +347,64 @@ def test_a_name_left_as_it_is_asks_for_nothing():
         asks = js[js.index(f"\n  {action}:"):js.index(f"\n  {following}:")]
         assert ", old); if (!n || n === old || n.trim() === old) return;" in asks, action
         assert "name: n.trim()" in asks, action
+
+
+# ---------------------------------------------------------------- "Undo all" pressed twice
+def _renamed(cl, *names):
+    """Files renamed in one go. The batch's id."""
+    r = cl.post("/api/rename/apply", json={"ids": [_file(f"Rn/{n}.txt", n.encode()) for n in names], "pattern": "new {name}"}).json()
+    assert r["done"] == len(names) and _here("Rn") == [f"new {n}.txt" for n in names]
+    return r["batch"]
+
+
+def _twice(monkeypatch, press, each=0.3):
+    """What two presses are answered, when the second comes while the first is at its first file and takes `each` seconds over
+    every one: [the first, the second]."""
+    from onenas import organize
+    undo, said, first = organize.undo, {}, []
+    second = threading.Thread(target=lambda: said.update(second=press()), daemon=True)
+
+    def slow(c, move):
+        if not first:
+            first.append(threading.get_ident())
+            second.start()
+        if threading.get_ident() == first[0]:
+            second.join(each)
+        return undo(c, move)
+    with monkeypatch.context() as m:
+        m.setattr(organize, "undo", slow)
+        said["first"] = press()
+        second.join(20)
+    return [said["first"], said["second"]]
+
+
+def test_undo_all_pressed_twice_at_once_puts_them_back_for_both(cl, monkeypatch):
+    """On two devices, or again because the answer was slow: one of the two was told that its files were skipped, "move not
+    found or already undone", as if they couldn't be put back."""
+    batch = _renamed(cl, "a", "b", "c")
+    assert _twice(monkeypatch, lambda: cl.post(f"/api/moves/batch/{batch}/undo").json()) == [{"done": 3, "skipped": []}] * 2
+    assert _here("Rn") == ["a.txt", "b.txt", "c.txt"]
+    # they went back once, and that's what the activity log says
+    assert [x["detail"] for x in _rows("SELECT detail FROM activity WHERE detail LIKE 'Undid%%'")] == ["Undid a bulk rename or move (3 files)"]
+
+
+def test_a_change_made_by_asking_undone_twice_at_once_is_undone_for_both(cl, monkeypatch):
+    for n in ("a", "b", "c"):
+        _file(f"In/duke {n}.txt", n.encode())
+    _folder("Duke")
+    ids = [x["id"] for x in _rows("SELECT id FROM items ORDER BY id")]
+    r = cl.post("/api/ask/apply", json={"text": "move all duke into Duke", "ids": ids}).json()
+    assert r["done"] == 3 and len(_here("Duke")) == 3, r
+    assert _twice(monkeypatch, lambda: cl.post(f"/api/ask/actions/{r['action_id']}/undo").json()) == [{"undone": 3, "skipped": []}] * 2
+    assert len(_here("In")) == 3 and _here("Duke") == [] and _rows("SELECT 1 FROM ask_actions WHERE undone_at IS NULL") == []
+    assert [x["detail"] for x in _rows("SELECT detail FROM activity WHERE detail LIKE 'Undid%%'")] == ["Undid an Ask change (3 files)"]
+
+
+def test_nobody_waits_for_hours_for_somebody_elses_undo(cl, monkeypatch):
+    """Files that go back to another drive are copied, which can take that long. What's back by then counts all the same."""
+    from onenas import organize
+    batch = _renamed(cl, "a", "b", "c")
+    monkeypatch.setattr(organize, "TURN", 1)
+    first, second = _twice(monkeypatch, lambda: cl.post(f"/api/moves/batch/{batch}/undo").json(), each=0.7)
+    assert first == {"done": 3, "skipped": []} and _here("Rn") == ["a.txt", "b.txt", "c.txt"]
+    assert second["done"] == 1 and [x["reason"] for x in second["skipped"]] == [organize.BUSY] * 2

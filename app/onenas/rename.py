@@ -5,8 +5,13 @@ is a move in History, all with one batch id, so the whole rename can be undone i
 import os
 import posixpath
 import re
+import time
 import uuid
+import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
@@ -122,25 +127,54 @@ def apply(request: Request, body: dict = Body(...)):
 @router.post("/api/moves/batch/{batch}/undo")
 def undo(batch: str, request: Request):
     r = undo_batch(batch)
-    done, left = r["done"], len(r["skipped"])
-    if done:
-        some = f"{done:,} of " if left else ""
-        activity.log("move", f"Undid a bulk rename or move ({some}{_files(done + left)})", request)
-    return r
+    total, mine = r["done"] + len(r["skipped"]), r["mine"]
+    if mine:
+        some = f"{mine:,} of " if mine < total else ""
+        activity.log("move", f"Undid a bulk rename or move ({some}{_files(total)})", request)
+    return {"done": r["done"], "skipped": r["skipped"]}
 
 
-def undo_batch(batch: str):
+UNDOING = 770234                # with the batch's own number: one undo of it at a time. (770232 and 770233 are organize's)
+
+
+@contextmanager
+def _one_at_a_time(conn, batch: str) -> Iterator[bool]:
+    """Around the undo of a batch: a second one waits until the first is through, though not for hours, as nobody does
+    (organize.on_its_way). False when that one still isn't. Nothing is left behind if this stops half way: the
+    database lets go of the lock when the connection ends."""
+    key, until = (UNDOING, zlib.crc32(batch.encode()) % 2 ** 31), time.monotonic() + organize.TURN
+    while not (mine := conn.execute("SELECT pg_try_advisory_lock(%s::int, %s::int) AS mine", key).fetchone()["mine"]) and time.monotonic() < until:
+        time.sleep(0.1)
+    try:
+        yield mine
+    finally:
+        if mine:
+            try:
+                conn.execute("SELECT pg_advisory_unlock(%s::int, %s::int)", key)
+            except Exception:               # the connection is gone, and the lock with it
+                pass
+
+
+def undo_batch(batch: str) -> dict[str, Any]:
     """Undo every move of one rename, newest first. One that can't be undone is skipped. (Ask's own Undo comes here
-    too, and writes a line of its own in the activity log.)"""
+    too, and writes a line of its own in the activity log.) Pressed on two devices at once, or again because the answer
+    was slow, it's one undo: what the other has put back by now is done for both, and `mine` is how many this one did."""
     if not re.fullmatch(r"[\w-]{1,80}", batch):
         raise HTTPException(400, "bad batch")
-    done, skipped = 0, []
+    done, mine, skipped = 0, 0, []
     with db.connect() as c:
         sc, sp = accounts.view_sql(c, "from_path", "to_path")
-        for m in c.execute(f"SELECT id FROM moves WHERE batch=%s AND undone_at IS NULL{sc} ORDER BY id DESC", (batch, *sp)).fetchall():
-            try:
-                organize.undo(c, m["id"])
+        moves = c.execute(f"SELECT id FROM moves WHERE batch=%s AND undone_at IS NULL{sc} ORDER BY id DESC", (batch, *sp)).fetchall()
+        with _one_at_a_time(c, batch) as free:
+            for m in moves:
+                try:
+                    if not free:
+                        raise organize.MoveError(organize.BUSY)
+                    organize.undo(c, m["id"])
+                    mine += 1
+                except (organize.MoveError, OSError) as e:
+                    if not c.execute("SELECT 1 FROM moves WHERE id=%s AND undone_at IS NOT NULL", (m["id"],)).fetchone():
+                        skipped.append({"id": m["id"], "reason": str(e)[:200]})
+                        continue
                 done += 1
-            except (organize.MoveError, OSError) as e:
-                skipped.append({"id": m["id"], "reason": str(e)[:200]})
-    return {"done": done, "skipped": skipped}
+    return {"done": done, "skipped": skipped, "mine": mine}
