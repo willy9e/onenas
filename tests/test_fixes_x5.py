@@ -348,3 +348,58 @@ def test_a_smart_album_keeps_the_size_limit_of_its_search(cl):
     assert cl.post("/api/albums", json={"name": "Empty files", "smart": {"size_max": "0"}}).status_code == 200      # that does say something
     assert sorted(a["name"] for a in cl.get("/api/albums").json()) == ["Empty files", "Large videos", "Small"]
     assert cl.get(f"/api/albums/{aid}").json()["album"]["smart"] == {"size_min": "1.5", "size_max": "1800", "sort": "name"}
+
+
+# ---------------------------------------------------------------- People: two that turn out to be one
+def _person(name, *photos):
+    """Somebody with a face in each of these photos. Gives their number."""
+    from onenas import db
+    with db.connect() as c:
+        pid = c.execute("INSERT INTO people (name) VALUES (%s) RETURNING id", (name,)).fetchone()["id"]
+        for item in photos:
+            c.execute("INSERT INTO faces (item_id, box, score, embedding, person_id) VALUES (%s, '{0.1,0.1,0.2,0.2}', 0.9, %s, %s)",
+                      (item, "[" + ",".join(["0.1"] * 128) + "]", pid))
+    return pid
+
+
+def test_what_named_a_merged_person_goes_by_the_one_that_stays(cl):
+    """Two people merged into one left the saved searches, their bells and the smart albums that named the one who
+    went (person=<the number>) as they were: they found nothing from then on."""
+    from onenas import db, notify
+    a1, a2, b1, c1 = (_photo(f"X5/Ph/{n}.jpg", look) for n, look in (("anna one", 1), ("anna two", 40), ("ann beach", 80), ("carl", 120)))
+    anna, ann, carl = _person("Anna", a1, a2), _person(None, b1), _person("Carl", c1)
+    album = lambda name, **smart: cl.post("/api/albums", json={"name": name, "smart": smart}).json()["id"]
+    hers = album("Ann", person=str(ann))
+    two = album("Ann and Carl", person=f"{ann},{carl}", sort="name")
+    either = album("Either of her", person=f"{anna}, {ann}")
+    his = album("Carl", person=str(carl), q=str(ann))                   # words that happen to be her number
+    saved = cl.post("/api/saved", json={"name": "Ann's photos", "params": {"person": str(ann), "kind": "image"}}).json()["id"]
+    unlike = cl.post("/api/saved", json={"name": "Others", "params": {"person": f"{ann}0,{carl}", "q": str(ann)}}).json()["id"]
+    assert cl.put(f"/api/saved/{saved}/watch", json={"on": True}).status_code == 200
+    page = lambda aid: cl.get(f"/api/albums/{aid}").json()
+    names = lambda aid: sorted(i["name"] for i in page(aid)["items"])
+    assert names(hers) == ["ann beach.jpg"]
+
+    assert cl.post(f"/api/people/{ann}/merge", json={"into": anna}).json() == {"ok": True, "id": anna}
+    assert names(hers) == ["ann beach.jpg", "anna one.jpg", "anna two.jpg"]              # it was empty from then on
+    assert page(hers)["album"]["smart"] == {"person": str(anna)}
+    assert names(two) == ["ann beach.jpg", "anna one.jpg", "anna two.jpg", "carl.jpg"] and page(two)["album"]["smart"] == {"person": f"{anna},{carl}", "sort": "name"}
+    assert page(either)["album"]["smart"] == {"person": str(anna)}                       # named once
+    assert page(his)["album"]["smart"] == {"person": str(carl), "q": str(ann)}           # nothing of his is touched
+    kept = {s["id"]: s for s in cl.get("/api/saved").json()}
+    assert kept[saved]["params"] == {"person": str(anna), "kind": "image"} and kept[saved]["watch"] is True
+    assert kept[unlike]["params"] == {"person": f"{ann}0,{carl}", "q": str(ann)}         # a longer number that begins like hers isn't hers
+    assert sorted(r["name"] for r in cl.get("/api/search", params=kept[saved]["params"]).json()["results"]) == ["ann beach.jpg", "anna one.jpg", "anna two.jpg"]
+
+    # the bell rings for a new photo of her
+    with db.connect() as c:
+        assert notify.watch_alerts(c) == []
+    _person(None, _photo("X5/Ph/anna three.jpg", 160))
+    with db.connect() as c:
+        c.execute("UPDATE faces SET person_id = %s WHERE person_id = (SELECT max(id) FROM people)", (anna,))
+        assert [title for title, *_ in notify.watch_alerts(c)] == ["1 new in “Ann's photos”"]
+
+    # by the name: calling one by the other's name merges them too (the web's "Merge them instead?")
+    assert cl.put(f"/api/people/{carl}", json={"name": "anna", "merge": True}).json() == {"ok": True, "id": anna}
+    assert page(two)["album"]["smart"] == {"person": str(anna), "sort": "name"} and page(his)["album"]["smart"] == {"person": str(anna), "q": str(ann)}
+    assert len(names(his)) == 0 and len(names(two)) == 5

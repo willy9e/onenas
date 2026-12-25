@@ -235,8 +235,21 @@ def merge(pid: int, body: dict = Body(...)):
             c.execute("UPDATE faces SET person_id = %s WHERE person_id = %s", (into, pid))
             if not b["name"] and a["name"]:
                 c.execute("UPDATE people SET name = %s WHERE id = %s", (a["name"], into))
+            _named_by_number(c, pid, into)
             c.execute("DELETE FROM people WHERE id = %s", (pid,))
     return {"ok": True, "id": into}
+
+
+def _named_by_number(c, was: int, now: int) -> None:
+    """A saved search (with its bell) and a smart album name people by their numbers, with commas between. Those
+    that named the one who is merged away name the one who stays from here on: left as they were, they asked
+    for somebody who isn't there any more, and found nothing."""
+    for table, col in (("saved_searches", "params"), ("albums", "smart")):
+        for r in c.execute(f"SELECT id, {col}->>'person' AS people FROM {table} WHERE {col}->>'person' IS NOT NULL").fetchall():
+            people = [x.strip() for x in r["people"].split(",") if x.strip()]
+            if str(was) in people:
+                people = list(dict.fromkeys(str(now) if x == str(was) else x for x in people))         # each once, in their order
+                c.execute(f"UPDATE {table} SET {col} = jsonb_set({col}, '{{person}}', to_jsonb(%s::text)) WHERE id = %s", (",".join(people), r["id"]))
 
 
 @router.post("/api/faces/{fid}")
