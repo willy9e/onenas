@@ -233,6 +233,12 @@ def _failed(why):
     return {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "copied": 0, "error": why}
 
 
+def _arrived(said):
+    """How many files came, new or changed, by the line rclone writes for each. (A large one it fetches in several pieces at
+    once, and calls that "Multi-thread Copied".)"""
+    return len(re.findall(r": (?:Multi-thread )?(?:Copied|Updated)", said))
+
+
 def sync_all(conn):
     """Copy every connected drive onto the NAS. Records a status per drive."""
     names = [r["name"] for r in remotes(conn)]
@@ -259,12 +265,14 @@ def sync_all(conn):
                     finally:
                         organize.hand_over(dest, was)       # what it brought is whose the folder is, however the copy ended
                     out = res.stderr
-                    copied = len(re.findall(r": (Copied|Updated)", out))
-                    st = {"at": datetime.now(timezone.utc).isoformat(), "ok": res.returncode == 0, "copied": copied,
+                    st = {"at": datetime.now(timezone.utc).isoformat(), "ok": res.returncode == 0, "copied": _arrived(out),
                           "seconds": round(time.time() - t0),
                           "error": None if res.returncode == 0 else (out.strip().splitlines() or ["rclone failed"])[-1][-240:]}
-                except subprocess.TimeoutExpired:
-                    st = _failed("took longer than 6 hours")
+                except subprocess.TimeoutExpired as e:
+                    # The next drive's turn, and nothing went wrong: what came is there, and the next copy goes on with the
+                    # rest ("more"). Unless nothing came at all: a file that takes longer than that never gets through
+                    n = _arrived((e.stderr or b"").decode(errors="replace"))
+                    st = {**_failed("took longer than 6 hours"), **({"ok": True, "copied": n, "error": None, "more": True} if n else {})}
                 except NoRclone as e:
                     st = _failed(str(e))
                 except OSError as e:                  # one drive's folder says nothing about the next one's

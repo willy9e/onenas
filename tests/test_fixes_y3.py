@@ -996,3 +996,47 @@ def test_a_cloud_drive_with_something_that_isnt_text_is_refused_with_a_sentence(
     # and what a pasted one does is as it was, with the lines around it too
     r = _add(quiet, token=f"Paste the following into your remote machine --->\n{TOKEN}\n<---End paste", folder="/Photos/2024/")
     assert r.status_code == 200 and (r.json()["folder"], r.json()["dest"]) == ("Photos/2024", "Cloud/GDrive"), r.text
+
+
+# ---------------------------------------------------------------- a cloud drive's copy that isn't through
+def _rclone_program(tmp_path, monkeypatch, does):
+    """A stand-in for the program itself, first on the PATH: `$4` is the drive it's asked to copy ("r_GDrive:"), `$5` the folder
+    on the NAS. The real one tells what it has copied on its error output, a line for each file."""
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    (tmp_path / "bin" / "rclone").write_text(f"#!/bin/sh\nsaid() {{ echo \"2026/12/25 03:00:00 INFO  : $*\" >&2; }}\n{does}\n")
+    (tmp_path / "bin" / "rclone").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+
+
+def _last_copies(cl):
+    return {d["name"]: d["status"] for d in cl.get("/api/connections").json()["cloud"]}
+
+
+def test_a_cloud_copy_that_isnt_through_in_its_six_hours_isnt_called_failed(own, tmp_path, monkeypatch):
+    """The first copy of a large drive takes days, and each round is stopped after six hours, so that the other drives get their
+    turn. The page said "Last copy failed: took longer than 6 hours" in red each time, and that nothing was copied."""
+    from onenas import cloud, db
+    for name in ("GDrive", "Huge", "Work"):
+        assert _add(own, name=name).status_code == 200
+    _rclone_program(tmp_path, monkeypatch, """case $4 in
+r_GDrive:) echo x > "$5/a.jpg"; said "Trip/a.jpg: Copied (new)"; said "film.mkv: Multi-thread Copied (new)"; said "b.txt: Copied (replaced existing)"
+           [ -f "$5/through" ] || exec sleep 30;;
+r_Huge:) exec sleep 30;;
+r_Work:) said "c.txt: Copied (new)";;
+esac""")
+    real = cloud._rclone
+    monkeypatch.setattr(cloud, "_rclone", lambda args, conf, timeout: real(args, conf, 1))         # the six hours are over sooner here
+    with db.connect() as c:
+        cloud.sync_all(c)
+    went = _last_copies(own)
+    # what came is there and counted, and it isn't a failure: the next copy goes on with the rest
+    assert {k: went["GDrive"].get(k) for k in ("ok", "copied", "error", "more")} == {"ok": True, "copied": 3, "error": None, "more": True}
+    # Nothing at all in that time is one: a file that takes longer than that begins anew at each copy, and never gets through
+    assert {k: went["Huge"].get(k) for k in ("ok", "copied", "error", "more")} == {"ok": False, "copied": 0, "error": "took longer than 6 hours", "more": None}
+    assert went["Work"]["ok"] and went["Work"]["copied"] == 1 and "more" not in went["Work"]                # and the ones after it had their turn
+    # the copy that gets to the end says so
+    _put(_full("Cloud/GDrive"), "through")
+    with db.connect() as c:
+        cloud.sync_all(c)
+    went = _last_copies(own)
+    assert went["GDrive"]["ok"] and went["GDrive"]["copied"] == 3 and "more" not in went["GDrive"]

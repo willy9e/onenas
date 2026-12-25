@@ -29,10 +29,11 @@ export interface PasskeyState { usable: boolean; here: string; passkeys: Passkey
 export interface ResetSetup { email: string; pending: string | null; can_send: boolean; smtp: { host: string; port: number; user: string; from: string }; twofa: boolean }
 export interface OffsiteState { configured: boolean; kind: string; status: { state: string; message: string; at: string; kept?: number } | null; last: string | null; kinds: Record<string, string>; newest_local: string | null }
 export interface ConfigFileState { text: string; name: string; replace: boolean; phrase?: string; plan?: ConfigPlan }
-/** A cloud drive OneNAS copies onto the NAS, and how its last copy went */
+/** A cloud drive OneNAS copies onto the NAS, and how its last copy went (`more`: its time was up before it was through, and
+ *  the next one goes on with the rest) */
 export interface CloudDrive {
   name: string; type: string; folder: string | null; dest: string | null; label: string;
-  status: { ok: boolean; at: string; copied?: number; error?: string } | null;
+  status: { ok: boolean; at: string; copied?: number; error?: string; more?: boolean } | null;
 }
 /** /api/connections */
 export interface ConnectionsState {
