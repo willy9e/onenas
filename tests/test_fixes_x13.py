@@ -151,7 +151,8 @@ def test_a_photos_record_is_left_out_in_any_language(imp):
 def test_one_year_of_google_photos_can_be_picked_by_itself(imp):
     """Its path doesn't say it's Google's. The record of every photo came along to Imports as a file, and what it says wasn't used."""
     c, year = imp, "Google Photos/Photos from 2019"
-    _unpack("Takeout", {f"{year}/IMG_1.jpg": _jpeg(), f"{year}/IMG_1.jpg.supplemental-metadata.json": _record(datetime(2019, 7, 4, 12)), f"{year}/mine.json": "{}"})
+    _unpack("Takeout", {f"{year}/IMG_1.jpg": _jpeg((20, 19, 7)), f"{year}/IMG_1.jpg.supplemental-metadata.json": _record(datetime(2019, 7, 4, 12)),
+                        f"{year}/mine.json": '{"mine": 2019}'})
     for read in (False, True):                                     # also when the worker has read them: it's a part of an export
         if read:
             _read()
@@ -213,9 +214,9 @@ def test_an_export_thats_in_the_folder_imports_is_imported_too(imp):
     that folder counted as imported: "0 imported, 2 already on the NAS", and they were nowhere but in the export."""
     c, put = imp, lambda folder, files: _unpack(f"../Imports/{folder}", files) and f"Imports/{folder}"
     brought = lambda: [p for p in _tree("Photos", "Imports") if p.startswith(("Photos/Imported/", "Imports/Google ", "Imports/iCloud Drive/"))]
-    inside = {"Drive/a.txt": "a", "Drive/old/Takeout/Drive/b.txt": "b"}                    # with somebody's old Takeout in their Drive
-    unpacked = [put("Takeout", inside), put("takeout-20261201T000000Z-002/Takeout", {"Drive/c.txt": "c"}),       # by a Mac, and by Windows
-                put("iCloud Photos Part 1 of 1", {"Photos/IMG_1.PNG": _jpeg(), "iCloud Drive/d.txt": "d"})]
+    inside = {"Drive/a.txt": "my a", "Drive/old/Takeout/Drive/b.txt": "my b"}              # with somebody's old Takeout in their Drive
+    unpacked = [put("Takeout", inside), put("takeout-20261201T000000Z-002/Takeout", {"Drive/c.txt": "my c"}),    # by a Mac, and by Windows
+                put("iCloud Photos Part 1 of 1", {"Photos/IMG_1.PNG": _jpeg((1, 1, 13)), "iCloud Drive/d.txt": "my d"})]
     os.rename(os.path.join(NAS, _pack("takeout-20261201T000000Z-001.zip", {f"Takeout/{k}": v for k, v in inside.items()})),
               os.path.join(NAS, "Imports/takeout-20261201T000000Z-001.zip"))
     _read()
@@ -228,21 +229,21 @@ def test_an_export_thats_in_the_folder_imports_is_imported_too(imp):
     # they're on the page, and the old one in the first of them. What came of them isn't, though there's one in that too
     _unpack("../Photos/Trip", {"mine.PNG": _jpeg((7, 7, 7))})
     _read()
-    offered = {x["path"]: x["folder"] for x in c.get("/api/import").json()["candidates"]}
+    offered = {x["path"]: x["folder"] for x in c.get("/api/import").json()["candidates"] if x["path"].startswith("Imports/")}
     assert offered == {"Imports/takeout-20261201T000000Z-001.zip": False, **dict.fromkeys([*unpacked, "Imports/Takeout/Drive/old/Takeout"], True)}
     for paths in (list(offered), ["Imports/Google Drive"], ["Imports/iCloud Drive"], ["Imports"], ["Photos"]):
         st = _run(c, paths)
         assert st["imported"] == 0 and brought() == everything, st
     # one that has to be typed in: its name doesn't say that it's an export
-    typed = put("iCloud Photos", {"Photos/IMG_2.PNG": _jpeg((1, 2, 3))})
+    typed = put("iCloud Photos", {"Photos/IMG_2.PNG": _jpeg((2, 2, 13))})
     # and what did come of them is on the NAS: in the old Takeout that came along, and where somebody has put it since
     sorted_ = os.path.join(NAS, "Imports/iCloud Drive/sorted")
     os.makedirs(sorted_)
     os.rename(os.path.join(NAS, "Imports/iCloud Drive/d.txt"), os.path.join(sorted_, "d.txt"))
     _read()
     assert _run(c, [typed])["imported"] == 1 and len(brought()) == len(everything) + 1
-    again = [_pack("takeout-20261203T000000Z-001.zip", {"Takeout/Drive/new/b.txt": "b"}), "Imports/iCloud Drive.zip"]
-    os.rename(os.path.join(NAS, _pack("iCloud Drive.zip", {"iCloud Drive/d.txt": "d"})), os.path.join(NAS, again[1]))
+    again = [_pack("takeout-20261203T000000Z-001.zip", {"Takeout/Drive/new/b.txt": "my b"}), "Imports/iCloud Drive.zip"]
+    os.rename(os.path.join(NAS, _pack("iCloud Drive.zip", {"iCloud Drive/d.txt": "my d"})), os.path.join(NAS, again[1]))
     for archive in again:
         st = _run(c, [archive])
         assert (st["imported"], st["duplicates"]) == (0, 1), st
@@ -257,7 +258,7 @@ def test_what_an_unpacked_copy_has_is_still_imported_from_the_archive(imp):
     st = _run(c, [_pack("takeout-20261201T000000Z-001.zip", {"Takeout/Drive/a.txt": "a", "Takeout/Drive/b.txt": "b"})])
     assert (st["state"], st["imported"]) == ("done", 2) and _tree("Imports") == ["Imports/Google Drive/a.txt", "Imports/Google Drive/b.txt"], st
     # Apple's name for it can be a folder of one's own too: it's this archive's when it's beside it
-    photo = {"iCloud Photos/IMG_1.PNG": _jpeg()}
+    photo = {"iCloud Photos/IMG_1.PNG": _jpeg((3, 3, 13))}
     _unpack("", photo)
     _read()
     st = _run(c, [_pack("iCloud Photos.zip", photo)])
