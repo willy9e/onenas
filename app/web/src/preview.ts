@@ -128,7 +128,7 @@ export const actions = {
   pdfSkip: el => guard(async () => { await api(`/api/items/${el.dataset.id}/pdf-password`, { method: "POST", body: { skip: true } }); toast("Skipped: it stays filed by its name"); await openPreview(Number(el.dataset.id)); }),
   searchable: () => guard(async () => { await api(`/api/items/${need(S.current).id}/searchable`, { method: "POST" }); toast("Queued: it'll be a searchable PDF in a minute or two."); openPreview(need(S.current).id); }),
   restoreOrig: el => guard(async () => {
-    if (!confirm("Put the original file back? The searchable copy moves to _to_delete.")) return;
+    if (!confirm("Put the original file back? The searchable copy goes to the Trash.")) return;
     await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" }); toast("Original restored"); openPreview(need(S.current).id);
   }),
   markSensitive: el => guard(async () => {

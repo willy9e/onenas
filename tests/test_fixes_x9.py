@@ -338,3 +338,17 @@ def test_the_largest_copy_isnt_offered_and_reads_as_the_oldest(cl):
     assert 'opts: [["organized", "The copy in a tidy folder"], ["oldest", "The oldest"], ["newest", "The newest"]] }' in _src("prefs.ts")
     label = next(x for x in _src("review.ts").splitlines() if x.startswith("const KEEP_LABEL"))
     assert "largest" not in label and all(f"{k}: " in label for k in ("organized", "oldest", "newest"))
+
+
+# ---------------------------------------------------------------- the Trash, by its name
+def test_the_trash_is_called_the_trash(cl, tmp_path, monkeypatch):
+    """Duplicates' own page says where copies go. The activity log's line about it, and the question before an original
+    PDF is put back, still gave the name of the folder on the disk: "_to_delete"."""
+    from onenas import config
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    keep, extra = _file("Docs/deed.pdf", b"deed", hash="d" * 64), _file("Downloads/deed (1).pdf", b"deed", hash="d" * 64)
+    assert cl.post("/api/duplicates/resolve", json={"keep_id": keep, "remove_ids": [extra]}).json() == {"moved": ["_to_delete/Downloads/deed (1).pdf"], "failed": []}
+    assert cl.get("/api/activity").json()["rows"][0]["detail"] == "Moved duplicate copies to the Trash"
+    pages = os.path.join(ROOT, "app", "web", "src")
+    assert [n for n in sorted(os.listdir(pages)) if n.endswith(".ts") and "_to_delete" in _src(n)] == []
+    assert "The searchable copy goes to the Trash." in _src("preview.ts")
