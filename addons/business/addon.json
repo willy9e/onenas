@@ -1,6 +1,6 @@
 {
   "id": "business",
-  "version": "0.23.19",
+  "version": "0.23.20",
   "name": "Small business",
   "icon": "briefcase",
   "summary": "Clients, invoices and whether they're paid, expenses, mileage, and a Schedule C year.",

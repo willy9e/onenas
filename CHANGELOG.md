@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.20 - 2026-12-25
+
 ### Changed
 - Files that belong to programs are left out of search, tags and filing: a Mac's or Windows' own folders in a
   backup, Python installs, hidden folders, caches, half-finished copies, and the data of apps on the NAS. A
