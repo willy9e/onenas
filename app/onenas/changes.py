@@ -62,7 +62,7 @@ def waits(h: dict[str, Any]) -> str:
     if h.get("by") == "move":
         return "On hold until you've said your files are here, after the restore: press Finish the move on Home."
     if h.get("by") == "main":
-        return "On hold: the main folder came up empty at the last scan. It carries on when the files are back, or when you say on What changed that you emptied it."
+        return "On hold: the main folder came up empty, or nearly, at the last scan. It carries on when the files are back, or when you say on What changed that you took them out."
     why = ("you put it on hold yourself" if h.get("by") == "owner" else
            "files got names that ransomware uses" if ODD_NAMES in (h.get("text") or "") else "a lot of files changed at once")
     return f"On hold: {why}. Say it's fine on What changed, and it carries on."

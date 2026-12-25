@@ -51,8 +51,9 @@ def next_batch(conn, limit: int = 4) -> int:
     """Read a few photos not read yet. Returns how many were looked at."""
     if not config.PHOTO_TEXT:
         return 0
-    rows = conn.execute("""SELECT id, path, size FROM items WHERE kind = 'image' AND status = 'done' AND NOT photo_text_checked
-                           AND lower(ext) = ANY(%s) AND size <= %s AND coalesce(text_content, '') = '' ORDER BY id DESC LIMIT %s""",
+    from . import scanner
+    rows = conn.execute(f"""SELECT id, path, size FROM items WHERE kind = 'image' AND status = 'done' AND NOT photo_text_checked
+                            AND lower(ext) = ANY(%s) AND size <= %s AND coalesce(text_content, '') = ''{scanner.reachable_sql(conn)} ORDER BY id DESC LIMIT %s""",
                         (list(EXTS), MAX_BYTES, limit)).fetchall()
     for r in rows:
         tasks.note(r["path"])

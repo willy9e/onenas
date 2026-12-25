@@ -202,7 +202,7 @@ def _pic(folder: str, *names: str) -> str | None:
 # ---------------------------------------------------------------- sorting files into the Library (worker)
 def _todo_sql() -> tuple[str, list[Any]]:
     k, p = _where()
-    return f"""FROM (SELECT i.id, i.path, i.name, i.ext, i.mtime, i.meta, i.status, i.title AS doc_title, {k} AS want FROM items i) i
+    return f"""FROM (SELECT i.id, i.path, i.name, i.ext, i.mtime, i.added_at, i.meta, i.status, i.title AS doc_title, {k} AS want FROM items i) i
                LEFT JOIN library l ON l.item_id = i.id""", p
 
 
@@ -227,7 +227,8 @@ def next_batch(conn) -> int:
     if time.time() - _swept > 600:          # files that were moved out, or whose folder isn't one of these any more
         _swept = time.time()
         conn.execute(f"DELETE FROM library WHERE item_id IN (SELECT l.item_id {f} WHERE l.item_id IS NOT NULL AND i.want IS NULL)", p)
-    rows = conn.execute(f"SELECT i.* {f} WHERE {TODO} ORDER BY i.id LIMIT %s",
+    from . import scanner
+    rows = conn.execute(f"SELECT i.* {f} WHERE {TODO}{scanner.reachable_sql(conn, 'i.')} ORDER BY i.id LIMIT %s",
                         [*p, BATCH]).fetchall()
     for r in rows:
         tasks.note(r["path"])

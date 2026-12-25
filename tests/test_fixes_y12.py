@@ -355,6 +355,205 @@ def test_what_arrives_while_the_main_folder_is_away_doesnt_make_it_be_there(cl, 
     assert _gone() == ["Phone/IMG_1.jpg"]                   # it's under the main folder now, where OneNAS can't see it
 
 
+def _lands(empty, rel, body=b"x"):
+    """Something arrives while the main folder is away: in the empty folder underneath."""
+    os.makedirs(os.path.dirname(os.path.join(empty, rel)), exist_ok=True)
+    with open(os.path.join(empty, rel), "wb") as f:
+        f.write(body)
+
+
+def _long_known():
+    """OneNAS has known these files since yesterday."""
+    _rows("UPDATE items SET added_at = now() - interval '1 day' RETURNING id")
+
+
+def _but(rel):
+    return {p: v for p, v in _known().items() if p != rel}
+
+
+def test_whats_left_underneath_doesnt_make_the_main_folder_be_there_the_next_time(cl, tmp_path, monkeypatch):
+    """What was sent to the empty folder underneath stays in it, out of sight, when the main folder is back. After the next
+    restart without the share unlocked those few files were met, OneNAS took the main folder for there, and forgot all
+    that it knows of it."""
+    before = _library(200)
+    with monkeypatch.context() as m:
+        empty = _not_mounted(m, tmp_path)
+        assert _scan() == 0 and _hold()["by"] == "main"
+        _lands(empty, "Phone/IMG_1.jpg")
+        assert _scan() == 1
+    assert _scan() == 200 and _known() == before and _hold() is None
+    with monkeypatch.context() as m:
+        _not_mounted(m, tmp_path)
+        for _ in range(2):
+            assert _scan() == 1 and _but("Phone/IMG_1.jpg") == before
+        h = _hold()
+        assert h["by"] == "main" and "nearly empty" in h["text"] and "was 1 file in it, and 200 that OneNAS knows weren't there" in h["text"]
+    assert _scan() == 200 and _known() == before and _hold() is None
+
+
+def test_a_folder_renamed_over_the_network_is_no_empty_main_folder(cl):
+    """Every file has another path then, but as many as are missing are there, and nobody is asked anything. Not either when
+    OneNAS starts just then, and its first look finds none of the files it knows."""
+    from onenas import db, scanner
+    before = _library(200)
+    _long_known()
+    os.rename(_full("Docs"), _full("Papers"))
+    with db.connect() as c:
+        scanner.look_first(c)
+    assert _hold()["by"] == "main"                          # an off-site copy that's due doesn't wait for the scan to end
+    assert _scan() == 200 and set(_known()) == {p.replace("Docs", "Papers") for p in before} and _hold() is None
+    with db.connect() as c:
+        assert scanner.main_away(c) is None
+
+
+def test_a_small_folder_cleared_out_but_for_a_file_asks_nothing(cl):
+    _library()
+    for i in range(1, MANY):
+        os.unlink(_full(f"Docs/f{i:02d}.txt"))              # the test's own files
+    assert _scan() == 1 and list(_known()) == ["Docs/f00.txt"] and _hold() is None
+
+
+def test_a_look_at_the_inbox_before_the_first_scan_forgets_nothing_either(cl, tmp_path, monkeypatch):
+    """Right after a restart, while the first scan is still busy with a big drive, nothing has said yet that the main folder
+    isn't there."""
+    for i in range(3):
+        _file(f"Scans/old{i}.pdf", tags=["keep"])
+    before = _library()
+    _long_known()
+    with monkeypatch.context() as m:
+        _lands(_not_mounted(m, tmp_path), "Scans/new.pdf")
+        assert _scan("Scans") == 1 and _but("Scans/new.pdf") == before and _gone() == []
+    # it's there: what was taken out of the inbox by hand is forgotten with a look at the inbox, as ever
+    os.unlink(_full("Scans/old0.pdf"))
+    assert _scan("Scans") == 2 and "Scans/old0.pdf" not in _known()
+
+
+def test_the_alert_about_the_main_folder_comes_once_and_from_a_scan(cl, tmp_path, monkeypatch):
+    """The look at the start only puts things on hold: it may be wrong, and nobody is to be woken for that."""
+    from onenas import config, db, notify, scanner
+    sent = []
+    monkeypatch.setattr(notify, "enabled", lambda: True)
+    monkeypatch.setattr(notify, "send", lambda title, *a: sent.append(title))
+    monkeypatch.setattr(config, "NOTIFY_EVENTS", ["disk"])
+    before = _library()
+    _long_known()
+    with monkeypatch.context() as m:
+        _not_mounted(m, tmp_path)
+        with db.connect() as c:
+            scanner.look_first(c)
+        assert sent == [] and _hold()["by"] == "main"
+        for _ in range(2):
+            assert _scan() == 0 and _known() == before and sent == ["The main folder looks empty"]
+    assert _scan() == MANY and _hold() is None
+
+
+def _all_jobs(monkeypatch):
+    """Every job that opens files and writes down what it found, with something for each to find: an explicit picture with
+    Anna in it and words on it, a recording, a film with its own description beside it. Tells how many files each did."""
+    import inspect
+
+    from onenas import config, db, extract, faces, library, media_text, photo_text, pictures, sensitive, similar, worker
+    assert inspect.getsource(worker.main).index("scanner.look_first(conn)") < inspect.getsource(worker.main).index("threading.Thread(")
+    _judging(monkeypatch)
+    _looking(monkeypatch)
+    _fake_faces(monkeypatch, {"p.jpg": [_vec(1)]})
+    monkeypatch.setattr(faces, "_open", lambda p: os.path.basename(p) if os.path.exists(p) else None)
+    monkeypatch.setattr(photo_text, "read", lambda p: "a sign that says beach")
+    monkeypatch.setattr(similar, "fingerprint", lambda p: (5, 1.0, 100) if os.path.exists(p) else None)
+    monkeypatch.setattr(config, "PICTURE_SEARCH", True)
+    for name, does in (("ready", lambda: True), ("chip_setup", lambda c: None), ("image_vectors", lambda ims: [[1.0] + [0.0] * 511 for _ in ims]),
+                       ("_picture", lambda r: "a picture" if os.path.exists(_full(r["path"])) else None)):
+        monkeypatch.setattr(pictures, name, does)
+    jobs = {"read": extract.process_batch, "sensitive": sensitive.next_batch, "faces": faces.next_batch, "photo text": photo_text.next_batch,
+            "transcripts": media_text.transcribe_next, "similar": similar.compute_batch, "pictures": pictures.next_batch, "library": library.next_batch}
+
+    def go():
+        with db.connect() as c:
+            return {k: n for k, job in jobs.items() if (n := job(c))}
+    return go
+
+
+def _found():
+    """What the jobs have written down of the picture, the recording and the film."""
+    return {r.pop("name"): r for r in _rows("""
+        SELECT i.name, i.sensitive, i.photo_text_checked AS words, i.transcript_state AS said, i.phash, v.item_id IS NOT NULL AS vector, l.overview,
+               (SELECT count(*) FROM faces f WHERE f.item_id = i.id) AS faces, i.faces_checked
+        FROM items i LEFT JOIN image_vectors v ON v.item_id = i.id LEFT JOIN library l ON l.item_id = i.id
+        WHERE i.name IN ('p.jpg', 'memo.m4a', 'Up (2009).mkv')""")}
+
+
+@pytest.mark.parametrize("why", ["main folder", "main folder, right after a start", "drive", "shut folder"])
+def test_whats_out_of_reach_is_looked_at_when_its_back(cl, tmp_path, monkeypatch, why):
+    """OneNAS kept what it knows of these files, but its jobs went through them all the same, and what isn't there has nothing
+    in it: a new file was taken for deleted and forgotten with its tags, an explicit picture for harmless, a photo for one
+    with nobody in it and no words. None is looked at twice, so that stayed when the files were back."""
+    from onenas import db, scanner, storage
+    at = {"drive": "Usb", "shut folder": "Shut"}.get(why, "Home")
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"name": "Usb", "path": "/mnt/Usb"}])
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    go = _all_jobs(monkeypatch)
+    _library()
+    while go():
+        pass
+    _file(f"{at}/Photos/p.jpg", EXPLICIT)
+    _file(f"{at}/Notes/memo.m4a", b"call the plumber")
+    _file(f"{at}/Movies/Up (2009).nfo", b"<movie><title>Up</title><plot>A house with balloons</plot></movie>")
+    _file(f"{at}/Movies/Up (2009).mkv")
+    _file(f"{at}/new.txt", tags=["keep"], status="new")
+    _long_known()
+    nothing, before = _found(), _known()
+    with monkeypatch.context() as m:
+        aside = tmp_path.parent / (tmp_path.name + "-aside")
+        if why.startswith("main"):
+            _not_mounted(m, tmp_path)
+        elif why == "drive":
+            os.rename(_full(at), aside)
+            m.setattr(storage, "offline", lambda conn: ["Usb"])
+        else:
+            os.chmod(_full(at), 0)
+        try:
+            if why == "shut folder" and os.access(_full(at), os.R_OK):
+                pytest.skip("running as a user no folder is shut to")
+            if why.endswith("start"):                       # the first scan isn't done, and may take an hour
+                with db.connect() as c:
+                    scanner.look_first(c)
+                assert _hold()["by"] == "main" and "Nothing was forgotten" in _hold()["text"]
+            else:
+                _scan()
+            assert go() == {} and _found() == nothing and _known() == before
+        finally:
+            if why == "drive":
+                os.rename(aside, _full(at))
+            elif why == "shut folder":
+                os.chmod(_full(at), 0o755)
+    _scan()
+    with db.connect() as c:
+        assert scanner.reachable_sql(c) == ""
+    while go():
+        pass
+    found = _found()
+    assert found["p.jpg"] | {"said": None} == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1,
+                                                 "faces_checked": True}
+    assert found["memo.m4a"]["said"] == "done" and found["Up (2009).mkv"]["overview"] == "A house with balloons"
+    assert _known() == before and _rows("SELECT status FROM items WHERE name = 'new.txt'")[0]["status"] != "new"
+
+
+def test_what_arrives_while_the_main_folder_is_away_is_looked_at_as_ever(cl, tmp_path, monkeypatch):
+    go = _all_jobs(monkeypatch)
+    _library()
+    _file("Home/p.jpg", PICTURE)
+    _long_known()
+    with monkeypatch.context() as m:
+        empty = _not_mounted(m, tmp_path)
+        _scan()
+        _lands(empty, "Phone/new.jpg", EXPLICIT)
+        assert _scan() == 1
+        while go():
+            pass
+        assert _rows("SELECT name FROM items WHERE sensitive ORDER BY 1") == [{"name": "new.jpg"}]
+        assert _rows("SELECT sensitive FROM items WHERE name = 'p.jpg'") == [{"sensitive": None}]
+
+
 # ---------------------------------------------------------------- the recycle bins of other NASes
 BINS = (".recycle", ".Recycle.Bin")         # Samba's own name for it (OpenMediaVault, TrueNAS), and Unraid's
 

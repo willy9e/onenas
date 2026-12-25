@@ -214,6 +214,7 @@ def main():
             time.sleep(2)
     conn = db.reconnect()
     try:
+        scanner.look_first(conn)
         scanner.forget_libraries(conn)
         scanner.reread_new_images(conn)
         extract.retry_unread(conn)

@@ -81,9 +81,10 @@ def kinds() -> list[str]:
 def _candidates(conn):
     """The newest first, and on until there are none left. Whoever goes through them says of each what became of it
     (transcript_state) before the next: songs are only passed over, and a library full of them mustn't take the whole turn."""
+    from . import scanner
     while rows := conn.execute(
             "SELECT id, path, kind, meta FROM items WHERE status='done' AND transcript_state IS NULL "
-            "AND kind = ANY(%s) ORDER BY mtime DESC NULLS LAST LIMIT 20", (kinds(),)).fetchall():
+            f"AND kind = ANY(%s){scanner.reachable_sql(conn)} ORDER BY mtime DESC NULLS LAST LIMIT 20", (kinds(),)).fetchall():
         yield from rows
 
 

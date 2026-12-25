@@ -352,7 +352,8 @@ def next_batch(conn, n: int = BATCH) -> int:
     if not config.PICTURE_SEARCH or not ready():
         return 0
     chip_setup(conn)
-    rows = conn.execute(f"SELECT i.id, i.path, i.ext, i.mtime, i.kind {TODO} ORDER BY i.id DESC LIMIT %s", (n,)).fetchall()
+    from . import scanner
+    rows = conn.execute(f"SELECT i.id, i.path, i.ext, i.mtime, i.kind {TODO}{scanner.reachable_sql(conn, 'i.')} ORDER BY i.id DESC LIMIT %s", (n,)).fetchall()
     got = []
     for r in rows:
         tasks.note(r["path"])

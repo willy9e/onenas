@@ -112,8 +112,9 @@ def next_batch(conn, limit: int = 3) -> int:
         return 0
     _ask_again(conn)
     done = 0
+    from . import scanner
     rows = conn.execute(f"""SELECT id, path, ext FROM items WHERE kind IN ('image', 'video') AND {TODO} AND status IN ('done', 'extracted')
-                            AND lower(ext) = ANY(%s) AND size <= %s ORDER BY id DESC LIMIT %s""",
+                            AND lower(ext) = ANY(%s) AND size <= %s{scanner.reachable_sql(conn)} ORDER BY id DESC LIMIT %s""",
                         (list(IMAGE_EXTS + VIDEO_EXTS), MAX_BYTES, limit)).fetchall()
     for r in rows:
         tasks.note(r["path"])

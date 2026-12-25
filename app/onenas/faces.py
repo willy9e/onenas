@@ -144,8 +144,9 @@ def next_batch(conn, n: int = BATCH) -> int:
     if not available() or not config.FACES:
         return 0
     _look_again(conn)
-    rows = conn.execute("""SELECT id, path FROM items WHERE kind = 'image' AND NOT faces_checked
-                           ORDER BY id DESC LIMIT %s""", (n,)).fetchall()
+    from . import scanner
+    rows = conn.execute(f"""SELECT id, path FROM items WHERE kind = 'image' AND NOT faces_checked{scanner.reachable_sql(conn)}
+                            ORDER BY id DESC LIMIT %s""", (n,)).fetchall()
     for r in rows:
         tasks.note(r["path"])
         img = _open(os.path.join(config.DATA_ROOT, r["path"]))

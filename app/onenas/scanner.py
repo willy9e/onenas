@@ -312,6 +312,7 @@ def scan(conn, sub=None):
     count = 0
     from . import changes, locked, storage
     away = storage.offline(conn)
+    note_away(conn, away)
     vols = [d["name"] for d in storage.configured(conn)]            # in their order: walk goes by it
     left_out = set(config.EXCLUDE_FOLDERS)
     forget_excluded(conn)
@@ -387,34 +388,35 @@ def scan(conn, sub=None):
         # A volume that isn't there right now keeps its files in the index until it's back. Asked again, for one that was
         # pulled out in the middle of this: the walk met only some of its files, and all of them are still on it.
         away = sorted({*away, *storage.offline(conn)})
+        note_away(conn, away)
         stay = [*away, *sorted(roads)]              # nor is what was known by another road to a locked volume gone: it isn't walked any more
         keep = " ".join("AND i.path NOT LIKE %s" for _ in stay)
         likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in stay]
         where, args = f"{unseen} {keep}", [began, *likes]
         if sub:
             where, args = f"{where} AND (i.path = %s OR i.path LIKE %s)", [*args, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"]
-        on_main, emptied = "split_part(i.path, '/', 1) <> ALL(%s::text[])", None
+        emptied = None
         gone: list = []
+
+        def number(which: str, vals: list) -> int:
+            cur.execute(f"SELECT count(*) AS n FROM items i WHERE {which}", vals)
+            row = cur.fetchone()
+            return row["n"] if isinstance(row, dict) else row[0]
         # Nothing is known to be gone when the top folder itself couldn't be listed. Nor does a look at one folder say so
-        # while it's an open question whether the main folder is there at all (main_empty).
-        if "" not in unread and not (sub and sub.split("/")[0] not in vols and main_away(conn)):
+        # while it's an open question whether the main folder is there at all (main_empty), or when it doesn't look like it.
+        if "" not in unread and not (sub and sub.split("/")[0] not in vols and (main_away(conn) or not main_there(conn))):
             if unread:
                 _spare(cur, where, args, unread)
-            if not sub:             # a main folder with not one file in it, where OneNAS knows many, may not be there: the volumes are read as ever
-                note, known, there = main_away(conn), 0, inside > 0
-                if note or not inside:
-                    cur.execute(f"SELECT count(*) AS n FROM items i WHERE {where} AND {on_main}", [*args, vols])
-                    row = cur.fetchone()
-                    known = row["n"] if isinstance(row, dict) else row[0]
-                if note and inside:
+            if not sub:             # a main folder with next to nothing in it, where OneNAS knows many files, may not be there: the volumes are read as ever
+                note, met = main_away(conn), inside
+                if note and not note.get("look"):
                     # What arrives while it's away (a phone's photos, a scan, a mail's attachment) lands in the empty folder
-                    # underneath. Files are there, but not the main folder's: it's back when one that was known before is
-                    cur.execute(f"""SELECT 1 FROM items i WHERE EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) AND {on_main}
-                                    AND (i.added_at IS NULL OR i.added_at < %s) LIMIT 1""", [vols, note.get("at")])
-                    there = cur.fetchone() is not None
-                kept, emptied = main_empty(conn, there, known, began)
+                    # underneath. Files are there, but not the main folder's: it's back when those that were known before are
+                    met = number(f"EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) AND {ON_MAIN} AND (i.added_at IS NULL OR i.added_at < %s)",
+                                 [vols, note.get("at")])
+                kept, emptied = main_empty(conn, met, number(f"{where} AND {ON_MAIN}", [*args, vols]), began)
                 if kept:
-                    where, args = f"{where} AND NOT {on_main}", [*args, vols]
+                    where, args = f"{where} AND NOT {ON_MAIN}", [*args, vols]
             cur.execute(f"DELETE FROM items i WHERE {where} RETURNING {what}", args)
             # What somebody is putting into the Trash at this very moment didn't disappear (organize.into_trash)
             gone = [g for g in cur.fetchall() if not g["trashed"]]
@@ -422,7 +424,7 @@ def scan(conn, sub=None):
         cur.execute("TRUNCATE scan_seen")
         changes.record_scan(conn, start, gone, storage.swapped_in(conn))
         if emptied:                 # gone since the main folder was first found empty, and the owner has said so since: no news for the alarm
-            cur.execute(f"UPDATE file_events i SET at = %s WHERE i.kind = 'deleted' AND i.at >= %s AND {on_main}", (emptied, began, vols))
+            cur.execute(f"UPDATE file_events i SET at = %s WHERE i.kind = 'deleted' AND i.at >= %s AND {ON_MAIN}", (emptied, began, vols))
     note_unread(conn, unread, sub)
     took = time.time() - start.timestamp()
     log.info("scan done: %d files, %d removed, %.0f s", count, removed, took)
@@ -433,10 +435,16 @@ def scan(conn, sub=None):
 
 
 MAIN_FEW = 20               # a main folder that held fewer files than this may well have been emptied by hand: an inbox that was cleared out
+# A few files in it don't say that it's there: what was sent to it while it was away once lies in the empty folder underneath,
+# and turns up again the next time. It takes one for each ten that are missing. Somebody who clears out a small folder isn't to
+# be asked about it, though: that's for as many missing as put OneNAS on hold anyway (config.MASS_CHANGE, as it comes).
+MAIN_PART, MAIN_MANY = 10, 200
+ON_MAIN = "split_part(i.path, '/', 1) <> ALL(%s::text[])"           # items i in the main folder itself; the names of the volumes added beside it
 
 
 def main_away(conn) -> dict | None:
-    """Set while it's an open question whether the main folder is there: the last full scan found it empty (main_empty)."""
+    """Set while it's an open question whether the main folder is there: the last full scan found it empty, or as good as
+    (main_empty), or the look at the worker's start did ("look"), and no scan has been through it yet."""
     from . import db
     try:
         v = json.loads(db.get_state(conn, "main_empty") or "null")
@@ -445,18 +453,47 @@ def main_away(conn) -> dict | None:
     return v if isinstance(v, dict) else None
 
 
-def main_empty(conn, there: bool, known: int, began: datetime) -> tuple[bool, str | None]:
-    """After the walk of a full scan that began at `began`. `there`: it met files of the main folder. `known`: how many
-    OneNAS knows in it that weren't met, and would be forgotten now.
-    A main folder with not one file in it, where many are known, may not be there: an encrypted share that isn't
-    unlocked after a restart looks like this from inside, and a drive that isn't mounted yet. Forgetting every file for
-    it would lose all their tags, albums, people and earlier versions. So nothing in the main folder is forgotten
+def main_there(conn) -> bool:
+    """A quick look, without a scan: is any of the files there that OneNAS knows in the main folder? It goes by the 200 it has
+    known longest, and none from the last hour: what has just arrived is there also when the main folder isn't."""
+    from . import storage
+    rows = conn.execute(f"""SELECT i.path FROM items i WHERE {ON_MAIN} AND (i.added_at IS NULL OR i.added_at < now() - interval '1 hour')
+                            ORDER BY i.id LIMIT 200""", ([d["name"] for d in storage.configured(conn)],)).fetchall()
+    return len(rows) < MAIN_FEW or any(os.path.lexists(os.path.join(config.DATA_ROOT, r["path"])) for r in rows)
+
+
+def look_first(conn) -> None:
+    """At the worker's start, before its jobs begin: what isn't there? They leave that alone (reachable_sql). The first scan
+    says for sure, but with a big drive to go through it takes longer than the jobs wait, and longer than an off-site copy
+    does that's due at night: so the hold comes now too, and that scan takes it off again if it was wrong (main_empty)."""
+    from . import changes, db, storage
+    note_away(conn, storage.offline(conn))
+    if not main_away(conn) and not main_there(conn):
+        at = conn.execute("SELECT now() AS t").fetchone()["t"]          # the database's clock, the one a file's added_at is from
+        changes.hold(conn, "When OneNAS started, the files it has known longest in the main folder weren't there. " + MAIN_ASKS, by="main")
+        asked = (changes.held(conn) or {}).get("by") == "main"
+        db.set_state(conn, "main_empty", json.dumps({"at": at.isoformat(), "asked": asked, "look": True}))
+        log.warning("the files OneNAS has known longest in the main folder aren't there: nothing looks for them until a scan has been through it")
+
+
+MAIN_ASKS = ("Nothing was forgotten: a folder that's encrypted and not unlocked yet, or a drive that isn't connected, looks like this. When the files are "
+             "back, this goes away by itself. If you took them out yourself, carry on, and the next scan takes them off OneNAS's lists.")
+
+
+def main_empty(conn, met: int, known: int, began: datetime) -> tuple[bool, str | None]:
+    """After the walk of a full scan that began at `began`. `met`: how many files it met in the main folder. `known`: how
+    many OneNAS knows in it that weren't met, and would be forgotten now.
+    A main folder with no file in it, or next to none, where many are known, may not be there: an encrypted share that
+    isn't unlocked after a restart looks like this from inside, and a drive that isn't mounted yet. Forgetting every file
+    for it would lose all their tags, albums, people and earlier versions. So nothing in the main folder is forgotten
     (True), and OneNAS goes on hold with the question, the same hold as for a lot that changed at once. When the files
     are back it's lifted. When the owner carries on from it (Home, What changed), the folder really was emptied, and
     the next scan takes it as it is: False, with the moment it was first found empty."""
     from . import changes, db, notify
     note, held = main_away(conn), changes.held(conn)
     asked = (held or {}).get("by") == "main"
+    first = not note or bool(note.get("look"))          # no scan has found it like this before
+    there = met > 0 and (met * MAIN_PART >= known or (first and known < MAIN_MANY))
     if there or known < MAIN_FEW:
         if note:
             db.set_state(conn, "main_empty", None)
@@ -467,16 +504,16 @@ def main_empty(conn, there: bool, known: int, began: datetime) -> tuple[bool, st
         db.set_state(conn, "main_empty", None)
         log.info("the main folder is empty, and the owner has carried on from the hold for it: its %d files are forgotten", known)
         return False, str(note.get("at") or "") or None
-    text = (f"The main folder came up empty at the last scan: none of the {known:,} files OneNAS knows in it were there. Nothing was forgotten: "
-            "a folder that's encrypted and not unlocked yet, or a drive that isn't connected, looks like this. When the files are back, this goes "
-            "away by itself. If you emptied the folder yourself, carry on, and the next scan takes those files off OneNAS's lists.")
+    text = (f"The main folder came up empty at the last scan: none of the {known:,} files OneNAS knows in it were there. " if not met else
+            f"The main folder came up nearly empty at the last scan: there {'was 1 file' if met == 1 else f'were {met:,} files'} in it, and {known:,} that "
+            "OneNAS knows weren't there. ") + MAIN_ASKS
     if not held:
         changes.hold(conn, text, by="main")
         asked = True
-    if not note or bool(note.get("asked")) != asked:        # "at": by the database's clock, the one a file's added_at is from
+    if first or bool((note or {}).get("asked")) != asked:   # "at": by the database's clock, the one a file's added_at is from
         db.set_state(conn, "main_empty", json.dumps({"at": (note or {}).get("at") or began.isoformat(), "asked": asked}))
-    if not note:
-        log.warning("the main folder came up empty, with %d files known in it: none of them is forgotten", known)
+    if first:
+        log.warning("the main folder came up with %d files in it, and %d that are known there weren't: none of them is forgotten", met, known)
         try:
             if notify.enabled() and "disk" in config.NOTIFY_EVENTS and notify._once(conn, "scan:main-empty", 24):
                 notify.send("The main folder looks empty", text, "#/changes", "disk", "high")
@@ -573,6 +610,37 @@ def unlocked_sql(col: str) -> str:
     """SQL, without parameters, that leaves out what's known by another road to a locked volume (locked_roads)."""
     return f""" AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY(SELECT jsonb_array_elements_text(value::jsonb) FROM state WHERE key = 'locked_roads')) r
                                 WHERE starts_with({col}, r || '/'))"""
+
+
+def note_away(conn, away: Iterable[str]) -> None:
+    """Writes down which volumes aren't there, for the jobs (reachable_sql). They look for something to do every half minute,
+    and asking the drives themselves each time would wake those that sleep."""
+    from . import db
+    if set(away) != _noted(conn, "volumes_away"):
+        db.set_state(conn, "volumes_away", json.dumps(sorted(away)) if away else None)
+
+
+def reachable_sql(conn, at: str = "") -> str:
+    """SQL, without parameters, for the jobs that open files and write down what they find. It leaves out the files OneNAS
+    goes on knowing though the last scan couldn't get at them: on a volume that isn't there, in a main folder that came up
+    empty (main_away), in a folder that couldn't be read. Looked at now, a photo like that would have nobody in it, no words,
+    and nothing that some accounts are to be spared, and none is looked at twice. A new one would even be taken for deleted
+    (extract). They're looked at when they're back. "" as a rule: everything is there. `at`: the table's name in the query,
+    with its dot."""
+    from . import storage
+
+    def named(names: Iterable[str]) -> str:                 # a volume's name is letters, digits, spaces and ._- (storage.NAME)
+        return "'{" + ",".join(f'"{n}"' for n in names if storage.NAME.match(n)) + "}'::text[]"
+    out, top = "", f"split_part({at}path, '/', 1)"
+    if away := _noted(conn, "volumes_away"):
+        out += f" AND {top} <> ALL({named(sorted(away))})"
+    if note := main_away(conn):         # what has arrived since is there (scan)
+        since = datetime.fromisoformat(str(note.get("at"))).isoformat()
+        out += f" AND ({top} = ANY({named(d['name'] for d in storage.configured(conn))}) OR {at}added_at >= '{since}'::timestamptz)"
+    if _unread(conn)[0]:
+        out += f""" AND NOT EXISTS (SELECT 1 FROM jsonb_object_keys((SELECT value::jsonb -> 'some' FROM state WHERE key = 'scan_unread')) u
+                                    WHERE u IN ('', {at}path) OR starts_with({at}path, u || '/'))"""
+    return out
 
 
 def still_shut(conn, met=()) -> set[str]:

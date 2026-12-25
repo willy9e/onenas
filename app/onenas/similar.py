@@ -71,8 +71,9 @@ def _forget_old_looks(conn) -> None:
 def compute_batch(conn, limit=BATCH):
     """Fingerprint photos that don't have one yet. Returns how many were done."""
     _forget_old_looks(conn)
-    rows = conn.execute("""SELECT id, path FROM items WHERE kind = 'image' AND phash IS NULL
-                           AND ext = ANY(%s) ORDER BY id DESC LIMIT %s""",
+    from . import scanner
+    rows = conn.execute(f"""SELECT id, path FROM items WHERE kind = 'image' AND phash IS NULL
+                            AND ext = ANY(%s){scanner.reachable_sql(conn)} ORDER BY id DESC LIMIT %s""",
                         (list(EXTS), limit)).fetchall()
     for r in rows:
         tasks.note(r["path"])

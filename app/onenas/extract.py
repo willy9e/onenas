@@ -329,20 +329,20 @@ def _look_again(conn) -> None:
 
 def process_batch(conn, limit=None):
     """Extract a batch of files, EXTRACT_WORKERS at a time. Database writes stay on this thread."""
-    from . import db
+    from . import db, scanner
     _look_again(conn)
-    workers = config.EXTRACT_WORKERS
+    workers, here = config.EXTRACT_WORKERS, scanner.reachable_sql(conn)
     if _waiting and tika_up():
         _waiting.clear()
     rows = []
     if _suspects:
-        rows = conn.execute("SELECT id, path, size, ext, seen_at FROM items WHERE status = 'new' AND id = ANY(%s) AND NOT id = ANY(%s) LIMIT 1", (_suspects, list(_waiting))).fetchall()
+        rows = conn.execute(f"SELECT id, path, size, ext, seen_at FROM items WHERE status = 'new' AND id = ANY(%s) AND NOT id = ANY(%s){here} LIMIT 1", (_suspects, list(_waiting))).fetchall()
         if not rows and not (set(_suspects) & _waiting):
             _suspects.clear()
             db.set_state(conn, "reading_suspects", "[]")
     if not rows:
         rows = conn.execute(
-            "SELECT id, path, size, ext, seen_at FROM items WHERE status = 'new' AND NOT id = ANY(%s) AND NOT id = ANY(%s) "
+            f"SELECT id, path, size, ext, seen_at FROM items WHERE status = 'new' AND NOT id = ANY(%s) AND NOT id = ANY(%s){here} "
             "ORDER BY mtime DESC NULLS LAST LIMIT %s",
             (list(_waiting), _suspects, limit or workers * 5),
         ).fetchall()
