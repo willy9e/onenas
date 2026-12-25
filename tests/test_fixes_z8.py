@@ -194,7 +194,8 @@ def test_what_an_addon_finds_doesnt_take_the_place_of_the_form():
 
 def test_a_button_that_waits_can_be_pressed_again_when_no_answer_came():
     """Find receipts, Find their documents, Find its bookings and Look again went grey while they waited, and stayed so when
-    the NAS didn't answer. So did Compact in the check-up, and Check now on the AI's page."""
+    the NAS didn't answer. So did Compact in the check-up, and Check now on the AI's page. Add on the Add-ons page came back, but
+    went on saying "Adding…" when the add-on couldn't be had."""
     for text, act, ends in ((_page("vehicles", "vehicles"), "vhFind", "  vhUse: "), (_page("family", "family"), "fmFind", "  fmUse: "), (_page("travel", "travel"), "trFind", "  trUse: "),
                             (_page("recipes", "recipes"), "rcScan", "\n} satisfies"), (_page("ai", "ai"), "aiCheck", "  aiRetry: ")):
         part = _part(text, f"  {act}: ", ends)
@@ -202,6 +203,8 @@ def test_a_button_that_waits_can_be_pressed_again_when_no_answer_came():
         assert part.count("disabled") == 2, act
     compact = _part(_read(WEB, "check.ts"), "  dbCompact: ", "\n  }),")
     _in_turn(compact, "const label = el.textContent; el.disabled = true;", 'try { await api("/api/database/compact"', "catch (e) { el.disabled = false; el.textContent = label; throw e; }")
+    add = _part(_read(WEB, "addons-page.ts"), "  xAdd: ", "\n  }),")
+    _in_turn(add, "const add = el.innerHTML; el.disabled = true;", "try { S.xs = await api<Addons>(", "catch (e) { el.innerHTML = add; throw e; }", "finally { el.disabled = false; }")
 
 
 # ---------------------------------------------------------------- a search box, and Back

@@ -31,8 +31,9 @@ const redraw = () => { const box = document.getElementById("xbox"); if (box) box
 
 export const actions = {
   xAdd: el => guard(async () => {
-    el.disabled = true; el.textContent = "Adding…";
+    const add = el.innerHTML; el.disabled = true; el.textContent = "Adding…";
     try { S.xs = await api<Addons>(`/api/addons/${el.dataset.id}`, { method: "POST" }); }
+    catch (e) { el.innerHTML = add; throw e; }             // it isn't being added any more
     finally { el.disabled = false; }
     toast("Added. Reloading to show it…"); setTimeout(() => location.reload(), 700);
   }),
