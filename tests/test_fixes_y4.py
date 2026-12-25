@@ -195,6 +195,103 @@ def test_parts_that_are_left_out_still_mean_all_of_them(cl):
         assert r["done"]["rules"] == 1 and r["browser"] == {"onenas.theme": "dark"}, parts
 
 
+CUT = "\ud83d"             # half a character: the first half of an emoji, as text cut off in the middle of one ends
+ODD = [
+    ("a zero byte in its filing rules", {"rules": [{"name": "a\x00b", "pattern": "x"}]}, "restore"),
+    ("a zero byte in its filing rules", {"rules": [{"name": "a", "pattern": "x", "add_tags": ["t\x00"]}]}, "restore"),
+    ("a zero byte in its settings", {"settings": {"exclude_patterns": ["a\x00b"]}}, "restore"),
+    ("a zero byte in its saved searches", {"saved_searches": [{"name": "s", "params": {"q": "a\x00"}}]}, "restore"),
+    ("a zero byte in its saved searches", {"saved_searches": [{"name": "s", "params": {"q\x00": "a"}}]}, "restore"),
+    ("a zero byte in its playlists", {"playlists": [{"name": "p", "songs": ["Music/a\x00.mp3"]}]}, "preview"),
+    ("a zero byte in its places in long audio", {"play_positions": [{"path": "Books/a\x00.m4b", "position": 5}]}, "preview"),
+    ("half a character in its filing rules (an emoji cut in two, say)", {"rules": [{"name": "Bills " + CUT, "pattern": "x"}]}, "restore"),
+    ("half a character in its playlists (an emoji cut in two, say)", {"playlists": [{"name": "p", "songs": ["Music/" + CUT + ".mp3"]}]}, "preview"),
+]
+
+
+@pytest.mark.parametrize("what, part, asked", ODD, ids=[f"{w.split(' (')[0]} {n}" for n, (w, _, _) in enumerate(ODD)])
+def test_a_file_with_a_character_that_cant_be_kept_gets_a_sentence(cl, what, part, asked):
+    """Only a file written by hand or by a script: a zero byte, or half a character, in one of its texts ended in a bare
+    "Internal Server Error", some of them already while the page asked what the file would change."""
+    f, q = _made(rules=RULES, **part) if "rules" not in part else _made(**part), _quiet(cl)
+    said = f"That file can't be loaded: there is {what}, and OneNAS can't keep one."
+    for path in sorted(("preview", "restore"), key=lambda p: p != asked):         # first where it was a server error
+        r = q.post(f"/api/config-backup/{path}", json={"file": json.dumps(f), "password": TEST_PASSWORD})
+        assert r.status_code == 400 and r.json()["detail"] == said, (path, r.status_code, r.text[:200])
+    assert _rows("SELECT name FROM rules") == [] and _rows("SELECT name FROM playlists") == []      # none of the file is loaded
+
+
+@pytest.mark.parametrize("songs", [5, True, "Music/a.mp3", {"Music/a.mp3": 1}], ids=repr)
+def test_a_playlist_whose_songs_arent_a_list_gets_a_sentence(cl, songs):
+    f, q = _made(rules=RULES, playlists=[{"name": "Road trip", "songs": songs}]), _quiet(cl)
+    for path, more in (("preview", {}), ("restore", {"password": TEST_PASSWORD})):
+        r = q.post(f"/api/config-backup/{path}", json={"file": f, **more})
+        assert r.status_code == 400 and r.json()["detail"] == "That file can't be loaded: the songs of its playlist “Road trip” aren't a list.", (path, r.status_code, r.text[:200])
+    assert _rows("SELECT name FROM rules") == [] and _rows("SELECT name FROM playlists") == []
+
+
+def test_a_passphrase_with_half_a_character_gets_a_sentence(cl):
+    """Making a file with passwords and keys: the same, for a passphrase that can't be written down as text."""
+    q = _quiet(cl)
+    r = q.post("/api/config-backup/export", content=b'{"passphrase": "abcdefg\\ud83d", "password": %s}' % json.dumps(TEST_PASSWORD).encode(),
+               headers={"Content-Type": "application/json"})
+    assert r.status_code == 400 and r.json()["detail"] == "That passphrase has half a character in it (an emoji cut in two, say). Type it again.", (r.status_code, r.text[:200])
+    # and a file that isn't one at all, of brackets in brackets a hundred thousand deep
+    r = q.post("/api/config-backup/preview", json={"file": "[" * 100_000 + "]" * 100_000})
+    assert r.status_code == 400 and r.json()["detail"] == "That isn't a OneNAS settings file", (r.status_code, r.text[:200])
+
+
+def test_lists_within_lists_without_end_arent_loaded(cl):
+    """A saved search that looks for a list in a list in a list, three thousand deep, was loaded. From then on the list of
+    the saved searches was an "Internal Server Error"."""
+    q, deep = _quiet(cl), lambda n: '{"format": "onenas-settings", "version": 1, "saved_searches": [{"name": "s", "params": {"q": %s}}]}' % ("[" * n + "]" * n)
+    for path in ("restore", "preview"):
+        r = q.post(f"/api/config-backup/{path}", json={"file": deep(3000), "password": TEST_PASSWORD})
+        assert r.status_code == 400 and r.json()["detail"] == (
+            "That file can't be loaded: the lists within lists in its saved searches go deeper than OneNAS can keep."), (path, r.status_code, r.text[:200])
+    assert q.get("/api/saved").json() == []
+    # Ten times as deep as any that OneNAS writes is no trouble. What a search looks for is kept as text, as Save search keeps it:
+    # the list of them, with anything else in it, is one that the iPhone app can't read
+    assert q.post("/api/config-backup/restore", json={"file": deep(40), "password": TEST_PASSWORD}).json()["done"]["saved_searches"] == 1
+    assert [(x["name"], x["params"]) for x in q.get("/api/saved").json()] == [("s", {"q": "[" * 40 + "]" * 40})]
+
+
+def test_good_files_load_as_before(cl):
+    """What OneNAS writes itself, and what a file by hand may leave out, in every alphabet and with whole emoji."""
+    song = _file("Y4/Müsik/Ünïcödé 🎵.mp3")
+    f = _made(rules=[{"name": "Счета 🧾", "pattern": "счёт", "add_tags": ["税金"]}], saved_searches=[{"name": "Rechnungen", "params": {"q": "größe 😀"}}],
+              playlists=[{"name": "Road trip 🚗", "songs": ["Y4/Müsik/Ünïcödé 🎵.mp3", "Y4/gone.mp3", 5]}, {"name": "Empty", "songs": None}, {"name": "Bare"}],
+              play_positions=[{"path": "Y4/Müsik/Ünïcödé 🎵.mp3", "position": 12.5, "duration": 300}], browser={"onenas.theme": "dark 🌙"})
+    plan = _preview(cl, f)
+    assert (plan["rules"], plan["playlists"], plan["files_found"]) == ({"in_file": 1, "add": 1}, {"in_file": 3, "add": 3}, {"of": 2, "found": 1})
+    # as text with every character written out as its number, which is how json.dumps and a browser's JSON.stringify send an emoji
+    r = cl.post("/api/config-backup/restore", content=json.dumps({"file": json.dumps(f), "password": TEST_PASSWORD}).encode(),
+                headers={"Content-Type": "application/json"})
+    assert r.status_code == 200 and r.json() == {"done": {"settings": 0, "rules": 1, "saved_searches": 1, "playlists": 3, "play_positions": 1},
+                                                 "not_loaded": {}, "browser": {"onenas.theme": "dark 🌙"}}, r.text
+    assert _rows("SELECT name, add_tags FROM rules") == [{"name": "Счета 🧾", "add_tags": ["税金"]}]
+    assert _rows("SELECT params FROM saved_searches") == [{"params": {"q": "größe 😀"}}]
+    assert _rows("SELECT p.name, pi.item_id FROM playlists p LEFT JOIN playlist_items pi ON pi.playlist_id = p.id ORDER BY p.id") == [
+        {"name": "Road trip 🚗", "item_id": song}, {"name": "Empty", "item_id": None}, {"name": "Bare", "item_id": None}]
+    # and the file OneNAS makes of it loads into itself again
+    again = _export(cl, browser={"onenas.theme": "dark 🌙"})
+    assert _load(cl, again, replace=True) == {"done": {"settings": 0, "rules": 1, "saved_searches": 1, "review_views": 0, "playlists": 3, "play_positions": 0},
+                                              "not_loaded": {}, "browser": {"onenas.theme": "dark 🌙"}}
+
+
+def test_half_a_character_in_the_look_is_left_out_by_itself(cl):
+    """How OneNAS looks in a browser isn't kept on the NAS: it goes back to the page. With half a character in one of its
+    choices the whole file was loaded, and then the answer couldn't be written: "Internal Server Error"."""
+    f = _made(rules=RULES, browser={"onenas.theme": "dark", "onenas.view": "grid" + CUT, "onenas.sort": "a\x00b"})
+    r = _quiet(cl).post("/api/config-backup/restore", json={"file": json.dumps(f), "password": TEST_PASSWORD})
+    assert r.status_code == 200 and r.json() == {"done": {"settings": 0, "rules": 1, "saved_searches": 0, "playlists": 0, "play_positions": 0},
+                                                 "not_loaded": {}, "browser": {"onenas.theme": "dark"}}, (r.status_code, r.text[:200])
+    # nor does such a choice get into a file
+    made = _quiet(cl).post("/api/config-backup/export", content=b'{"browser": {"onenas.theme": "dark", "onenas.view": "grid\\ud83d"}}',
+                           headers={"Content-Type": "application/json"})
+    assert made.status_code == 200 and made.json()["browser"] == {"onenas.theme": "dark"}
+
+
 # ---------------------------------------------------------------- Settings: addresses
 ADDRESSES = ("OLLAMA_URL", "OLLAMA_MODEL", "IMMICH_URL", "IMMICH_PUBLIC_URL", "TRANSCRIBE_URL", "ONENAS_URL", "NOTIFY_PROVIDER", "NOTIFY_URL", "NTFY_URL")
 

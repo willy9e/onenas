@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -78,6 +79,34 @@ def gather(conn):
             "properties": props, "playlists": pls, "play_positions": pos}, secret
 
 
+# What a file written by hand or by a script can have in it that can't be kept, with what the page is told. No text in the
+# database can have a zero byte or half a character (JSON writes an emoji as two halves, and text cut off in the middle of
+# one ends with the first). And lists within lists a few thousand deep are saved, and then can't be listed any more
+CANT_KEEP = re.compile("[\x00\ud800-\udfff]")
+DEEPEST = 50
+WRONG = {"zero": "there is a zero byte in {}, and OneNAS can't keep one",
+         "half": "there is half a character in {} (an emoji cut in two, say), and OneNAS can't keep one",
+         "deep": "the lists within lists in {} go deeper than OneNAS can keep"}
+
+
+def _odd(v):
+    """Which of those is anywhere in this part of a file, if one is: in a text, a name, a list or what's in those."""
+    todo = [(v, 0)]
+    while todo:
+        x, depth = todo.pop()
+        if isinstance(x, str):
+            found = CANT_KEEP.search(x)
+            if found:
+                return "zero" if found[0] == "\x00" else "half"
+        elif isinstance(x, (dict, list)):
+            if depth == DEEPEST:
+                return "deep"
+            todo += [(y, depth + 1) for y in x]                 # of a dict: its names
+            if isinstance(x, dict):
+                todo += [(y, depth + 1) for y in x.values()]
+    return None
+
+
 def _key(passphrase, salt):
     return hashlib.scrypt(passphrase.encode(), salt=salt, n=2 ** 15, r=8, p=1, maxmem=64 * 1024 * 1024, dklen=32)
 
@@ -99,7 +128,7 @@ def unseal(box, passphrase):
         out = json.loads(raw)
     except (InvalidTag, KeyError, TypeError, ValueError, AttributeError):          # the last: a passphrase that isn't text
         raise HTTPException(400, "That passphrase doesn't open the passwords and keys in this file")
-    if not isinstance(out, dict):
+    if not isinstance(out, dict) or _odd(out):
         raise HTTPException(400, "The passwords and keys in this file aren't readable")
     return out
 
@@ -109,7 +138,8 @@ def _look(browser):
     nothing longer than such a choice ever is. That was cut to fit, and a signature cut in two went over a good one."""
     if not isinstance(browser, dict):
         return {}
-    look = {k: v for k, v in browser.items() if k.startswith("onenas.") and k not in THEIRS and isinstance(v, str) and len(v) <= 2000}
+    look = {k: v for k, v in browser.items() if k.startswith("onenas.") and k not in THEIRS and isinstance(v, str) and len(v) <= 2000
+            and not _odd([k, v])}               # neither a file nor the answer to the page can have such a character in it
     return dict(list(look.items())[:50])
 
 
@@ -145,6 +175,10 @@ def export(request: Request, body: dict = Body(default={})):
             raise HTTPException(400, "Use a passphrase of at least 8 characters")
         if len(phrase) > 256:
             raise HTTPException(400, "Use a passphrase of at most 256 characters")
+        try:
+            phrase.encode()             # what the key is made from
+        except UnicodeEncodeError:      # only a request made by hand
+            raise HTTPException(400, "That passphrase has half a character in it (an emoji cut in two, say). Type it again.")
         _need_password(request, body.get("password"))
     with db.connect() as c:
         out = build(c, phrase, body.get("browser"))
@@ -164,10 +198,22 @@ def _load(body):
             f = json.loads(f)
         except ValueError:
             raise HTTPException(400, "That isn't a OneNAS settings file (it isn't JSON)")
+        except RecursionError:              # brackets in brackets, thousands deep
+            raise HTTPException(400, "That isn't a OneNAS settings file")
     if not isinstance(f, dict) or f.get("format") != FORMAT:
         raise HTTPException(400, "That isn't a OneNAS settings file")
     if not isinstance(f.get("version"), int) or f["version"] > VERSION:
         raise HTTPException(400, "This file is from a newer OneNAS. Update this one first.")
+    # Its shape, before any of it is used: only a file written by hand or by a script is wrong here. That ended in a bare
+    # "Internal Server Error", for some of these after the rest of the file had been loaded. (The look isn't kept here:
+    # what's odd in it is left out by itself, in _look.)
+    for k in (*SECTIONS, "made", "onenas"):
+        odd = _odd(f.get(k))
+        if odd:
+            raise HTTPException(400, f"That file can't be loaded: {WRONG[odd].format('its ' + LABEL[k] if k in LABEL else 'it')}.")
+    for pl in _list(f, "playlists"):
+        if not isinstance(pl.get("songs") or [], list):
+            raise HTTPException(400, f"That file can't be loaded: the songs of its playlist “{_str(pl.get('name'), 80)}” aren't a list.")
     return f
 
 
@@ -341,7 +387,8 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
             name = _str(s.get("name"), 200)
             if not name or not isinstance(s.get("params"), dict) or (name.lower() in here and not swap):
                 continue
-            look, same = Jsonb(s["params"]), here.get(name.lower())
+            # what it looks for, as texts: the way Save search keeps it (routes/search.py), and all that the pages can read
+            look, same = Jsonb({k: str(v) for k, v in s["params"].items() if v not in (None, "")}), here.get(name.lower())
             # The bell, as the file has it. A file from an older OneNAS says nothing of it: the bell of a search that's
             # here stays as it is then, and a new one has none
             bell = s["watch"] if isinstance(s.get("watch"), bool) else None
