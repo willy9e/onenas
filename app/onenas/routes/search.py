@@ -22,6 +22,7 @@ from .common import (
     conn,
     log,
 )
+from .filing_rules import sees_typed
 
 router = APIRouter()
 # Every file that was read is near to what's asked to some degree, so "Smart only" has no end of its own: it lists
@@ -416,10 +417,24 @@ def folders(depth: int = Query(3, ge=1, le=4)):
 
 
 # ---------------------------------------------------------------- saved searches
+def given(c):
+    """Whether this account is told what a kept search asks for: not one that looks in a folder it can't see, somebody's private
+    one or a locked one. The search names that folder, and mostly is named after it."""
+    typed = sees_typed(c)
+    return lambda asks: typed(organize.picked(str((asks or {}).get("folder") or "")) or "")
+
+
+def _saved(c, sid: int):
+    """One of the household's saved searches by its number, which is easily guessed: one that's told to this account."""
+    r = c.execute("SELECT * FROM saved_searches WHERE id = %s", (sid,)).fetchone()
+    return r if r and given(c)(r["params"]) else None
+
+
 @router.get("/api/saved")
 def list_saved():
     with conn() as c:
-        return c.execute("SELECT * FROM saved_searches ORDER BY lower(name)").fetchall()
+        told = given(c)
+        return [r for r in c.execute("SELECT * FROM saved_searches ORDER BY lower(name)") if told(r["params"])]
 
 
 @router.post("/api/saved")
@@ -438,6 +453,8 @@ def watch_saved(sid: int, body: dict = Body(...)):
     """The bell: tell me when something new matches this search (through Alerts)."""
     on = bool(body.get("on"))
     with conn() as c:
+        if not _saved(c, sid):
+            raise HTTPException(404)
         r = c.execute("UPDATE saved_searches SET watch = %s, watch_last_id = (SELECT coalesce(max(id), 0) FROM items) "
                       "WHERE id = %s RETURNING *", (on, sid)).fetchone()
         c.execute("DELETE FROM watch_told WHERE search_id = %s", (sid,))          # what it told of was before that
@@ -449,5 +466,6 @@ def watch_saved(sid: int, body: dict = Body(...)):
 @router.delete("/api/saved/{sid}")
 def delete_saved(sid: int):
     with conn() as c:
-        c.execute("DELETE FROM saved_searches WHERE id=%s", (sid,))
+        if _saved(c, sid):
+            c.execute("DELETE FROM saved_searches WHERE id=%s", (sid,))
     return {"ok": True}

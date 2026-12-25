@@ -554,3 +554,43 @@ def test_private_folders_stay_private_when_the_folder_they_are_in_gets_another_n
     assert os.path.isdir(_full(f"{kin}/People/Cleo")) and not os.path.exists(_full("Users"))
     # (as it was, for the next test)
     assert cl.put("/api/settings", json={"homes_folder": "Users"}).status_code == 200 and config.HOMES_FOLDER == "Users"
+
+
+# ---------------------------------------------------------------- what an account is told of folders that aren't there for it
+def test_a_saved_search_names_no_folder_that_isnt_there_for_the_account(cl):
+    """Saved searches are the household's, and every account got the whole list, with the one that looks in Ann's private folder
+    and the one in the locked folder. They're named after those, mostly, and could be switched and deleted by their number."""
+    _account(cl, "Ann"), _account(cl, "Bob"), _account(cl, "Vic", "viewer")
+    _file("Users/Ann/Divorce/a.txt"), _file("Vault/a.txt"), _file("Family/a.txt")
+    asks = {"Family": {"folder": "Family", "q": "x"}, "Ann's": {"folder": "Users/Ann/Divorce"}, "typed": {"folder": "/users/ann/Divorce/"},
+            "Vault": {"folder": "Vault", "q": "x"}, "all": {"q": "x"}, "Bob's": {"folder": "Users/Bob/Notes"}}
+    made = {name: cl.post("/api/saved", json={"name": name, "params": params}).json()["id"] for name, params in asks.items()}
+    assert cl.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    ann, bob, vic = _signin("Ann"), _signin("Bob"), _signin("Vic")
+    told = lambda who: {s["name"] for s in who.get("/api/saved").json()}
+    assert told(cl) == set(made) and told(ann) == {"all", "Family", "Ann's", "typed"}
+    assert told(bob) == {"all", "Family", "Bob's"} and told(vic) == {"all", "Family"}
+    # nor is there one by its number
+    never = bob.put("/api/saved/987654/watch", json={"on": True})
+    for n in ("Ann's", "typed", "Vault"):
+        r = bob.put(f"/api/saved/{made[n]}/watch", json={"on": True})
+        assert (r.status_code, r.text) == (never.status_code, never.text) == (404, '{"detail":"Not Found"}'), n
+        assert bob.delete(f"/api/saved/{made[n]}").json() == {"ok": True}
+    assert told(cl) == set(made) and not any(r["watch"] for r in _rows("SELECT watch FROM saved_searches"))
+    # the others are the household's as before
+    assert bob.put(f"/api/saved/{made['Family']}/watch", json={"on": True}).json()["watch"] is True
+    assert bob.delete(f"/api/saved/{made['Family']}").json() == {"ok": True} and cl.delete(f"/api/saved/{made['Vault']}").json() == {"ok": True}
+    assert told(cl) == {"all", "Ann's", "typed", "Bob's"}
+
+
+def test_a_shared_smart_album_names_no_folder_that_isnt_there_for_the_account(cl):
+    """It's a saved search, too, and says what it looks for to whoever it's shared with."""
+    bid = _account(cl, "Bob")
+    _account(cl, "Ann")
+    _file("Users/Ann/Divorce/a.txt"), _file("Family/a.txt")
+    ann, bob = _signin("Ann"), _signin("Bob")
+    asks = lambda who, aid: who.get(f"/api/albums/{aid}").json()["album"]["smart"]
+    for folder, for_bob in (("Users/Ann/Divorce", {"q": "a"}), ("Family", {"q": "a", "folder": "Family"})):
+        aid = ann.post("/api/albums", json={"name": "Papers", "smart": {"q": "a", "folder": folder}}).json()["id"]
+        assert ann.put(f"/api/albums/{aid}/share", json={"users": [bid]}).status_code == 200
+        assert asks(ann, aid) == asks(cl, aid) == {"q": "a", "folder": folder} and asks(bob, aid) == for_bob

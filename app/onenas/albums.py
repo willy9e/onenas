@@ -211,6 +211,7 @@ def _add(c, aid: int, ids: list[int]) -> int:
 
 @router.get("/api/albums/{aid}")
 def get_album(aid: int, offset: int = Query(0, ge=0, le=100_000), limit: int = Query(200, ge=1, le=500)):
+    from .routes import search
     with db.connect() as c:
         a = _album(c, aid)
         shared = [dict(r) for r in c.execute("SELECT u.id, u.name FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = %s ORDER BY u.name", (aid,))]
@@ -229,7 +230,10 @@ def get_album(aid: int, offset: int = Query(0, ge=0, le=100_000), limit: int = Q
         names = _owner_names(c)
         chosen, cp = _cover_sql(sc, sp)
         cover = c.execute(f"SELECT {chosen} AS cover FROM albums a WHERE a.id = %s", (*cp, aid)).fetchone()["cover"]
-    return {"album": {"id": a["id"], "name": a["name"], "smart": a["smart"], "mine": a["owner"] == me(), "others_add": a["others_add"],
+        smart = a["smart"]
+        if smart and a["owner"] != me() and not search.given(c)(smart):     # shared, it doesn't name a folder that isn't there for this account
+            smart = {k: v for k, v in smart.items() if k != "folder"}
+    return {"album": {"id": a["id"], "name": a["name"], "smart": smart, "mine": a["owner"] == me(), "others_add": a["others_add"],
                       "shared_by": None if a["owner"] == me() else names.get(a["owner"], "Someone"), "cover": cover},
             "items": items, "total": total, "shared_with": shared}
 
