@@ -4,6 +4,7 @@ its own) the test reads the page's source."""
 import os
 import re
 import shutil
+from collections import Counter
 
 import pytest
 
@@ -132,6 +133,36 @@ def test_make_a_rule_asks_with_all_that_is_in_the_box():
     assert re.search(r"rvRulePrompt\(id, \{ to: \$<HTMLInputElement>\(`\.rvto\[data-id=\"\$\{id\}\"\]`\)\.value \}", act) and ".replace(" not in act
     # after Approve the file is where it is: its folder is known
     assert "rvRulePrompt(id, { folder: dir(went) }, row, true)" in js
+
+
+def test_a_file_decided_by_itself_counts_in_all_the_numbers_on_the_page():
+    """Approving file by file left "5 waiting", "Approve all 5" and the group's "Approve 3" as they were when the page was drawn:
+    more files than a press would take."""
+    js = _page("review.ts")
+    one = _between(js, "  rvOne: ", "\n  rvRule: ")
+    assert "if (row) rvLess(row.dataset.g ?? \"\");" in one, "only the number in the menu went along"
+    less = _between(js, "function rvLess(", "\n}\n")
+    for part in ("g.total--", "g.matching--", "x.n--", "rvWaiting(g)", "rvGroupHTML(x)", ".rvtabs .badge"):
+        assert part in less, part
+    draw = _between(js, "export async function viewReview()", "\n}\n")
+    assert "rvCounts = g;" in draw and '<div class="toolbar" id="rvn">${rvWaiting(g)}</div>' in draw and "g.groups.map(rvGroupHTML)" in draw
+    # after the last one on the page the next ones come, or "Nothing waiting for review.", but not over another page
+    gone = _between(js, "function rvGone(", "\n}\n")
+    assert "if (!row.isConnected) return;" in gone and 'if ($maybe("[data-sid]")) return;' in gone and "viewReview();" in gone
+
+
+def test_the_page_knows_which_group_a_file_is_counted_in(cl):
+    """That number goes along on the page itself, so it has to find a file's group as the NAS does (GROUP_BY in routes/review.py)."""
+    _suggest("X10/In/a.pdf", "X10/Bills/2024/a.pdf", category="Bills"); _suggest("X10/In/b.pdf", "b.pdf"); _suggest("X10/In/Old/c", "X10/Bills/c", category="")
+    key = _between(_page("review.ts"), "const rvKey = (", ";\n")
+    folder = re.search(r"\(by === \"to\" \? s\.to_path : s\.from_path\)\.replace\(/(.+)/, \"\"\)", key)
+    assert folder and 's.category || "(no category)"' in key
+    of = lambda p: re.sub(folder[1].replace("\\/", "/"), "", p, count=1)
+    rows = cl.get("/api/suggestions").json()
+    assert len(rows) == 3
+    for by, own in (("to", lambda s: of(s["to_path"])), ("from", lambda s: of(s["from_path"])), ("category", lambda s: s["category"] or "(no category)")):
+        nas = {g["key"]: g["n"] for g in cl.get("/api/suggestions/groups", params={"by": by}).json()["groups"]}
+        assert nas == dict(Counter(own(s) for s in rows)), by
 
 
 # ---------------------------------------------------------------- Search: within one person's photos, and out of them again

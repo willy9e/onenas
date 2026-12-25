@@ -1,5 +1,5 @@
 import { hasAddon } from "./addons";
-import type { ActEl, Actions, BulkResult, DupeGroup, Duplicates, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroups, HistoryRow } from "./types";
+import type { ActEl, Actions, BulkResult, DupeGroup, Duplicates, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroup, SuggestionGroups, HistoryRow } from "./types";
 import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, tgtEl, toast } from "./dom";
 import { thumbHTML } from "./items";
 import { renderNav } from "./router";
@@ -96,7 +96,7 @@ export async function rvRulePrompt(id: string, where: { folder: string } | { to:
   if (!row) return;
   let p: { describe: string; folder: string; waiting: number };
   try { p = await api<typeof p>(`/api/suggestions/${id}/rule?${new URLSearchParams(where)}`); }
-  catch (e) { if (done) row.remove(); else toast(errText(e)); return; }
+  catch (e) { if (done) await rvGone(row); else toast(errText(e)); return; }
   row.classList.add("rvlearn"); if (done) row.dataset.done = "1";
   row.innerHTML = `<div class="grow">${done ? "<b>Moved.</b> " : ""}Always file <b>${esc(p.describe)}</b> in <b>${esc(p.folder)}</b>?
       <div class="small muted">${p.waiting ? `${p.waiting.toLocaleString()} more waiting in Review would go there too. ` : ""}You can change or delete it in Rules.</div></div>
@@ -108,6 +108,10 @@ let rvStarted = false;
 /** What the page on the screen was drawn from. Its buttons say how many files they take, and take these: not what a
  *  filter changed since then lets in, nor the files that have come in since, until the page is drawn again */
 let rvDrawn: ReturnType<typeof rvFilt> & { by: string; upto: number | null } | null = null;
+/** And the numbers on it, which go down as files are decided one by one */
+let rvCounts: SuggestionGroups | null = null;
+/** The group a file is counted in, as the NAS sorts them (GROUP_BY in routes/review.py) */
+const rvKey = (s: QueueRow, by: string) => by === "category" ? s.category || "(no category)" : (by === "to" ? s.to_path : s.from_path).replace(/\/?[^/]*$/, "");
 
 /** What one press takes at most, the surest first (bulk in routes/review.py) */
 const RV_MOST = 5000;
@@ -126,8 +130,8 @@ export async function viewReview() {
   S.rvViews = views;
   S.pending = g.total; renderNav("review");
   rvDrawn = { ...asked, upto: g.newest };
-  // every file that fits the filters, not the sum of the groups below: only the 200 biggest groups are sent
-  const fit = g.matching, active = views.find(rvViewMatch);
+  rvCounts = g;
+  const active = views.find(rvViewMatch);
   view().innerHTML = `<h2>Review</h2>${rvTabs("queue", g.total)}
     <div class="rvviews"><button class="chip ${!rvFiltered() && S.rv.by === "to" ? "on" : ""}" data-act="rvView" data-i="-1">Everything</button>
       ${views.map((v, i) => `<span class="chip ${v === active ? "on" : ""}"><a href="javascript:void 0" data-act="rvView" data-i="${i}">${esc(v.name)}</a><button class="x" data-act="rvViewDel" data-i="${i}" aria-label="Delete view ${esc(v.name)}">×</button></span>`).join("")}
@@ -137,17 +141,13 @@ export async function viewReview() {
       <select data-act="rvKind" aria-label="Type">${RV_KIND.map(([v, l]) => `<option value="${v}" ${v === S.rv.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
       <input type="search" data-act="rvSrc" placeholder="In folder…" value="${esc(S.rv.src)}" aria-label="Only files in a folder">
       <input type="search" data-act="rvQ" placeholder="Name contains…" value="${esc(S.rv.q)}" aria-label="Only names containing"></div>
-    <div class="toolbar"><span class="muted small">${g.total.toLocaleString()} waiting${rvFiltered() ? ` · ${fit.toLocaleString()} match${fit === 1 ? "es" : ""} these filters` : ""}. Nothing moves until you approve it, and every move can be undone in History.</span>
-      ${fit ? `<button class="sm right" data-act="rvEverything" data-n="${fit}">Approve ${rvAllOf(fit)}</button>` : ""}</div>
-    ${g.groups.length ? `<div class="card rvgroups"><table>${g.groups.map(x => `<tr class="${x.key === S.rv.key ? "on" : ""}">
-        <td><a href="javascript:void 0" data-act="rvShow" data-k="${esc(x.key ?? "")}"><b>${esc(rvKeyLabel(x.key))}</b></a><div class="muted small">${esc((x.examples || []).join(", "))}</div></td>
-        <td class="small">${x.n.toLocaleString()} file${x.n === 1 ? "" : "s"}<div class="muted">${Math.round(x.avg_conf * 100)}% sure</div></td>
-        <td class="rvact"><div class="row" style="justify-content:flex-end"><button class="sm primary" data-act="rvGroup" data-v="approve" data-k="${esc(x.key)}" data-n="${x.n}">Approve ${Math.min(x.n, RV_MOST).toLocaleString()}</button><button class="sm" data-act="rvGroup" data-v="reject" data-k="${esc(x.key)}" data-n="${x.n}">Reject</button></div></td></tr>`).join("")}</table>
+    <div class="toolbar" id="rvn">${rvWaiting(g)}</div>
+    ${g.groups.length ? `<div class="card rvgroups"><table>${g.groups.map(rvGroupHTML).join("")}</table>
       ${g.groups.length >= 200 ? '<div class="muted small">Showing the 200 biggest groups.</div>' : ""}</div>` : ""}
     <div class="toolbar"><b>${S.rv.key !== null ? `${esc(rvKeyLabel(S.rv.key))} <a class="small" href="javascript:void 0" data-act="rvShow" data-k="__all__">show all</a>` : `Most confident first${g.total > rows.length ? ` (top ${rows.length})` : ""}`}</b>
       <button class="sm" data-act="rvAll">Select all</button><button class="sm primary" data-act="rvBulk" data-v="approve">Approve selected</button><button class="sm" data-act="rvBulk" data-v="reject">Reject selected</button></div>
     <div class="list">${rows.length ? rows.map(s => `
-      <div class="it" data-sid="${s.id}">
+      <div class="it" data-sid="${s.id}" data-g="${esc(rvKey(s, asked.by))}">
         <input type="checkbox" class="ck rvck" value="${s.id}">
         <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext, sensitive: s.sensitive })}</div>
         <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc(s.from_path.split("/").pop())}</a></div>
@@ -159,6 +159,40 @@ export async function viewReview() {
           <button class="sm ghost" data-act="rvRule" data-id="${s.id}" title="Always file files like this here">Make a rule</button></div>
       </div>`).join("") : `<div class="empty">Nothing waiting for review.</div>`}</div>`;
   ensureFolderList();
+}
+
+/** How many wait, and the button for every file that fits the filters: not for the sum of the groups, of which only the
+ *  200 biggest are sent */
+function rvWaiting(g: SuggestionGroups) {
+  const fit = g.matching;
+  return `<span class="muted small">${g.total.toLocaleString()} waiting${rvFiltered() ? ` · ${fit.toLocaleString()} match${fit === 1 ? "es" : ""} these filters` : ""}. Nothing moves until you approve it, and every move can be undone in History.</span>
+      ${fit ? `<button class="sm right" data-act="rvEverything" data-n="${fit}">Approve ${rvAllOf(fit)}</button>` : ""}`;
+}
+
+const rvGroupHTML = (x: SuggestionGroup) => `<tr class="${x.key === S.rv.key ? "on" : ""}">
+        <td><a href="javascript:void 0" data-act="rvShow" data-k="${esc(x.key ?? "")}"><b>${esc(rvKeyLabel(x.key))}</b></a><div class="muted small">${esc((x.examples || []).join(", "))}</div></td>
+        <td class="small">${x.n.toLocaleString()} file${x.n === 1 ? "" : "s"}${x.n ? `<div class="muted">${Math.round(x.avg_conf * 100)}% sure</div>` : ""}</td>
+        <td class="rvact">${x.n ? `<div class="row" style="justify-content:flex-end"><button class="sm primary" data-act="rvGroup" data-v="approve" data-k="${esc(x.key)}" data-n="${x.n}">Approve ${Math.min(x.n, RV_MOST).toLocaleString()}</button><button class="sm" data-act="rvGroup" data-v="reject" data-k="${esc(x.key)}" data-n="${x.n}">Reject</button></div>` : ""}</td></tr>`;
+
+/** A file was decided by itself: the numbers above the list go down with it, and so do those that "Approve all" and its
+ *  group's buttons say they take. A group that's done with keeps its line until the page is drawn again, so that nothing
+ *  moves under a mouse on its way to the next file's Approve */
+function rvLess(key: string) {
+  const g = rvCounts; if (!g) return;
+  g.total--; g.matching--;
+  const i = g.groups.findIndex(x => (x.key ?? "") === key), x = g.groups[i], tr = $$(".rvgroups tr")[i], badge = $maybe(".rvtabs .badge"), head = $maybe("#rvn");
+  if (badge) badge.textContent = g.total.toLocaleString();
+  if (head) head.innerHTML = rvWaiting(g);
+  if (x && tr) { x.n--; tr.outerHTML = rvGroupHTML(x); }
+}
+
+/** A decided file's row goes. After the last one on the page the next ones come, or the word that nothing waits */
+async function rvGone(row: HTMLElement) {
+  if (!row.isConnected) return;                                     // another page by now
+  row.remove();
+  if ($maybe("[data-sid]")) return;
+  if (!rvCounts?.groups.some(x => x.key === S.rv.key && x.n)) S.rv.key = null;
+  await viewReview();
 }
 
 /** Which copy Duplicates' options keep: in a tidy folder, the oldest, the newest */
@@ -338,10 +372,11 @@ export const actions = {
       else await api(`/api/suggestions/${id}/reject`, { method: "POST" });
       S.pending = Math.max(0, (S.pending || 0) - 1); renderNav("review");
       toast(v === "approve" ? "Moved" : "Rejected");
-      // a corrected folder: offer to make it a rule, so the next ones go there by themselves
       const row = $maybe(`[data-sid="${id}"]`);
+      if (row) rvLess(row.dataset.g ?? "");
+      // a corrected folder: offer to make it a rule, so the next ones go there by themselves
       if (v === "approve" && dir(went) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, { folder: dir(went) }, row, true);
-      else row?.remove();
+      else if (row) await rvGone(row);
     });
   },
   rvRule: el => { const id = el.dataset.id ?? ""; return guard(() => rvRulePrompt(id, { to: $<HTMLInputElement>(`.rvto[data-id="${id}"]`).value }, $maybe(`[data-sid="${id}"]`), false)); },
@@ -350,7 +385,7 @@ export const actions = {
     toast(`Rule made: ${r.name}.${r.retargeted ? ` ${r.retargeted.toLocaleString()} waiting now go there too.` : ""}`, 5000);
     viewReview();
   }),
-  rvLearnNo: el => { const row = el.closest<HTMLElement>(".it"); if (row?.dataset.done) row.remove(); else viewReview(); },
+  rvLearnNo: el => { const row = el.closest<HTMLElement>(".it"); return guard(() => row?.dataset.done ? rvGone(row) : viewReview()); },
   rvView: el => {
     const i = Number(el.dataset.i), v: ReviewView = (i < 0 ? undefined : S.rvViews?.[i]) ?? { name: "" };
     S.rv = { ...S.rv, by: v.by || "to", min: v.min || 0, max: v.max ?? 1, kind: v.kind || "", src: v.src || "", q: v.q || "", key: null };
