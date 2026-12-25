@@ -125,6 +125,8 @@ def test_a_json_of_somebodys_own_comes_along_from_icloud_too(imp):
     # an old Takeout kept in there makes the whole export count as Google's, and is somebody's own all the same
     assert importer.target(f"{part}/iCloud Drive/old/Takeout/Google Photos/y.json", "google", None)
     assert importer.target("Downloads/Takeout 2/Google Fotos/Fotos von 2019/metadata.json", "google", None) is None
+    # Apple's list goes by the photos' names, and has nothing to do with a .json that's called after one
+    assert not importer._own("IMG_1.HEIC.json", "icloud", {"IMG_1.HEIC": 1.0}) and importer._own("2019/IMG_1.jpg.json", "other", {"2019/IMG_1.jpg": 1.0})
 
 
 def test_a_photos_record_is_left_out_in_any_language(imp):
@@ -210,7 +212,7 @@ def test_an_export_thats_in_the_folder_imports_is_imported_too(imp):
     """The page says that Google's things go to Imports, so somebody puts the export there, and unpacks it there. What's in
     that folder counted as imported: "0 imported, 2 already on the NAS", and they were nowhere but in the export."""
     c, put = imp, lambda folder, files: _unpack(f"../Imports/{folder}", files) and f"Imports/{folder}"
-    brought = lambda: [p for p in _tree("Photos", "Imports") if p.startswith(("Photos/", "Imports/Google ", "Imports/iCloud Drive/"))]
+    brought = lambda: [p for p in _tree("Photos", "Imports") if p.startswith(("Photos/Imported/", "Imports/Google ", "Imports/iCloud Drive/"))]
     inside = {"Drive/a.txt": "a", "Drive/old/Takeout/Drive/b.txt": "b"}                    # with somebody's old Takeout in their Drive
     unpacked = [put("Takeout", inside), put("takeout-20261201T000000Z-002/Takeout", {"Drive/c.txt": "c"}),       # by a Mac, and by Windows
                 put("iCloud Photos Part 1 of 1", {"Photos/IMG_1.PNG": _jpeg(), "iCloud Drive/d.txt": "d"})]
@@ -224,16 +226,26 @@ def test_an_export_thats_in_the_folder_imports_is_imported_too(imp):
     everything = sorted([*drive, "Imports/Google Drive/c.txt", "Imports/iCloud Drive/d.txt", f"Photos/Imported/iCloud/{datetime.now():%Y/%m}/IMG_1.PNG"])
     assert (st["imported"], st["duplicates"], st["errors"]) == (3, 2, []) and brought() == everything, st
     # they're on the page, and the old one in the first of them. What came of them isn't, though there's one in that too
+    _unpack("../Photos/Trip", {"mine.PNG": _jpeg((7, 7, 7))})
     _read()
     offered = {x["path"]: x["folder"] for x in c.get("/api/import").json()["candidates"]}
     assert offered == {"Imports/takeout-20261201T000000Z-001.zip": False, **dict.fromkeys([*unpacked, "Imports/Takeout/Drive/old/Takeout"], True)}
-    for paths in (list(offered), ["Imports/Google Drive"], ["Imports/iCloud Drive"], ["Imports"]):
+    for paths in (list(offered), ["Imports/Google Drive"], ["Imports/iCloud Drive"], ["Imports"], ["Photos"]):
         st = _run(c, paths)
         assert st["imported"] == 0 and brought() == everything, st
     # one that has to be typed in: its name doesn't say that it's an export
     typed = put("iCloud Photos", {"Photos/IMG_2.PNG": _jpeg((1, 2, 3))})
+    # and what did come of them is on the NAS: in the old Takeout that came along, and where somebody has put it since
+    sorted_ = os.path.join(NAS, "Imports/iCloud Drive/sorted")
+    os.makedirs(sorted_)
+    os.rename(os.path.join(NAS, "Imports/iCloud Drive/d.txt"), os.path.join(sorted_, "d.txt"))
     _read()
     assert _run(c, [typed])["imported"] == 1 and len(brought()) == len(everything) + 1
+    again = [_pack("takeout-20261203T000000Z-001.zip", {"Takeout/Drive/new/b.txt": "b"}), "Imports/iCloud Drive.zip"]
+    os.rename(os.path.join(NAS, _pack("iCloud Drive.zip", {"iCloud Drive/d.txt": "d"})), os.path.join(NAS, again[1]))
+    for archive in again:
+        st = _run(c, [archive])
+        assert (st["imported"], st["duplicates"]) == (0, 1), st
 
 
 def test_what_an_unpacked_copy_has_is_still_imported_from_the_archive(imp):
@@ -518,12 +530,13 @@ def test_a_video_goes_by_the_date_in_it(imp, tmp_path):
         "IMG_0001.MOV": video("1.mov", clock="2019-07-31T23:30:00-0700", moment="2019-08-01T06:30:00Z"),       # the evening of the 31st where it was filmed
         "IMG_0002.MP4": video("2.mp4", moment="2018-05-06T12:00:00Z"),
         "IMG_0003.MP4": video("3.mp4"),                            # with none
-        "IMG_0004.MP4": video("4.mp4", moment="2039-01-01T00:00:00Z"),       # and one that can't be
+        "IMG_0004.MP4": video("4.mp4", moment="2039-01-01T00:00:00Z"),       # and two that can't be: this, and a clock that was never set
+        "IMG_0007.MP4": video("9.mp4", moment="1980-01-01T00:00:00Z"),
         # a Live Photo's clip goes by its photo, also when the photo has no date
         "IMG_0005.MOV": video("5.mov", clock="2017-03-04T10:00:00+0100"), "IMG_0005.JPG": _jpeg(exif=_exif("2016:01:02 03:04:05")),
         "IMG_0006.MOV": video("6.mov", clock="2017-03-04T10:00:00+0100"), "IMG_0006.JPG": _jpeg((1, 2, 3))}.items()})])
     assert st["state"] == "done" and not st["errors"], st
-    assert _tree(i) == sorted([f"{i}/2019/07/IMG_0001.MOV", f"{i}/2018/05/IMG_0002.MP4", f"{i}/{now}/IMG_0003.MP4", f"{i}/{now}/IMG_0004.MP4",
+    assert _tree(i) == sorted([f"{i}/2019/07/IMG_0001.MOV", f"{i}/2018/05/IMG_0002.MP4", f"{i}/{now}/IMG_0003.MP4", f"{i}/{now}/IMG_0004.MP4", f"{i}/{now}/IMG_0007.MP4",
                                f"{i}/2016/01/IMG_0005.MOV", f"{i}/2016/01/IMG_0005.JPG", f"{i}/{now}/IMG_0006.MOV", f"{i}/{now}/IMG_0006.JPG"])
     at = lambda path: os.path.getmtime(os.path.join(NAS, i, path))
     assert at("2019/07/IMG_0001.MOV") == datetime(2019, 7, 31, 23, 30).timestamp()       # the same clock as a photo's taken then
@@ -561,17 +574,22 @@ def test_a_live_photo_in_two_parts_stays_together_whatever_each_half_goes_by(imp
     that part. The other goes by the phone's clock, which is up to a minute later than what the list says, and hours
     away from it on a journey. The two were taken for strangers, and the clip became "IMG_1 (2).MOV"."""
     c, exports = imp, []
+    # listed: the first photo beside it, the second beside its clip, the third in a third part. And one that has no date
+    # itself: at home the list is enough for that
+    listed = {1: (1, 4) if not hours else (1,), 2: (2,), 3: (3,)}
+    photos = sorted(k for ks in listed.values() for k in ks)
     for phone, day in ((1, 10), (2, 20)):                          # and a second phone, with photos of the same names in that month
         at, part = datetime(2019, 7, day, 9, 15, 42), lambda n: f"iCloud Photos Part {n} of 3"
         clip = _video(tmp_path, f"{phone}.mov", clock=f"{at - timedelta(seconds=1):%Y-%m-%dT%H:%M:%S}-0500")
-        said = lambda n: _listed(at - timedelta(hours=hours), f"IMG_{n}.JPG")         # the first photo is listed beside it, the second beside its clip, the third in a third part
+        inside = lambda k: {"exif": _exif(f"{at:%Y:%m:%d %H:%M:%S}")} if k != 4 else {}
         os.makedirs(os.path.join(NAS, "X13", f"phone {phone}"))
-        for n, files in ((1, {f"IMG_{k}.JPG": _jpeg(exif=_exif(f"{at:%Y:%m:%d %H:%M:%S}")) + b"%d%d" % (k, phone) for k in (1, 2, 3)}),
-                         (2, {f"IMG_{k}.MOV": clip + b"%d%d" % (k, phone) for k in (1, 2, 3)}), (3, {})):
-            exports.append(_pack(f"phone {phone}/{part(n)}.zip", {f"{part(n)}/Photos/{name}": body for name, body in {**files, "Photo Details.csv": said(n)}.items()}))
+        for n, files in ((1, {f"IMG_{k}.JPG": _jpeg(**inside(k)) + b"%d%d" % (k, phone) for k in photos}),
+                         (2, {f"IMG_{k}.MOV": clip + b"%d%d" % (k, phone) for k in photos}), (3, {})):
+            files["Photo Details.csv"] = _listed(at - timedelta(hours=hours), *(f"IMG_{k}.JPG" for k in listed[n]))
+            exports.append(_pack(f"phone {phone}/{part(n)}.zip", {f"{part(n)}/Photos/{name}": body for name, body in files.items()}))
     st = _run(c, exports)
     assert (st["state"], st["errors"]) == ("done", []) and _whose("Photos/Imported/iCloud/2019/07") == {
-        f"IMG_{k}{more}{ext}": phone for k in (1, 2, 3) for phone, more in ((1, ""), (2, " (2)")) for ext in (".JPG", ".MOV")}, st
+        f"IMG_{k}{more}{ext}": phone for k in photos for phone, more in ((1, ""), (2, " (2)")) for ext in (".JPG", ".MOV")}, st
     before = _tree("Photos")
     assert _run(c, exports)["imported"] == 0 and _tree("Photos") == before
 
