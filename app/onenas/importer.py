@@ -616,22 +616,28 @@ def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp:
             at = os.path.getmtime(old)
             if os.path.getsize(old) != size or e.when and abs(at - e.when) > 2 or abs(at - when) <= 2 or not _alike(old, tmp):
                 continue
-            if folder == posixpath.dirname(to):
-                os.utime(old, (when, when))
-                return r["path"], r["path"]
-            new, there = _spot(os.path.join(root, to), tmp, size, h, when, _half(to, STILL + CLIP))
-            new_rel = os.path.relpath(new, root)
-            # Not when a copy of it is in its own month already, or while the list still has something by the name it would get
-            if there or conn.execute("SELECT 1 FROM items WHERE path = %s", (new_rel,)).fetchone():
-                return None
+            new_rel = r["path"]
+            if folder != posixpath.dirname(to):
+                new, there = _spot(os.path.join(root, to), tmp, size, h, when, _half(to, STILL + CLIP))
+                new_rel = os.path.relpath(new, root)
+                # Not when a copy of it is in its own month already, or while the list still has something by the name it would get
+                if there or conn.execute("SELECT 1 FROM items WHERE path = %s", (new_rel,)).fetchone():
+                    return None
             os.utime(old, (when, when))
-            final = organize._move(r["path"], new_rel)
+            try:
+                final = organize._move(r["path"], new_rel) if new_rel != r["path"] else new_rel
+            except (organize.MoveError, OSError):
+                os.utime(old, (at, at))         # as it was: with its own date it would count as put right
+                raise
+            date = datetime.fromtimestamp(os.path.getmtime(os.path.join(root, final)), timezone.utc)
         except (organize.MoveError, OSError) as ex:
             log.info("couldn't put %s in its own month: %s", r["path"], ex)
             return None
-        conn.execute(f"UPDATE items SET path = %s, name = %s, {organize.NEW_ENDING}, seen_at = now(), updated_at = now() WHERE id = %s",
-                     (final, os.path.basename(final), organize.ending(final), organize.ending(final), r["id"]))
-        conn.execute("INSERT INTO moves (item_id, from_path, to_path, batch) VALUES (%s, %s, %s, %s)", (r["id"], r["path"], final, batch))
+        # With the date a scan will find. By that alone it would be a changed file, and be read (and described by the AI) all over again
+        conn.execute(f"UPDATE items SET path = %s, name = %s, mtime = %s, {organize.NEW_ENDING}, seen_at = now(), updated_at = now() WHERE id = %s",
+                     (final, os.path.basename(final), date, organize.ending(final), organize.ending(final), r["id"]))
+        if final != r["path"]:
+            conn.execute("INSERT INTO moves (item_id, from_path, to_path, batch) VALUES (%s, %s, %s, %s)", (r["id"], r["path"], final, batch))
         return r["path"], final
     return None
 

@@ -651,3 +651,44 @@ def test_a_photo_that_was_damaged_since_is_left_where_it_is_and_the_good_one_imp
     assert (st["state"], st["imported"], st["duplicates"]) == ("done", 1, 0) and _tree("Photos") == [f"{g}/2019/07/IMG_1.jpg", f"{now}/IMG_1.jpg"], (st, _tree("Photos"))
     with open(os.path.join(NAS, f"{g}/2019/07/IMG_1.jpg"), "rb") as new, open(os.path.join(NAS, f"{now}/IMG_1.jpg"), "rb") as was:
         assert (new.read(), was.read()) == (good, bad)
+
+
+def test_a_photo_that_went_to_its_month_isnt_read_all_over_again(imp):
+    """The list kept the date it had in the month of the download. So the next scan took it for a file that had changed, and
+    the worker had all of them to read, and the AI to describe, a second time."""
+    from onenas import db, scanner
+    c, g, lately = imp, "Photos/Imported/Google", datetime.now().replace(day=1, hour=12, minute=0, second=0, microsecond=0)
+    parts = [_pack("takeout-20261201T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": _jpeg(), f"{YEAR}/IMG_2.jpg": _jpeg((1, 2, 3))}),
+             _pack("takeout-20261201T000000Z-002.zip", {f"{YEAR}/IMG_1.jpg.json": _record(), f"{YEAR}/IMG_2.jpg.json": _record(lately)})]      # and one of this month
+    whole = _cut(parts[1])
+    _run(c, parts)
+    _read()
+    _put(parts[1], whole)
+    st = _run(c, parts)
+    where = [f"{g}/2019/07/IMG_1.jpg", f"{g}/{lately:%Y/%m}/IMG_2.jpg"]
+    assert st["state"] == "done" and st["dated"] == 2 and _tree("Photos") == where, (st, _tree("Photos"))
+    with db.connect() as conn:
+        scanner.scan(conn)
+        rows = conn.execute("SELECT path, mtime, status, hash FROM items WHERE path ~ '^Photos/' ORDER BY path").fetchall()
+    assert [(r["path"], r["mtime"].timestamp(), r["status"], bool(r["hash"])) for r in rows] == [(where[0], AT.timestamp(), "done", True), (where[1], lately.timestamp(), "done", True)]
+
+
+def test_a_photo_that_cant_be_put_in_its_month_stays_as_it_was_and_goes_there_next_time(imp, monkeypatch):
+    from onenas import organize
+    c, g, real = imp, "Photos/Imported/Google", organize._move
+    now = f"{g}/{datetime.now():%Y/%m}"
+    parts = [_pack("takeout-20261201T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": _jpeg()}), _pack("takeout-20261201T000000Z-002.zip", {f"{YEAR}/IMG_1.jpg.json": _record()})]
+    whole = _cut(parts[1])
+    _run(c, parts)
+    _read()
+    _put(parts[1], whole)
+    before = _date(f"{now}/IMG_1.jpg")
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(organize, "_move", full)
+    st = _run(c, parts)
+    assert (st["state"], st["dated"], st["errors"]) == ("done", 0, []) and _tree("Photos") == [f"{now}/IMG_1.jpg"] and _date(f"{now}/IMG_1.jpg") == before, st
+    monkeypatch.setattr(organize, "_move", real)
+    st = _run(c, parts)
+    assert st["dated"] == 1 and _tree("Photos") == [f"{g}/2019/07/IMG_1.jpg"], (st, _tree("Photos"))
