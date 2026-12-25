@@ -458,14 +458,21 @@ def _iso6709(s):
     return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 and (lat or lon) else None
 
 
-def _clock(moment):
+def _clock(moment, full, length):
     """A video's creation_time as the time on this NAS's clock, as importer.video_date reads it. Phones other than an
-    iPhone and cameras write the moment there, in UTC ("…Z"). Kept by its digits, a video from the evening of the 4th
-    stood under the morning of the 5th, or the other way round east of London. One that names no zone is a time on
-    a clock already, and what isn't a time at all stays as it's written."""
+    iPhone write the moment there, in UTC ("…Z"), and so do some cameras. Kept by its digits, a video from the evening
+    of the 4th stood under the morning of the 5th, or the other way round east of London. Other cameras know of no
+    zone: they write the time on their clock and call that UTC all the same. The file's date tells, as a file is saved
+    when the recording ends: if it goes with the digits and not with the moment, the digits are the time on the clock.
+    One that names no zone is that already, and what isn't a time at all stays as it's written."""
     try:
         at = datetime.fromisoformat(moment)
-        return at.astimezone().replace(tzinfo=None).isoformat(timespec="seconds") if at.tzinfo else moment
+        if not at.tzinfo:
+            return moment
+        saved = os.path.getmtime(full)
+        here, digits = at.astimezone().replace(tzinfo=None), at.replace(tzinfo=None)
+        fits = [-120 <= saved - t.timestamp() <= length + 120 for t in (here, digits)]
+        return (digits if fits == [False, True] else here).isoformat(timespec="seconds")
     except (ValueError, OverflowError, OSError):
         return moment
 
@@ -512,7 +519,7 @@ def read_video(full):
     if model:
         meta["Model"] = model
     # an iPhone writes the time on its own clock beside the moment, and that's taken as it is, like a photo's
-    when = tags.get("com.apple.quicktime.creationdate") or _clock(tags.get("creation_time") or "")
+    when = tags.get("com.apple.quicktime.creationdate") or _clock(tags.get("creation_time") or "", full, float(fmt.get("duration") or 0))
     if when:
         meta["DateTimeOriginal"] = when[:19]
     loc = _iso6709(tags.get("com.apple.quicktime.location.iso6709") or tags.get("location") or tags.get("location-eng") or "")

@@ -863,28 +863,54 @@ def new_york(monkeypatch):
     time.tzset()
 
 
-def _probed(monkeypatch, **tags):
-    """What OneNAS reads out of a video whose own words on itself are these (as ffprobe gives them)."""
+@pytest.fixture()
+def probed(monkeypatch, tmp_path):
+    """What OneNAS reads out of a video whose own words on itself are these (as ffprobe gives them), and whose file has
+    this date (long after it was taken, if none is given): a time on the clock in New York."""
+    from datetime import datetime
     from types import SimpleNamespace
     from onenas import formats
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"a video")
+
+    def read(saved="2025-03-01T12:00:00", length=2.0, **tags):
+        at = datetime.fromisoformat(saved).timestamp()
+        os.utime(clip, (at, at))
+        monkeypatch.setattr(formats.subprocess, "run", lambda *a, **k: SimpleNamespace(
+            stdout=json.dumps({"format": {"duration": str(length), "tags": tags}, "streams": []})))
+        return formats.read_video(str(clip))["meta"].get("DateTimeOriginal")
     monkeypatch.setattr(formats.shutil, "which", lambda name: "/usr/bin/" + name)
-    monkeypatch.setattr(formats.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=json.dumps({"format": {"duration": "2.0", "tags": tags}, "streams": []})))
-    return formats.read_video("/nowhere/clip.mp4")["meta"].get("DateTimeOriginal")
+    return read
 
 
-def test_a_videos_moment_in_utc_is_kept_as_the_time_on_the_nas_clock(new_york, monkeypatch):
-    """An Android phone or a camera writes the moment a video was taken, in UTC. Its digits were kept as the time on
-    the clock: one taken at 9:30 in the evening of the 4th of July stood in Photos under 1:30 the next morning."""
-    assert _probed(monkeypatch, creation_time="2024-07-05T01:30:00.000000Z") == "2024-07-04T21:30:00"
-    assert _probed(monkeypatch, creation_time="2024-01-05T01:30:00Z") == "2024-01-04T20:30:00"             # winter time
-    assert _probed(monkeypatch, creation_time="2024-07-05T03:30:00+02:00") == "2024-07-04T21:30:00"        # a zone of its own
+def test_a_videos_moment_in_utc_is_kept_as_the_time_on_the_nas_clock(new_york, probed):
+    """An Android phone, say, writes the moment a video was taken, in UTC. Its digits were kept as the time on the
+    clock: one taken at 9:30 in the evening of the 4th of July stood in Photos under 1:30 the next morning."""
+    assert probed(creation_time="2024-07-05T01:30:00.000000Z") == "2024-07-04T21:30:00"
+    assert probed(creation_time="2024-01-05T01:30:00Z") == "2024-01-04T20:30:00"             # winter time
+    assert probed(creation_time="2024-07-05T03:30:00+02:00") == "2024-07-04T21:30:00"        # a zone of its own
     # an iPhone writes the time on its own clock beside it, and that's taken as it is, wherever it was
-    assert _probed(monkeypatch, **{"creation_time": "2024-07-05T04:30:00.000000Z", "com.apple.quicktime.creationdate": "2024-07-04T21:30:00-0700"}) == "2024-07-04T21:30:00"
+    assert probed(**{"creation_time": "2024-07-05T04:30:00.000000Z", "com.apple.quicktime.creationdate": "2024-07-04T21:30:00-0700"}) == "2024-07-04T21:30:00"
     # one that names no zone is a time on a clock already, and what can't be read as a time stays as it was written
-    assert _probed(monkeypatch, creation_time="2024-07-04T21:30:00") == "2024-07-04T21:30:00"
-    assert _probed(monkeypatch, creation_time="2024-07-04 21:30:00") == "2024-07-04 21:30:00"
-    assert _probed(monkeypatch, creation_time="July 4th, in the evening") == "July 4th, in the ev"
-    assert _probed(monkeypatch, title="no date at all") is None
+    assert probed(creation_time="2024-07-04T21:30:00") == "2024-07-04T21:30:00"
+    assert probed(creation_time="2024-07-04 21:30:00") == "2024-07-04 21:30:00"
+    assert probed(creation_time="July 4th, in the evening") == "July 4th, in the ev"
+    assert probed(title="no date at all") is None
+
+
+def test_a_camera_that_calls_the_time_on_its_clock_utc_keeps_its_evening(new_york, probed):
+    """Many cameras know of no time zone, and write what their clock says where the moment in UTC belongs. Such a video
+    was right, beside the camera's photos, as long as the digits were kept. The date of its file tells the two apart."""
+    camera, phone = "2024-07-04T21:30:00.000000Z", "2024-07-05T01:30:00.000000Z"
+    for saved in ("2024-07-04T21:30:00", "2024-07-04T21:40:03"):                             # ten minutes of fireworks
+        assert probed(saved, 600, creation_time=camera) == probed(saved, 600, creation_time=phone) == "2024-07-04T21:30:00"
+    # a file that was saved at some other time says nothing: it's taken at its word
+    for saved in ("2024-07-04T23:30:00", "2024-07-04T20:30:00", "2025-03-01T12:00:00"):
+        assert probed(saved, 600, creation_time=phone) == "2024-07-04T21:30:00" and probed(saved, 600, creation_time=camera) == "2024-07-04T17:30:00"
+    # nor does one that goes with both: an hour from London, a long one from a phone
+    os.environ["TZ"] = "Atlantic/Azores"
+    time.tzset()
+    assert probed("2024-01-05T01:40:00", 6000, creation_time="2024-01-05T01:30:00Z") == "2024-01-05T00:30:00"
 
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="no ffmpeg here")
