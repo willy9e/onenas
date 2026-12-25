@@ -5,7 +5,7 @@ import { A } from "./events";
 import { refreshPending } from "./main";
 import { render } from "./router";
 import { pref } from "./prefs";
-import { S, onPage, view } from "./state";
+import { S, onPage, sameAddress, view } from "./state";
 
 export const MU_TABS: [tab: string, label: string][] = [["albums", "Albums"], ["recent", "Recently added"], ["artists", "Artists"], ["songs", "Songs"], ["playlists", "Playlists"]];
 
@@ -209,7 +209,9 @@ export function savePos(done: boolean) {
 }
 
 export function pickPlaylist(ids: number[]) {
+  const here = sameAddress();
   return api<Playlist[]>("/api/music/playlists").then(pls => {
+    if (!here()) return;
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:380px"><h3 style="margin-top:0">Add to a playlist</h3>
       <div class="list">${pls.map(p => `<a class="it" href="javascript:void 0" data-act="plPick" data-id="${p.id}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="path">${p.n} song${p.n === 1 ? "" : "s"}</div></div></a>`).join("")}</div>

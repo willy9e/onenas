@@ -68,6 +68,7 @@ export const actions = {
     document.body.appendChild(bg);
     $<HTMLFormElement>("form", bg).onsubmit = e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target as HTMLFormElement));
       guard(async () => { const r = await api<{ key: string; url: string }>("/api/phone", { method: "POST", body: d });
-        bg.dataset.once = ""; $(".modal", bg).innerHTML = stepsHTML(r.url, r.key); rePh(); }); }; },      // shown only now: Back doesn't take it away (main.ts)
+        // The key is shown only now. Back doesn't take it away (main.ts), and when it took the question away while the key was being made, it's brought back
+        bg.dataset.once = ""; $(".modal", bg).innerHTML = stepsHTML(r.url, r.key); document.body.appendChild(bg); rePh(); }); }; },
   phDel: el => guard(async () => { if (!confirm(`Turn off sending from ${el.dataset.n}? Its shortcut stops working.`)) return; await api(`/api/phone/${el.dataset.id}`, { method: "DELETE" }); rePh(); }),
 } satisfies Actions;

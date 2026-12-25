@@ -8,7 +8,7 @@ import { followOffsite } from "./offfiles";
 import { SET_SUB, STEP_LABEL, V, WZ, viewSettings, wzCollect } from "./settings";
 import { wireDrag } from "./menu-settings";
 import { signedOut, toSignIn } from "./signed-out";
-import { S, onPage, view } from "./state";
+import { S, onPage, sameAddress, view } from "./state";
 import { saveDrivesIfChanged } from "./storage";
 
 export const ACT_KINDS: [kinds: string, label: string][] = [["", "Everything"], ["signin,signin_failed,signout", "Sign-ins"], ["signin_failed", "Failed sign-ins"], ["security", "Security changes"],
@@ -382,7 +382,8 @@ export const actions = {
   }),
   tfStart: () => guard(async () => {
     const pw = await askPassword("Turn on two-step sign-in"); if (!pw) return;
-    const r = await api<{ qr: string; secret: string }>("/api/security/2fa/start", { method: "POST", body: { password: pw } });
+    const here = sameAddress(), r = await api<{ qr: string; secret: string }>("/api/security/2fa/start", { method: "POST", body: { password: pw } });
+    if (!here()) return;
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Scan this with your authenticator app</h3>
       <div class="qr">${r.qr || ""}</div>

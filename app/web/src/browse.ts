@@ -71,7 +71,8 @@ export const canManage = () => ["owner", "editor"].includes(meRole());
 // A folder picker: type to filter every folder OneNAS knows
 type FolderEntry = string | { path?: string; name?: string };
 export async function pickFolder(title: string, start = ""): Promise<string | null> {
-  const all = await api<FolderEntry[] | { folders?: FolderEntry[] }>("/api/folders?depth=4");
+  const here = sameAddress(), all = await api<FolderEntry[] | { folders?: FolderEntry[] }>("/api/folders?depth=4");
+  if (!here()) return null;            // the page was left while it was on its way: a box doesn't go along (main.ts)
   const list = (Array.isArray(all) ? all : all.folders) || [];
   const names = list.map(f => typeof f === "string" ? f : f.path || f.name || "").filter(Boolean);
   // The NAS lists 1,000 folders at most, the ones nearest the top. A list that long may not be all of them:

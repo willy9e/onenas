@@ -257,6 +257,25 @@ def test_what_lies_over_a_page_goes_when_another_one_opens():
     assert "The key is shown only now." in _src("phone.ts") and 'bg.dataset.once = ""; $(".modal", bg).innerHTML = stepsHTML(r.url, r.key);' in phone
 
 
+def test_a_box_thats_still_on_its_way_doesnt_open_over_the_next_page():
+    """Some boxes ask the NAS something first: the folders to pick from, the albums, the accounts. Left before the answer was in,
+    the page took nothing away, and the box opened over the next one. (Tried in a browser: the folders, the albums, the playlists
+    and the calendar's link.)"""
+    for file, start, end, asks, box in (
+            ("browse.ts", "export async function pickFolder(", "\n}\n", 'await api<FolderEntry[] | { folders?: FolderEntry[] }>("/api/folders', "if (!here()) return null;"),
+            ("albums.ts", "function pickUsers(", "\n}\n", "return users().then(us => ", "!here() ? null : new Promise("),
+            ("albums.ts", "export async function addToAlbum(", "\n}\n", '"/api/albums"', "if (!here()) return;"),
+            ("music.ts", "export function pickPlaylist(", "\n}\n", '"/api/music/playlists"', "if (!here()) return;"),
+            ("connections.ts", "  calSub:", "\n  }),\n", '"/api/connections"', "if (!here()) return;"),
+            ("security.ts", "  tfStart:", "\n  }),\n", '"/api/security/2fa/start"', "if (!here()) return;")):
+        part = _part(_src(file), start, end)
+        at = [part.index(x) for x in ("const here = sameAddress()", asks, box, 'bg.className = "modal-bg"')]
+        assert at == sorted(at), start
+    # The other way round for the key a phone sends with: made once it's asked for, and never shown again, so its box is brought back
+    phone = _part(_src("phone.ts"), "  phNew:", "  phDel:")
+    assert "stepsHTML(r.url, r.key); document.body.appendChild(bg);" in phone
+
+
 # ---------------------------------------------------------------- options changed in two places
 def test_two_devices_that_save_in_one_moment_both_keep_their_change(cl, monkeypatch):
     """An account's options are one row: read, changed and written back. Of two saves in the same moment, from the phone

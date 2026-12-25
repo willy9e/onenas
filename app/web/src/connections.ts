@@ -4,7 +4,7 @@ import { ago } from "./analytics";
 import { $, $maybe, api, errText, esc, guard, need, toast } from "./dom";
 import { A } from "./events";
 import { V } from "./settings";
-import { S } from "./state";
+import { S, sameAddress } from "./state";
 
 export const NOTIFY_HELP: Record<string, string> = {
   off: "",
@@ -132,7 +132,8 @@ export const actions = {
     answer(t, "#sttMsg"); }),
   cloudTest: el => guard(async () => { const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}/test`, { method: "POST" }); toast(t.ok ? t.message : "Failed: " + t.message, 5000); }),
   calSub: () => guard(async () => {
-    const c = await api<ConnectionsState>("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");
+    const here = sameAddress(), c = await api<ConnectionsState>("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");
+    if (!here()) return;
     const local = /\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|[^/]*\.local\b|[^/.:]+[:/])/.test(url);
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:520px"><h3 style="margin-top:0">Add Coming up to your calendar</h3>

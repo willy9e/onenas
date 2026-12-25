@@ -4,7 +4,7 @@ import type { Actions, AlbumCard, AlbumPage, Item, SharedPage } from "./types";
 import { $maybe, api, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
 import { pref } from "./prefs";
 import { parseHash } from "./router";
-import { S, onPage, view } from "./state";
+import { S, onPage, sameAddress, view } from "./state";
 
 const browseLink = (p: string) => `#/browse/${p.split("/").map(encodeURIComponent).join("/")}`;
 const A: { page?: AlbumPage; shown: number; users?: { id: number; name: string }[] } = { shown: 0 };
@@ -84,7 +84,8 @@ async function users() {
 }
 
 function pickUsers(title: string, chosen: number[], note: string): Promise<number[] | null> {
-  return users().then(us => new Promise(done => {
+  const here = sameAddress();
+  return users().then(us => !here() ? null : new Promise(done => {
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><p class="muted small">${note}</p>
       ${us.length ? us.map(u => `<label class="row"><input type="checkbox" value="${u.id}" ${chosen.includes(u.id) ? "checked" : ""}> ${esc(u.name)}</label>`).join("") : `<p>There are no other accounts on this NAS yet. The owner adds them in Settings → People.</p>`}
@@ -100,7 +101,8 @@ function pickUsers(title: string, chosen: number[], note: string): Promise<numbe
 
 /** Choose an album (or a new one) for these files */
 export async function addToAlbum(ids: number[]) {
-  const list = (await api<AlbumCard[]>("/api/albums")).filter(a => !a.smart && (a.mine || a.others_add));
+  const here = sameAddress(), list = (await api<AlbumCard[]>("/api/albums")).filter(a => !a.smart && (a.mine || a.others_add));
+  if (!here()) return;
   const bg = document.createElement("div"); bg.className = "modal-bg";
   bg.innerHTML = `<div class="modal"><h2>Add ${ids.length} to an album</h2>
     <select id="albPick" style="width:100%">${list.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join("")}<option value="">A new album…</option></select>
