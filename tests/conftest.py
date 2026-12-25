@@ -263,6 +263,13 @@ def _replies_match_schemas():
     assert not new, "API replies that don't match schemas.py:\n" + "\n".join(new)
 
 
+def pytest_sessionfinish(session):
+    """Close the web app's pool of connections: its helpers would still be waiting for work when Python ends, which 3.14 reports as an error."""
+    used = sys.modules.get("onenas.db")
+    if used is not None and used._pool is not None:
+        used._pool.close()
+
+
 def pytest_terminal_summary(terminalreporter):
     """Which declared replies no test checked (worth a test; not a failure)."""
     try:

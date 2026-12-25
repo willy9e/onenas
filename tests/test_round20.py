@@ -382,7 +382,7 @@ def test_pdf_with_a_password_says_so(cl):
 
 
 # ---------------------------------------------------------------- moving to a new NAS
-PG = next((p for p in ("/usr/lib/postgresql/17/bin", "/usr/lib/postgresql/16/bin", "/usr/bin") if os.path.exists(p + "/pg_dump")), None)
+PG = next((p for p in ("/usr/lib/postgresql/17/bin", "/usr/lib/postgresql/16/bin", "/usr/bin", os.path.dirname(shutil.which("pg_dump") or "")) if p and os.path.exists(p + "/pg_dump")), None)
 
 
 def _pg_env(tmp_path, db):

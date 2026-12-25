@@ -381,9 +381,13 @@ def test_compact_database(cl, monkeypatch):
     r = cl.post("/api/selfcheck/database").json()
     assert r["state"] == "warn" and "being compacted" in r["said"]
     with db.connect() as c:
-        before = c.execute("SELECT pg_table_size('items') AS b").fetchone()["b"]
-        compact.run(c)
-        after = c.execute("SELECT pg_table_size('items') AS b").fetchone()["b"]
+        before = after = c.execute("SELECT pg_table_size('items') AS b").fetchone()["b"]
+        for _ in range(30):
+            compact.run(c)
+            after = c.execute("SELECT pg_table_size('items') AS b").fetchone()["b"]
+            if after < before / 5:
+                break
+            time.sleep(1)       # a write that began before the removal is still open somewhere in this PostgreSQL: until it ends, the rows are kept for it
         assert after < before / 5 and c.execute("SELECT count(*) AS n FROM items").fetchone()["n"] == 1
     d = cl.get("/api/database").json()
     assert d["running"] is False and d["last"]["after"] < d["last"]["before"] and d["free"] == 0

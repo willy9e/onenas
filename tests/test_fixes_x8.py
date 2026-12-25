@@ -582,6 +582,7 @@ def test_tasks_counts_down_the_jobs_that_keep_their_place_elsewhere(cl, monkeypa
     from onenas import background, db, library, memo, pictures, tasks
     monkeypatch.setenv("ONENAS_MEMO", "1")
     memo.forget()
+    tasks._counts.clear()           # what another test finished and nobody wrote down yet
     monkeypatch.setattr(background, "_make", lambda rows: 0)
     monkeypatch.setattr(background, "BATCH", 3)
     monkeypatch.setattr(background.os, "access", lambda *a: True)
