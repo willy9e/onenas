@@ -32,9 +32,9 @@ _silent: dict[tuple[int, str], float] = {}      # the drives that didn't answer,
 def _due(conn) -> tuple[str, list[Any]]:
     """For a query on items: is due a check, and the values that takes. Never checked, or not for INTEGRITY_DAYS; files
     from before this check existed count from when OneNAS first saw them. One that couldn't be checked at its last try
-    (it's gone, it was saved since, it can't be read) waits a day for the next: it isn't checked, so it stays due, and
-    would be first in line each round, ahead of all that can be. The files of a drive that isn't there right now
-    aren't tried at all until it's back: the scan keeps them too."""
+    (it's gone, it was saved since, it can't be read), or didn't match, waits a day for the next: it isn't checked, so
+    it stays due, and would be first in line each round, ahead of all that can be. The files of a drive that isn't
+    there right now aren't tried at all until it's back: the scan keeps them too."""
     from . import locked, storage
     away = storage.offline(conn)
     return ("""status = 'done' AND hash IS NOT NULL AND size > 0
@@ -123,7 +123,7 @@ def _read(conn, it, full, st) -> str | None:
 
 
 def _later(conn, it, said: str) -> str:
-    """It couldn't be checked now: it's tried again in a day (_due)."""
+    """It couldn't be checked now, or isn't what it should be: it's looked at again in a day (_due)."""
     conn.execute("UPDATE items SET verify_tried = now() WHERE id = %s", (it["id"],))
     return said
 
@@ -139,7 +139,7 @@ def check_one(conn, it) -> str:
     if not _same_stat(it, st):
         return _later(conn, it, "changed")
     now = _read(conn, it, full, st)
-    was = conn.execute("SELECT id, found FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (it["id"],)).fetchone()
+    was = conn.execute("SELECT id, expected, found FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (it["id"],)).fetchone()
     if not now:
         # It isn't checked, and is tried again in a day. One that's there and can't be read is a problem like one that
         # changed: reported once, and open until it reads again or its good copy is put back.
@@ -149,9 +149,13 @@ def check_one(conn, it) -> str:
             log.warning("bit-rot check: %s is there and the disk doesn't give it back", it["path"])
         return _later(conn, it, "gone" if now is None else "unreadable")        # its row last, as in accept
     if now == it["hash"]:
-        if was and was["found"] == UNREAD:      # the disk gives it back again, as it was
+        # A problem is over when the file is what it was again: put right from a backup with its date kept, or the disk
+        # gives it back. Not when it was only saved anew since, so that the index has what's in it now: that can be the
+        # damage under another date, and whether it's fine is for a person to say.
+        if was and (was["found"] == UNREAD or was["expected"] == now):
             conn.execute("UPDATE integrity_issues SET resolved = 'sound', resolved_at = now() WHERE id = %s", (was["id"],))
-        conn.execute("UPDATE items SET verified_at = now(), verify_tried = NULL WHERE id = %s", (it["id"],))
+            activity.log("system", f"The bit-rot check found {it['path']} as it should be again", conn=conn, who="")
+        conn.execute("UPDATE items SET verified_at = now(), verify_tried = NULL WHERE id = %s", (it["id"],))      # its row last, as in accept
         return "ok"
     # Same size and date, different contents. Report it once (it stays open until you say).
     if not was:
@@ -160,8 +164,7 @@ def check_one(conn, it) -> str:
         log.warning("bit-rot check: %s changed without its date changing", it["path"])
     elif was["found"] == UNREAD:                # it reads again, and isn't what it was
         conn.execute("UPDATE integrity_issues SET found = %s WHERE id = %s", (now, was["id"]))
-    conn.execute("UPDATE items SET verified_at = now(), verify_tried = NULL WHERE id = %s", (it["id"],))
-    return "bad"
+    return _later(conn, it, "bad")              # it isn't checked while it's damaged: looked at again tomorrow, it may have been put right
 
 
 def run_batch(conn, budget_s=60.0) -> int:

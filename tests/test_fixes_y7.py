@@ -154,7 +154,7 @@ def test_a_file_that_reads_again_but_isnt_what_it_was_is_a_changed_one(cl, monke
     assert _check() == [1]
     issues = cl.get("/api/integrity").json()["issues"]
     assert [(g["path"], g["unreadable"]) for g in issues] == [("Docs/will.txt", False)]        # the one problem, as what it is now
-    assert _item(will)["verified_at"] is not None
+    assert _item(will)["verified_at"] is None and _check() == [0]          # neither checked nor looked at again today
 
 
 def test_a_drive_pulled_out_in_the_middle_of_a_read_is_passed_over(cl, monkeypatch):
@@ -734,3 +734,76 @@ def test_a_video_from_a_camera_stands_under_its_evening_in_photos(cl, new_york):
     assert _item(i)["meta"]["DateTimeOriginal"] == "2024-07-04T21:30:00"
     assert [p["taken"] for p in cl.get("/api/photos/nas").json()["items"] if p["id"] == i] == ["2024-07-04T21:30:00"]
     assert datetime.fromtimestamp(importer.video_date(_full(rel))).isoformat() == "2024-07-04T21:30:00"     # as Import has it
+
+
+# ---------------------------------------------------------------- the bit-rot check: a damaged file that was put right
+def _rot(rel, body):
+    """Change what a file holds and keep its size and date, the way damage does (and a backup that puts it right)."""
+    st = os.stat(_full(rel))
+    assert len(body) == st.st_size
+    with open(_full(rel), "r+b") as f:
+        f.write(body)
+    os.utime(_full(rel), ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def _log(word):
+    return [r["detail"] for r in _rows("SELECT detail FROM activity WHERE detail LIKE %s ORDER BY id", f"%{word}%")]
+
+
+def _a_month_later():
+    from onenas import db
+    with db.connect() as c:
+        c.execute("UPDATE items SET verified_at = verified_at - interval '31 days', verify_tried = verify_tried - interval '31 days'")
+
+
+def test_a_damaged_file_thats_put_right_is_no_problem_any_more(cl):
+    """Put right from your own backup, with its date kept, the file matched again at the next check. The problem
+    stayed on Status all the same, and the file out of Duplicates, until somebody pressed "It's fine"."""
+    body = b"my last will " * 3000
+    will, copy = _file("Docs/will.txt", body, days=60), _file("Backup/will.txt", body, days=60)
+    lease = _file("Docs/lease.txt", b"the lease", days=60)
+    _rot("Docs/will.txt", b"my lost will " * 3000)
+    _rot("Docs/lease.txt", b"the leash")
+    assert _check(2) == [3, 0]
+    assert sorted(g["path"] for g in cl.get("/api/integrity").json()["issues"]) == ["Docs/lease.txt", "Docs/will.txt"]
+    assert cl.get("/api/duplicates").json()["groups"] == [] and len(_alerts("A file changed by itself")) == 1
+    _rot("Docs/will.txt", body)                                 # from a backup
+    _a_month_later()
+    assert _check(2) == [3, 0]
+    st = cl.get("/api/integrity").json()
+    assert [g["path"] for g in st["issues"]] == ["Docs/lease.txt"] and st["resolved"] == 1          # the other is still true
+    assert cl.get(f"/api/items/{will}").json()["damaged"] is False and cl.get(f"/api/items/{lease}").json()["damaged"] is True
+    assert _item(will)["verified_at"] and st["checked"] == 2 and copy
+    assert [g["copies"] for g in cl.get("/api/duplicates").json()["groups"]] == [2]                # a copy like any other again
+    assert _log("Docs/will.txt") == ["The bit-rot check found Docs/will.txt as it should be again"]
+    assert _alerts("A file changed by itself") == []            # and nothing is told twice of the one that's left
+
+
+def test_a_file_with_a_problem_is_looked_at_again_the_next_day(cl):
+    """Not in a month, when everything has its turn again: the problem would stay that long after the file was put right."""
+    will = _file("Docs/will.txt", b"my last will", days=60)
+    _rot("Docs/will.txt", b"my lost will")
+    assert _check(2) == [1, 0]
+    _rot("Docs/will.txt", b"my last will")
+    assert _check() == [0] and len(cl.get("/api/integrity").json()["issues"]) == 1
+    _a_day_later()
+    assert _check(2) == [1, 0] and cl.get("/api/integrity").json()["issues"] == [] and _item(will)["verified_at"]
+
+
+def test_a_damaged_file_thats_only_saved_again_stays_a_problem(cl):
+    """Opened and saved as it is now, or its date set anew by some tool: the index reads it again and the check finds
+    what the index has. That isn't the file as it was, and whether it's fine is for a person to say."""
+    from onenas import db, extract, scanner
+    will = _file("Docs/will.txt", b"my last will", days=60)
+    _rot("Docs/will.txt", b"my lost will")
+    assert _check() == [1]
+    os.utime(_full("Docs/will.txt"))
+    with db.connect() as c:
+        scanner.scan(c)
+        extract.process_batch(c)
+        c.execute("UPDATE items SET status = 'done' WHERE id = %s", (will,))
+    assert _item(will)["hash"] == extract.file_hash(_full("Docs/will.txt"), 12)
+    _a_month_later()
+    assert _check() == [1] and [g["path"] for g in cl.get("/api/integrity").json()["issues"]] == ["Docs/will.txt"]
+    assert cl.post(f"/api/integrity/{cl.get('/api/integrity').json()['issues'][0]['id']}/accept").json() == {"ok": True}
+    assert cl.get("/api/integrity").json()["issues"] == []

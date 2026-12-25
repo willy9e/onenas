@@ -399,7 +399,7 @@ ALTER TABLE items ALTER COLUMN added_at SET DEFAULT now();
 
 -- The bit-rot check: when each file's contents were last confirmed unchanged, and what it found
 ALTER TABLE items ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
-ALTER TABLE items ADD COLUMN IF NOT EXISTS verify_tried TIMESTAMPTZ;     -- when it last couldn't be checked: it's tried again a day later
+ALTER TABLE items ADD COLUMN IF NOT EXISTS verify_tried TIMESTAMPTZ;     -- when it last couldn't be checked, or didn't match: it's looked at again a day later
 CREATE TABLE IF NOT EXISTS integrity_issues (
     id        BIGSERIAL PRIMARY KEY,
     item_id   BIGINT REFERENCES items(id) ON DELETE CASCADE,
