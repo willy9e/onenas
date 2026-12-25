@@ -267,6 +267,7 @@ def _views(f):
 
 def _clean_settings(raw, allow_secret=False):
     """Only known settings with values their checks accept."""
+    from . import setup
     out, skipped = {}, []
     sk = _secret_keys()
     for k, v in (raw or {}).items() if isinstance(raw, dict) else []:
@@ -280,11 +281,14 @@ def _clean_settings(raw, allow_secret=False):
             skipped.append(k)
             continue
         try:
-            config.SETTINGS[k][1](v)
+            new = config.SETTINGS[k][1](v)
             json.dumps(v, allow_nan=False)
         except (TypeError, ValueError, OverflowError):
             # Also a number beyond all bounds (1e999) or one that isn't any (NaN), as only a file written by hand has. The database
             # can't keep it, whatever the setting would have made of it
+            skipped.append(k)
+            continue
+        if setup.cant_be(k, new):               # an address with a slip in it, which Settings doesn't take either
             skipped.append(k)
             continue
         out[k] = v

@@ -368,6 +368,22 @@ def test_settings_takes_the_addresses_it_took_before(cl, monkeypatch):
     assert cl.put("/api/settings", json={"notify_url": "http://192.168.1..6/alerts"}).status_code == 400
 
 
+def test_a_settings_file_doesnt_bring_one_in_either(cl, monkeypatch):
+    """One made where such an address had been saved took it along, and it went over the good one here without a word."""
+    from onenas import config, db, setup
+    _put_back(monkeypatch, *ADDRESSES)
+    good, bad = "http://192.168.1.20:11434", "http://192.168.1..20:11434"
+    assert cl.put("/api/settings", json={"ollama_url": good}).status_code == 200
+    f = _made(settings={"ollama_url": bad, "immich_url": "http://192.168.1.30:2283", "onenas_url": "http://nas:84b4"})
+    assert _preview(cl, f)["settings"] == {"in_file": 1, "change": ["immich_url"], "skipped": ["ollama_url", "onenas_url"]}         # "1 will change, 2 not used here"
+    assert _load(cl, f)["done"]["settings"] == 1 and (config.OLLAMA_URL, config.IMMICH_URL, config.ONENAS_URL) == (good, "http://192.168.1.30:2283", "")
+    # where it's what is here already, nothing would change
+    with db.connect() as c:
+        setup._save(c, "ollama_url", bad)
+        setup._reload(c)
+    assert _preview(cl, _made(settings={"ollama_url": bad}))["settings"] == {"in_file": 1, "change": [], "skipped": []}
+
+
 # ---------------------------------------------------------------- Settings: the folders on one line
 FOLDER_LINES = ("PHOTO_FOLDERS", "MOVIE_FOLDERS", "TV_FOLDERS", "BOOK_FOLDERS", "AUDIOBOOK_FOLDERS")
 

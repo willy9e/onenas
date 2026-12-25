@@ -210,6 +210,13 @@ ADDRESSES = {
 }
 
 
+def cant_be(key, new):
+    """Whether what a setting is to be now is an address that can't be one on any network (http://192.168.1..20:11434, a slip
+    of the finger). It was saved without a word, and what was asked there only failed later, or stood still. One that is
+    saved already is let be: a page sends all of its fields, and that one isn't in the way of saving the rest."""
+    return bool(key in ADDRESSES and new and new != config.current(key) and not targets.can_be(new))
+
+
 # The lists of folders that the web's form has one line for, with commas between the folders
 FOLDER_LINES = ("photo_folders", "movie_folders", "tv_folders", "book_folders", "audiobook_folders")
 
@@ -279,10 +286,7 @@ def put_settings(request: Request, body: dict = Body(...)):
             new = conv(value)
         except (TypeError, ValueError):
             raise HTTPException(400, f"bad value for {key}")
-        # An address that can't be one on any network (http://192.168.1..20:11434, a slip of the finger) was saved without a
-        # word, and what was asked there only failed later, or stood still. Only one that's new: a page sends all of its
-        # fields, and one that is saved already isn't in the way of saving the rest
-        if key in ADDRESSES and new and new != config.current(key) and not targets.can_be(new):
+        if cant_be(key, new):
             raise HTTPException(400, "%s isn't one OneNAS can use. It should look like %s" % ADDRESSES[key])
         changes.append((key, value))
     with db.connect() as c:
