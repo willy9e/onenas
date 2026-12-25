@@ -10,7 +10,7 @@ def _setup():
     reset_db()
     from onenas import config, db
     db.init(); config.invalidate()
-    shutil.rmtree(f"{NAS}/Mu", ignore_errors=True); os.makedirs(f"{NAS}/Mu/Downloads"); os.makedirs(f"{NAS}/Music/Old")
+    shutil.rmtree(f"{NAS}/Mu", ignore_errors=True); os.makedirs(f"{NAS}/Mu/Downloads"); os.makedirs(f"{NAS}/Music/Old", exist_ok=True)
     c = db.connect()
     rows = [("Mu/Downloads/track1.mp3", {"Artist": "Khruangbin", "Album": "Mordechai", "Title": "Time (You and I)", "Track": "3/10", "Year": "2020", "Length": "6:23"}),
             ("Mu/Downloads/track2.flac", {"Artist": "Khruangbin", "Album": "Mordechai", "Title": "First Class", "Track": "1"}),

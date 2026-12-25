@@ -375,14 +375,12 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
         if "pw_hash" in v or v.get("disabled") or "role" in v or "folders" in v:
             c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
         if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):    # the home folder follows the name
+            from . import organize
             a, b = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n)) for n in (old["name"], v["name"]))
             try:
                 if os.path.isdir(a) and not os.path.exists(b):
-                    os.rename(a, b)
-                    c.execute("UPDATE items SET path = %s || substr(path, %s) WHERE path LIKE %s",
-                              (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
-                               _esc(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + "/%"))
-            except OSError as e:
+                    organize.move(c, f"{config.HOMES_FOLDER}/{home_name(old['name'])}", f"{config.HOMES_FOLDER}/{home_name(v['name'])}", "folder", unique=False)
+            except (organize.MoveError, OSError) as e:
                 log.warning("couldn't rename the home folder: %s", e)
             ensure_home(v["name"])
         if old and "name" in v and old["name"] != v["name"]:                 # their links go by name

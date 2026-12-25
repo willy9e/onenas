@@ -167,7 +167,7 @@ export async function viewDupes() {
   const d = { ...d0, groups };
   view().innerHTML = `<h2>Duplicates</h2>
     <div class="card"><b>${d.total_groups.toLocaleString()}</b> sets of identical files · <b>${fmtBytes(d.total_wasted)}</b> reclaimable.
-      <div class="small muted" style="margin-top:4px">Extra copies move to a <code>_to_delete</code> folder in your share. Nothing is deleted. Empty that folder yourself when you're sure, or undo from History.</div></div>
+      <div class="small muted" style="margin-top:4px">Extra copies go to the Trash (the <code>_to_delete</code> folder in your share), which empties itself after a while (Settings → Rules). Until then you can put them back.</div></div>
     ${d.groups.length ? `<div class="toolbar"><button class="sm" data-act="dupAuto">Keep ${KEEP_LABEL[pref("dupes.keep")]} in every set below</button></div>` : ""}
     <div id="dgroups">${d.groups.map(g => `
       <div class="card dgroup" data-hash="${esc(g.hash)}">

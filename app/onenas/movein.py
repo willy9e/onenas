@@ -213,7 +213,7 @@ def folder(request: Request, body: dict = Body(...)):
         with c.transaction():
             # where both places have the same file, the one that's already right stays
             c.execute("""DELETE FROM items a USING items b WHERE a.path LIKE %s AND b.path = %s || substr(a.path, %s)""", (files._like(old) + "/%", new, len(old) + 1))
-            files._move_folder_rows(c, old, new)
+            organize.move_rows(c, old, new)
         fs = _folders(c)
     activity.log("move", f"After a restore: {old} is now {new}", request)
     return {"folders": fs}
