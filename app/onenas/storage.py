@@ -451,16 +451,31 @@ def _digest(drives: list[dict[str, str]]) -> str:
     return hashlib.sha256(json.dumps(sorted((d["path"], d["name"]) for d in drives)).encode()).hexdigest()[:16]
 
 
+def _mount_on(full: str) -> dict[str, str] | None:
+    """What's mounted on this folder, by the container's own list of mounts."""
+    try:
+        with open(MOUNTS, errors="replace") as f:
+            return {m["mp"]: m for m in parse_mountinfo(f.read())}.get(os.path.realpath(full))
+    except OSError:
+        return None
+
+
 def _is_mounted(full: str) -> bool:
     """Whether a volume is mounted on this folder. ismount() can't tell when it's the volume that the main folder is a part
     of: it goes by the filesystem's number, and that's the same for both then. The container's own list of mounts can."""
-    if os.path.ismount(full):
-        return True
-    try:
-        with open(MOUNTS, errors="replace") as f:
-            return os.path.realpath(full) in {m["mp"] for m in parse_mountinfo(f.read())}
-    except OSError:
+    return os.path.ismount(full) or _mount_on(full) is not None
+
+
+def _only_its_folder(full: str, path: str) -> bool:
+    """Whether what's mounted on this folder is the NAS's own one at the volume's path, and not the volume: Docker takes what's
+    there when OneNAS starts. It isn't empty any more once something was sent to it, and then it goes for the volume."""
+    here = _mount_on(full)
+    if not here:
         return False
+    nas = parse_mountinfo(_file("mountinfo") or "")
+    around = max((m for m in nas if m["mp"] != path and _within(path, m["mp"])), key=lambda m: len(m["mp"]), default={"mp": "/", "root": "/"})
+    own = os.path.normpath(os.path.join(around["root"], os.path.relpath(path, around["mp"])))
+    return here["root"] == own and not any(m["mp"] == path and m["root"] == own for m in nas)      # /home can be a part of a disk that's called /home
 
 
 def offline(conn) -> list[str]:
@@ -473,7 +488,7 @@ def offline(conn) -> list[str]:
             empty = not os.listdir(full)
         except OSError:
             empty = True
-        if empty or not _is_mounted(full):
+        if empty or not _is_mounted(full) or _only_its_folder(full, d["path"]):
             out.append(d["name"])
     return out
 

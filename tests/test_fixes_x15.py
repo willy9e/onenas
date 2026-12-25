@@ -175,12 +175,12 @@ def _night(cl):
 class Volume:
     """X15Disk: a volume that's on the list (added in Drives & folders), with one film on it."""
 
-    def __init__(self, monkeypatch):
+    def __init__(self, monkeypatch, path="/volume2"):
         from onenas import config, db
         self.top, self.mounted, real = os.path.join(config.DATA_ROOT, "X15Disk"), True, os.path.ismount
         monkeypatch.setattr(os.path, "ismount", lambda p: self.mounted if str(p) == self.top else real(p))
         with db.connect() as c:
-            db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": "X15Disk"}]))
+            db.set_state(c, "drives", json.dumps([{"path": path, "name": "X15Disk"}]))
         self.comes()
 
     def comes(self):
@@ -272,6 +272,63 @@ def test_an_added_drive_that_isnt_there_keeps_its_copy_whatever_its_folder_holds
         db.set_state(c, "drives_removed", json.dumps(["X15Disk"]))
     went, page = _night(cl)
     assert went and page["missing"] == ["X15Disk", "X15Disk/Photos"] and there.has() == [all_of_it[0], all_of_it[2]]
+
+
+@pytest.mark.parametrize("system, own", [("179:1 / /", "/volume2"),                                   # most NASes: the system on a disk of its own
+                                         ("8:1 / /", "/volume2"),                                     # everything on one disk, the main folder too
+                                         ("179:1 /@ /", "/@/volume2"),                                # a system on a part of a btrfs disk
+                                         ("179:1 / /\n23 22 0:77 / /mnt/disks", "/stick")])           # Unraid has something of its own under its sticks
+def test_a_drive_that_wasnt_there_when_onenas_started_keeps_its_copy(cl, there, monkeypatch, tmp_path, system, own):
+    """Docker mounts what's at the drive's path when OneNAS starts: with the drive out, the NAS's own folder there. That one is a mount
+    as well, and with a photo that a phone sent to it meanwhile it went for the drive: all of its copy was cleared out for that photo,
+    and the next scan forgot the drive's files."""
+    from onenas import config, db, scanner, storage
+    path, one_disk = "/mnt/disks/stick" if own == "/stick" else "/volume2", system.startswith("8:1 ")
+    disk, state = Volume(monkeypatch, path), tmp_path / "state" / "storage"
+    (state / "checked").write_text("2026-12-24T09:00:00Z")
+    monkeypatch.setattr(storage, "MOUNTS", str(tmp_path / "mountinfo"))
+    _choose(cl, "X15/Docs", "X15Disk", "X15Disk/Photos")
+
+    def mounted(on_the_nas, here):
+        """What's mounted on the NAS, as the health service notes it every five minutes, and in OneNAS's container since it started."""
+        (state / "mountinfo").write_text(f"22 1 {system} rw - ext4 /dev/mmcblk0p1 rw\n30 22 8:1 / /volume1 rw - ext4 /dev/sda1 rw\n" + (f"40 22 8:17 / {path} rw - ext4 /dev/sdb1 rw\n" if on_the_nas else ""))
+        (tmp_path / "mountinfo").write_text(f"600 500 0:50 / / rw - overlay overlay rw\n700 600 8:1 /nas {os.path.realpath(config.DATA_ROOT)} rw - ext4 /dev/sda1 rw\n"
+                                            f"701 700 {here} {os.path.realpath(config.DATA_ROOT)}/X15Disk rw - ext4 /dev/x rw\n")
+    all_of_it = ["X15/Docs/a.txt", "X15Disk/Film/a.mkv", "X15Disk/Photos/b.jpg"]
+
+    def stays(missing):
+        """The night's copy and a scan: what's off-site and what OneNAS knows of is all of it, whether the drive is there or not."""
+        went, page = _night(cl)
+        assert there.has() == all_of_it and there.has("files:versions") == [] and went and page["missing"] == missing, page
+        with db.connect() as c:
+            scanner.scan(c)
+            assert storage.offline(c) == missing[:1]
+            assert [r["path"] for r in c.execute("SELECT path FROM items WHERE path LIKE 'X15%%' ORDER BY path")] == all_of_it
+    mounted(True, "8:17 /")
+    stays([])
+    disk.goes("Photos/sent from a phone.jpg")
+    disk.mounted = not one_disk                  # what os.path.ismount() says of it: it goes by whether it's another disk than the main folder's
+    mounted(False, f"179:1 {own}")
+    stays(["X15Disk", "X15Disk/Photos"])
+    mounted(True, f"179:1 {own}")                # plugged in again: OneNAS still has the NAS's own folder, until it's started again
+    stays(["X15Disk", "X15Disk/Photos"])
+    disk.comes()
+    mounted(True, "8:17 /")
+    stays([])
+
+
+def test_a_volume_that_goes_by_its_own_paths_name_is_there(cl, monkeypatch, tmp_path):
+    """/home is often a part of a btrfs disk that's called "home": what's mounted is /home of that disk then, and the NAS's own folder
+    would be /home as well. It's the volume when the NAS says that this is what it has there."""
+    from onenas import config, db, storage
+    Volume(monkeypatch, "/home")
+    monkeypatch.setattr(storage, "MOUNTS", str(tmp_path / "mountinfo"))
+    (tmp_path / "mountinfo").write_text(f"701 700 0:35 /home {os.path.realpath(config.DATA_ROOT)}/X15Disk rw - btrfs /dev/sda3 rw\n")
+    with db.connect() as c:
+        for system in ("179:1 / / rw - ext4 /dev/mmcblk0p1", "0:35 /root / rw - btrfs /dev/sda3"):        # on a disk of its own, or on another part of that one
+            for home, away in (("40 22 0:35 /home /home rw - btrfs /dev/sda3 rw\n", []), ("", ["X15Disk"] if system.startswith("179") else [])):
+                (tmp_path / "state" / "storage" / "mountinfo").write_text(f"22 1 {system} rw\n{home}30 22 8:1 / /volume1 rw - ext4 /dev/sdb1 rw\n")
+                assert storage.offline(c) == away, (system, home)
 
 
 def test_a_stick_that_goes_while_its_copied_keeps_its_copy(cl, there, monkeypatch):
