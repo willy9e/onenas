@@ -230,9 +230,10 @@ def by_name(conn, name: str) -> dict[str, Any] | None:
 
 
 def _with_shares(conn, where: str, v) -> dict[str, Any] | None:
+    from . import scanner
     r = conn.execute(f"""SELECT id, name, role, folders, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared
                          FROM users WHERE {where} AND NOT disabled""", (v,)).fetchone()
-    return dict(r) if r else None
+    return {**r, "shut": sorted(scanner.locked_roads(conn))} if r else None
 
 
 def without_shares(u: dict[str, Any]) -> dict[str, Any]:
@@ -252,9 +253,15 @@ def link_stands(conn, made_by: str, path: str, making: str) -> bool:
     return u is not None and in_scope(path, u)
 
 
+def shut_to(u) -> list[str]:
+    """The other roads to a drive that's locked, where files may still be listed (scanner.locked_roads; loaded with the
+    session). What's locked is the owner's alone, also what was shared with this account, or its own folder, before."""
+    return u.get("shut") or []
+
+
 def scope_sql(col="path", u=None):
     """SQL (and parameters) that keeps an account to what it may see: its folders if it's limited to
-    some, and never another account's home folder. Empty for the owner."""
+    some, and never another account's home folder, nor a locked drive. Empty for the owner."""
     u = u or CURRENT.get()
     if u["role"] == "owner":
         return "", []
@@ -266,12 +273,15 @@ def scope_sql(col="path", u=None):
     sh = shared_with(u)
     sql += f" AND (NOT ({col} LIKE %s AND {col} NOT LIKE %s)" + "".join(f" OR {col} LIKE %s" for _ in sh) + ")"
     args += [_esc(config.HOMES_FOLDER) + "/_%", _esc(home_of(u) or "") + "/%"] + [_esc(x) + "/%" for x in sh]
+    for x in shut_to(u):
+        sql += f" AND {col} NOT LIKE %s"
+        args.append(_esc(x) + "/%")
     return sql, args
 
 
 def in_scope(path, u=None):
     u = u or CURRENT.get()
-    if _others_home(path or "", u):
+    if _in(path or "", shut_to(u)) or _others_home(path or "", u):
         return False
     f = my_folders(u)
     return not f or any(path == x or path.startswith(x + "/") for x in f)

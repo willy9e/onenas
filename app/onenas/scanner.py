@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import time
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from . import config, tasks
@@ -65,21 +66,23 @@ def pseudo_mounts() -> frozenset[str]:
     return _pseudo[1]
 
 
-def walk(root, skip_paths=(), volumes=(), twice=None, unread=None):
+def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=()):
     """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
     locked folders. volumes: the names of the volumes added beside the main folder, in their order.
     twice: a set that is given the places where a folder that's indexed already turns up again: the main
     folder inside one of those volumes (on a UGREEN /home is a part of /volume2, on a Synology
     /volume1/homes), a volume inside another, or one that's in under two names. It's the same folder
     by another road, so it isn't walked, or everything in it would be indexed twice.
+    closed: those of these volumes that are locked (skip_paths has them too). What's the same folder as one of them
+    is as shut as that is: it's given in twice as well.
     unread: a dict that is given what couldn't be read, each with why: a folder that couldn't be listed (its
     rights were changed, a share or a failing disk didn't answer), a file that couldn't be looked at. Passed
     over without a word, all that's in there would look deleted to whoever asked for the files."""
     base = config.DATA_ROOT
     pseudo = pseudo_mounts()
     first: dict[tuple[int, int], str] = {}          # the folders indexed as what they are, by their numbers on the disk ("": the main one)
-    for name in ("", *volumes):
-        if name and (name in skip_paths or excluded(name) or config.library_dir(name)):
+    for name in ("", *closed, *volumes):            # a locked one before the others: added twice, a drive is locked under both its names
+        if name and name not in closed and (name in skip_paths or excluded(name) or config.library_dir(name)):
             continue                                # left out itself: another road to it is the only one then
         try:
             st = os.stat(os.path.join(base, name) if name else base)
@@ -346,7 +349,8 @@ def scan(conn, sub=None):
             batch.clear()
             for f in lately():
                 locked.forget(conn, f)
-        for full, st in walk(top, skip, vols, twice, unread):
+        closed = [v for v in vols if v not in away and locked.is_locked(conn, v)]
+        for full, st in walk(top, skip, vols, twice, unread, closed):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
@@ -359,7 +363,9 @@ def scan(conn, sub=None):
         if batch:
             put()
         cur.execute("ANALYZE scan_seen")
-        forget_twice(conn, twice, bool(sub))
+        roads = still_shut(conn, twice)
+        note_locked_roads(conn, roads)
+        forget_twice(conn, twice, bool(sub), roads)
         for name in storage.removed(conn):          # and what got in all the same goes, without counting as deleted
             storage.forget(conn, name)
         for f in locked.folders(conn):              # so does what's still here of a locked folder: forgetting a big one takes the lock a while
@@ -374,8 +380,9 @@ def scan(conn, sub=None):
         # A volume that isn't there right now keeps its files in the index until it's back. Asked again, for one that was
         # pulled out in the middle of this: the walk met only some of its files, and all of them are still on it.
         away = sorted({*away, *storage.offline(conn)})
-        keep = " ".join("AND i.path NOT LIKE %s" for _ in away)
-        likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in away]
+        stay = [*away, *sorted(roads)]              # nor is what was known by another road to a locked volume gone: it isn't walked any more
+        keep = " ".join("AND i.path NOT LIKE %s" for _ in stay)
+        likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in stay]
         where, args = f"{unseen} {keep}", [began, *likes]
         if sub:
             where, args = f"{where} AND (i.path = %s OR i.path LIKE %s)", [*args, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"]
@@ -516,30 +523,55 @@ def _unread(conn) -> tuple[dict[str, str], int]:
 
 
 def not_read(conn) -> list[dict[str, str]]:
-    """The folders and files the last scan couldn't read, in the words of Status' list of what couldn't be read."""
+    """The folders and files the last scan couldn't read, in the words of Status' list of what couldn't be read. And the
+    other roads to a locked volume, which scans don't go by, as long as something is listed there from before."""
+    from . import locked
     some, n = _unread(conn)
     # shut to OneNAS on purpose, it would stay in search for good: the way to have it forgotten is said with it
     kept = "What OneNAS knows about it is kept. To have it forgotten instead, leave it out in Settings → Drives & folders."
     out = [{"path": p or "The main folder", "error": f"Couldn't be read at the last scan ({w}). {kept}"} for p, w in some.items()]
     if n > len(some):
         out.append({"path": f"{n - len(some):,} more folders or files", "error": f"Couldn't be read at the last scan either. {kept}"})
+    for p in sorted(locked_roads(conn)):
+        k = conn.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s", (locked._like(p),)).fetchone()["n"]
+        if k:
+            out.append({"path": p, "error": f"This is a drive you locked, reached in another way. Nothing new in it is listed any more. What OneNAS knew here "
+                                            f"before ({k:,} file{'s' if k != 1 else ''}) is still in your own search, and no other account sees it. To have it "
+                                            "forgotten too, leave this folder out in Settings → Drives & folders."})
     return out
 
 
 def main_twice(conn) -> set[str]:
     """Where the last full scan met a folder again that's indexed already: the main folder inside a volume
     ("Volume2/@home/me"), or a volume by another road (see walk)."""
+    return _noted(conn, "main_twice")
+
+
+def locked_roads(conn) -> set[str]:
+    """Those of them that lead to a volume that's locked. Scans don't go by them. What was indexed there before OneNAS
+    knew them for that is kept, and is the owner's alone, as all is that's locked: no other account sees it
+    (accounts.in_scope), nor does a link or an album show it (unlocked_sql)."""
+    return _noted(conn, "locked_roads")
+
+
+def _noted(conn, key: str) -> set[str]:
     from . import db
     try:
-        return set(json.loads(db.get_state(conn, "main_twice") or "[]"))
+        return set(json.loads(db.get_state(conn, key) or "[]"))
     except ValueError:
         return set()
 
 
-def still_shut(conn) -> set[str]:
-    """The other roads to a volume that's locked now, as far as they were left out until then (main_twice). The volume
-    isn't walked itself any more, but that's no reason to go by one of those: all that's to be kept out would be in the
-    index again within the hour."""
+def unlocked_sql(col: str) -> str:
+    """SQL, without parameters, that leaves out what's known by another road to a locked volume (locked_roads)."""
+    return f""" AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY(SELECT jsonb_array_elements_text(value::jsonb) FROM state WHERE key = 'locked_roads')) r
+                                WHERE starts_with({col}, r || '/'))"""
+
+
+def still_shut(conn, met=()) -> set[str]:
+    """The other roads to a volume that's locked now: those among `met`, which a walk just came by, and those that were
+    left out until then (main_twice). The volume isn't walked itself any more, but that's no reason to go by one of
+    those: all that's to be kept out would be in the index again within the hour."""
     from . import locked, storage
 
     def same(a: str, b: str) -> bool:
@@ -548,15 +580,29 @@ def still_shut(conn) -> set[str]:
         except OSError:
             return False                    # one of them isn't there
     shut = [d["name"] for d in storage.configured(conn) if locked.is_locked(conn, d["name"])]
-    return {p for p in main_twice(conn) if any(same(p, v) for v in shut)}
+    roads = {p for p in {*main_twice(conn), *met} if any(same(p, v) for v in shut)}
+    if shut:                                # with one of the two drives not connected there's nothing to compare: what was known holds
+        away = set(storage.offline(conn))
+        roads |= {p for p in locked_roads(conn) if p.split("/")[0] in away or away.intersection(shut)}
+    return roads
 
 
-def forget_twice(conn, twice: set[str], part: bool = False) -> None:
+def note_locked_roads(conn, roads: set[str]) -> None:
+    """Writes down the other roads to a locked volume (locked_roads). What was waiting there to be read, or for the AI,
+    waits no more: nothing in a locked folder goes to either."""
+    from . import db, locked
+    db.set_state(conn, "locked_roads", json.dumps(sorted(roads)) if roads else None)
+    for p in roads:
+        conn.execute("UPDATE items SET status = 'done' WHERE status IN ('new', 'extracted') AND path LIKE %s", (locked._like(p),))
+
+
+def forget_twice(conn, twice: set[str], part: bool = False, roads: Iterable[str] = ()) -> None:
     """What was indexed there before OneNAS noticed is forgotten, not recorded as deleted: the files are all
-    still there, and indexed by their other road. Thousands of "deletions" would set off the mass-change alarm."""
+    still there, and indexed by their other road. Thousands of "deletions" would set off the mass-change alarm.
+    Not by the roads to a locked volume (`roads`): there it's all that's known of those files."""
     from . import db
     n = 0
-    for p in sorted(twice):
+    for p in sorted(twice.difference(roads)):
         args = (p, p.replace("%", r"\%").replace("_", r"\_") + "/%")
         n += db.delete_many(conn, "items", "path = %s OR path LIKE %s", args)
         db.delete_many(conn, "file_events", "path = %s OR path LIKE %s", args)

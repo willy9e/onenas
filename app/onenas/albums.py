@@ -17,7 +17,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 
-from . import accounts, db, delivery, locked, organize, sensitive, thumbs
+from . import accounts, db, delivery, locked, organize, scanner, sensitive, thumbs
 from .routes.common import _ids, _live_pairs
 
 router = APIRouter()
@@ -61,11 +61,17 @@ def _album(c, aid: int, write: bool = False) -> dict[str, Any]:
 FILES = "albums a JOIN album_items x ON x.album_id = a.id JOIN items i ON i.id = x.item_id"
 
 
+def _hidden() -> str:
+    """SQL that leaves out what the person looking isn't shown in any album (items is i): sensitive pictures for an account
+    that hides them, and to all but the owner what's on a locked drive (accounts.shut_to), whoever added it."""
+    return sensitive.sql("i.") + (scanner.unlocked_sql("i.path") if accounts.shut_to(accounts.current()) else "")
+
+
 def _open_to(c, aids: list[int]) -> tuple[str, list[Any]]:
     """SQL (over FILES) for the files of these albums that this account may see: what it could open anyway, and
     what the account that added each one has of its own. So a file leaves an album when its adder may no longer
-    see it, and what was only shared with them isn't passed on. And no sensitive picture, when it hides those."""
-    hide = sensitive.sql("i.")
+    see it, and what was only shared with them isn't passed on. And nothing that's hidden from it (_hidden)."""
+    hide = _hidden()
     sql, args = accounts.scope_sql("i.path")
     if not sql:
         return hide, []

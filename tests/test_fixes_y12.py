@@ -688,3 +688,163 @@ def test_the_locked_folders_are_asked_for_with_each_lot_not_with_each_file(cl, m
     asked, real = [], locked.folders
     monkeypatch.setattr(locked, "folders", lambda conn: asked.append(1) or real(conn))
     assert _scan() == 40 and len(asked) <= 6, len(asked)
+
+
+# ---------------------------------------------------------------- a locked drive's other road
+SECRET = "Another-Strong-Pass-88"
+
+
+def _two_roads(monkeypatch, volumes=("Volume1", "Usb"), road="Volume1/usb"):
+    """Drives added beside the main folder, where `road` is the drive Usb reached in another way: the NAS shows it inside
+    a volume too, or it was added twice. A file on it is written at both. What comes back says whether they're one folder."""
+    from onenas import storage
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"name": n, "path": f"/mnt/{n}"} for n in volumes])
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    for f in (road, "Usb"):
+        os.makedirs(_full(f), exist_ok=True)
+    real, at, drive, now = os.stat, _full(road), _full("Usb"), {"one": True}
+    monkeypatch.setattr(os, "stat", lambda p, *a, **k: real(drive if now["one"] and str(p) == at else p, *a, **k))
+    return now
+
+
+def _kid(cl, name="Kid", **more):
+    """Another account, one that may see every folder there is if nothing else is said, signed in. With its number."""
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    assert cl.post("/api/accounts", json={"name": name, "password": SECRET, "role": "editor", **more}).status_code == 200
+    auth.reset_limits()
+    kid = TestClient(api.app)
+    assert kid.post("/api/login", json={"name": name, "password": SECRET}).status_code == 200
+    return kid, next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == name)
+
+
+def _finds(who, q="passport"):
+    return [r["path"] for r in who.get("/api/search", params={"q": q}).json()["results"]]
+
+
+def _lock_usb(cl):
+    r = cl.post("/api/locked", json={"path": "Usb"})
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("volumes, road", ((("Volume1", "Usb"), "Volume1/usb"), (("Backup", "Volume1", "Usb"), "Backup")))
+def test_a_drive_locked_before_this_version_is_shut_by_its_other_road_too(cl, monkeypatch, volumes, road):
+    """Every version before this one listed a drive with two roads by both. Locking it forgot the one, and by the other all
+    that's on it stayed open to every account, papers put there after the lock as well."""
+    from onenas import config, db, scanner
+    _two_roads(monkeypatch, volumes, road)
+    old, b = _file(f"{road}/passport.txt", b"passport", tags=["papers"]), _file("Volume1/b.txt")
+    _file("Usb/passport.txt", b"passport")
+    kid, uid = _kid(cl)
+    guest, _ = _kid(cl, "Guest", role="viewer", folders=[road])             # one that sees nothing but that
+    assert cl.post("/api/shared/folders", json={"path": road, "users": [uid]}).status_code == 200
+    assert sorted(_finds(kid)) == sorted([f"{road}/passport.txt", "Usb/passport.txt"]) and _finds(guest) == [f"{road}/passport.txt"]
+    _lock_usb(cl)
+    for at in (road, "Usb"):
+        _write(f"{at}/tax-return.txt", b"secret")
+    for _ in range(2):
+        # nothing is taken in by that road any more. What was known there is the owner's to keep, or to have forgotten
+        assert _scan() == 1
+        assert _known() == {"Volume1/b.txt": (b, []), f"{road}/passport.txt": (old, ["papers"])} and _gone() == []
+    assert _scan(road) == 0 and len(_known()) == 2
+    # to the others it isn't there, as nothing is that's in a locked folder, nor to those it was shared with
+    assert _finds(kid) == [] and _finds(guest) == [] and _finds(cl) == [f"{road}/passport.txt"]
+    assert [kid.get(f"/api/{what}/{old}").status_code for what in ("items", "file", "thumb")] == [404] * 3
+    shown = lambda who, at="": [f["name"] for f in who.get("/api/browse", params={"path": at}).json()["folders"]]
+    assert shown(kid) == ["Users", "Volume1"] and shown(cl) == ["Usb", "Users", "Volume1"] and shown(kid, "Volume1") == shown(cl, "Volume1") == []
+    assert kid.get("/api/browse", params={"path": road}).status_code == 404 and _not_read(kid) == {}
+    # and the owner is told of it, with the way to have it forgotten
+    said = _not_read(cl)
+    assert list(said) == [road] and "locked" in said[road] and "Settings → Drives & folders" in said[road], said
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", [road])
+    assert _scan() == 1 and list(_known()) == ["Volume1/b.txt"] and _gone() == [] and _not_read(cl) == {}
+    with db.connect() as c:
+        assert scanner.main_twice(c) == {road}
+
+
+def test_no_link_and_no_album_shows_whats_on_a_locked_drive(cl, monkeypatch):
+    """Both show files without asking which folders somebody may see: the link and the album are the permission."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    _two_roads(monkeypatch)
+    old, b = _file("Volume1/usb/passport.txt", b"passport"), _file("Volume1/b.txt")
+    kid, uid = _kid(cl)
+    links = [cl.post("/api/shares", json=what).json()["url"] for what in ({"item_id": old}, {"path": "Volume1/usb"}, {"path": "Volume1"})]
+    links = [u[u.index("/s/"):] for u in links]
+    aid = cl.post("/api/albums", json={"name": "Trip", "items": [old, b]}).json()["id"]
+    assert cl.put(f"/api/albums/{aid}/share", json={"users": [uid]}).status_code == 200
+    assert cl.put(f"/api/albums/{aid}", json={"cover": old}).status_code == 200
+    anyone = TestClient(api.app)
+
+    def seen():
+        page = kid.get(f"/api/albums/{aid}").json()
+        lst = next(a for a in kid.get("/api/albums").json() if a["id"] == aid)
+        return (["passport" in anyone.get(u).text or "usb</span>" in anyone.get(u).text for u in links], [anyone.get(f"{u}/f/{old}").status_code for u in links],
+                [f["id"] for f in page["items"]], page["total"], page["album"]["cover"], lst["files"], lst["cover"],
+                [kid.get(f"/api/albums/{aid}/{what}/{old}").status_code for what in ("file", "thumb")])
+    assert seen() == ([True] * 3, [200] * 3, [b, old], 2, old, 2, old, [200, 200])
+    _lock_usb(cl)
+    _scan()
+    assert seen() == ([False] * 3, [404] * 3, [b], 1, None, 1, b, [404, 404])
+    assert anyone.get(links[2]).status_code == 200 and "b.txt" in anyone.get(links[2]).text        # the rest of what was shared is there
+    assert [f["id"] for f in cl.get(f"/api/albums/{aid}").json()["items"]] == [b, old]              # and to the owner nothing changed
+
+
+@pytest.mark.parametrize("away", (["Usb"], ["Volume1"], ["Usb", "Volume1"]))
+def test_whats_on_a_locked_drive_stays_shut_while_it_isnt_connected(cl, monkeypatch, away):
+    """After a restart the scan can come before the drives do. Two folders can't be compared when one isn't there."""
+    from onenas import storage
+    one = _two_roads(monkeypatch)
+    old = _file("Volume1/usb/passport.txt", b"passport")
+    kid, _ = _kid(cl)
+    _lock_usb(cl)
+    _scan()
+    for v in {"Usb": ("Usb", "Volume1/usb"), "Volume1": ("Volume1",)}[away[0]]:         # what an unplugged drive leaves: an empty folder
+        shutil.rmtree(_full(v))
+        os.makedirs(_full(v))
+    one["one"] = False
+    monkeypatch.setattr(storage, "offline", lambda conn: away)
+    for _ in range(2):
+        _scan()
+        assert _known() == {"Volume1/usb/passport.txt": (old, [])} and _gone() == [] and _finds(kid) == []
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    for at in ("Usb", "Volume1/usb"):
+        _write(f"{at}/passport.txt", b"passport")
+    one["one"] = True
+    _scan()
+    assert _known() == {"Volume1/usb/passport.txt": (old, [])} and _gone() == [] and _finds(kid) == []
+
+
+def test_a_drive_that_isnt_locked_any_more_is_listed_as_itself(cl, monkeypatch):
+    from conftest import TEST_PASSWORD
+    _two_roads(monkeypatch)
+    _file("Volume1/usb/passport.txt", b"passport")
+    _write("Usb/passport.txt", b"passport")
+    kid, _ = _kid(cl)
+    _lock_usb(cl)
+    _scan()
+    assert _finds(kid) == []
+    assert cl.post("/api/locked/remove", json={"path": "Usb", "password": TEST_PASSWORD}).status_code == 200
+    assert _scan() == 1 and list(_known()) == ["Usb/passport.txt"] and _gone() == [] and _not_read(cl) == {}
+    assert _finds(kid) == ["Usb/passport.txt"]
+
+
+def test_a_file_sent_to_a_locked_drive_by_its_other_road_isnt_listed(cl, monkeypatch):
+    _two_roads(monkeypatch)
+    _file("Volume1/usb/passport.txt", b"passport")
+    _lock_usb(cl)
+    _scan()
+    r = cl.post("/api/fs/upload", params={"path": "Volume1/usb", "name": "will.txt"}, content=b"a will")
+    assert r.status_code == 200 and r.json()["id"] is None and list(_known()) == ["Volume1/usb/passport.txt"], r.text
+
+
+def test_whats_waiting_on_a_locked_drive_isnt_read(cl, monkeypatch):
+    """Papers put there after the lock were listed as new by the other road: they'd still be read, and go to the AI."""
+    _two_roads(monkeypatch)
+    for name, status in (("scan.txt", "new"), ("letter.txt", "extracted")):
+        _file(f"Volume1/usb/{name}", status=status)
+    _file("Volume1/b.txt", status="new")
+    _lock_usb(cl)
+    _scan()
+    assert {r["path"]: r["status"] for r in _rows("SELECT path, status FROM items")} == {
+        "Volume1/usb/scan.txt": "done", "Volume1/usb/letter.txt": "done", "Volume1/b.txt": "new"}

@@ -932,8 +932,9 @@ def test_what_was_indexed_by_the_other_road_to_a_locked_volume_isnt_forgotten(cl
     from onenas import db, scanner
     _nas_with(monkeypatch, tmp_path, ("Volume1", "Usb"), ("Volume1/usb", "Usb"), "Usb/x.txt", "Volume1/usb/x.txt")
     with db.connect() as c:
-        # locked before OneNAS noticed that the two are one: what it knows of the files (tags, albums) hangs on this road alone
+        # locked before OneNAS noticed that the two are one: what it knows of the files (tags, albums) hangs on this road alone.
+        # The road is shut now, so the scan meets no file, and what's known stays for the owner (test_fixes_y12.py)
         _was_indexed(c, "Volume1/usb/x.txt")
         assert cl.post("/api/locked", json={"path": "Usb"}).status_code == 200
         before = _row("Volume1/usb/x.txt")["id"]
-        assert scanner.scan(c) == 1 and _indexed(c) == {"Volume1/usb/x.txt"} and _row("Volume1/usb/x.txt")["id"] == before
+        assert scanner.scan(c) == 0 and _indexed(c) == {"Volume1/usb/x.txt"} and _row("Volume1/usb/x.txt")["id"] == before

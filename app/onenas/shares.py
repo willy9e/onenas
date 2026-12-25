@@ -14,7 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
-from . import accounts, activity, config, db, delivery, organize, sensitive, thumbs
+from . import accounts, activity, config, db, delivery, organize, scanner, sensitive, thumbs
 
 router = APIRouter()
 MAX_DAYS = 365
@@ -148,9 +148,9 @@ def _sub(share, p):
 
 def _hide(conn, share) -> str:
     """SQL that leaves out sensitive files when the owner made the account whose link this is hide them: it can open
-    its own link, and would see them there."""
+    its own link, and would see them there. And what's on a locked drive, whosever link it is: nothing locked is shared."""
     who = conn.execute("SELECT id, role FROM users WHERE name = %s", (share["created_by"],)).fetchone()
-    return " AND NOT coalesce(sensitive, false)" if who and sensitive.made_to_hide(conn, who) else ""
+    return scanner.unlocked_sql("path") + (" AND NOT coalesce(sensitive, false)" if who and sensitive.made_to_hide(conn, who) else "")
 
 
 def _item(conn, share, item_id):
