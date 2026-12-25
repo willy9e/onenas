@@ -5,6 +5,7 @@ that's really there."""
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -219,6 +220,30 @@ def test_a_restore_asked_for_long_ago_isnt_carried_out_when_the_service_comes_ba
         # one from just before a restart is
         said, _ = nas.script(ask)
         assert said["state"] == "swapped" and _both(nas)[1] == was[0], said
+
+
+def test_restoring_by_hand_as_the_readme_says_gives_no_number_out_twice(nas, tmp_path):
+    """Its own commands, typed on the NAS: they put the numbers back to the backup's day, so new files got those that
+    others had, with their thumbnails."""
+    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+        (by_hand,) = [block for block in re.findall(r"```bash\n(.*?)```", f.read(), re.S) if "onenas-2026-12-20_0300.dump" in block]
+    there, bin_ = tmp_path / "onenas", tmp_path / "typed"
+    there.mkdir()
+    bin_.mkdir()
+    (there / "backups").symlink_to(nas.out)
+    (there / "state").symlink_to(nas.st)
+    (bin_ / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+    # docker compose exec -T db COMMAND runs it beside the database; the rest starts and stops what isn't here
+    (bin_ / "docker").write_text('#!/bin/sh\n[ "$2" = exec ] || exit 0\nshift 4\nPOSTGRES_USER=$PGUSER POSTGRES_DB=$PGDATABASE exec "$@"\n')
+    for name in ("sudo", "docker"):
+        (bin_ / name).chmod(0o755)
+    given = nas.add("d", "e")
+    subprocess.run(["sh", "-ec", by_hand.replace("/volume1/docker/onenas", str(there)).replace("onenas-2026-12-20_0300.dump", nas.dump)],
+                   env={**nas.env, "PATH": f"{bin_}:{os.environ['PATH']}"}, check=True, capture_output=True, timeout=120)
+    said, _ = nas.script()                      # what the backup service does within seconds
+    assert _rows(nas, nas.db) == "abc"
+    assert nas.add("f")[0] > max(given)
+    assert said["state"] == "swapped" and _both(nas) == ("abcf", "abcde")      # and what was there is kept, as from the page
 
 
 # ---------------------------------------------------------------- the backups themselves (backup/backup.sh)

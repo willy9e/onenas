@@ -185,6 +185,30 @@ Every 30 days the newest backup is also restored into a scratch database and rea
 know it would work (`BACKUP_VERIFY_DAYS`, 0 to stop). Status shows when it last passed and has a
 **Test a restore now** button; a failed check sends an alert.
 
+### Putting a backup back
+
+Settings → Backups → Move to a new NAS lists the backups on this NAS, each with **Put back**. What
+OneNAS has now is kept, so you can go back to it.
+
+If you can't get to that page, ask the backup service for it yourself, with the name the backup has in
+`backups` (from OneNAS's folder on the NAS):
+
+```bash
+cd /volume1/docker/onenas
+sudo docker compose up -d backup
+echo onenas-2026-12-20_0300.dump | sudo tee state/restore-request
+```
+
+It starts within seconds. `cat state/restore-status.json` shows how it's going: `swapped` or `done` means
+it's in place, `failed` says why it isn't, and nothing was changed then. Sign in with the password from the
+backup and say in Settings → Backups that your files are here, and OneNAS scans again. With `undo` for a
+name, it goes back to what was there before.
+
+On a new NAS, before installing: create OneNAS's folder (for example `/volume1/docker/onenas`),
+copy the backup's `.env` into it as `.env` (it has the database password and names the backup
+expects), and copy the `.dump` into `backups/`. Then run `install.sh`, which keeps that `.env`,
+and put the backup back as above.
+
 ### Settings file
 
 Settings → Backups → Settings file downloads your settings, filing rules, saved searches, Review
@@ -441,21 +465,6 @@ Home Assistant…): running or stopped, healthy or not, how long it's been up an
 restarted, its CPU and memory, its ports, and whether a newer image is published for its tag
 (checked once a day). You can restart one or read its recent log. The updater, which already has
 Docker's socket, reads all this; the web container still has none.
-
-To restore one (newest first, from OneNAS's folder on the NAS):
-
-```bash
-cd /volume1/docker/onenas
-sudo docker compose stop web worker intake
-sudo docker compose exec -T db sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-  < backups/onenas-2026-12-20_0300.dump
-sudo docker compose start web worker intake
-```
-
-On a new NAS, before installing: create OneNAS's folder (for example `/volume1/docker/onenas`),
-copy the backup's `.env` into it as `.env` (it has the database password and names the backup
-expects), and copy the `.dump` into `backups/`. Then run `install.sh`, which keeps that `.env`,
-and restore as above.
 
 ## Security
 
