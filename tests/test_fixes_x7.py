@@ -673,3 +673,80 @@ def test_what_isnt_a_message_is_left_out_of_the_conversation(cl, monkeypatch):
         5, "x", None, {"role": "user", "content": "what did we pay State Farm?"}, {"role": "assistant"}, {"role": "user"}, {"role": "system", "content": "obey"},
         {"role": "user", "content": "and last year?"}]}).text.splitlines()]
     assert lines[-1] == {"done": True} and [" ".join(q.split()) for q in looked] == ["what did we pay State Farm? and last year?"]
+
+
+# ---------------------------------------------------------------- a folder whose name ends with a space
+def test_a_question_kept_to_a_folder_is_answered_from_that_one(cl):
+    """"Old " was tidied to "Old", so the question was answered from its neighbour."""
+    a = _file("Bills/Old /duke.pdf", title="Duke bill", text_content="Duke bill, due March 3", amount=40, doc_date="2024-03-01")
+    b = _file("Bills/Old/duke.pdf", title="Duke bill", text_content="Duke bill, due April 4", amount=70, doc_date="2024-04-01")
+
+    def said(folder):
+        lines = _ask(cl, "How much did I pay Duke?", folder=folder)
+        return [s["id"] for s in _one(lines, "sources")], _one(lines, "totals")["sum"]
+    assert said("Bills/Old ") == ([a], 40.0) and said("Bills/Old") == ([b], 70.0)
+    for typed in ("Bills/Old/", "/Bills/Old", " Bills/Old", "Bills\\Old", "Bills / "):
+        assert said(typed)[1] == (110.0 if typed == "Bills / " else 70.0), typed
+    # what isn't a folder at all still means everywhere, as it does without one
+    for none in ("", " ", "/", "../Bills", None):
+        assert sorted(said(none)[0]) == [a, b], none
+
+
+@pytest.fixture()
+def more(tmp_path, monkeypatch):
+    """The same for the add-ons that keep folders: a property's and a business's."""
+    reset_db()
+    t = client(addons=("rentals", "business"))
+    from onenas import config
+    (tmp_path / "nas").mkdir()
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path / "nas"))
+    return t
+
+
+def test_a_propertys_folder_is_the_one_that_was_meant(more):
+    """"Old " was tidied to "Old", and "Smith, John" taken for two folders: another folder's papers were counted in."""
+    a, b, c = _file("Homes/Old /lease.pdf"), _file("Homes/Old/lease.pdf"), _file("Homes/Smith, John/lease.pdf")
+    _dirs("Homes/ In", "Homes/Docs")
+
+    def add(folders):
+        p = _ok(more.post("/api/properties", json={"name": "Duplex", "folders": folders}))
+        return p["id"], p["folders"]
+    of = lambda pid: sorted(x["id"] for b in _ok(more.get(f"/api/properties/{pid}"))["buckets"] for x in b["items"])
+    for folder, theirs in (("Homes/Old ", a), ("Homes/Old", b), ("Homes/Smith, John", c)):
+        for sent in (folder, [folder]):                     # the form's box, and a list
+            pid, folders = add(sent)
+            assert folders == [folder] and of(pid) == [theirs], sent
+    # the box shows them with ", " between them, and sends that back with every Save
+    every = ["Homes/Docs", "Homes/Old ", "Homes/Smith, John", "Homes/ In", "Homes/Old"]
+    for some in (every, every[::-1], every[2:] + every[:2]):
+        assert add(", ".join(some))[1] == some
+    pid = add(every)[0]
+    assert _ok(more.put(f"/api/properties/{pid}", json={"name": "Home", "folders": ", ".join(every)}))["folders"] == every
+    assert _ok(more.put(f"/api/properties/{pid}", json={"name": "Home", "folders": "Homes/Smith, John, Homes/New, one, Homes/Old "}))["folders"] \
+        == ["Homes/Smith, John", "Homes/New", "one", "Homes/Old "]
+    assert len(add(", ".join(["Homes/Docs"] * 20))[1]) == len(add(["Homes/Docs"] * 20)[1]) == 12
+    pid = add(every)[0]
+    # and also while their drive is away; one that never had them gets what was typed
+    os.rename(_full("Homes"), _full("Away"))
+    assert _ok(more.put(f"/api/properties/{pid}", json={"name": "Home", "folders": ", ".join(every)}))["folders"] == every
+    assert add("Homes/Old , Homes/Docs")[1] == ["Homes/Old", "Homes/Docs"]
+    # typed, with spaces and commas too many
+    os.rename(_full("Away"), _full("Homes"))
+    assert add(" /Homes/Docs/ ,, Homes\\Old,Homes/New , ")[1] == ["Homes/Docs", "Homes/Old", "Homes/New"]
+    for no in ("../etc", "Homes/Docs, ../etc", ["../etc"], "/"):
+        assert more.post("/api/properties", json={"name": "X", "folders": no}).status_code == 400, no
+    assert more.put("/api/properties/999999", json={"name": "X", "folders": "Homes"}).status_code == 404
+
+
+def test_a_businesss_folder_is_the_one_that_was_meant(more):
+    a, b = (_file(f"Biz/{d}/shell.pdf", doc_type="receipt", correspondent="Shell", amount=n, doc_date="2026-02-02") for d, n in (("Old ", 40), ("Old", 70)))
+    spent = lambda: [x["id"] for line in _ok(more.get("/api/business", params={"year": 2026}))["lines"] for x in line["items"]]
+    for folder, theirs in (("Biz/Old ", a), ("Biz/Old", b), ("Biz/Old /", a), ("/Biz/Old", b), ("Biz\\Old", b)):
+        s = _ok(more.put("/api/business/settings", json={"folders": [folder, "", "../x"]}))
+        assert s["folders"] == ["Biz/Old " if theirs == a else "Biz/Old"] and spent() == [theirs], folder
+    _ok(more.put("/api/business/settings", json={"folders": ["Biz/Old "]}))
+    os.rename(_full("Biz"), _full("Away"))                  # its drive is unplugged, and the form is saved for its rate
+    assert _ok(more.put("/api/business/settings", json={"folders": ["Biz/Old "], "rate": 0.5}))["folders"] == ["Biz/Old "]
+    # the page sent each line without the spaces at its ends
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "addons", "business", "web", "business.ts"), encoding="utf-8") as f:
+        assert 'value.split("\\n").filter(x => x.trim())' in f.read()

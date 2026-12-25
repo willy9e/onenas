@@ -67,7 +67,24 @@ def where(p):
     return ("(" + " OR ".join(parts) + ")") if parts else "false", params
 
 
-def _clean(body):
+def _in_box(box, kept):
+    """The folders in the form's box, which has ", " between them. A name can have a comma of its own ("Smith, John")
+    or a space at its end, so as much of the box as names a folder that's there is taken for that one."""
+    out: list[str] = []
+    bits = re.split(r"(, ?)", box)                 # a name, what's between it and the next, a name...
+    while bits and len(out) < 12:
+        for n in (9, 7, 5, 3, 1):                  # the most first: a name with four commas in it
+            name = "".join(bits[:n])
+            rel = organize.picked(name, kept)
+            if rel and (rel in kept or os.path.isdir(os.path.join(config.DATA_ROOT, rel))):
+                break
+        if name.strip():
+            out.append(name)
+        bits = bits[n + 1:]
+    return out
+
+
+def _clean(body, kept=()):        # kept: the folders the property has already
     name = str(body.get("name") or "").strip()[:80]
     if not name:
         raise HTTPException(400, "give the property a name")
@@ -77,9 +94,9 @@ def _clean(body):
         if isinstance(v, str):
             v = v.split(",")
         return [str(x).strip()[:size] for x in (v or []) if str(x).strip()][:n]
-    folders = []
-    for f in lst(body.get("folders")):
-        rel = organize.safe_rel(f)
+    folders, sent = [], body.get("folders") or []
+    for f in _in_box(sent, kept) if isinstance(sent, str) else [str(x) for x in sent if str(x).strip()][:12]:
+        rel = organize.picked(f, kept)
         if not rel:
             raise HTTPException(400, f"not a folder inside the share: {f}")
         folders.append(rel)
@@ -120,8 +137,8 @@ def add_property(body: dict = Body(...)):
 
 @router.put("/api/properties/{pid}")
 def edit_property(pid: int, body: dict = Body(...)):
-    p = _clean(body)
     with db.connect() as c:
+        p = _clean(body, _get(c, pid)["folders"] or ())
         r = c.execute("UPDATE properties SET name=%(name)s, address=%(address)s, folders=%(folders)s, keywords=%(keywords)s "
                       "WHERE id=%(id)s RETURNING *", {**p, "id": pid}).fetchone()
     if not r:

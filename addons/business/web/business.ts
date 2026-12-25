@@ -76,7 +76,7 @@ export const actions = {
       <div class="field"><label>Or documents tagged</label><input id="bsTag" value="${esc(s?.tag ?? "business")}"></div></div>
       <div class="row"><button class="primary sm" data-act="bizSetSave">Save</button><button class="sm" data-act="bizCancel" data-t="bizform">Cancel</button></div></div>`; },
   bizSetSave: () => guard(async () => {
-    await api("/api/business/settings", { method: "PUT", body: { name: v("bsName"), rate: v("bsRate"), tag: v("bsTag"), folders: ($("#bsFolders") as HTMLTextAreaElement).value.split("\n").map(x => x.trim()).filter(Boolean) } });
+    await api("/api/business/settings", { method: "PUT", body: { name: v("bsName"), rate: v("bsRate"), tag: v("bsTag"), folders: ($("#bsFolders") as HTMLTextAreaElement).value.split("\n").filter(x => x.trim()) } });
     toast("Saved"); reload();
   }),
 } satisfies Actions;

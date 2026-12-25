@@ -7,7 +7,7 @@
       "icon": "ask",
       "summary": "Summaries, better details and filing, hard scans read, and Ask: questions answered from your own files. Runs on this NAS or another computer; nothing leaves your network.",
       "description": "OneNAS already sorts files by rules, finds faces and searches photos and files by meaning without this. The AI reads better: it writes a summary of each file, copes with odd layouts and messy scans, picks a folder and a name, describes Immich photos, checks photos for nudity if you want them blurred, and answers questions in Ask with links to the files. Two ways to run it: on this NAS, with one click (a small model; about 8 GB to download and 13 GB on disk, for a NAS with 8 GB of memory or more; it reads a file in roughly 15 to 30 seconds, in the background), or with Ollama on another computer on your network, like a Mac or a PC with a graphics card, which is faster and can use a bigger model.",
-      "sha256": "f828fdae05e97bda8cdc9e66bf789b5ee13aa51fe59fdb34219cc960dad239bf"
+      "sha256": "52799fac200136e0512ca05009b4575049c00686a1b0af1596c98ba68247667b"
     },
     {
       "id": "binder",
@@ -23,7 +23,7 @@
       "icon": "briefcase",
       "summary": "Clients, invoices and whether they're paid, expenses, mileage, and a Schedule C year.",
       "description": "Keep your clients and the invoices you send (with the PDF you sent), see what's unpaid and overdue (in Coming up), log business miles, and gather expenses from the folders or tag you use for the business. The year adds up by Schedule C line, with a spreadsheet for your accountant.",
-      "sha256": "16f9908c70ec85f659b2bf0f4937a0b9bec0f09b4a634612bb623dcca9f8788d"
+      "sha256": "b282c1948cac273ba622d8392f39115b3779b4f393fafa493ce41fae45fc51a9"
     },
     {
       "id": "docedit",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "e0cd238a656d7f677d6483925068a6438c94e65dc688cd22ecb58115b5c3fe79"
+      "sha256": "4638adfb97843f79d1def74b362ba0fa5813ac9e48b21c2b2911ec2c04af6a9c"
     },
     {
       "id": "resumes",

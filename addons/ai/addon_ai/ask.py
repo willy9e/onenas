@@ -164,7 +164,7 @@ def ask(body: dict = Body(...)):
     if not msgs or msgs[-1]["role"] != "user" or not msgs[-1]["content"].strip():
         raise HTTPException(400, "ask a question")
     q = msgs[-1]["content"][:1000]
-    folder = organize.safe_rel(str(body.get("folder") or "").strip("/")) or None
+    folder = organize.picked(str(body.get("folder") or ""))
     # Use the conversation so follow-ups ("and the year before?") still retrieve well
     search_q = " ".join(m["content"] for m in msgs if m["role"] == "user")[-600:]
     owner = accounts.is_owner()         # who is told where to set the AI up (asked here: gen() runs after this has returned)
