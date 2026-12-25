@@ -305,7 +305,7 @@ def email_in() -> Result:
         n = mail.test(config.MAIL_HOST, config.MAIL_PORT or 993, config.MAIL_USER, config.MAIL_PASSWORD, config.MAIL_FOLDER)
     except mail.MailError as e:
         return fail(str(e)[:200], "Gmail and iCloud need an app password, not your normal one.", "#/settings/inbox")
-    return ok(f"Signed in to your email: {n:,} messages in {config.MAIL_FOLDER or 'INBOX'}.")
+    return ok(f"Signed in to your email: {n:,} message{'' if n == 1 else 's'} in {config.MAIL_FOLDER or 'INBOX'}.")
 
 
 def email_out() -> Result:

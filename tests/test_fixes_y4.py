@@ -448,6 +448,16 @@ def test_the_email_test_calls_one_message_one_message(cl, monkeypatch, n, said):
     assert r.status_code == 200 and r.json() == {"ok": True, "message": f"Connected: {said} in INBOX"}
 
 
+@pytest.mark.parametrize("n, said", [(1, "1 message"), (0, "0 messages"), (1234, "1,234 messages")])
+def test_so_does_the_system_check(monkeypatch, n, said):
+    """Its line for the inbox had the same words: "Signed in to your email: 1 messages in INBOX."."""
+    from onenas import config, mail, selfcheck
+    monkeypatch.setattr(mail, "test", lambda *a, **k: n)
+    monkeypatch.setattr(config, "MAIL_ENABLED", True)
+    monkeypatch.setattr(config, "MAIL_FOLDER", "INBOX")
+    assert selfcheck.email_in()["said"] == f"Signed in to your email: {said} in INBOX."
+
+
 # ---------------------------------------------------------------- settings that are gone from the table
 def test_a_setting_the_restored_backup_doesnt_have_isnt_used_any_more(cl, monkeypatch, tmp_path):
     """A place for alerts and an inbox that were set up on this NAS went on being used after a backup from before them was
