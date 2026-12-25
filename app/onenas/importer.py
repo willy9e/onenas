@@ -173,9 +173,11 @@ def kind_of(paths: list[str]) -> str:
     return "other"
 
 
-def _own(path: str, kind: str) -> bool:
-    """Is this one of the files Google adds to its export for itself (OWN)?"""
-    return kind == "google" and bool(OWN.match(path.replace("\\", "/").lstrip("/")))
+def _own(path: str, kind: str, dates: dict[str, float] | None = None) -> bool:
+    """Is this one of the files Google adds to its export for itself (OWN)? The folder of Google Photos has another
+    name in some languages ("Google Foto", "Zdjęcia Google"): there a photo's record is one google_dates found a date in."""
+    p = path.replace("\\", "/").lstrip("/")
+    return kind == "google" and (bool(OWN.match(p)) or bool(dates and _photo_of(path) in dates and not DRIVE.search(posixpath.dirname(p))))
 
 
 def target(path: str, kind: str, when: float | None) -> str | None:
@@ -226,14 +228,28 @@ def _place(path: str, kind: str, when: float | None) -> str:
     return dest_rel
 
 
+def _photo_of(path: str) -> str | None:
+    """The photo that a .json of Google's is about, by its name. That one is called after the photo,
+    "IMG_1.jpg.supplemental-metadata.json" (in older exports "IMG_1.jpg.json"), but cut to 46 characters
+    before the ".json": "….png.supplemental-me.json" and "….jpeg..json" are records too."""
+    m = RECORD.match(path)
+    if not m:
+        return None
+    name, tail = posixpath.splitext(m[1])
+    if not ".supplemental-metadata".startswith(tail.lower()):
+        name = m[1]
+    if m[2]:        # "IMG_1.jpg(1).json" belongs to "IMG_1(1).jpg", and says nothing about "IMG_1.jpg"
+        stem, ext = posixpath.splitext(name)
+        name = f"{stem}{m[2]}{ext}"
+    return name
+
+
 def google_dates(entries: list[Entry]) -> dict[str, float]:
-    """photo path → when it was taken, from the .json Google writes beside each photo. That one is called
-    after the photo, "IMG_1.jpg.supplemental-metadata.json" (in older exports "IMG_1.jpg.json"), but cut to
-    46 characters before the ".json": "….png.supplemental-me.json" and "….jpeg..json" are records too."""
+    """photo path → when it was taken, from the .json Google writes beside each photo."""
     out = {}
     for e in entries:
-        m = RECORD.match(e.path)
-        if not m or e.size > 200_000:
+        name = _photo_of(e.path)
+        if name is None or e.size > 200_000:
             continue
         try:
             with e.open() as f:
@@ -241,12 +257,6 @@ def google_dates(entries: list[Entry]) -> dict[str, float]:
             datetime.fromtimestamp(at)
         except Exception:            # another .json of the export's, or a date that makes no sense
             continue
-        name, tail = posixpath.splitext(m[1])
-        if not ".supplemental-metadata".startswith(tail.lower()):
-            name = m[1]
-        if m[2]:        # "IMG_1.jpg(1).json" belongs to "IMG_1(1).jpg", and says nothing about "IMG_1.jpg"
-            stem, ext = posixpath.splitext(name)
-            name = f"{stem}{m[2]}{ext}"
         out[name] = at
     return out
 
@@ -478,8 +488,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 if dates is None:
                     dates = _dates(entries, kind)
                 others = shared.get(_export(src) or "", {})
-                todo = [(e, t) for e in entries if (t := target(e.path, kind, None))]
-                left_out += sum(_own(e.path, kind) for e in entries)
+                todo = [(e, t) for e in entries if not _own(e.path, kind, dates) and (t := target(e.path, kind, None))]
+                left_out += sum(_own(e.path, kind, dates) for e in entries)
                 # A folder that's no export of Google's or Apple's: its files are on the NAS as they are. They aren't
                 # copied, and the page says that they are only in there.
                 there: set[str] = set()

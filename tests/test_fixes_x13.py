@@ -122,6 +122,25 @@ def test_a_json_of_somebodys_own_comes_along_from_icloud_too(imp):
     assert importer.target("Downloads/Takeout 2/Google Fotos/Fotos von 2019/metadata.json", "google", None) is None
 
 
+def test_a_photos_record_is_left_out_in_any_language(imp):
+    """Google calls the folder by the account's language ("Google Foto", "Zdjęcia Google"), and OneNAS knows it by two
+    names. A photo's record is known by what it says, too: else each of them came along, one for every photo."""
+    at = datetime(2019, 7, 4, 12)
+    year, taken = "Takeout/Google Foto/Foto da 2019", _record(at)
+    parts = [_pack("takeout-20261201T000000Z-001.zip", {
+        f"{year}/IMG_1.jpg": _jpeg(), f"{year}/IMG_1.jpg.supplemental-metadata.json": taken, f"{year}/IMG_1.jpg.supplemental-metadata(1).json": taken,
+        f"{year}/IMG_2.jpg.json": taken,                                                   # its photo is in the other part
+        "Takeout/Drive/old/Foto/IMG_3.jpg.json": taken, "Takeout/Tasks/Tasks.json": "{}"}),      # somebody's own, and one that's no record
+        _pack("takeout-20261201T000000Z-002.zip", {f"{year}/IMG_2.jpg": _jpeg((1, 2, 3)), f"{year}/IMG_1(1).jpg": _jpeg((4, 5, 6))})]
+    st = _run(imp, parts)
+    assert st["state"] == "done" and not st["errors"], st
+    got = _tree("Photos", "Imports")
+    assert [p for p in got if p.endswith(".json")] == ["Imports/Google Drive/old/Foto/IMG_3.jpg.json", "Imports/Google Tasks/Tasks.json"]
+    assert "; 3 of Google's own records" in st["message"] and st["imported"] == st["total"] == 5
+    assert {os.path.basename(p): os.path.getmtime(os.path.join(NAS, p)) for p in got if p.endswith(".jpg")} == \
+        dict.fromkeys(("IMG_1.jpg", "IMG_1(1).jpg", "IMG_2.jpg"), at.timestamp())            # and what they say is used
+
+
 def test_a_hidden_folder_in_somebodys_unpacked_drive_comes_along(imp):
     """In the archive it did (its .json files aside); of the same export unpacked it was left out without a word."""
     c = imp
