@@ -807,3 +807,41 @@ def test_a_damaged_file_thats_only_saved_again_stays_a_problem(cl):
     assert _check() == [1] and [g["path"] for g in cl.get("/api/integrity").json()["issues"]] == ["Docs/will.txt"]
     assert cl.post(f"/api/integrity/{cl.get('/api/integrity').json()['issues'][0]['id']}/accept").json() == {"ok": True}
     assert cl.get("/api/integrity").json()["issues"] == []
+
+
+# ---------------------------------------------------------------- the Library: where a book was left off
+def _book(rel):
+    """A book in the Library. Its id."""
+    from onenas import db
+    book = _file(rel, b"a book")
+    with db.connect() as c:
+        c.execute("INSERT INTO library (item_id, kind, path, title, grp) SELECT id, 'book', path, 'Long', path FROM items WHERE id = %s", (book,))
+    return book
+
+
+def _progress(cl, book, **said):
+    r = cl.put(f"/api/library/progress/{book}", json=said)
+    assert r.status_code == 200, r.text
+    kept = _rows("SELECT position, place, done FROM library_progress WHERE item_id = %s", book)[0]
+    return r.json()["done"], kept["done"], kept["place"], round(kept["position"], 4)
+
+
+@pytest.mark.parametrize("name", ["Long.pdf", "Long.cbz"])
+@pytest.mark.parametrize("page, of", [(2986, 3000), (399, 400), (200, 201)])
+def test_a_book_read_by_pages_isnt_finished_before_its_last_page(cl, name, page, of):
+    """A book counted as read at 99.5 % of it. A PDF or a comic of more than 200 pages was so marked a page or more
+    before its last (the reader sends page - 1 over the pages as the place): closed there, it left "Continue reading"
+    and opened at its first page the next time."""
+    book = _book(f"Books/{name}")
+    assert _progress(cl, book, position=(page - 1) / of, place=str(page - 1)) == (False, False, str(page - 1), round((page - 1) / of, 4))
+    # on its last page it is, which the reader says with a 1
+    assert _progress(cl, book, position=1, place=str(of - 1)) == (True, True, str(of - 1), 0.0)
+
+
+def test_a_book_of_text_is_finished_near_its_end_and_marking_by_hand_is_as_it_was(cl):
+    """An EPUB's place is a share of its text, and its last screen is seldom the very end of it: 99.5 % stays."""
+    book = _book("Books/Novel.epub")
+    assert _progress(cl, book, position=0.99, place="11:0.4") == (False, False, "11:0.4", 0.99)
+    assert _progress(cl, book, position=0.996, place="11:0.9") == (True, True, "11:0.9", 0.0)
+    comic = _book("Books/Long.cbz")
+    assert _progress(cl, comic, done=True)[:2] == (True, True) and _progress(cl, comic, done=False)[:2] == (False, False)

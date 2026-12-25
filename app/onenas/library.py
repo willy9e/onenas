@@ -632,7 +632,9 @@ def set_progress(item_id: int, body: dict = Body(...)):
             done = bool(body["done"])
             pos = 0.0
         elif it["lib"] == "book":
-            done = pos >= 0.995
+            # An EPUB's place is a share of its text, and its last screen is seldom the very end of it. A PDF's or a
+            # comic's is its page over its pages, and 1 on the last: by 99.5 % one of 400 pages was read on its 399th.
+            done = pos >= (0.995 if (it["ext"] or "").lower() == ".epub" else 1.0)
         else:
             # finished a little before the end, where the credits run (2% for a movie, seconds for a track)
             done = bool(dur and pos >= dur - min(180.0, max(5.0, dur * (0.04 if it["lib"] != "audiobook" else 0.005))))
