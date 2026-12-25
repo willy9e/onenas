@@ -63,13 +63,16 @@ def pseudo_mounts() -> frozenset[str]:
     return _pseudo[1]
 
 
-def walk(root, skip_paths=(), volumes=(), twice=None):
+def walk(root, skip_paths=(), volumes=(), twice=None, unread=None):
     """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
     locked folders. volumes: the names of the volumes added beside the main folder, in their order.
     twice: a set that is given the places where a folder that's indexed already turns up again: the main
     folder inside one of those volumes (on a UGREEN /home is a part of /volume2, on a Synology
     /volume1/homes), a volume inside another, or one that's in under two names. It's the same folder
-    by another road, so it isn't walked, or everything in it would be indexed twice."""
+    by another road, so it isn't walked, or everything in it would be indexed twice.
+    unread: a dict that is given what couldn't be read, each with why: a folder that couldn't be listed (its
+    rights were changed, a share or a failing disk didn't answer), a file that couldn't be looked at. Passed
+    over without a word, all that's in there would look deleted to whoever asked for the files."""
     base = config.DATA_ROOT
     pseudo = pseudo_mounts()
     first: dict[tuple[int, int], str] = {}          # the folders indexed as what they are, by their numbers on the disk ("": the main one)
@@ -94,10 +97,21 @@ def walk(root, skip_paths=(), volumes=(), twice=None):
         if twice is not None:
             twice.add(rel)
         return True
+
+    def unreadable(at: str, why: str) -> None:
+        if unread is not None:
+            rel = os.path.relpath(at, base).replace(os.sep, "/")
+            unread["" if rel == "." else rel] = why
+
+    def missed(e: OSError) -> None:
+        """A folder that couldn't be listed, or a file that couldn't be looked at. Not one that isn't there any more:
+        that was deleted while the walk was on its way."""
+        if not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+            unreadable(e.filename if isinstance(e.filename, str) else root, e.strerror or str(e))  # no telling where: nothing under root is sure then
     start = os.path.relpath(root, base).replace(os.sep, "/").split("/")
     if start[0] in volumes and any(p in skip_paths or again(p) for p in ("/".join(start[:n + 1]) for n in range(len(start)))):
         return
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=missed):
         tasks.beat()                        # a long first scan is still work getting done
         if skip_paths:                      # first of all: a volume that's locked or unplugged is left out for that, not for being met again
             rel = os.path.relpath(dirpath, base)
@@ -117,10 +131,13 @@ def walk(root, skip_paths=(), volumes=(), twice=None):
             full = os.path.join(dirpath, f)
             try:
                 st = os.stat(full, follow_symlinks=False)
-            except OSError:
+            except OSError as e:
+                missed(e)
                 continue
             if stat.S_ISREG(st.st_mode):
                 yield full, st
+            elif stat.S_ISDIR(st.st_mode):  # a folder among the files: the disk couldn't say what it was when it was listed, so nothing went into it
+                unreadable(full, "the disk couldn't say whether it's a folder")
 
 
 # One file, added or looked at again outside a scan. seen_at is the database's own time, as for everything
@@ -285,11 +302,13 @@ def scan(conn, sub=None):
         twice |= still_shut(conn)
         skip |= twice
 
+        unread: dict[str, str] = {}
+
         def put() -> None:          # a volume can be taken off the list meanwhile: its files just left the index, and stay out
             off = set(vols) - {d["name"] for d in storage.configured(conn)}
             _write(cur, start, [b for b in batch if b[0].split(os.sep)[0] not in off])
             batch.clear()
-        for full, st in walk(top, skip, vols, twice):
+        for full, st in walk(top, skip, vols, twice, unread):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
@@ -316,22 +335,82 @@ def scan(conn, sub=None):
         away = sorted({*away, *storage.offline(conn)})
         keep = " ".join("AND i.path NOT LIKE %s" for _ in away)
         likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in away]
+        where, args = f"{unseen} {keep}", [began, *likes]
         if sub:
-            cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} AND (i.path = %s OR i.path LIKE %s) RETURNING {what}",
-                        [began, *likes, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"])
+            where, args = f"{where} AND (i.path = %s OR i.path LIKE %s)", [*args, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"]
+        if "" in unread:            # the top folder itself couldn't be listed: nothing is known to be gone
+            gone = []
         else:
-            cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} RETURNING {what}", [began, *likes])
-        # What somebody is putting into the Trash at this very moment didn't disappear (organize.into_trash)
-        gone = [g for g in cur.fetchall() if not g["trashed"]]
+            if unread:
+                _spare(cur, where, args, unread)
+            cur.execute(f"DELETE FROM items i WHERE {where} RETURNING {what}", args)
+            # What somebody is putting into the Trash at this very moment didn't disappear (organize.into_trash)
+            gone = [g for g in cur.fetchall() if not g["trashed"]]
         removed = len(gone)
         cur.execute("TRUNCATE scan_seen")
         changes.record_scan(conn, start, gone, storage.swapped_in(conn))
+    note_unread(conn, unread, sub)
     took = time.time() - start.timestamp()
     log.info("scan done: %d files, %d removed, %.0f s", count, removed, took)
     if not sub:
         storage.read_in(conn, away)
         note_scan(conn, count, removed, took)
     return count
+
+
+def _spare(cur, where: str, args: list, unread: dict[str, str]) -> None:
+    """What couldn't be read isn't gone. The files OneNAS knows in a folder that couldn't be listed this time, and
+    those it couldn't look at, count as seen: they keep their tags, albums, people and earlier versions, and nothing
+    says they were deleted. (`where`: what this scan is about to forget.)"""
+    cur.execute(f"SELECT i.path FROM items i WHERE {where}", args)
+    kept = []
+    for r in cur.fetchall():
+        path = r["path"] if isinstance(r, dict) else r[0]
+        parts = path.split("/")
+        if any("/".join(parts[:n]) in unread for n in range(1, len(parts) + 1)):       # itself, or any folder above it
+            kept.append(path)
+    for n in range(0, len(kept), 2000):
+        cur.execute("INSERT INTO scan_seen SELECT unnest(%s::text[])", (kept[n:n + 2000],))
+
+
+def note_unread(conn, unread: dict[str, str], sub: str | None = None) -> None:
+    """Writes down what a scan couldn't read, for Status (not_read) and the diagnostics. A look at one folder says
+    nothing about the rest: what was written down outside it stays."""
+    from . import db
+    was, _ = _unread(conn)
+    if sub:
+        unread = {**{p: w for p, w in was.items() if not (p == sub or p.startswith(sub + "/"))}, **unread}
+    some = dict(sorted(unread.items())[:UNREAD_NAMED])
+    if some != was:
+        db.set_state(conn, "scan_unread", json.dumps({"n": len(unread), "some": some}) if unread else None)
+    if set(some) - set(was):
+        log.warning("couldn't read %s%s: what's known of the files in there is kept, not forgotten",
+                    ", ".join(f"{p or 'the main folder'} ({w})" for p, w in list(some.items())[:5]), f" and {len(unread) - 5} more" if len(unread) > 5 else "")
+
+
+UNREAD_NAMED = 20           # as many are written down by name: a failing disk can refuse thousands of folders
+
+
+def _unread(conn) -> tuple[dict[str, str], int]:
+    """What the last scan couldn't read, each with why, and how many there were in all."""
+    from . import db
+    try:
+        v = json.loads(db.get_state(conn, "scan_unread") or "{}")
+        some = {str(p): str(w) for p, w in v["some"].items()}
+        return some, max(len(some), int(v["n"]))
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return {}, 0
+
+
+def not_read(conn) -> list[dict[str, str]]:
+    """The folders and files the last scan couldn't read, in the words of Status' list of what couldn't be read."""
+    some, n = _unread(conn)
+    # shut to OneNAS on purpose, it would stay in search for good: the way to have it forgotten is said with it
+    kept = "What OneNAS knows about it is kept. To have it forgotten instead, leave it out in Settings → Drives & folders."
+    out = [{"path": p or "The main folder", "error": f"Couldn't be read at the last scan ({w}). {kept}"} for p, w in some.items()]
+    if n > len(some):
+        out.append({"path": f"{n - len(some):,} more folders or files", "error": f"Couldn't be read at the last scan either. {kept}"})
+    return out
 
 
 def main_twice(conn) -> set[str]:

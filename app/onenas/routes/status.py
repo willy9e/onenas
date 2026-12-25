@@ -17,6 +17,7 @@ from .. import (
     addons,
     memo,
     notify,
+    scanner,
     sensitive,
     thumbs,
     updates,
@@ -197,6 +198,8 @@ def stats():
         # These are named, so a sensitive photo that the account is kept from isn't among them either
         errors = c.execute(f"{only}SELECT path, error FROM items WHERE status='error'{sensitive.sql()} "
                            "ORDER BY updated_at DESC LIMIT 20", sp).fetchall()
+        if accounts.is_owner():         # and the folders the last scan couldn't list: their names aren't for everybody
+            errors = scanner.not_read(c) + errors
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}
         dues = c.execute(only + """SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
                                    count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,
