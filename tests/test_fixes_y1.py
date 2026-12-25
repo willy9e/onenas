@@ -198,3 +198,107 @@ def test_an_automation_moves_nothing_into_the_trash_either(cl):
     assert now["actions"]["folder"] == "_to_delete/flyers"
     assert cl.put(f"/api/automations/{aid}", json={**now, "enabled": False}).status_code == 200
     assert cl.put(f"/api/automations/{aid}", json={**now, "actions": {"folder": "_originals/flyers"}}).status_code == 400
+
+
+# ---------------------------------------------------------------- people
+def _person(name, *photos):
+    """Somebody the faces in these photos belong to. Their number, and the faces'."""
+    pid = _rows("INSERT INTO people (name) VALUES (%s) RETURNING id", name)[0]["id"]
+    return pid, [_face(i, pid) for i in photos]
+
+
+def _face(item_id, pid=None):
+    return _rows("INSERT INTO faces (item_id, box, score, embedding, person_id) VALUES (%s, %s, 0.9, %s::vector, %s) RETURNING id",
+                 item_id, [0.2, 0.2, 0.3, 0.3], str([0.1] * 128), pid)[0]["id"]
+
+
+def _household(cl):
+    """Aunt Zelda is only in Dad's private photos, Bob in photos everybody sees, Carol only in pictures marked
+    sensitive. Mom and Dad file things, Guest is kept to the party's folder, and Kid is made to hide sensitive
+    pictures. The three people's numbers, and their faces'."""
+    for name, role, more in (("Mom", "editor", {}), ("Dad", "editor", {}), ("Guest", "viewer", {"folders": ["Y1/Party"]}), ("Kid", "editor", {})):
+        uid = _account(cl, name, role, **more)
+    assert cl.put(f"/api/accounts/{uid}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    zelda = _person("Aunt Zelda", *(_file(f"Users/Dad/Clinic/z{n}.jpg") for n in range(3)))
+    bob = _person("Bob", *(_file(f"Y1/Party/b{n}.jpg") for n in range(3)))
+    carol = _person("Carol", *(_file(f"Y1/Party/c{n}.jpg", sensitive=True) for n in range(3)))
+    return zelda, bob, carol
+
+
+def _names(who, **params):
+    return sorted(p["name"] for p in who.get("/api/people", params=params).json()["people"])
+
+
+def _offered(who, typed):
+    return [p["name"] for p in who.get("/api/suggest", params={"q": typed}).json()["people"]]
+
+
+def test_somebody_only_in_photos_an_account_cant_see_isnt_named_to_it(cl):
+    """The People page left them out already. The search box still offered their name to every account, also one
+    kept to a single folder, and their page gave it to whoever asked by number: 1, 2, 3 and so on."""
+    (zelda, _), (bob, _), (carol, _) = _household(cl)
+    mom, dad, guest, kid = (_signin(n) for n in ("Mom", "Dad", "Guest", "Kid"))
+    assert _names(cl) == _names(dad) == ["Aunt Zelda", "Bob", "Carol"]
+    assert _names(mom) == ["Bob", "Carol"] and _names(guest) == ["Bob", "Carol"] and _names(kid) == ["Bob"]
+    for who, sees in ((cl, "zbc"), (dad, "zbc"), (mom, "bc"), (guest, "bc"), (kid, "b")):
+        for letter, typed, name, pid in (("z", "zel", "Aunt Zelda", zelda), ("b", "bo", "Bob", bob), ("c", "caro", "Carol", carol)):
+            assert _offered(who, typed) == ([name] if letter in sees else []), (sees, typed)
+            page = who.get(f"/api/people/{pid}")
+            if letter in sees:
+                assert page.status_code == 200 and page.json()["person"]["name"] == name and page.json()["total"] == 3
+            else:
+                assert (page.status_code, page.json()) == (404, {"detail": "not found"}), (sees, name, page.text)
+    # as for somebody who isn't there at all
+    assert mom.get("/api/people/999").json() == mom.get(f"/api/people/{zelda}").json()
+
+
+def test_somebody_an_account_cant_see_cant_be_renamed_hidden_or_merged_by_it(cl):
+    """An editor could do all of it by number. The merge put the faces in Dad's private photos under another name, for good."""
+    (zelda, zfaces), (bob, bfaces), (carol, cfaces) = _household(cl)
+    mom, dad, kid = _signin("Mom"), _signin("Dad"), _signin("Kid")
+    people = lambda: _rows("SELECT id, name, hidden, cover_face FROM people ORDER BY id")
+    whose = lambda: {r["id"]: r["person_id"] for r in _rows("SELECT id, person_id FROM faces ORDER BY id")}
+    before, faces = people(), whose()
+    for who, pid, face in ((mom, zelda, zfaces[1]), (kid, zelda, zfaces[1]), (kid, carol, cfaces[1])):
+        for change in ({"name": "Renamed"}, {"name": ""}, {"hidden": True}, {"cover": face}, {"name": "Bob"}, {"name": "Bob", "merge": True}):
+            r = who.put(f"/api/people/{pid}", json=change)
+            assert (r.status_code, r.json()) == (404, {"detail": "not found"}), (pid, change, r.text)
+        for a, b in ((pid, bob), (bob, pid)):
+            r = who.post(f"/api/people/{a}/merge", json={"into": b})
+            assert (r.status_code, r.json()) == (404, {"detail": "not found"}), (a, b, r.text)
+        # nor is a face in a photo it does see given to them by their number
+        r = who.post(f"/api/faces/{bfaces[0]}", json={"person": pid})
+        assert (r.status_code, r.json()) == (404, {"detail": "not found"}), r.text
+    assert people() == before and whose() == faces
+    # who does see them, does all of it as before
+    assert dad.put(f"/api/people/{zelda}", json={"name": "Zelda", "hidden": True, "cover": zfaces[1]}).json() == {"ok": True}
+    assert [p for p in people() if p["id"] == zelda] == [{"id": zelda, "name": "Zelda", "hidden": True, "cover_face": zfaces[1]}]
+    assert mom.post(f"/api/people/{carol}/merge", json={"into": bob}).json() == {"ok": True, "id": bob}
+    assert cl.post(f"/api/people/{zelda}/merge", json={"into": bob}).json() == {"ok": True, "id": bob}
+    assert set(whose().values()) == {bob}
+
+
+def test_a_name_isnt_taken_for_an_account_by_somebody_it_cant_see(cl):
+    """"Someone is already called Aunt Zelda. Merge them instead?" told Mom that there is such a person, and naming a
+    face after her put it among the faces in Dad's private photos."""
+    (zelda, zfaces), (bob, bfaces), (carol, _) = _household(cl)
+    mom, dad = _signin("Mom"), _signin("Dad")
+    theirs = lambda pid: sorted(r["id"] for r in _rows("SELECT id FROM faces WHERE person_id = %s", pid))
+    # the name is free for Mom, with or without "merge them"
+    assert mom.put(f"/api/people/{bob}", json={"name": "aunt zelda"}).json() == {"ok": True}
+    assert mom.put(f"/api/people/{bob}", json={"name": "Aunt Zelda", "merge": True}).json() == {"ok": True}
+    assert theirs(zelda) == zfaces and theirs(bob) == bfaces
+    # a face named after her goes to the one Mom knows, and where she knows none, to somebody new
+    loose = _face(_file("Y1/Party/group.jpg"))
+    assert mom.post(f"/api/faces/{loose}", json={"name": "Aunt Zelda"}).json() == {"ok": True, "person": bob}
+    assert mom.put(f"/api/people/{bob}", json={"name": "Bob"}).json() == {"ok": True}
+    new = mom.post(f"/api/faces/{loose}", json={"name": "aunt zelda"}).json()["person"]
+    assert new not in (zelda, bob, carol) and theirs(zelda) == zfaces and theirs(new) == [loose]
+    assert _rows("SELECT name FROM people WHERE id = %s", new) == [{"name": "aunt zelda"}]
+    # Dad and the owner see both of that name, and are asked as before
+    for who in (dad, cl):
+        r = who.put(f"/api/people/{bob}", json={"name": "Aunt Zelda"})
+        assert r.status_code == 409 and r.json()["detail"].startswith("Someone is already called Aunt Zelda"), r.text
+    assert dad.post(f"/api/faces/{bfaces[0]}", json={"name": "AUNT ZELDA"}).json() == {"ok": True, "person": zelda}
+    assert dad.put(f"/api/people/{new}", json={"name": "Aunt Zelda", "merge": True}).json() == {"ok": True, "id": zelda}
+    assert theirs(zelda) == sorted([*zfaces, bfaces[0], loose])

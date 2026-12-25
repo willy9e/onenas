@@ -183,12 +183,29 @@ def conn_rows(sql: str, params: list) -> list[dict[str, Any]]:
         return [dict(r) for r in c.execute(sql, params)]
 
 
+def _known(c, pid: int) -> bool:
+    """Whether this account may know of somebody. The owner knows everybody. Another account knows who is in a photo
+    it may see, as the People page lists them: somebody who is only in another's private photos, or only in pictures
+    it hides, isn't there for it. Not by their number either, which is easily guessed: 1, 2, 3."""
+    if accounts.is_owner():
+        return True
+    sc, sp = _seen()
+    return c.execute(f"SELECT 1 FROM faces f JOIN items i ON i.id = f.item_id WHERE f.person_id = %s AND NOT f.rejected {sc} LIMIT 1",
+                     [pid, *sp]).fetchone() is not None
+
+
+def _called(c, name: str, but: int = 0) -> int | None:
+    """Who goes by this name already, of those this account knows (_known), other than `but`. Their number, or None."""
+    rows = c.execute("SELECT id FROM people WHERE lower(name) = lower(%s) AND id <> %s ORDER BY id", (name, but)).fetchall()
+    return next((r["id"] for r in rows if _known(c, r["id"])), None)
+
+
 @router.get("/api/people/{pid}")
 def person(pid: int, offset: int = Query(0, ge=0), limit: int = Query(120, ge=1, le=500)):
     sc, sp = _seen()
     with db.connect() as c:
         p = c.execute("SELECT id, name, hidden FROM people WHERE id = %s", (pid,)).fetchone()
-        if not p:
+        if not p or not _known(c, pid):
             raise HTTPException(404, "not found")
         photos = c.execute(f"""SELECT DISTINCT ON (i.mtime, i.id) i.id, i.name, i.path, i.mtime, i.kind, i.sensitive, f.id AS face
                                FROM faces f JOIN items i ON i.id = f.item_id
@@ -203,14 +220,16 @@ def person(pid: int, offset: int = Query(0, ge=0), limit: int = Query(120, ge=1,
 @router.put("/api/people/{pid}")
 def edit_person(pid: int, body: dict = Body(...)):
     with db.connect() as c:
-        if not c.execute("SELECT 1 FROM people WHERE id = %s", (pid,)).fetchone():
+        if not c.execute("SELECT 1 FROM people WHERE id = %s", (pid,)).fetchone() or not _known(c, pid):
             raise HTTPException(404, "not found")
         cover = _id(body, "cover", "a face's number") if "cover" in body else 0         # read before the name is changed: refused, nothing is
         if "name" in body:
             name = (body.get("name") or "").strip()[:60] or None
-            same = c.execute("SELECT id FROM people WHERE lower(name) = lower(%s) AND id <> %s", (name, pid)).fetchone() if name else None
+            # Somebody this account doesn't know of may go by that name too. They aren't told of here, nor merged with: the
+            # two stay two, under one name, until somebody who sees both says they're the same
+            same = _called(c, name, pid) if name else None
             if same and body.get("merge"):
-                return merge(pid, {"into": same["id"]})
+                return merge(pid, {"into": same})
             if same:
                 raise HTTPException(409, f"Someone is already called {name}. Merge them instead?")
             c.execute("UPDATE people SET name = %s WHERE id = %s", (name, pid))
@@ -231,7 +250,7 @@ def merge(pid: int, body: dict = Body(...)):
     with db.connect() as c:
         a = c.execute("SELECT id, name FROM people WHERE id = %s", (pid,)).fetchone()
         b = c.execute("SELECT id, name FROM people WHERE id = %s", (into,)).fetchone()
-        if not a or not b:
+        if not a or not b or not (_known(c, pid) and _known(c, into)):          # both: it can't be undone
             raise HTTPException(404, "not found")
         with c.transaction():
             c.execute("UPDATE faces SET person_id = %s WHERE person_id = %s", (into, pid))
@@ -270,10 +289,10 @@ def fix_face(fid: int, body: dict = Body(...)):
         pid = body.get("person")
         if body.get("name"):
             name = str(body["name"]).strip()[:60]
-            row = c.execute("SELECT id FROM people WHERE lower(name) = lower(%s)", (name,)).fetchone()
+            same = _called(c, name)         # of those this account knows: the face doesn't join the ones in photos it can't see
             group = c.execute("SELECT id FROM people WHERE id = %s AND name IS NULL", (f["person_id"],)).fetchone() if f["person_id"] else None
-            if row:
-                pid = row["id"]
+            if same:
+                pid = same
             elif group:             # naming a face names the group it's already in
                 c.execute("UPDATE people SET name = %s WHERE id = %s", (name, group["id"]))
                 return {"ok": True, "person": group["id"]}
@@ -281,7 +300,7 @@ def fix_face(fid: int, body: dict = Body(...)):
                 pid = c.execute("INSERT INTO people (name) VALUES (%s) RETURNING id", (name,)).fetchone()["id"]
         elif pid is not None:       # by number: somebody who is there (a word, or the number of nobody, was a bare "Internal Server Error")
             pid = _id(body, "person", "a person's number")
-            if not c.execute("SELECT 1 FROM people WHERE id = %s", (pid,)).fetchone():
+            if not c.execute("SELECT 1 FROM people WHERE id = %s", (pid,)).fetchone() or not _known(c, pid):
                 raise HTTPException(404, "not found")
         c.execute("UPDATE faces SET person_id = %s, manual = true WHERE id = %s", (pid, fid))
         c.execute("DELETE FROM people p WHERE p.name IS NULL AND NOT EXISTS (SELECT 1 FROM faces WHERE person_id = p.id)")
@@ -334,7 +353,13 @@ def face_thumb(fid: int):
 
 def match_names(conn, q: str, limit: int = 3) -> list[dict[str, Any]]:
     """Named people whose names match what's typed (for search suggestions). Each sign as it stands: a _ stood for
-    any letter, so "__" offered everybody."""
+    any letter, so "__" offered everybody. To all but the owner, only those who are in a photo the account may see, as
+    on the People page (_known): the name of somebody in another's private photos was offered to every account."""
+    known = ""
+    sp: list[Any] = []
+    if not accounts.is_owner():
+        sc, sp = _seen()
+        known = f" AND EXISTS (SELECT 1 FROM faces f JOIN items i ON i.id = f.item_id WHERE f.person_id = p.id AND NOT f.rejected {sc})"
     return [dict(r) for r in conn.execute(
-        "SELECT id, name FROM people WHERE name ILIKE %s AND NOT hidden ORDER BY length(name) LIMIT %s",
-        ("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", limit))]
+        f"SELECT p.id, p.name FROM people p WHERE p.name ILIKE %s AND NOT p.hidden{known} ORDER BY length(p.name) LIMIT %s",
+        ["%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", *sp, limit])]
