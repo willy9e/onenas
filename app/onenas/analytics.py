@@ -329,6 +329,10 @@ def scan_volume(conn):
         db.set_state(conn, "analytics_running", "0")
     disk = disk_usage(root)
     folders = sorted(([k, v[0], v[1]] for k, v in w.folders.items()), key=lambda x: -x[1])[:60]
+    tops: dict[str, list[int]] = {}
+    for k, v in w.folders.items():
+        top = tops.setdefault(k.split("/")[0], [0, 0])
+        top[0] += v[0]; top[1] += v[1]
     result = {
         "at": datetime.now(timezone.utc).isoformat(), "seconds": round(time.time() - t0),
         "whole_volume": root == VOLUME, "truncated": w.truncated, "disk": disk,
@@ -337,8 +341,9 @@ def scan_volume(conn):
         "backups": sorted(w.backups, key=lambda b: -b["bytes"]),
         "recycle": w.recycle, "thumb_cache": w.thumbs, "files": w.files,
         # For may_name, and not part of what's answered: where on the volume OneNAS's own folder was found (None when
-        # the walk didn't come to it), and what the paths of the backups begin with
-        "home": w.home, "host": VOLUME_HOST.rstrip("/"),
+        # the walk didn't come to it), and what the paths of the backups begin with. For leave_locked, what each folder
+        # at the top holds: one that's locked is a single line, also for what was too small for the list
+        "home": w.home, "host": VOLUME_HOST.rstrip("/"), "tops": tops,
     }
     db.set_state(conn, "analytics_volume", json.dumps(result))
     # Apart from the rest: file names, for the owner only
@@ -408,6 +413,47 @@ def may_name(path: str, vol: dict[str, Any]) -> bool:
     if known:
         ours = [p for p in ours if any(os.path.lexists(os.path.join(config.DATA_ROOT, a, p)) for a in ("", *scanner.ALWAYS_SKIP))]
     return all(accounts.in_scope(p) for p in ours)
+
+
+def _locked_at(path: str, vol: dict[str, Any], shut: list[str]) -> tuple[str, bool] | None:
+    """The one of these locked folders that something the volume walk `vol` came across is in: by the walk's path, and whether
+    it's that folder itself. None when it's in none. Looked for as may_name looks for the home folders: where OneNAS's own
+    folder is, and where the very same lies a second time. All along the path when the walk doesn't say where that is."""
+    from . import scanner
+    home, host = vol.get("home"), vol.get("host")
+    parts = (path[len(host):] if isinstance(host, str) and path.startswith(host + "/") else path).strip("/").split("/")
+    own = home.split("/") if home else []
+    for i in range(len(parts)):
+        here = "/".join(parts[i:])
+        f = next((f for f in shut if accounts._in(here, [f])), None)
+        if f and (not isinstance(home, str) or parts[:i] == own
+                  or any(os.path.lexists(os.path.join(config.DATA_ROOT, a, here)) for a in ("", *scanner.ALWAYS_SKIP))):
+            at = parts[:i + f.count("/") + 1]
+            return "/".join(at), at == parts
+    return None
+
+
+def leave_locked(vol: dict[str, Any], shut: list[str]) -> None:
+    """What's in a locked folder isn't named in the lists of the volume walk, as long as that folder is closed to the one who
+    asks (`shut`). The owner sees in Browse that it's there, and has it as one line with all that it holds. To the others
+    a locked folder isn't there."""
+    owner, tops, rows = accounts.is_owner(), vol.get("tops") or {}, {}
+    for r in vol["folders"]:
+        if not (at := _locked_at(r["path"], vol, shut)):
+            rows[r["path"]] = r
+        elif owner:
+            size, n = tops.get(at[0]) or [r[k] + rows.get(at[0], {}).get(k, 0) for k in ("bytes", "files")]
+            rows[at[0]] = {"path": at[0], "bytes": size, "files": n}
+    vol["folders"] = sorted(rows.values(), key=lambda r: -r["bytes"])
+    vol["backups"] = [b for b in vol["backups"] if not (at := _locked_at(b["path"], vol, shut)) or owner and at[1]]
+
+
+def told_backups(conn, vol: dict[str, Any]) -> list[dict[str, Any]]:
+    """The backups that the volume walk `vol` found, for an alert or Home Assistant: nobody gives a password there. One in a
+    locked folder still counts, but goes without its name."""
+    from . import locked
+    shut = locked.folders(conn)
+    return [{**b, "name": "one in a locked folder"} if shut and _locked_at(b["path"], vol, shut) else b for b in vol.get("backups", [])]
 
 
 def _index_stats(conn, only="", sp=()):

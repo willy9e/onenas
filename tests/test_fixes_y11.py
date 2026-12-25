@@ -1,7 +1,9 @@
 """Locked folders: what still took one along, went by another name for it, or told what's in it. And what a refusal gives
 away. Each test here failed before its fix."""
+import json
 import os
 import threading
+import time
 
 import pytest
 
@@ -563,3 +565,88 @@ def test_an_original_isnt_put_back_into_a_folder_locked_since(cl):
     _lock(cl, "Docs/Vault")
     was, r = _tree(), cl.post(f"/api/conversions/{conv}/restore")
     assert (r.status_code, r.json().get("detail")) == (409, "That's in a locked folder") and _tree() == was
+
+
+# ---------------------------------------------------------------- Analytics
+def _measured(monkeypatch, *files, walked=None):
+    """The daily look at what takes the room on the volume, after these files were put there: of the whole volume, or of
+    OneNAS's own folder when that's all there is to be seen."""
+    from onenas import analytics, db
+    monkeypatch.setattr(analytics, "VOLUME", walked or "/tmp/does-not-exist"), monkeypatch.setattr(analytics, "VOLUME_HOST", "/volume1")
+    for path in files:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"x")
+    with db.connect() as c:
+        analytics.scan_volume(c)
+
+
+def _takes_the_room(who):
+    """What Analytics names of the volume: the folders, each with what it takes, and the backups."""
+    vol = who.get("/api/analytics").json()["volume"]
+    assert [f["bytes"] for f in vol["folders"]] == sorted((f["bytes"] for f in vol["folders"]), reverse=True)
+    assert len({f["path"] for f in vol["folders"]}) == len(vol["folders"])
+    return {f["path"]: (f["bytes"], f["files"]) for f in vol["folders"]}, {b["path"] for b in vol["backups"]}
+
+
+def test_analytics_names_nothing_thats_in_a_locked_folder_until_its_opened(cl, monkeypatch):
+    """The folders right in a locked one were listed with their sizes, for the owner without the password and for every
+    other account, to which a locked folder isn't even there. So were the backups in it, by their path."""
+    ed = _account(cl, "Ed")
+    for rel in ("Vault/list.txt", "Vault/Medical/a.bin", "Vault/Macs/Old Mac.sparsebundle/bands/0", "Docs/Secret/Deep/a.bin", "Docs/Open/a.bin", "Vaults/a.bin",
+                "Docs/Mac.sparsebundle/bands/0"):
+        _write(rel, os.urandom(20_000))
+    _measured(monkeypatch, *(_full(f"Vault/Taxes {n}/a.bin") for n in range(1950, 2020)))
+    was, macs = _takes_the_room(cl)
+    assert len(was) == 60 and sum("Taxes" in p for p in was) == 53 and macs == {"/volume1/Vault/Macs/Old Mac.sparsebundle", "/volume1/Docs/Mac.sparsebundle"}
+    assert _takes_the_room(ed) == (was, macs)
+    _lock(cl, "Vault", "Docs/Secret")
+    # the owner sees in Browse that they're there: each is one line, with all it holds, also what was too small for the list
+    now, macs = _takes_the_room(cl)
+    assert now.keys() == {"Vault"} | {p for p in was if not p.startswith("Vault/")} and macs == {"/volume1/Docs/Mac.sparsebundle"}
+    room = sum(os.stat(os.path.join(d, n)).st_blocks * 512 for d, _, names in os.walk(_full("Vault")) for n in names)
+    assert now["Vault"] == (room, 73) and all(now[p] == was[p] for p in now if p != "Vault")
+    # to the others they aren't there
+    theirs, macs = _takes_the_room(ed)
+    assert theirs == {p: v for p, v in was.items() if not p.startswith("Vault/") and p not in ("Vault", "Docs/Secret")} and macs == {"/volume1/Docs/Mac.sparsebundle"}
+    assert "Vaults" in theirs and "Docs/Open" in theirs
+    # with the password it's all there, in that browser
+    other = _browser(cl)
+    assert other.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
+    assert _takes_the_room(other)[0] == was and len(_takes_the_room(other)[1]) == 2 and _takes_the_room(cl)[0] == now and _takes_the_room(ed)[0] == theirs
+
+
+def test_a_locked_folder_is_found_wherever_onenas_is_on_the_volume(cl, tmp_path, monkeypatch):
+    """The whole volume is measured, and OneNAS's own folder is one of those on it. A share that only has the name of a
+    locked folder is an ordinary one, but not OneNAS's own folder that shows a second time, as on pooled drives."""
+    from onenas import config, db
+    top, ed = str(tmp_path / "volume"), _account(cl, "Ed")
+    monkeypatch.setattr(config, "DATA_ROOT", top + "/nas")
+    own = ["Vault/Macs/Old Mac.sparsebundle/0", "Vault/Taxes/a.bin", "Docs/a.bin", "Docs/IDs/Phone.sparsebundle/0"]
+    _measured(monkeypatch, *(f"{top}/{at}/{rel}" for at in ("nas", "disk1/nas") for rel in own), f"{top}/Vault/Films/a.bin", f"{top}/Vault/Films.sparsebundle/0", walked=top)
+    _lock(cl, "Vault", "Docs/IDs")
+    everybodys, films = {"nas/Docs", "disk1/nas", "Vault/Films", "Vault/Films.sparsebundle"}, "/volume1/Vault/Films.sparsebundle"
+    for who, more in ((cl, {"nas/Vault"}), (ed, set())):
+        folders, macs = _takes_the_room(who)
+        assert folders.keys() == everybodys | more and macs == {films}
+    # what an older version had measured doesn't say where OneNAS's folder is: each of that name counts as the locked one then
+    with db.connect() as c:
+        kept = json.loads(db.get_state(c, "analytics_volume"))
+        db.set_state(c, "analytics_volume", json.dumps({k: v for k, v in kept.items() if k not in ("home", "host", "tops")}))
+    for who, more in ((cl, {"nas/Vault", "Vault"}), (ed, set())):
+        folders, macs = _takes_the_room(who)
+        assert folders.keys() == {"nas/Docs", "disk1/nas"} | more and macs == set()
+
+
+def test_an_alert_and_home_assistant_dont_name_a_backup_in_a_locked_folder(cl, monkeypatch):
+    """That a backup hasn't been made for weeks is still said, but not which: that stands on the screen of a phone."""
+    from onenas import config, connections, db, notify
+    monkeypatch.setattr(config, "NOTIFY_EVENTS", ["backup"])
+    for rel in ("Vault/Mum's Mac.sparsebundle/0", "Docs/Old Mac.sparsebundle/0"):
+        _write(rel), os.utime(_full(rel), (time.time() - 40 * 86400,) * 2)
+    _measured(monkeypatch)
+    _lock(cl, "Vault")
+    with db.connect() as c:
+        assert sorted(a[0] for a in notify.alerts(c)) == ["Backup overdue: Old Mac", "Backup overdue: one in a locked folder"]
+        ha = connections.summary(c)
+    assert (ha["backups_overdue"], sorted(ha["backups_overdue_names"])) == (2, ["Old Mac", "one in a locked folder"])

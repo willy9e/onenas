@@ -85,7 +85,7 @@ def summary(c):
     vol = json.loads(vol) if vol else {}
     disk = vol.get("disk") or {}
     from . import analytics
-    overdue = [b["name"] for b in vol.get("backups", []) if analytics.backup_status(b) == "serious"]
+    overdue = [b["name"] for b in analytics.told_backups(c, vol) if analytics.backup_status(b) == "serious"]
     latest = db.get_state(c, "update_latest") or ""
     return {
         "files": one("SELECT count(*) AS n FROM items")["n"],

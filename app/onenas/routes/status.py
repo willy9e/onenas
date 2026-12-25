@@ -16,6 +16,7 @@ from .. import (
     db,
     doctypes,
     addons,
+    locked,
     memo,
     notify,
     scanner,
@@ -55,7 +56,7 @@ def _measuring(c):
 
 
 @router.get("/api/analytics")
-def get_analytics():
+def get_analytics(request: Request):
     with conn() as c:
         # The kept answer is never written into. It's made of the files this account may see, and the duplicates are
         # counted as its Duplicates page counts them. Another account's home folder still isn't named in it, for the
@@ -66,11 +67,13 @@ def get_analytics():
         raw = db.get_state(c, "analytics_volume")
         running = _measuring(c)
         fc = analytics.forecast(c)
+        shut = locked.closed(c, request)
     vol = json.loads(raw) if raw else None
     if vol:
         for k in ("folders", "backups"):        # the daily walk of the volume names folders as well
             vol[k] = [r for r in vol.get(k, []) if analytics.may_name(r["path"], vol)]
-        for k in ("home", "host"):              # what the walk noted for that, and no part of the answer
+        analytics.leave_locked(vol, shut)
+        for k in ("home", "host", "tops"):      # what the walk noted for that, and no part of the answer
             vol.pop(k, None)
         for b in vol["backups"]:
             b["status"] = analytics.backup_status(b)

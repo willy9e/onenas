@@ -161,7 +161,7 @@ def alerts(conn):
     vol = db.get_state(conn, "analytics_volume")
     vol = json.loads(vol) if vol else None
     if vol and "backup" in ev:
-        for b in vol.get("backups", []):
+        for b in analytics.told_backups(conn, vol):
             if analytics.backup_status(b) == "serious" and _once(conn, f"backup:{b['path']}", 72):
                 days = (datetime.now().timestamp() - b["last"]) / 86400
                 out.append((f"Backup overdue: {b['name']}", f"{b['kind']} hasn't backed up in {days:.0f} days.",
