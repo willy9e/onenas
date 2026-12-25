@@ -573,13 +573,16 @@ def folder_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = 
             conn.execute("UPDATE device_keys SET folder = %s WHERE id = %s", (now, r["id"]))
     # What waits in Review, by where its file is and where it would go. Left as it was, one couldn't be approved any more, and
     # another would make the old folder again. Not one that would take a file into a private folder now, or out of it
-    ins = [_esc(old) + "/%" for old in went]
+    ins, wait = [_esc(old) + "/%" for old in went], []
     for r in conn.execute("""SELECT s.id, s.from_path, s.to_path, i.path AS now FROM suggestions s JOIN items i ON i.id = s.item_id
                              WHERE s.status = 'pending' AND (s.from_path LIKE ANY(%s) OR s.to_path LIKE ANY(%s))""", (ins, ins)).fetchall():
         was = r["from_path"], r["to_path"]
         goes = [_at(went, p) or p for p in was]
         if goes[0] in (was[0], r["now"]) and [home_in(p) for p in goes] == [home_in(p) for p in was]:
-            conn.execute("UPDATE suggestions SET from_path = %s, to_path = %s WHERE id = %s", (*goes, r["id"]))
+            wait.append((r["id"], *goes))
+    if wait:                                    # all in one go: after a first look at a NAS there can be tens of thousands
+        conn.execute("UPDATE suggestions s SET from_path = f.a, to_path = f.b FROM unnest(%s::bigint[], %s::text[], %s::text[]) AS f(id, a, b) WHERE s.id = f.id",
+                     [list(col) for col in zip(*wait)])
     # A cloud drive's copy: all of it would come down once more, into the old folder
     if conn.execute("SELECT 1 FROM settings WHERE key = 'cloud_remotes' FOR UPDATE").fetchone():
         drives = cloud.remotes(conn)
