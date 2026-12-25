@@ -61,8 +61,9 @@ def _place(page, rect) -> tuple[float, float, float, float]:
     return round(u0, 5), round(v0, 5), round(u1 - u0, 5), round(v1 - v0, 5)
 
 
-def _collect(pdf) -> dict[str, dict[str, Any]]:
-    """Every field by its full name: what it is, its value, and its boxes on the pages."""
+def _collect(pdf, more: int = 0) -> dict[str, dict[str, Any]]:
+    """Every field by its full name: what it is, its value, and its boxes on the pages. MAX_FIELDS of them at
+    most, and `more` than that for who wants to know whether there are any after those."""
     out: dict[str, dict[str, Any]] = {}
     form = pdf.acroform
     if not form.exists:
@@ -84,7 +85,7 @@ def _collect(pdf) -> dict[str, dict[str, Any]]:
                 if x:
                     x["boxes"].append(box)
                     continue
-                if len(out) >= MAX_FIELDS:
+                if len(out) >= MAX_FIELDS + more:
                     return out
                 own = _owner_of(w)
                 v = f.value
@@ -122,13 +123,14 @@ def fields(item_id: int):
     if it["ext"] != ".pdf":
         raise HTTPException(400, "Only a PDF can have a form")
     with pdf_tools._open(it) as pdf:
-        fs = _collect(pdf)
+        fs = _collect(pdf, 1)
+        listed = list(fs.values())[:MAX_FIELDS]
         af = pdf.Root.get("/AcroForm") if "/AcroForm" in pdf.Root else {}
         if not fs and "/XFA" in af:
             raise HTTPException(409, "This form only works in Adobe Reader (it's an older kind called XFA). Fill it in there, or print it to a PDF first")
-        return {"id": it["id"], "name": it["name"], "path": it["path"], "sums": "/CO" in af, "state": it["state"],
-                "pages": [[round(x, 1) for x in pdf_tools._size(p)] for p in pdf.pages[:pdf_tools.MAX_PAGES]],
-                "fields": [{**{k: v for k, v in f.items() if k not in ("own", "boxes")}, "boxes": [{k: b[k] for k in ("page", "rect", "on")} for b in f["boxes"]]} for f in fs.values()]}
+        return {"id": it["id"], "name": it["name"], "path": it["path"], "sums": "/CO" in af, "state": it["state"], "more": len(fs) > len(listed),
+                "pages": [[round(x, 1) for x in pdf_tools._size(p)] for p in pdf.pages],       # every one: a box on a page that isn't listed can't be seen
+                "fields": [{**{k: v for k, v in f.items() if k not in ("own", "boxes")}, "boxes": [{k: b[k] for k in ("page", "rect", "on")} for b in f["boxes"]]} for f in listed]}
 
 
 # ---------------------------------------------------------------- drawing the answers

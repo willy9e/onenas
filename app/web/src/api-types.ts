@@ -1565,6 +1565,7 @@ export interface PdfForm {
   path: string;
   sums: boolean;
   state: string;
+  more: boolean;
   pages: number[][];
   fields: FormField[];
 }

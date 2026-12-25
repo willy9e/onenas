@@ -75,6 +75,7 @@ function draw() {
       <span class="right row"><span class="small muted" id="fmN"></span><button class="primary" data-act="fmSave">Save…</button></span></div>
     <div class="fmtray">${chipsHTML()}<span class="small muted">Tap a box, then one of these.</span></div>
     ${d.sums ? `<div class="note small">This form adds things up by itself in Adobe Reader. Here it doesn't, so check the totals and type them in.</div>` : ""}
+    ${d.more ? `<div class="note small">This form has more boxes than can be shown here: only the first ${d.fields.length.toLocaleString()} are. Fill in the others in Adobe Reader.</div>` : ""}
     <div id="fmPlace" class="note small" hidden></div>
     <div id="fmB">${list ? listHTML() : pagesHTML()}</div>${list && (sign.length || D.stamps.length) ? `<p class="small muted">Signatures go on the page: switch to “On the page” to see them.</p>` : ""}`}`;
   wire();

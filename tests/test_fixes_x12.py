@@ -2,6 +2,7 @@
 away and when Docker refuses it, loops whose database is away for a moment, cloud drives, letters like ö in passwords and
 folders, and PDFs of thousands of pages."""
 import base64
+import io
 import json
 import os
 import shlex
@@ -15,11 +16,13 @@ import time
 
 import pytest
 
-from conftest import ROOT, reset_db
+from conftest import ROOT, client, reset_db
 from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture, like the last three below)
 from test_fixes_s6b import _until
 from test_fixes_v3 import T7, _choose, _indexed, _mounted, _on_the_list, drive, nas, updater  # noqa: F401
 from test_intake import _mail
+from test_round20 import NAS, _pdf, _put
+from test_round21 import _form
 from test_updates import _run
 
 SDD = "/mnt/@usb/sdd1"
@@ -677,3 +680,51 @@ def test_email_goes_out_with_an_umlaut_in_the_password(monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ---------------------------------------------------------------- PDF forms and tools
+@pytest.fixture()
+def pdfs():
+    """A NAS with a folder for the PDFs of these tests."""
+    reset_db()
+    shutil.rmtree(f"{NAS}/X12", ignore_errors=True)
+    os.makedirs(f"{NAS}/X12")
+    return client(addons=())
+
+
+def _then(*pdfs):
+    """The pages of these PDFs in one, with the form of the last."""
+    import pikepdf
+    out = pikepdf.open(io.BytesIO(pdfs[-1]))
+    for data in reversed(pdfs[:-1]):
+        with pikepdf.open(io.BytesIO(data)) as p:
+            for page in reversed(p.pages):
+                out.pages.insert(0, page)
+    b = io.BytesIO()
+    out.save(b)
+    return b.getvalue()
+
+
+def test_a_form_that_long_has_a_page_for_each_of_its_boxes(pdfs, monkeypatch):
+    """Only the first 3,000 pages were listed: the boxes on the others could be filled in from the list, but not seen."""
+    from onenas import pdf_tools
+    monkeypatch.setattr(pdf_tools, "MAX_PAGES", 1)
+    i = _put("X12/long.pdf", _then(_pdf("one", "two"), _form()))
+    d = pdfs.get(f"/api/pdf/{i}/form").json()
+    assert len(d["pages"]) == 4 and {b["page"] for f in d["fields"] for b in f["boxes"]} == {2}
+    assert len(pdfs.get(f"/api/pdf/{i}").json()["pages"]) == 1          # Edit pages keeps to what it can save
+
+
+def test_a_form_with_more_boxes_than_are_listed_says_so(pdfs, monkeypatch):
+    from onenas import pdf_forms
+    i = _put("X12/form.pdf", _form())
+    assert pdfs.get(f"/api/pdf/{i}/form").json()["more"] is False       # as many as there are
+    monkeypatch.setattr(pdf_forms, "MAX_FIELDS", 6)
+    assert pdfs.get(f"/api/pdf/{i}/form").json()["more"] is False
+    monkeypatch.setattr(pdf_forms, "MAX_FIELDS", 5)
+    d = pdfs.get(f"/api/pdf/{i}/form").json()
+    assert d["more"] is True and len(d["fields"]) == 5
+    # what is listed is filled in all the same
+    r = pdfs.post("/api/pdf/fill", json={"item": i, "values": {"applicant.name": "Ada"}, "name": "done"})
+    assert r.status_code == 200, r.text
+    assert {f["name"]: f["value"] for f in pdfs.get(f"/api/pdf/{r.json()['id']}/form").json()["fields"]}["applicant.name"] == "Ada"

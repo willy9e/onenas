@@ -1544,6 +1544,7 @@ class PdfForm(TypedDict):
     path: str
     sums: bool                     # it adds things up by itself in Adobe
     state: str                     # the file as it was read; /api/pdf/fill takes it back as state
+    more: bool                     # it has more fields than are listed (pdf_forms.MAX_FIELDS)
     pages: list[list[float]]
     fields: list[FormField]
 
