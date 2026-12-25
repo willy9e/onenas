@@ -294,6 +294,12 @@ if left_running update-status.json; then
   status failed "The update was interrupted: the NAS or the updater restarted in the middle of it. Start it again."
 fi
 if left_running system-refresh.json; then sysstatus failed "It stopped partway. OneNAS kept what it had; try it again."; fi
+# A restart, or a look at an app's log, that was asked for just before it stopped is only still wanted when it wasn't away
+# for long: days later an app would restart out of the blue. Both files hold the time it was asked for.
+for f in apps-request.json restart-request; do
+  late=$(jq -r 'select(now - (.at? // .) > 600) | if type == "object" then "\(.action) \(.name)" else "Restart OneNAS" end' "$ST/$f" 2>/dev/null)
+  [ -z "$late" ] || { log "not done, since it was asked for too long ago: $late"; rm -f "$ST/$f"; }
+done
 
 # Says the updater is there: the pages take it for gone once the time in this file is two minutes old. The time is
 # worked out first and then written by the shell itself: while `date` wrote it, the file was empty for a moment.

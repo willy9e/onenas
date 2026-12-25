@@ -417,6 +417,27 @@ def test_while_onenas_is_updated_no_app_is_restarted(apps_dir, monkeypatch):
     assert ask("restart").status_code == 200
 
 
+def test_a_restart_asked_for_long_ago_isnt_carried_out(box):
+    """Asked for a moment before the updater stopped. When it came back, days later, the app restarted out of the blue."""
+    box.docker('case "$*" in "ps -a --format "*Names*) echo sonarr ;; esac')
+    requests = [box.st / "apps-request.json", box.st / "restart-request"]
+
+    def asked_for(ago):
+        box.leave("apps-request.json", {"action": "restart", "name": "sonarr", "at": time.time() - ago})
+        box.leave("restart-request", str(int(time.time() - ago)))
+    restarts = ["restart sonarr", "compose restart web worker intake"]
+    asked_for(3600)
+    box.turn()
+    assert not [x for x in box.asked() if "restart" in x.split()] and not any(r.exists() for r in requests)
+    assert "sonarr" in box.log() and "Restart OneNAS" in box.log()
+    # what was asked for while it was away for a moment, for its own update say, still is; and so is an update, however old
+    asked_for(60)
+    box.update_to("v2")
+    box.turn()
+    assert [x for x in box.asked() if "restart" in x.split()] == restarts and not any(r.exists() for r in requests)
+    assert box.status()["state"] == "done"
+
+
 # ---------------------------------------------------------------- loops whose database is away for a moment
 class _Enough(BaseException):
     """Ends a loop that goes on for ever, as it should."""
