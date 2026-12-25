@@ -289,6 +289,22 @@ def test_what_an_older_version_couldnt_go_back_to_is_still_there(nas):
     assert nas.script("undo")[0]["state"] == "swapped" and _both(nas) == ("abcd", "abc")
 
 
+def test_nor_is_it_thrown_away_when_the_disk_is_full(nas):
+    """Its name is given back by way of a note. With no room for that on the disk an empty one was left, which stands for
+    a restore that was cut short: what had been restored so far is thrown away then, and here that was what was kept."""
+    name, before, new = nas.names
+    nas.add("d")
+    assert nas.script(nas.dump)[0]["state"] == "swapped"
+    nas.sql(f'ALTER DATABASE "{before}" RENAME TO "{new}"', "postgres")
+    (nas.st / "restore-status.json").write_text(
+        '{"state":"failed","message":"Couldn\'t go back: ERROR:  could not write to file: No space left on device","items":0,"at":"2026-12-01T03:00:00Z"}')
+    # Not a byte goes into a file any more, which is what a full disk comes to. In dash, the sh on the NAS: some others
+    # put what the script says to the database in a file first, and then get no further.
+    subprocess.run(["sh", "-c", """trap "" XFSZ; ulimit -f 0; exec "$0" "$1" """, shutil.which("dash") or "sh", SCRIPT], env=nas.env, capture_output=True, timeout=60)
+    nas.script()
+    assert _both(nas) == ("abc", "abcd")
+
+
 @contextlib.contextmanager
 def _gone(nas, tmp_path, *tools):
     """These of the database's tools don't reach it for a while: it has just run out of memory, and comes back by itself."""

@@ -122,8 +122,12 @@ new="${PGDATABASE:-}_restoring"; before="${PGDATABASE:-}_before_restore"; older=
 number() { psql -d postgres -qAtc "SELECT oid FROM pg_database WHERE datname = '$1'" 2>/dev/null; }
 
 # Which one is about to take OneNAS's place, written to the disk at once (sync): after a power cut this note has
-# to be there, and the request for the restore has to be gone, or it would be done a second time.
-note() { echo "$*" > "$ST/restore-swap" && { sync "$ST/restore-swap" "$ST" 2>/dev/null || true; }; }
+# to be there, and the request for the restore has to be gone, or it would be done a second time. On a full disk
+# there's none rather than an empty one, which would say that what's in $new can go.
+note() {
+  if echo "$*" > "$ST/restore-swap"; then sync "$ST/restore-swap" "$ST" 2>/dev/null || true
+  else rm -f "$ST/restore-swap"; return 1; fi
+}
 
 # Put database $1 in OneNAS's place and keep the one that was there as $before. Everyone's disconnected for a
 # second; OneNAS connects again by itself. All the names change at once or not at all, so whatever goes wrong
