@@ -785,3 +785,54 @@ def test_a_backup_with_no_env_and_no_settings_to_copy_is_still_one(tmp_path):
     env = {**_backup_env(tmp_path), "ENVF": str(tmp_path / "none.env")}
     said, there, day = _turn(env)
     assert said["state"] == "done" and list(there) == [said["file"]] and day == time.strftime("%Y-%m-%d"), (said, there)
+
+
+def test_a_check_that_was_cut_short_leaves_no_scratch_database(tmp_path):
+    """The check of a backup restores it into a scratch database as big as OneNAS's own. Cut short (the NAS restarts, an
+    update rebuilds the backup service), that stayed until the next check: a month, or for good with the check switched off."""
+    import signal
+    env = _backup_env(tmp_path, BACKUP_VERIFY_DAYS="0", PGDATABASE="onenas", ALIVE_EVERY="1")
+    bin_, dbs, st = tmp_path / "bin", tmp_path / "databases", tmp_path / "st"
+    # Postgres's tools: a database is a file in a folder, which createdb makes and dropdb removes, if the database answers
+    for name, does in (("createdb", f'for last; do :; done\necho "as big as the index" > "{dbs}/$last"'),
+                       ("dropdb", f'for last; do :; done\necho "$last" >> "{dbs}.asked"\n[ ! -f "{st}/down" ] || exit 1\nrm -f "{dbs}/$last"'),
+                       ("pg_restore", "exec /bin/sleep 60"),                 # the restore into it takes a while
+                       ("psql", "cat > /dev/null 2>&1\necho 0"),
+                       ("sleep", 'exec /bin/sleep $(awk "BEGIN { print $1 / 20 }")')):             # and the service's turns, a twentieth of the time
+        (bin_ / name).write_text(f"#!/bin/sh\n{does}\n")
+        (bin_ / name).chmod(0o755)
+    for d in (dbs, tmp_path / "out", st):
+        d.mkdir()
+    for name in ("onenas", "onenas_before_restore"):                         # OneNAS's own, and what a restore has kept to go back to
+        (dbs / name).write_text("not to be touched")
+    (tmp_path / "out" / "onenas-2026-12-20_0300.dump").write_text("PGDMP")
+    (st / "backup-last-day").write_text(time.strftime("%Y-%m-%d"))           # no backup is due
+    (st / "verify-request").write_text("now")                                # "Check now", or the monthly one
+
+    def service(**more):
+        return subprocess.Popen(["sh", BACKUP], env={**env, **more}, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def stop(p):
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+    there = lambda: sorted(f.name for f in dbs.iterdir())
+    p = service()
+    try:
+        _wait(lambda: (dbs / "onenas_restore_check").exists(), "the check never began")
+    finally:
+        stop(p)                                                              # the NAS restarts in the middle of the check
+    assert there() == ["onenas", "onenas_before_restore", "onenas_restore_check"]
+    # The backup service starts again, before the database answers: it's cleared away as soon as that does, not only at a start
+    (st / "down").write_text("")
+    (tmp_path / "databases.asked").unlink()
+    p = service(ONCE="")
+    try:
+        _wait(lambda: (tmp_path / "databases.asked").exists() and len((tmp_path / "databases.asked").read_text().split()) >= 2, "it didn't try again while the database was away")
+        assert there() == ["onenas", "onenas_before_restore", "onenas_restore_check"]
+        (st / "down").unlink()
+        _wait(lambda: there() == ["onenas", "onenas_before_restore"], f"the scratch database is still there: {there()}")
+        asked = (tmp_path / "databases.asked").read_text().split()
+        time.sleep(4)                                                        # a turn later: it isn't asked for again and again
+        assert (tmp_path / "databases.asked").read_text().split() == asked and set(asked) == {"onenas_restore_check"}
+    finally:
+        stop(p)

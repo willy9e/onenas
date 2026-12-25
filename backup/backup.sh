@@ -89,10 +89,10 @@ vstatus() {  # vstatus OK MESSAGE FILE ITEMS
 
 # Restore the newest backup into a scratch database, count what came back, then drop it. A backup
 # that can't be restored is no backup, and this is the only way to know.
+scratch=onenas_restore_check
 verify() {
   latest=$(ls -1 "$OUT"/onenas-*.dump 2>/dev/null | sort -r | head -n 1)
   [ -n "$latest" ] || { vstatus false "There's no backup to check yet."; return 1; }
-  scratch=onenas_restore_check
   dropdb --if-exists "$scratch" 2>/dev/null
   if ! createdb "$scratch" 2> "$ST/verify.log"; then
     vstatus false "Couldn't make a scratch database: $(tail -c 200 "$ST/verify.log")" "$(basename "$latest")"; return 1
@@ -106,6 +106,15 @@ verify() {
   case "$n" in ''|*[!0-9]*) vstatus false "The backup restored, but its file list couldn't be read." "$(basename "$latest")"; return 1 ;; esac
   vstatus true "Restored into a scratch database and read back" "$(basename "$latest")" "$n"
   date +%F > "$ST/backup-verify-day"
+}
+
+# A check that was cut short (the NAS restarted, this service was rebuilt) left its scratch database there, as big as
+# OneNAS's own, until the next check: a month, or for good with the check switched off. Nothing is being checked when
+# this service starts, so it's cleared away then: at the first turn of the loop below at which the database answers.
+stale_scratch=1
+clear_scratch() {
+  [ -n "$stale_scratch" ] && [ "$scratch" != "${PGDATABASE:-}" ] || return 0
+  PGCONNECT_TIMEOUT=10 dropdb --if-exists --force "$scratch" 2>/dev/null && stale_scratch=
 }
 
 rstatus() {  # rstatus STATE MESSAGE [ITEMS]
@@ -322,6 +331,7 @@ while true; do
     read -r coming how n < "$ST/restore-swap"
     settle "${coming:-0}" "${how:-restore}" "${n:-0}" || [ -n "$ONCE" ] || { sleep 5; continue; }
   fi
+  clear_scratch
   if [ -f "$ST/backup-request" ]; then
     rm -f "$ST/backup-request"
     run_backup
