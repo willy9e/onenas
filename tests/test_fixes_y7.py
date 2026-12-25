@@ -2,7 +2,10 @@
 video's date, the Library, music and the PDF tools (integrity.py, intake.py, media_text.py, formats.py, library.py,
 music.py, pdf_forms.py, versions.py)."""
 import errno
+import json
 import os
+import shutil
+import subprocess
 import time
 
 import pytest
@@ -679,3 +682,55 @@ def test_the_number_of_photos_left_counts_those_set_aside(ai, monkeypatch):
                 turn += 1
                 assert turn < 300, (seed, photos.left(), cant)
     assert said["some"] > 100 and said["none"] > 10, said
+
+
+# ---------------------------------------------------------------- when a video was taken
+@pytest.fixture()
+def new_york(monkeypatch):
+    """The NAS is in New York: four hours behind UTC in July, five in January."""
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _probed(monkeypatch, **tags):
+    """What OneNAS reads out of a video whose own words on itself are these (as ffprobe gives them)."""
+    from types import SimpleNamespace
+    from onenas import formats
+    monkeypatch.setattr(formats.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(formats.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=json.dumps({"format": {"duration": "2.0", "tags": tags}, "streams": []})))
+    return formats.read_video("/nowhere/clip.mp4")["meta"].get("DateTimeOriginal")
+
+
+def test_a_videos_moment_in_utc_is_kept_as_the_time_on_the_nas_clock(new_york, monkeypatch):
+    """An Android phone or a camera writes the moment a video was taken, in UTC. Its digits were kept as the time on
+    the clock: one taken at 9:30 in the evening of the 4th of July stood in Photos under 1:30 the next morning."""
+    assert _probed(monkeypatch, creation_time="2024-07-05T01:30:00.000000Z") == "2024-07-04T21:30:00"
+    assert _probed(monkeypatch, creation_time="2024-01-05T01:30:00Z") == "2024-01-04T20:30:00"             # winter time
+    assert _probed(monkeypatch, creation_time="2024-07-05T03:30:00+02:00") == "2024-07-04T21:30:00"        # a zone of its own
+    # an iPhone writes the time on its own clock beside it, and that's taken as it is, wherever it was
+    assert _probed(monkeypatch, **{"creation_time": "2024-07-05T04:30:00.000000Z", "com.apple.quicktime.creationdate": "2024-07-04T21:30:00-0700"}) == "2024-07-04T21:30:00"
+    # one that names no zone is a time on a clock already, and what can't be read as a time stays as it was written
+    assert _probed(monkeypatch, creation_time="2024-07-04T21:30:00") == "2024-07-04T21:30:00"
+    assert _probed(monkeypatch, creation_time="2024-07-04 21:30:00") == "2024-07-04 21:30:00"
+    assert _probed(monkeypatch, creation_time="July 4th, in the evening") == "July 4th, in the ev"
+    assert _probed(monkeypatch, title="no date at all") is None
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="no ffmpeg here")
+def test_a_video_from_a_camera_stands_under_its_evening_in_photos(cl, new_york):
+    """The same with a real video, read as the worker reads it, where Photos and Import have it."""
+    from datetime import datetime
+    from onenas import db, extract, importer, scanner
+    rel = "Clips/VID_20240704_213000.mp4"           # as such a phone names it, by its clock
+    os.makedirs(_full("Clips"))
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=16x16:d=0.2",
+                    "-metadata", "creation_time=2024-07-05T01:30:00.000000Z", "-y", _full(rel)], check=True, timeout=30)
+    with db.connect() as c:
+        i = scanner.index_one(c, rel)
+        extract.process_batch(c)
+    assert _item(i)["meta"]["DateTimeOriginal"] == "2024-07-04T21:30:00"
+    assert [p["taken"] for p in cl.get("/api/photos/nas").json()["items"] if p["id"] == i] == ["2024-07-04T21:30:00"]
+    assert datetime.fromtimestamp(importer.video_date(_full(rel))).isoformat() == "2024-07-04T21:30:00"     # as Import has it

@@ -458,6 +458,18 @@ def _iso6709(s):
     return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 and (lat or lon) else None
 
 
+def _clock(moment):
+    """A video's creation_time as the time on this NAS's clock, as importer.video_date reads it. Phones other than an
+    iPhone and cameras write the moment there, in UTC ("…Z"). Kept by its digits, a video from the evening of the 4th
+    stood under the morning of the 5th, or the other way round east of London. One that names no zone is a time on
+    a clock already, and what isn't a time at all stays as it's written."""
+    try:
+        at = datetime.fromisoformat(moment)
+        return at.astimezone().replace(tzinfo=None).isoformat(timespec="seconds") if at.tzinfo else moment
+    except (ValueError, OverflowError, OSError):
+        return moment
+
+
 def read_video(full):
     meta: dict[str, Any] = {}
     if not shutil.which("ffprobe"):
@@ -499,7 +511,8 @@ def read_video(full):
         meta["Make"] = make
     if model:
         meta["Model"] = model
-    when = tags.get("com.apple.quicktime.creationdate") or tags.get("creation_time")
+    # an iPhone writes the time on its own clock beside the moment, and that's taken as it is, like a photo's
+    when = tags.get("com.apple.quicktime.creationdate") or _clock(tags.get("creation_time") or "")
     if when:
         meta["DateTimeOriginal"] = when[:19]
     loc = _iso6709(tags.get("com.apple.quicktime.location.iso6709") or tags.get("location") or tags.get("location-eng") or "")
