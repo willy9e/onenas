@@ -357,3 +357,21 @@ def test_the_unfinished_file_of_an_import_that_was_cut_off_is_cleared_away(imp):
     assert not still, f"still there after the next import and a scan, and on no list: {still}"
     assert all(os.path.isfile(p) for p in kept), [os.path.relpath(p, NAS) for p in kept if not os.path.isfile(p)]
     assert _tree("Photos/Imported") == ["Photos/Imported/Google/2019/07/IMG_1.jpg"]
+
+
+# ---------------------------------------------------------------- a link to a folder in an unpacked export
+def test_a_link_to_a_folder_in_an_unpacked_export_is_told(imp):
+    """A link to a folder isn't followed: it can lead out of the export, or round in a circle. But nothing said so, and
+    who deleted the export afterwards took what's in that folder to be on the NAS with the rest."""
+    src = _unpack("Takeout", {"Drive/a.txt": "a", "Drive/sub/c.txt": "c", "Keep/.cache/x.txt": "x"})
+    _put("Y2/elsewhere/b.txt", "b")
+    os.symlink(os.path.join(NAS, "Y2/elsewhere"), os.path.join(NAS, "Y2/Takeout/Drive/more"))
+    os.symlink("..", os.path.join(NAS, "Y2/Takeout/Drive/sub/round"))                 # round in a circle
+    os.symlink(os.path.join(NAS, "Y2/elsewhere"), os.path.join(NAS, "Y2/Takeout/Keep/.cache/more"))       # in a folder that's left out anyway
+    st = _run(imp, [src])
+    why = "it's a link to a folder, which an import doesn't follow: what's in that folder wasn't imported"
+    assert st["state"] == "done" and sorted(st["errors"]) == [f"Takeout/Drive/more: {why}", f"Takeout/Drive/sub/round: {why}"], (st["message"], st["errors"])
+    # still unfollowed, and the files are counted as they were
+    assert _tree("Imports") == ["Imports/Google Drive/a.txt", "Imports/Google Drive/sub/c.txt"], _tree("Imports")
+    assert (st["imported"], st["failed"], st["done"], st["total"]) == (2, 2, 4, 4), st
+    assert st["message"] == "Imported 2 files; 0 were already on the NAS"

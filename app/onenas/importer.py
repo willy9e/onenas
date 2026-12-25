@@ -152,11 +152,21 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
         def go() -> IO[bytes]:
             raise OSError("it's a link to something that isn't there" if lost else ex.strerror)
         out.append(Entry(inside(p), 0, None, go))
+
+    def unfollowed(p: str) -> None:
+        """A link to a folder stays unfollowed: it can lead out of the export, or round in a circle. It's told with the
+        files that couldn't be imported, like a broken link. Nothing used to say that what's in that folder isn't here."""
+        def go() -> IO[bytes]:
+            raise OSError("it's a link to a folder, which an import doesn't follow: what's in that folder wasn't imported")
+        out.append(Entry(inside(p), 0, None, go))
     for dp, dirs, names in os.walk(full, onerror=refused):
         # A drive keeps its own index and what was deleted in hidden folders. In somebody's Drive one is theirs
         # (.obsidian, .git) and comes along, as it does from the archive; what the NAS makes in every folder (@eaDir) doesn't.
         theirs = DRIVE.search(inside(dp))
         dirs[:] = [d for d in dirs if d not in scanner.SYSTEM_DIRS and (theirs or not d.startswith("."))]
+        for d in dirs:
+            if os.path.islink(os.path.join(dp, d)):
+                unfollowed(os.path.join(dp, d))
         for n in names:
             if dp == full and n in others:
                 continue
