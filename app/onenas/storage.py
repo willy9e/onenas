@@ -873,15 +873,15 @@ def set_drives(request: Request, body: dict = Body(...)):
             from . import offsite_files     # nor is the copy off-site of one that's new here, or at another place, cleared out for another disk's files
             offsite_files.may_be_another(c, [d["name"] for d in want if before.get(d["name"]) != d["path"]])
             open(os.path.join(STATE_DIR, "drives-next"), "w").close()       # there until the updater has been asked for it (start)
-        try:
-            for name in off:               # they leave the index now, not as deletions on the next scan, and with them what a failed try left
-                forget(c, name)
-        finally:
             if taken:
                 # The places are as they were, so the list would count as applied already. It is once the updater has started
                 # OneNAS again: until then what's mounted here is the disk from before
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(os.path.join(STATE_DIR, "drives-applied"))
+        try:
+            for name in off:               # they leave the index now, not as deletions on the next scan, and with them what a failed try left
+                forget(c, name)
+        finally:
             request_apply(want)            # the list is saved: the updater has to have it, also when the database went away meanwhile
     activity.log("settings", "Indexed volumes: " + (", ".join(f"{d['name']} ({d['path']})" for d in want) or "only the main folder"), request)
     return {"ok": True, "pending": True}

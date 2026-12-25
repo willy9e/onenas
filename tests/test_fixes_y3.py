@@ -646,6 +646,33 @@ def test_a_choice_of_volumes_cut_short_by_a_restart_is_applied_after_it(cl, monk
     assert not asked() and page()["pending"] is False
 
 
+def test_the_new_disk_is_mounted_also_when_a_restart_cut_the_choice_short(cl, monkeypatch, tmp_path):
+    """"It's the new one", with another volume taken off in the same go: the places are the ones OneNAS was started with, so once
+    it was asked for after all, Docker left the containers as they are, and a scan went on reading the disk from before."""
+    from onenas import db, storage
+    state = tmp_path / "state"
+    disk = _stick(cl, monkeypatch, tmp_path)
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([*storage.configured(c), {"path": "/volume9", "name": "Vol9"}]))
+    os.unlink(state / "drives-request")
+    _started(state)
+    _another_stick(disk, tmp_path)
+
+    def stopped(*a):                                        # what's on the disk by then is what the next start finds
+        shutil.copytree(state, tmp_path / "then")
+        raise ConnectionAbortedError("OneNAS is stopped")
+    with monkeypatch.context() as m:
+        m.setattr(storage, "forget", stopped)
+        with pytest.raises(ConnectionAbortedError):
+            cl.post("/api/storage/drives", json={"drives": [{"path": USB, "name": "X15Disk", "other": True}]})
+    shutil.rmtree(state)
+    shutil.copytree(tmp_path / "then", state)
+    assert cl.get("/api/storage").json()["pending"] is True
+    _starts()
+    assert [d["name"] for d in json.loads((state / "drives.json").read_text())["drives"]] == ["X15Disk"] and (state / "drives-request").exists()
+    assert not (state / "drives-applied").exists()          # by which the updater makes the containers anew (updater.sh, drives_apply)
+
+
 def test_a_start_asks_for_no_volumes_that_nobody_chose_or_docker_refused(cl, monkeypatch, tmp_path):
     from onenas import db
     state = tmp_path / "state"
