@@ -1,6 +1,7 @@
 """Faults in Review, History, copies, search, albums, photos and in what is counted. Each test here failed before its
 fix. Where the fault is in a page of the web app (app/web/src, which has no tests of its own) the test reads the page's
 source."""
+import json
 import os
 import re
 import shutil
@@ -459,3 +460,52 @@ def test_a_size_typed_with_a_comma_is_searched_for(cl):
     for typed, names in (("0,5", ["large.bin"]), ("1,5", []), (",5", ["large.bin"])):
         r = found("size_min=" + megabytes(typed))
         assert r.status_code == 200 and [x["name"] for x in r.json()["results"]] == names, typed
+
+
+def test_a_folder_called_users_elsewhere_on_the_volume_is_nobodys_home(cl, monkeypatch):
+    """The daily measuring walks the whole volume, where OneNAS's own folder is one of several. So that no other
+    account's home folder is named, anything under a "Users/<name>" anywhere on the volume was left out for all but
+    the owner: a share of that name beside OneNAS's folder, the backup on an old Mac's disk that was copied there."""
+    from onenas import analytics, config, db
+    _account(cl, "Ann"), _account(cl, "Bob")
+    ann, bob = _signin("Ann"), _signin("Bob")
+    top = _full("Y9/volume")
+    monkeypatch.setattr(analytics, "VOLUME_HOST", "/volume1")
+    volume = lambda who: who.get("/api/analytics").json()["volume"]
+    folders = lambda who: {f["path"] for f in volume(who)["folders"]}
+    backups = lambda who: {b["path"] for b in volume(who)["backups"]}
+
+    def measure(walked, nas, *more):
+        monkeypatch.setattr(analytics, "VOLUME", walked)
+        monkeypatch.setattr(config, "DATA_ROOT", nas)
+        for rel in ("nas/Users/Bob/Macs/Bob's MacBook.sparsebundle/bands/0", "nas/Users/Ann/a.bin", "nas/Shared/a.bin",
+                    "Users/Guest/film.bin",                                 # the NAS's own share of that name
+                    "Old Mac/Users/Bob/Backups.backupdb/2019/a.bin", *more):          # a disk that was copied here
+            os.makedirs(os.path.dirname(f"{top}/{rel}"), exist_ok=True)
+            with open(f"{top}/{rel}", "wb") as f:
+                f.write(b"x")
+        with db.connect() as c:
+            analytics.scan_volume(c)
+    measure(top, top + "/nas")
+    macbook, old_mac = "/volume1/nas/Users/Bob/Macs/Bob's MacBook.sparsebundle", "/volume1/Old Mac/Users/Bob/Backups.backupdb"
+    assert backups(cl) == backups(bob) == {macbook, old_mac}
+    assert backups(ann) == {old_mac}                            # Bob's own stays his; the old Mac's is nobody's home
+    assert folders(cl) == folders(ann) == folders(bob) == {"nas/Users", "nas/Shared", "Users/Guest", "Old Mac/Users"}
+    assert volume(cl).keys() == volume(ann).keys() and not {"home", "host"} & volume(cl).keys()         # the answer is what it was
+
+    # Where the walk can't say where OneNAS's folder is, nothing under a Users/<name> is named, as before: a measuring
+    # from before it said so (the NAS keeps the last one), or one that stopped before it got there
+    with db.connect() as c:
+        kept = json.loads(db.get_state(c, "analytics_volume"))
+        assert (kept.pop("home"), kept.pop("host")) == ("nas", "/volume1")
+        db.set_state(c, "analytics_volume", json.dumps(kept))
+    assert backups(ann) == set() and folders(ann) == {"nas/Users", "nas/Shared", "Old Mac/Users"} and backups(cl) == {macbook, old_mac}
+    # Nor is a private folder named that shows a second time, as on pooled drives, where each drive is on the volume
+    # beside the pool: there it's found by what's in it
+    twice = "/volume1/disk1/nas/Users/Bob/Macs/Bob's MacBook.sparsebundle"
+    measure(top, top + "/nas", "disk1/nas/Users/Bob/Macs/Bob's MacBook.sparsebundle/bands/0")
+    assert backups(ann) == {old_mac} and backups(bob) == backups(cl) == {macbook, old_mac, twice}
+    # And when the volume isn't there to be walked, OneNAS's own folder is: what's in it is whose it is
+    measure("/tmp/does-not-exist", top + "/nas")
+    assert folders(ann) == {"Users/Ann", "Shared"} and folders(bob) == {"Users/Bob", "Shared"} and folders(cl) == {"Users/Ann", "Users/Bob", "Shared"}
+    assert backups(ann) == set() and backups(bob) == {"/volume1/Users/Bob/Macs/Bob's MacBook.sparsebundle"}

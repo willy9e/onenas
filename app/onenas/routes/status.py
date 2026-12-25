@@ -62,7 +62,9 @@ def get_analytics():
     vol = json.loads(raw) if raw else None
     if vol:
         for k in ("folders", "backups"):        # the daily walk of the volume names folders as well
-            vol[k] = [r for r in vol.get(k, []) if analytics.may_name(r["path"])]
+            vol[k] = [r for r in vol.get(k, []) if analytics.may_name(r["path"], vol)]
+        for k in ("home", "host"):              # what the walk noted for that, and no part of the answer
+            vol.pop(k, None)
         for b in vol["backups"]:
             b["status"] = analytics.backup_status(b)
     return {"index": idx, "volume": vol, "running": running, "backup_warn_days": config.BACKUP_WARN_DAYS,

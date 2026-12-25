@@ -88,6 +88,7 @@ class Walk:
         self.seen = set()
         self.started = time.time()
         self.truncated = False
+        self.home = None            # where OneNAS's own folder is, relative to root, once the walk has come to it
 
     def _size(self, st):
         if st.st_nlink > 1:
@@ -172,6 +173,8 @@ class Walk:
             if e.name in SKIP and depth == 0 or e.name in SNAPSHOT_DIRS:
                 continue
             here_home = in_home or (self.home_id and (st.st_dev, st.st_ino) == self.home_id)
+            if here_home and not in_home:
+                self.home = r
             if e.name in RECYCLE:
                 size, n, _ = self.tree(e.path)
                 self.recycle += size; self.groups["Recycle bin"] += size; self.files += n
@@ -237,6 +240,8 @@ def scan_volume(conn):
     appdata = os.environ.get("APPDATA", "")
     appdata_rel = appdata[len(VOLUME_HOST):].strip("/") if appdata.startswith(VOLUME_HOST) else ""
     w = Walk(root, home_id, appdata_rel)
+    if root == config.DATA_ROOT:
+        w.home = ""
     db.set_state(conn, "analytics_running", "1")
     t0 = time.time()
     try:
@@ -252,6 +257,9 @@ def scan_volume(conn):
         "folders": [{"path": p, "bytes": b, "files": n} for p, b, n in folders],
         "backups": sorted(w.backups, key=lambda b: -b["bytes"]),
         "recycle": w.recycle, "thumb_cache": w.thumbs, "files": w.files,
+        # For may_name, and not part of what's answered: where on the volume OneNAS's own folder was found (None when
+        # the walk didn't come to it), and what the paths of the backups begin with
+        "home": w.home, "host": VOLUME_HOST.rstrip("/"),
     }
     db.set_state(conn, "analytics_volume", json.dumps(result))
     if disk:
@@ -288,13 +296,27 @@ def duplicates(conn):
     return counted(conn)
 
 
-def may_name(path: str) -> bool:
-    """Whether the account asking may be told of a folder the volume walk came across: not of one in
+def may_name(path: str, vol: dict[str, Any]) -> bool:
+    """Whether the account asking may be told of a folder the volume walk `vol` came across: not of one in
     another account's home folder. The walk names folders from the volume's top, and OneNAS's own folder
-    lies somewhere else under it on every NAS, so the home folders are looked for all along the path."""
+    lies somewhere else under it on every NAS. Where the walk says where (`home`), what's in there is whose
+    it is in OneNAS, and a folder that's merely called Users somewhere else on the volume is nobody's home:
+    a share of that name, a disk that was copied there. Unless the very same lies in OneNAS's own: on pooled
+    drives each drive is on the volume beside the pool, and a home folder shows a second time. Where the walk
+    doesn't say (one from before it did, one that stopped early), the home folders are looked for all along
+    the path, as if every Users were OneNAS's."""
     from . import accounts
-    homes, parts = config.HOMES_FOLDER.split("/"), path.strip("/").split("/")
-    return all(accounts.in_scope("/".join(parts[i:])) for i in range(len(parts)) if parts[i:i + len(homes)] == homes)
+    # Looked for however it's written: some disks take users for Users, and accounts.in_scope asks the disk
+    homes, parts = accounts._alike(config.HOMES_FOLDER).split("/"), path.strip("/").split("/")
+    ours = ["/".join(parts[i:]) for i in range(len(parts)) if accounts._alike("/".join(parts[i:i + len(homes)])).split("/") == homes]
+    home, host = vol.get("home"), vol.get("host")
+    if isinstance(home, str) and isinstance(host, str):
+        rel = (path[len(host):] if path.startswith(host + "/") else path).strip("/")       # a backup's path begins with the NAS's
+        if not home or rel == home or rel.startswith(home + "/"):
+            inside = rel[len(home):].strip("/")
+            return not accounts._in(inside, [config.HOMES_FOLDER]) or accounts.in_scope(inside)
+        ours = [p for p in ours if os.path.lexists(os.path.join(config.DATA_ROOT, p))]
+    return all(accounts.in_scope(p) for p in ours)
 
 
 def _index_stats(conn):
