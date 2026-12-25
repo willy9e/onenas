@@ -1,6 +1,7 @@
 """Faults in Review, History, copies, search, albums, photos and in what is counted. Each test here failed before its
 fix. Where the fault is in a page of the web app (app/web/src, which has no tests of its own) the test reads the page's
 source."""
+import io
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import shutil
 import pytest
 from psycopg.types.json import Jsonb
 
-from conftest import ROOT, client, reset_db
+from conftest import ROOT, TEST_PASSWORD, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -509,3 +510,28 @@ def test_a_folder_called_users_elsewhere_on_the_volume_is_nobodys_home(cl, monke
     measure("/tmp/does-not-exist", top + "/nas")
     assert folders(ann) == {"Users/Ann", "Shared"} and folders(bob) == {"Users/Bob", "Shared"} and folders(cl) == {"Users/Ann", "Users/Bob", "Shared"}
     assert backups(ann) == set() and backups(bob) == {"/volume1/Users/Bob/Macs/Bob's MacBook.sparsebundle"}
+
+
+def test_a_small_picture_a_browser_kept_isnt_shown_for_another_file_after_a_restore(cl):
+    """After a backup of another NAS is restored, a number that was one file's is another's, and a browser may keep a small
+    picture for a week under its number. It keeps it for the sign-in it was fetched with (Vary: Cookie), and a sign-in is
+    a row in the database: with another NAS's database in place there's none of this one's, so the browser signs in again,
+    has another cookie, and asks for the picture anew. Nothing was changed for this: it's what holds it together."""
+    from PIL import Image
+    from onenas import auth
+    buf = io.BytesIO()
+    Image.new("RGB", (60, 40), "navy").save(buf, "JPEG")
+    pic = _file("Y9/a.jpg", buf.getvalue())
+    kept = cl.get(f"/api/thumb/{pic}")
+    assert kept.status_code == 200 and kept.headers["cache-control"] == "private, max-age=604800"
+    assert [v.strip().lower() for v in kept.headers["vary"].split(",")] == ["cookie"]
+    # A restore puts the whole database of the backup in this one's place, sign-ins and all: it carries none over
+    with open(os.path.join(ROOT, "backup", "backup.sh"), encoding="utf-8") as f:
+        assert "sessions" not in f.read()
+    before = cl.cookies.get(auth.COOKIE)
+    assert before and [r["n"] for r in _rows("SELECT count(*) AS n FROM sessions")] == [1]
+    _rows("DELETE FROM sessions RETURNING 1")                               # the other NAS never knew this browser
+    assert cl.get(f"/api/thumb/{pic}").status_code == 401
+    auth.reset_limits()
+    assert cl.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+    assert cl.cookies.get(auth.COOKIE) not in (None, before) and cl.get(f"/api/thumb/{pic}").status_code == 200
