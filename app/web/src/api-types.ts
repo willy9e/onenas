@@ -573,6 +573,7 @@ export interface Drive {
   temp: number | null;
   hours: number | null;
   wear?: number;
+  usb: boolean | null;
   status: string;
   notes: string[];
 }
@@ -646,6 +647,7 @@ export interface DriveDetail {
   temp: number | null;
   hours: number | null;
   wear?: number;
+  usb: boolean | null;
   status: string;
   notes: string[];
   advice: string;

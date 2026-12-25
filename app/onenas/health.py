@@ -89,6 +89,33 @@ def drive(d):
     return out
 
 
+def _usb() -> dict[str, bool]:
+    """Which drives are plugged in by USB, by serial number and by device name (the NAS's own list of them, storage.py)."""
+    from . import storage
+    names: dict[str, bool] = {}
+    serials: dict[str, bool] = {}
+    for b in storage._blocks():
+        if b.get("type") == "disk" and b.get("tran"):
+            usb = b["tran"] == "usb"
+            names[f"/dev/{b.get('kname') or b.get('name')}"] = usb
+            serial = re.sub(r"[^A-Za-z0-9_-]", "", str(b.get("serial") or ""))
+            if serial:
+                serials[serial] = usb
+    return {**names, **serials}
+
+
+def by_usb(d, known: dict[str, bool]) -> bool | None:
+    """Is this drive on USB? By its serial number first: /dev/sda can be another drive after a restart. None when it can't be told."""
+    dev = d.get("device") or {}
+    name, typ = str(dev.get("name") or ""), str(dev.get("type") or "")
+    for k in (key_of(d), name):
+        if k in known:
+            return known[k]
+    if typ.startswith(("usb", "snt")):              # smartctl's names for the chips in USB enclosures
+        return True
+    return False if name.startswith("/dev/nvme") else None
+
+
 def info():
     alive = (_read(os.path.join(STATE_DIR, "health-alive")) or "").strip()
     online = alive.isdigit() and time.time() - int(alive) < 180
@@ -96,9 +123,11 @@ def info():
     if os.path.exists(os.path.join(smart, "off")):
         return {"online": online, "drives": [], "note": "Drive health is off (DRIVE_HEALTH=off in .env)."}
     drives = []
+    known = _usb()
     for p in sorted(glob.glob(os.path.join(smart, "[0-9]*.json")), key=lambda p: int(os.path.basename(p)[:-5])):
         try:
-            drives.append(drive(json.loads(_read(p) or "{}")))
+            d = json.loads(_read(p) or "{}")
+            drives.append({**drive(d), "usb": by_usb(d, known)})
         except (ValueError, TypeError, AttributeError):
             continue
     checked = (_read(os.path.join(smart, "checked")) or "").strip() or None
@@ -181,12 +210,13 @@ def readings(d) -> dict[str, Any]:
 
 
 def detail(d, prev: dict | None) -> dict[str, Any]:
-    s = drive(d)
+    s = {**drive(d), "usb": by_usb(d, _usb())}
     nv = d.get("nvme_smart_health_information_log") or {}
     rot = d.get("rotation_rate")
     kind = "NVMe SSD" if nv else "SSD" if rot == 0 else f"Hard drive ({rot:,} rpm)" if isinstance(rot, int) and rot > 0 else (s["type"] or "Drive")
     facts = [("Model", d.get("model_name") or s["name"]), ("Family", d.get("model_family")), ("Serial number", d.get("serial_number")),
              ("Firmware", d.get("firmware_version")), ("Kind", kind), ("Form factor", (d.get("form_factor") or {}).get("name")),
+             ("Where", None if s["usb"] is None else "Connected by USB" if s["usb"] else "Inside the NAS"),
              ("Connection", (d.get("interface_speed") or {}).get("current", {}).get("string") or d.get("sata_version", {}).get("string")),
              ("Sector size", f"{d.get('logical_block_size')} / {d.get('physical_block_size')} bytes" if d.get("logical_block_size") else None),
              ("Device", s["device"])]
