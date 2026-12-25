@@ -66,6 +66,7 @@ EXPORT = r"^(takeout|icloud)[^/]*\.(zip|tgz|tar\.gz|tar)$"      # what Google an
 FOLDER = r"(?:Takeout(?: [0-9]+)?|iCloud[^/]* [0-9]{1,3} [^/0-9]+ [0-9]{1,3})"
 UNPACKED = rf"(^|/){FOLDER}/"
 INTO = ("Imports/", "Photos/Imported/")      # the folders an import fills
+UNFINISHED = ".onenas-import"                # the file an import is unpacking, in the folder it's bound for: a name that scans leave out
 # And what Google's and Apple's things become in there. An export that's in Imports beside those was put there by somebody
 FILLED = re.compile(r"^(?:Photos/Imported|Imports/(?:Google .+|iCloud|iCloud Drive))/")
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
@@ -534,10 +535,27 @@ def _begun(sources: list[str]) -> dict[str, Any]:
             "bytes": 0, "errors": [], "failed": 0, "folders": [], "message": "Reading the exports"}
 
 
+def _clear(root: str) -> None:
+    """Takes away what an import that was cut off left behind: the file it was unpacking when the power went or OneNAS
+    was restarted (UNFINISHED). Scans leave that name out, so it was on no list, and it stayed for good, taking up
+    room, unless a later import happened to unpack into the very same folder. Only a file of that name, only in the
+    folders an import fills, and only from run(): there's one import at a time (_lock), so none is being written now."""
+    for top in INTO:
+        for dp, dirs, names in os.walk(os.path.join(root, top)):
+            dirs[:] = [d for d in dirs if d not in scanner.SYSTEM_DIRS]
+            left = os.path.join(dp, UNFINISHED)
+            if UNFINISHED in names and os.path.isfile(left) and not os.path.islink(left):
+                try:
+                    os.unlink(left)
+                except OSError as ex:
+                    log.info("couldn't take away %s: %s", left, ex)
+
+
 def run(conn, sources: list[str]) -> dict[str, Any]:
     """Import each export (paths relative to the NAS). Returns the final status."""
     root = config.DATA_ROOT
     st = _begun(sources)
+    _clear(root)
     # The unpacked exports among them, and what one of the archives was unpacked into beside it: that has its name, "iCloud
     # Photos" too. Not a folder that was picked for the archives in it, or that an import fills
     unpacked = [s for s in sources if os.path.isdir(os.path.join(root, s)) and not _archives(os.path.join(root, s))]
@@ -650,7 +668,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         undated = media and not when and plain.startswith("Photos/Imported/")
                         folder = os.path.join(root, plain.rsplit("/", 2)[0] if undated else posixpath.dirname(dest_rel))
                         organize.make_dirs(folder)
-                        tmp = os.path.join(folder, ".onenas-import")      # one at a time, so one name does: its own with more to it can be too long
+                        tmp = os.path.join(folder, UNFINISHED)      # one at a time, so one name does: its own with more to it can be too long
                         if os.path.lexists(tmp):
                             os.unlink(tmp)      # not written over: an import cut off at the wrong moment left it as a second name of its last file
                         with e.open() as fi, open(tmp, "wb") as fo:

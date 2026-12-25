@@ -337,3 +337,23 @@ def test_a_macs_dot_underscore_files_stay_out(imp):
                                                              "Photos/Imported/Google/2019/07/IMG_1.jpg"], f"{st['imported']} imported: {got}"
     # nor are they counted with Google's own records
     assert st["message"] == "Imported 3 files; 0 were already on the NAS; 1 of Google's own records (of the photos, the albums and the export) were left out"
+
+
+# ---------------------------------------------------------------- what an import that was cut off left behind
+def test_the_unfinished_file_of_an_import_that_was_cut_off_is_cleared_away(imp):
+    """An import unpacks each file under the name .onenas-import in the folder it's bound for. When the power went in
+    the middle that one stayed: scans leave the name out, so it was on no list, and only an import that happened to
+    unpack into the very same folder took it away."""
+    left = [_put("Photos/Imported/Google/2018/03/.onenas-import", b"half a video " * 1000),       # the power went in March 2018's folder
+            _put("Photos/Imported/iCloud/.onenas-import", b"a photo with no date yet"), _put("Imports/Google Drive/Taxes/.onenas-import", b"half a scan")]
+    # never anything of another name, nor one of that name anywhere else
+    kept = [_put("Imports/Google Drive/Taxes/.onenas-import.txt", "mine"), _put("Imports/Google Drive/Taxes/.onenas-imports", "mine"),
+            _put("Imports/Google Drive/.onenas-import/notes.txt", "a folder of that name"), _put("Imports/Google Drive/Taxes/2023.txt", "t"),
+            _put("Y2/Backup/.onenas-import", "not in a folder that an import fills"), _put("Photos/2018/.onenas-import", "nor is this")]
+    st = _run(imp, [_pack("takeout-20261201T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": _jpeg(), f"{YEAR}/IMG_1.jpg.supplemental-metadata.json": _record()})])
+    assert st["state"] == "done" and st["imported"] == 1, st
+    _read()
+    still = [os.path.relpath(p, NAS) for p in left if os.path.lexists(p)]
+    assert not still, f"still there after the next import and a scan, and on no list: {still}"
+    assert all(os.path.isfile(p) for p in kept), [os.path.relpath(p, NAS) for p in kept if not os.path.isfile(p)]
+    assert _tree("Photos/Imported") == ["Photos/Imported/Google/2019/07/IMG_1.jpg"]
