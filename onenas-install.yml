@@ -1,0 +1,29 @@
+# Installs OneNAS from your NAS's Docker app: paste this in as a new project called onenas-install,
+# change the lines marked "<--" and start it. It sets everything up in APPDATA/onenas, starts OneNAS's
+# own containers and then stops, which is normal: its log ends with the address to open.
+# Start it again any time to repair OneNAS or bring it up to date; your settings and index are kept.
+name: onenas-install
+services:
+  install:
+    image: docker:29-cli
+    restart: "no"
+    network_mode: host          # to see when OneNAS answers, and at which address
+    environment:
+      NAS_ROOT: /volume1/your-folder      # <-- the folder to organize
+      APPDATA: /volume1/docker            # <-- where your containers keep their data (it has to exist)
+      ONENAS_PORT: "8484"                 # <-- the port for the web page
+      TZ: UTC                             # <-- your time zone, like America/New_York
+      NONINTERACTIVE: "1"
+    volumes:
+      # <-- The volume both folders are on, the same on each side of the colon. If they're on
+      #     different volumes, add a line for the other one.
+      - /volume1:/volume1
+      # Lets it build and start OneNAS's containers
+      - /var/run/docker.sock:/var/run/docker.sock
+    command:
+      - sh
+      - -c
+      - >-
+        apk add --no-cache bash &&
+        wget -qO /install.sh https://raw.githubusercontent.com/willy9e/onenas/main/install.sh &&
+        bash /install.sh
