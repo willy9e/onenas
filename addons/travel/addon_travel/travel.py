@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
-from onenas import accounts, db
+from onenas import accounts, db, sensitive
 from onenas.addon_kit import day, mentioning, text, words
 
 router = APIRouter()
@@ -148,7 +148,9 @@ def trip_page(tid: int):
         t = _trip(c, tid)
         rows = c.execute("""SELECT b.*, i.path, i.name AS file_name FROM travel_bookings b LEFT JOIN items i ON i.id = b.item_id
                             WHERE b.trip_id = %s ORDER BY b.on_date NULLS LAST, b.id""", (tid,)).fetchall()
-        rows = [r for r in rows if r["path"] is None or accounts.in_scope(r["path"])]
+        # A booking is named after its document: one this account may not see, a sensitive picture it hides too, is left out
+        seen = accounts.seen(c, [r["item_id"] for r in rows if r["item_id"]])
+        rows = [r for r in rows if r["path"] is None or r["item_id"] in seen]
         groups = [{"kind": k, "label": lbl, "bookings": [r for r in rows if r["kind"] == k]} for k, lbl, _ in KINDS]
         return {"trip": t, "groups": [g for g in groups if g["bookings"]], "kinds": [{"kind": k, "label": lbl} for k, lbl, _ in KINDS],
                 "passports": passports(c, t), "family": _has(c, "family_people")}
@@ -169,7 +171,7 @@ def find(tid: int):
             sc, sp = accounts.scope_sql()
             from onenas.addon_kit import DOC_COLS
             for d in c.execute(f"""SELECT {DOC_COLS} FROM items WHERE (coalesce(title, '') || ' ' || name || ' ' || coalesce(doc_type, '')) ~* %s
-                                   AND coalesce(doc_date, mtime::date) BETWEEN %s AND %s AND path NOT LIKE '\\_to\\_delete/%%'{sc}
+                                   AND coalesce(doc_date, mtime::date) BETWEEN %s AND %s AND path NOT LIKE '\\_to\\_delete/%%'{sc}{sensitive.sql()}
                                    ORDER BY coalesce(doc_date, mtime::date) LIMIT 150""", (BOOKING, lo, hi, *sp)):
                 seen.setdefault(d["id"], d)
         out = []
@@ -193,10 +195,9 @@ def add_booking(tid: int, body: dict = Body(...)):
         _trip(c, tid)
         doc = None
         if body.get("item_id"):
-            doc = c.execute("SELECT id, path, title, name, doc_date FROM items WHERE id = %s", (int(body["item_id"]),)).fetchone()
+            doc = c.execute("SELECT id, title, name, doc_date FROM items WHERE id = ANY(%s)", (accounts.seen(c, [int(body["item_id"])]),)).fetchone()
             if not doc:
                 raise HTTPException(404, "No such document")
-            accounts.check_path(doc["path"])
         title = text(body.get("title"), 200) or (doc and (doc["title"] or doc["name"])) or ""
         if not title:
             raise HTTPException(400, "A title, or a document")

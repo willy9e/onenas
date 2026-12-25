@@ -756,10 +756,10 @@ YEAR = 2025
 
 @pytest.fixture()
 def ad(tmp_path, monkeypatch):
-    """As `cl`, with Taxes, Rentals, Household and Vehicles added. Mom and Ed may change things, Kid may look, and Hid
-    is made to hide sensitive pictures."""
+    """As `cl`, with Taxes, Rentals, Household, Vehicles and Travel added. Mom and Ed may change things, Kid may look, and
+    Hid is made to hide sensitive pictures."""
     reset_db()
-    t = client(addons=("rentals", "taxes", "household", "vehicles"))
+    t = client(addons=("rentals", "taxes", "household", "vehicles", "travel"))
     from onenas import config
     monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
     _account(t, "Mom")
@@ -956,6 +956,30 @@ def test_a_receipt_an_account_cant_see_isnt_told_by_a_service_entry_or_an_upkeep
     assert sorted(done(hid), key=str) == [(120.0, None, None, None), (80.0, None, None, None)]
     assert (120.0, moms, "Users/Mom/Divorce/Settlement with Bob 2026.pdf", "Settlement with Bob 2026.pdf") in done(ad) and done(ad) == done(mom)
     _nothing_of_moms(ed.get(at), kid.get(at), kid.get(f"/api/upkeep/{job}/log"))
+
+
+def test_a_trips_bookings_hold_only_what_the_account_may_see(ad):
+    """Trips left out what's in somebody's private folder already, and not a sensitive picture for an account that's made
+    to hide those: it was named among the bookings, and among those found by their date (by the place it wasn't)."""
+    moms = _doc("Users/Mom/Hotel confirmation, with Bob.pdf", MOMS, on=(YEAR, 6, 2))
+    ours = _doc("Papers/Flight confirmation.pdf")
+    photo = _doc("Papers/Beach hotel confirmation.jpg", b"a photo of it", sensitive=True, on=(YEAR, 6, 3))
+    tid = ad.post("/api/trips", json={"name": "Summer", "destination": "Lisbon", "starts": f"{YEAR}-07-01", "ends": f"{YEAR}-07-10"}).json()["id"]
+    kid, hid, ed, mom = _signin("Kid"), _signin("Hid"), _signin("Ed"), _signin("Mom")
+    at = f"/api/trips/{tid}"
+    found = lambda who: sorted(d["item_id"] for d in who.get(at + "/find").json())
+    booked = lambda who: sorted(b["title"] for g in who.get(at).json()["groups"] for b in g["bookings"])
+    assert (found(ad), found(mom), found(kid), found(hid)) == (sorted([moms, ours, photo]),) * 2 + (sorted([ours, photo]), [ours])
+    # a booking is made of a document by somebody who may see it
+    assert ed.post(at + "/bookings", json={"item_id": moms}).status_code == 404
+    assert ed.post(at + "/bookings", json={"item_id": 987654321}).status_code == 404
+    for who, i in ((mom, moms), (ed, ours), (ed, photo)):
+        assert who.post(at + "/bookings", json={"item_id": i}).json()["item_id"] == i
+    assert ed.post(at + "/bookings", json={"title": "The night train", "kind": "train"}).status_code == 200        # by hand, without one
+    assert booked(ad) == booked(mom) == ["Beach hotel confirmation", "Flight confirmation", "Hotel confirmation, with Bob", "The night train"]
+    assert booked(kid) == booked(ed) == ["Beach hotel confirmation", "Flight confirmation", "The night train"]
+    assert booked(hid) == ["Flight confirmation", "The night train"]
+    _nothing_of_moms(ed.get(at), kid.get(at), kid.get(at + "/find"))
 
 
 # ---------------------------------------------------------------- the Resumes page

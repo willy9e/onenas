@@ -8,7 +8,7 @@
   "files": {
     "addon_travel/__init__.py": "6d16346ed00aa3ef8c286754979895aafb72d32a29c801ca48ca962c169c1a9a",
     "addon_travel/schema.sql": "c99834fb393d40e1306f23bb520b0faf7682c299efe4e6b287c1ea732efb1ca8",
-    "addon_travel/travel.py": "37b8a913b6028542a3fc2918d8ffb45b01949076c36d43cc9d73bca7cc0f0315",
+    "addon_travel/travel.py": "7fb50232d1f6b7dd4fae69d7e125f318e6fcd0452a54b82e72eb9ce631d15d47",
     "web.js": "768fc5e65e9f28a5e5c7a64f6bcf9dcff8abc3e86fdb04e5329e610135ad0ae9"
   }
 }
