@@ -133,6 +133,23 @@ const RV_MOST = 5000;
 const rvSome = (n: number) => n > RV_MOST ? `the ${RV_MOST.toLocaleString()} surest of ${n.toLocaleString()}` : n.toLocaleString();
 const rvAllOf = (n: number) => `${n > 1 && n <= RV_MOST ? "all " : ""}${rvSome(n)}`;
 
+/** Another place typed for a file, kept by file for as long as it waits. In its box alone it lasted as long as the row stayed
+ *  on the page: gone after a filter, a look at one group's list, at History or at another page, and when a rule gave the file a
+ *  new suggestion. A row is drawn with it (viewReview). `sid`: the number of the file's suggestion, as last seen */
+const rvPlaces = new Map<number, { sid: number; to: string }>();
+// It goes in as it's typed, and out again when the box says the suggested place, or nothing
+document.addEventListener("input", e => {
+  const box = e.target as HTMLInputElement;
+  if (!box.classList?.contains("rvto")) return;
+  const file = Number(box.dataset.item);
+  if (box.value.trim() && box.value !== box.dataset.orig) rvPlaces.set(file, { sid: Number(box.dataset.id), to: box.value }); else rvPlaces.delete(file);
+});
+/** Files were decided (their suggestions' numbers): what was typed for them is done with */
+function rvForget(sids: number[]) {
+  const gone = new Set(sids);
+  for (const [file, p] of rvPlaces) if (gone.has(p.sid)) rvPlaces.delete(file);
+}
+
 /** Another place typed in a file's "To" box, by the suggestion's number: that's where it goes, whichever button approves it.
  *  An empty box means the place suggested */
 function rvTyped(among: (row: HTMLElement) => boolean) {
@@ -148,6 +165,7 @@ function rvTyped(among: (row: HTMLElement) => boolean) {
 async function rvSend(typed: Map<number, string>) {
   const failed: BulkResult["failed"] = [];
   for (const [id, to_path] of typed) await api(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path } }).catch((e: unknown) => { failed.push({ id, error: errText(e) }); });
+  rvForget([...typed.keys()].filter(id => !failed.some(f => f.id === id)));
   return failed;
 }
 
@@ -160,6 +178,7 @@ const rvElsewhere = (typed: Map<number, string>) => typed.size ? ` (${typed.size
 async function rvMany(action: string | undefined, group: Record<string, unknown>, typed: Map<number, string>) {
   const stuck = await rvSend(typed), stop = stuck.length > 0;
   const r: BulkResult = stop ? { done: [], failed: stuck } : await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action, group } });
+  rvForget(r.done);
   toast(`${action === "approve" ? "Moved" : "Rejected"} ${(typed.size - stuck.length + r.done.length).toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
   if (r.failed.length) alert(`${r.failed.length} failed:\n` + r.failed.slice(0, 20).map(f => f.error).join("\n") + (stop ? "\n\nThe rest are still waiting. Put that right first, then approve them again." : ""));
 }
@@ -178,6 +197,7 @@ export async function viewReview() {
   rvDrawn = { ...asked, upto: g.newest };
   rvCounts = g;
   const active = views.find(rvViewMatch), typed = $$<HTMLInputElement>(".rvto").filter(b => b.value !== b.dataset.orig);
+  for (const s of rows) { const p = rvPlaces.get(s.item_id); if (p) p.sid = s.id; }          // a rule may have given the file a new suggestion: the place is the file's
   view().innerHTML = `<h2>Review</h2>${rvTabs("queue", g.total)}
     <div class="rvviews"><button class="chip ${!rvFiltered() && S.rv.by === "to" ? "on" : ""}" data-act="rvView" data-i="-1">Everything</button>
       ${views.map((v, i) => `<span class="chip ${v === active ? "on" : ""}"><a href="javascript:void 0" data-act="rvView" data-i="${i}">${esc(v.name)}</a><button class="x" data-act="rvViewDel" data-i="${i}" aria-label="Delete view ${esc(v.name)}">×</button></span>`).join("")}
@@ -199,13 +219,14 @@ export async function viewReview() {
         <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc(s.from_path.split("/").pop())}</a></div>
           ${s.summary ? `<div class="sum">${esc(s.summary)}</div>` : ""}
           <div class="path" style="margin-top:6px">From ${esc(s.from_path)}</div>
-          <div class="row" style="margin-top:4px"><span class="small muted">To</span><input class="grow rvto" data-id="${s.id}" data-orig="${esc(s.to_path)}" value="${esc(s.to_path)}" list="folderlist"></div>
+          <div class="row" style="margin-top:4px"><span class="small muted">To</span><input class="grow rvto" data-id="${s.id}" data-item="${s.item_id}" data-orig="${esc(s.to_path)}" value="${esc(rvPlaces.get(s.item_id)?.to ?? s.to_path)}" list="folderlist"></div>
           ${rvWhy(s)}</div>
         <div class="row wrap" style="flex-direction:column"><button class="sm primary" data-act="rvOne" data-v="approve" data-id="${s.id}">Approve</button><button class="sm" data-act="rvOne" data-v="reject" data-id="${s.id}">Reject</button>
           ${meRole() === "owner" ? `<button class="sm ghost" data-act="rvRule" data-id="${s.id}" title="Always file files like this here">Make a rule</button>` : ""}</div>
       </div>`).join("") : `<div class="empty">Nothing waiting for review.</div>`}</div>`;
   // The page is drawn again after others were decided or a rule was made. A file that still waits keeps what was typed for it,
-  // also one that couldn't go there: not the suggested place again, without a word
+  // also one that couldn't go there: not the suggested place again, without a word. (A box that was on the page is put back
+  // just as it was, an emptied one too; a row that wasn't is drawn with the place kept for its file, above.)
   for (const was of typed) { const box = $maybe<HTMLInputElement>(`.rvto[data-id="${was.dataset.id}"]`); if (box) box.value = was.value; }
   ensureFolderList();
 }
@@ -430,6 +451,7 @@ export const actions = {
       let went = "";                                    // where the file is now: a folder put in the box means into it
       if (v === "approve") went = (await api<{ to_path: string }>(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path: to.value } })).to_path;
       else await api(`/api/suggestions/${id}/reject`, { method: "POST" });
+      rvForget([Number(id)]);
       S.pending = Math.max(0, (S.pending || 0) - 1); renderNav("review");
       toast(v === "approve" ? "Moved" : "Rejected");
       const row = $maybe(`[data-sid="${id}"]`);
@@ -468,7 +490,7 @@ export const actions = {
     if (v === "approve" && !rvConfirm(`Move ${ids.length.toLocaleString()} file${ids.length === 1 ? "" : "s"} to the place${ids.length === 1 ? "" : "s"} shown?`)) return;
     await guard(async () => {
       const failed: { error: string }[] = [], rest = ids.filter(id => !typed.has(id));
-      if (rest.length) failed.push(...(await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: v, ids: rest } })).failed);
+      if (rest.length) { const r = await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: v, ids: rest } }); rvForget(r.done); failed.push(...r.failed); }
       failed.push(...await rvSend(typed));
       if (failed.length) alert(`${failed.length} failed:\n` + failed.map(f => f.error).join("\n"));
       await viewReview();

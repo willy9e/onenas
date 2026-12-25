@@ -381,3 +381,51 @@ def test_a_kept_conversation_about_everything_isnt_put_under_the_usual_folder():
     assert 'askAll: () => { S.askFolder = ""; S.chat = []; keepChat(); go("ask"); },' in js
     # and an address with another folder in it starts a new one, as before
     assert 'if (params.folder !== undefined && params.folder !== S.askFolder) { S.askFolder = params.folder || ""; S.chat = []; keepChat(); }' in draw
+
+
+# ---------------------------------------------------------------- Review: a place typed for a file, while the file waits
+def _waiting(rel, to, **cols):
+    """A file waiting in Review, to go to `to`. Its number in the index, and its suggestion's."""
+    from onenas import db
+    iid = _copy(rel, b"x", **cols)
+    with db.connect() as c:
+        return iid, c.execute("INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason) VALUES (%s, %s, %s, 0.9, 'x') RETURNING id",
+                              (iid, rel, to)).fetchone()["id"]
+
+
+def test_a_place_typed_for_a_file_in_review_is_kept_while_the_file_waits(nas):
+    """What was typed into a file's "To" box lasted as long as its row stayed on the page: it was read from the boxes right
+    before the page was drawn again and put back by the suggestion's number. After a filter, a look at one group's list or
+    at History, or a rule that gave the file a new suggestion, the suggested place was back in the box."""
+    js = _page("review.ts")
+    # kept by file, in the page's memory, as it's typed: not only in a box that goes with its row
+    assert re.search(r"^const rvPlaces = new Map<number, \{ sid: number; to: string \}>\(\);$", js, re.M), "what's typed lives in the boxes alone"
+    typing = _between(js, 'document.addEventListener("input", e => {', "\n});\n")
+    assert 'classList?.contains("rvto")' in typing and "Number(box.dataset.item)" in typing
+    assert "if (box.value.trim() && box.value !== box.dataset.orig) rvPlaces.set(file, { sid: Number(box.dataset.id), to: box.value }); else rvPlaces.delete(file);" in typing
+    # a row is drawn with it, whatever was on the page before, and whichever number its suggestion has by now
+    draw = _between(js, "export async function viewReview()", "\n}\n")
+    box = re.search(r'<input class="grow rvto" [^>]*>', draw)[0]
+    assert 'data-id="${s.id}"' in box and 'data-item="${s.item_id}"' in box and 'data-orig="${esc(s.to_path)}"' in box
+    assert 'value="${esc(rvPlaces.get(s.item_id)?.to ?? s.to_path)}"' in box
+    assert draw.index("const p = rvPlaces.get(s.item_id); if (p) p.sid = s.id;") < draw.index("view().innerHTML = ")
+    # a box that was on the page comes back just as it was, an emptied one too: as before (X10's)
+    assert draw.index(".filter(b => b.value !== b.dataset.orig)") < draw.index("view().innerHTML = ") < draw.index("box.value = was.value")
+    # and it's dropped when the file is decided: by itself, sent where it was typed to go, or along with others
+    forget = _between(js, "function rvForget(", "\n}\n")
+    assert "if (gone.has(p.sid)) rvPlaces.delete(file);" in forget
+    one = _between(js, "  rvOne: ", "\n  },\n")
+    assert one.index("/approve`") < one.index("rvForget([Number(id)]);") and one.index("/reject`") < one.index("rvForget([Number(id)]);")
+    assert "rvForget([...typed.keys()].filter(id => !failed.some(f => f.id === id)));" in _between(js, "async function rvSend(", "\n}\n")
+    assert "rvForget(r.done);" in _between(js, "async function rvMany(", "\n}\n") and "rvForget(r.done);" in _between(js, "  rvBulk: ", "\n  },\n")
+
+    # why by file: a rule gives a waiting file that it sends somewhere else a new suggestion, under a number of its own
+    duke = {"correspondent": "Duke Energy", "text_content": "Duke Energy statement"}
+    file, sid = _waiting("Y6/In/duke-march.pdf", "Y6/Bills/Other/duke-march.pdf", **duke)
+    _, made_from = _waiting("Y6/In/duke-april.pdf", "Y6/Bills/Other/duke-april.pdf", **duke)
+    r = nas.post(f"/api/suggestions/{made_from}/rule", json={"folder": "Y6/Bills/Duke"})
+    assert r.status_code == 200 and r.json()["retargeted"] == 2, r.text
+    now = {s["item_id"]: s for s in nas.get("/api/suggestions").json()}
+    assert now[file]["id"] != sid and now[file]["to_path"] == "Y6/Bills/Duke/duke-march.pdf"
+    # and what the NAS answers when files are decided together is their suggestions' numbers
+    assert nas.post("/api/suggestions/bulk", json={"action": "reject", "ids": [now[file]["id"]]}).json() == {"done": [now[file]["id"]], "failed": []}
