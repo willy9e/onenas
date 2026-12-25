@@ -224,7 +224,7 @@ document.addEventListener("change", e => {
       } finally { el.value = String(t.locked[k] ?? ""); }       // the box as well shows what holds
     });
   } else if (el.dataset.pref && el.closest("#ws-menu")) {
-    setTimeout(() => guard(redraw), 400);       // headings or merges change what the list shows
+    setTimeout(() => guard(() => inTurn(redraw)), 400);       // headings or merges change what the list shows, once they're saved (prefs.ts)
   }
 });
 

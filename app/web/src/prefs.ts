@@ -264,6 +264,16 @@ function valueOf(el: HTMLInputElement): unknown {
   return el.value;
 }
 
+/** A choice that couldn't be saved goes back to what holds, as the owner's locks do (menu-settings.ts): a page that goes on showing
+ *  "Hide them everywhere" is taken at its word. What was typed stays, to be put right, and so does another choice made since: that one is saved next. */
+function putBack(box: HTMLInputElement, refused: unknown, t: typeof S.prefTarget) {
+  if (JSON.stringify(valueOf(box)) !== JSON.stringify(refused)) return;
+  const k = box.dataset.pref as PrefKey, v = t ? t.prefs[k] ?? PREF_DEFAULTS[k] : pref(k);
+  if (box.dataset.listv !== undefined) $$<HTMLInputElement>(`input[data-pref="${k}"][data-listv]`, box.closest(".prefsec") ?? document).forEach(c => { c.checked = (v as string[]).includes(c.dataset.listv ?? ""); });
+  else if (box.type === "checkbox") box.checked = v === true;
+  else if (box.tagName === "SELECT") box.value = String(v);
+}
+
 let pend: ReturnType<typeof setTimeout> | undefined;
 const changed = new Map<PrefKey, HTMLInputElement>();        // the boxes the next save takes
 document.addEventListener("change", e => {
@@ -276,9 +286,13 @@ document.addEventListener("change", e => {
   clearTimeout(pend);
   pend = setTimeout(() => guard(async () => {
     if (!changed.size) return;                                // put back to the defaults meanwhile (prefReset)
-    const patch = Object.fromEntries([...changed].map(([k, box]) => [k, valueOf(box)]));
+    const boxes = [...changed.values()], patch = Object.fromEntries([...changed].map(([k, box]) => [k, valueOf(box)]));
     changed.clear();
-    await setPrefs(patch as Partial<PrefValues>, whose);
+    // In line with the menu's own changes: each answer brings all the options, and one that's late would show them as they were before the next change
+    await inTurn(async () => {
+      try { await setPrefs(patch as Partial<PrefValues>, whose); }
+      catch (e) { boxes.forEach(b => putBack(b, patch[b.dataset.pref ?? ""], whose)); throw e; }
+    });
     toast("Saved", 1200);
     if (!whose && rerender && $maybe(".optpop")) rerender();
   }), 150);
@@ -307,14 +321,14 @@ export const actions: Actions = {
   pageOptsClose: () => { $maybe(".optpop")?.remove(); },
   prefReset: el => guard(async () => {
     if (!confirm("Put this section's options back to the defaults?")) return;
-    const sec = el.dataset.sec ?? "";
+    const sec = el.dataset.sec ?? "", t = S.prefTarget ?? null;       // whose they are, now: this waits for what's still being saved
     // Exactly the options this box shows, each saved at its usual value. Going by the start of their names took
     // options set elsewhere with it (Coming up's reminder times) and missed ones named otherwise (Emptying the Trash).
     // What the owner fixed for this account is left out: the NAS would refuse the lot.
     const fields = sectionFields(sec).filter(f => S.prefTarget || !isLocked(f.k));
     fields.forEach(f => changed.delete(f.k));                 // a number typed right before this was pressed isn't saved after it
     const patch = Object.fromEntries(fields.map(f => [f.k, PREF_DEFAULTS[f.k]]));
-    if (fields.length) await setPrefs(patch as Partial<PrefValues>);
+    if (fields.length) await inTurn(async () => { await setPrefs(patch as Partial<PrefValues>, t); });
     toast("Back to the defaults");
     const box = el.closest(".prefsec"); if (box) box.outerHTML = sectionHTML(sec);
     if (rerender && $maybe(".optpop")) rerender();

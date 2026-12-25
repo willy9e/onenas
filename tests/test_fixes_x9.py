@@ -116,6 +116,28 @@ def test_a_save_from_the_menu_page_leaves_the_pages_page_alone():
     assert "pages: () => pagesWrapHTML(pagesHTML() + lockSensitiveHTML())" in _src("settings.ts")
 
 
+def test_an_option_that_couldnt_be_saved_isnt_left_on_the_page(cl):
+    """An owner's lock that couldn't be saved goes back to what holds. The option beside it didn't: "Hide them everywhere" stayed chosen
+    for someone's sensitive photos though nothing was saved, and Settings -> Menu showed the old headings while the new ones were being saved."""
+    kid = cl.post("/api/accounts", json={"name": "Kid", "role": "viewer", "password": OTHER}).json()["id"]
+    # of what changed in one moment, nothing is saved when one of it is refused: all of those boxes have to show what holds
+    for url, body in (("/api/prefs", lambda p: p), (f"/api/accounts/{kid}/prefs", lambda p: {"prefs": p})):
+        assert cl.put(url, json=body({"photos.sensitive": "hide", "ui.currency": "dollars"})).status_code == 400
+        assert cl.get(url).json()["prefs"]["photos.sensitive"] == "blur"
+    web, form = _src("prefs.ts"), _src("menu-settings.ts")
+    save, back = _part(web, 'document.addEventListener("change", e => {', "\n});"), _part(web, "function putBack(", "\n}\n")
+    assert 'catch (e) { boxes.forEach(b => putBack(b, patch[b.dataset.pref ?? ""], whose)); throw e; }' in save
+    assert "if (JSON.stringify(valueOf(box)) !== JSON.stringify(refused)) return;" in back        # another choice made since is saved next, and stays
+    assert "v = t ? t.prefs[k] ?? PREF_DEFAULTS[k] : pref(k);" in back
+    # tick lists, a tick box on its own, a choice; what was typed stays, to be put right
+    assert "c.checked = (v as string[]).includes(" in back and "box.checked = v === true;" in back and 'box.tagName === "SELECT") box.value = String(v);' in back
+    # one save after the other: the form is drawn again once the change is through, not 0.4 s after it was made, and "Back to
+    # the defaults" comes after a change that is still being saved, for the account it was pressed for
+    assert "await inTurn(async () => {" in save and "setTimeout(() => guard(() => inTurn(redraw)), 400);" in form
+    again = _part(web, "  prefReset: el => guard(async () => {", "\n  }),")
+    assert again.index("t = S.prefTarget ?? null;") < again.index("await inTurn(async () => { await setPrefs(patch as Partial<PrefValues>, t); });")
+
+
 # ---------------------------------------------------------------- a page that's left while it loads
 def _views():
     """Every function that draws a page, or a part of one, once the NAS has answered: its file and its lines."""
