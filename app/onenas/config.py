@@ -300,14 +300,14 @@ def _update_freq(v):
     return "off" if v in ("false", "0", "no", "never") else "daily"
 
 
-HOME_NAMES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain")
+HOME_NAMES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box")
 
 
-def _url(v):
-    """The address of another computer. Typed without http://, as people do ("192.168.1.20:11434", "nas-ai"), it gets
-    it: nothing can be asked at an address that has none. A name out on the internet (api.openai.com/v1, say) gets
-    https://, so that a key for it isn't open to read on its way there."""
-    v = str(v or "").strip().rstrip("/")
+def _whole(v):
+    """An address typed without http://, as people do ("192.168.1.20:11434", "nas-ai"), gets it: nothing can be asked at
+    one that has none. A name out on the internet (api.openai.com/v1, say) gets https://, so that a key for it isn't open
+    to read on its way there."""
+    v = str(v or "").strip()
     if not v or "://" in v or v.lower().startswith(("http:", "https:", "/")):         # a slip like http:/nas isn't guessed at
         return v
     host = v.split("/")[0].lower()
@@ -315,8 +315,14 @@ def _url(v):
     return ("https://" if far else "http://") + v
 
 
+def _url(v):
+    """The address of another computer, to put a path behind."""
+    return _whole(v).rstrip("/")
+
+
 UPDATE_CHECK = _update_freq(UPDATE_CHECK)
 OLLAMA_URL, IMMICH_URL, IMMICH_PUBLIC_URL, ONENAS_URL, TRANSCRIBE_URL = map(_url, (OLLAMA_URL, IMMICH_URL, IMMICH_PUBLIC_URL, ONENAS_URL, TRANSCRIBE_URL))
+NOTIFY_URL, NTFY_URL = _whole(NOTIFY_URL), _whole(NTFY_URL)          # a slash at the end of one of these may belong to it
 
 def _bad():
     raise ValueError("not allowed")
@@ -331,7 +337,7 @@ def _email(v):
 
 def _ntfy(v):
     """An ntfy topic address: https://ntfy.sh/<topic> or one on your own server (http only on a LAN name)."""
-    v = str(v or "").strip()
+    v = _whole(v)
     if not v:
         return ""
     from urllib.parse import urlsplit
@@ -458,7 +464,7 @@ SETTINGS = {
     "backup_warn_days": ("BACKUP_WARN_DAYS", lambda v: max(1, min(90, int(v))), False),
     "onenas_url": ("ONENAS_URL", _url, False),
     "notify_provider": ("NOTIFY_PROVIDER", lambda v: v if v in ("off", "ntfy", "pushover", "telegram", "webhook") else "off", False),
-    "notify_url": ("NOTIFY_URL", lambda v: str(v or "").strip(), False),
+    "notify_url": ("NOTIFY_URL", _whole, False),
     "notify_token": ("NOTIFY_TOKEN", str, True),
     "notify_user": ("NOTIFY_USER", lambda v: str(v or "").strip(), False),
     "notify_events": ("NOTIFY_EVENTS", _as_list, False),

@@ -283,7 +283,8 @@ def test_ask_ends_its_reply_when_it_finds_nothing_too(cl):
 @pytest.mark.parametrize("typed, kept", [
     ("192.168.1.20:11434", "http://192.168.1.20:11434"), (" nas-ai ", "http://nas-ai"), ("localhost:11434/", "http://localhost:11434"),
     ("192.168.1.20", "http://192.168.1.20"), ("[fd00::20]:11434", "http://[fd00::20]:11434"), ("mac.local", "http://mac.local"),
-    ("Mac.lan/v1/", "http://Mac.lan/v1"), ("nas.home.arpa", "http://nas.home.arpa"), ("ai.example.com:11434", "http://ai.example.com:11434"),
+    ("Mac.lan/v1/", "http://Mac.lan/v1"), ("nas.home.arpa", "http://nas.home.arpa"), ("nas.fritz.box", "http://nas.fritz.box"),
+    ("ai.example.com:11434", "http://ai.example.com:11434"),
     # out on the internet: a key goes there too, and shouldn't be open to read on the way
     ("api.openai.com/v1", "https://api.openai.com/v1"), ("photos.example.com", "https://photos.example.com"), ("ai.example.com:443/v1", "https://ai.example.com:443/v1"),
     # typed whole, or nothing: as it is. A slip or half an address too: that's for the page to say
@@ -334,6 +335,33 @@ def test_an_address_in_env_gets_its_http_too():
     said = subprocess.run([sys.executable, "-c", "from onenas import config as c; print(c.OLLAMA_URL, c.IMMICH_URL, c.IMMICH_PUBLIC_URL, c.ONENAS_URL, c.TRANSCRIBE_URL)"],
                           env=env, cwd=os.path.dirname(os.path.dirname(config.__file__)), capture_output=True, text=True, check=True).stdout.split()
     assert said == ["http://192.168.1.20:11434", "http://192.168.1.30:2283", "http://192.168.1.30:2283", "http://nas.local:8484", "https://api.openai.com/v1"]
+
+
+def test_the_address_for_alerts_gets_its_http_too(cl, monkeypatch):
+    """ntfy's own pages write it as ntfy.sh/topic. It was saved like that, and then no alert came: Test said "MissingSchema"."""
+    from onenas import config, db, notify, setup
+    for attr in ("NOTIFY_PROVIDER", "NOTIFY_URL", "NOTIFY_TOKEN", "NTFY_URL", "NOTIFY_EMAIL", "PUSHOVER_TOKEN"):       # as they were, for the tests after this one
+        monkeypatch.setattr(config, attr, getattr(config, attr))
+    sent = []
+    monkeypatch.setattr(notify.requests, "post", lambda url, **kw: sent.append(url) or _Reply({}))
+    for typed, kept in (("ntfy.sh/my-topic", "https://ntfy.sh/my-topic"), ("192.168.1.20:8080/my-topic", "http://192.168.1.20:8080/my-topic")):
+        v = _ok(cl.put("/api/settings", json={"notify_provider": "ntfy", "notify_url": typed, "ntfy_url": typed + "-too"}))["values"]
+        assert (v["notify_url"], v["ntfy_url"]) == (kept, kept + "-too")
+        sent.clear()
+        assert _ok(cl.post("/api/notify/test"))["ok"] is True and sent == [kept, kept + "-too"]
+    # a webhook's address is kept to the letter: a slash at its end belongs to it
+    v = _ok(cl.put("/api/settings", json={"notify_provider": "webhook", "notify_url": "ha.local:8123/api/webhook/x/", "ntfy_url": ""}))["values"]
+    assert (v["notify_url"], v["ntfy_url"]) == ("http://ha.local:8123/api/webhook/x/", "")
+    for whole in ("https://hooks.example.com/x/", ""):
+        assert _ok(cl.put("/api/settings", json={"notify_url": whole}))["values"]["notify_url"] == whole
+    # one saved before this
+    with db.connect() as c:
+        c.execute("""UPDATE settings SET value = '"ntfy.sh/old"' WHERE key IN ('notify_url', 'ntfy_url')""")
+        setup._reload(c)
+    assert config.NOTIFY_URL == config.NTFY_URL == "https://ntfy.sh/old"
+    # and what isn't an address of a topic is still refused
+    for no in ("my-topic", "ftp://nas/x", "http://nas"):
+        assert cl.put("/api/settings", json={"ntfy_url": no}).status_code == 400, no
 
 
 # ---------------------------------------------------------------- a change asked for in words, and the files on its list
