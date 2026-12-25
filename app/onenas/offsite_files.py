@@ -348,8 +348,19 @@ def _how(conn, f: str, place: str) -> str:
     return "copy" if any(p.split(os.sep)[0] in aside for p in (_name(f), place)) else "sync"
 
 
+def _hold_came() -> bool:
+    """Asked every now and then while a folder is copied (offsite.stopped_when), with a connection for just that look: the
+    copying takes hours, and the pages need the connections meanwhile."""
+    from . import changes
+    try:
+        with db.connect() as c:
+            return bool(changes.held(c))
+    except Exception:                    # the database is away for a moment: that's no word to stop on
+        return False
+
+
 def _copied(conn, f: str, today: str) -> bool | None:
-    """Copy one folder there. False when it isn't on the NAS (any more), None when a hold came: its copy stays as it is.
+    """Copy one folder there. False when it isn't on the NAS (any more), None when a hold came: its copy stays as it is by then.
     Something that can't be read is tried again, three times in all. rclone would do that by itself, but not look whether the
     folder is still there, and a stick that was pulled out can read as an empty folder: the next try would clear out its copy.
     The Trash needn't be left out: that's _to_delete at the top, and one of that name inside a chosen folder is yours."""
@@ -359,15 +370,21 @@ def _copied(conn, f: str, today: str) -> bool | None:
             return None
         try:
             how, linked = _how(conn, f, place), _linked(f)
-            offsite._rclone([how, os.path.join(config.DATA_ROOT, place), f"files:current/{_name(f)}",
-                             "--backup-dir", f"files:versions/{today}/{_name(f)}", "--exclude", ".onenas-*/**",
-                             # and the files OneNAS is still writing, an upload under way: half of one is no use there
-                             "--exclude", ".onenas-*",
-                             *[a for p in (*linked, *_own(conn, place)) for a in ("--exclude", p)],
-                             # What an older OneNAS sent there of the NAS's own goes like anything that's gone from the folder: kept
-                             # for the days set. Not where a folder is left out for its own copy's sake, which would go with it.
-                             *(["--delete-excluded"] if how == "sync" and not linked else []), "--retries", "1"], timeout=24 * 3600)
+            # A hold that comes while it's copied ends the copying: a big folder takes hours, in which good copies would go on being
+            # replaced by what has just changed all at once. Where a file is there whole or not at all, that is: over SFTP rclone
+            # writes straight into the file, and one that's cut off would stay in the copy as half of itself. There it's copied to its end.
+            with offsite.stopped_when(_hold_came if config.OFFSITE_KIND == "s3" else None):
+                offsite._rclone([how, os.path.join(config.DATA_ROOT, place), f"files:current/{_name(f)}",
+                                 "--backup-dir", f"files:versions/{today}/{_name(f)}", "--exclude", ".onenas-*/**",
+                                 # and the files OneNAS is still writing, an upload under way: half of one is no use there
+                                 "--exclude", ".onenas-*",
+                                 *[a for p in (*linked, *_own(conn, place)) for a in ("--exclude", p)],
+                                 # What an older OneNAS sent there of the NAS's own goes like anything that's gone from the folder: kept
+                                 # for the days set. Not where a folder is left out for its own copy's sake, which would go with it.
+                                 *(["--delete-excluded"] if how == "sync" and not linked else []), "--retries", "1"], timeout=24 * 3600)
             return True
+        except offsite.Stopped:              # for a hold, which the top of the loop finds and says; if it's lifted again by then, once more
+            continue
         except RuntimeError as e:
             tries -= 1
             if not tries:

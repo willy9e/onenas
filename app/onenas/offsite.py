@@ -28,7 +28,9 @@ router = APIRouter()
 BACKUP_DIR = os.environ.get("BACKUPS_MOUNT", "/backups")
 DUMP = re.compile(r"^onenas-(\d{4}-\d{2}-\d{2}_\d{4})\.dump$")
 KINDS = {"s3": "S3-compatible storage (Backblaze B2, Wasabi, Amazon S3, Cloudflare R2, MinIO)", "sftp": "Another computer or NAS over SFTP"}
+ASKS_EVERY = 30                             # seconds between two looks at whether an rclone that may be stopped is to be (stopped_when)
 _lock = threading.Lock()
+_stop = threading.local()                   # .when: what says that the rclone this thread runs is to end
 
 
 def configured():
@@ -89,12 +91,54 @@ class NotThere(RuntimeError):
     """The storage answered: that folder isn't there. Nothing was ever put in it, which can be as it should be."""
 
 
+class Stopped(Exception):
+    """rclone was ended before it was done, because what it was at isn't wanted for now (stopped_when)."""
+
+
+@contextmanager
+def stopped_when(so):
+    """Within this, an rclone that this thread runs is ended once so() says so, and _rclone raises Stopped. so() is asked every
+    ASKS_EVERY seconds, for hours: it keeps nothing meanwhile, and doesn't raise. With None nothing is asked, as outside of this."""
+    _stop.when = so
+    try:
+        yield
+    finally:
+        _stop.when = None
+
+
+def _until(cmd, timeout, env, so):
+    """What subprocess.run does for _rclone, for an rclone that may be stopped. It's told to end and given a minute for it, not
+    killed at once: it gives up the upload it's in the middle of then, so that nothing of that one stays there."""
+    ends = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as p:
+        try:
+            while True:
+                try:
+                    out, err = p.communicate(timeout=max(0, min(ASKS_EVERY, ends - time.monotonic())))
+                    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= ends:
+                        raise
+                    if so():
+                        p.terminate()
+                        try:
+                            p.communicate(timeout=60)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        raise Stopped() from None
+        finally:
+            p.kill()                         # however this ends, it isn't left running (nothing happens to one that has ended)
+
+
 def _rclone(args, timeout=3600):
     env = {**os.environ, **_env()}
     tries = [] if "--retries" in args else ["--retries", "3"]
+    cmd = ["rclone", *args, *tries, "--low-level-retries", "5", "--stats", "0"]
     try:
-        r = subprocess.run(["rclone", *args, *tries, "--low-level-retries", "5", "--stats", "0"],
-                           capture_output=True, text=True, timeout=timeout, env=env)
+        if so := getattr(_stop, "when", None):
+            r = _until(cmd, timeout, env, so)
+        else:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise Slow(_too_long(timeout)) from None
     if r.returncode:

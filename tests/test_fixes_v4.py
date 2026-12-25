@@ -51,7 +51,8 @@ def test_a_storage_that_doesnt_answer_is_said_to_be_silent(cl, monkeypatch):
     def silent(cmd, **kw):
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw["timeout"])
     monkeypatch.setattr(offsite, "_env", dict)          # rclone writes the passwords its own way for it: nothing to do with the storage
-    monkeypatch.setattr(offsite, "subprocess", SimpleNamespace(run=silent, TimeoutExpired=subprocess.TimeoutExpired))
+    # Popen too: your folders are copied by an rclone that a hold can end, which run doesn't start
+    monkeypatch.setattr(offsite, "subprocess", SimpleNamespace(run=silent, Popen=lambda cmd, **kw: silent(cmd, timeout=0), PIPE=subprocess.PIPE, TimeoutExpired=subprocess.TimeoutExpired))
     r = cl.post("/api/offsite/test")
     assert r.status_code == 400 and r.json()["detail"] == "The storage didn't answer in 2 minutes, so OneNAS stopped waiting"
     r = cl.get("/api/offsite/files/versions")            # not "no earlier nights are kept": nobody knows

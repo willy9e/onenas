@@ -4,6 +4,7 @@ Nothing here reaches a network: test_fixes_x15's stand-in does rclone's work, wi
 import json
 import os
 import shutil
+import sys
 import threading
 from datetime import date
 
@@ -666,3 +667,178 @@ def test_what_a_copy_says_has_the_number_with_the_right_word(cl, there, monkeypa
     said = _read_back(cl, there, monkeypatch, meanwhile)[1]["message"]
     assert said.startswith("Copied 2 folders in ") and " s, but 2 files read back differently: X15/Docs/" in said, said
     assert _history(cl, "Copied")[0] == "Copied 2 folders off-site"
+
+
+# ---------------------------------------------------------------- a hold that comes while a folder is copied
+PROGRAM = '''#!%s
+"""Stands in for the program rclone, for what OneNAS does with the program itself. Copying takes as long as does.json says,
+unless it's told to end; everything else answers at once."""
+import json, os, signal, sys, time
+here, args = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
+does = json.load(open(os.path.join(here, "does.json")))
+with open(os.path.join(here, "asked"), "a") as f:
+    f.write(args[0] + "\\n")
+if args[0] == "obscure":
+    print("obscured")
+    sys.exit(0)
+if args[0] in ("sync", "copy"):
+    def told(*_):
+        open(os.path.join(here, "told to end"), "w").close()
+        sys.exit(1)
+    signal.signal(signal.SIGTERM, told)
+    with open(os.path.join(here, "copying"), "w") as f:
+        f.write(str(os.getpid()))
+    until = time.time() + does["takes"]
+    while time.time() < until:
+        time.sleep(0.02)
+sys.stdout.write(does.get("out", ""))
+sys.stderr.write(does.get("err", ""))
+sys.exit(does.get("code", 0))
+'''
+
+
+class Program:
+    """The stand-in program, first on the path, and what's known of what it did."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.at = tmp_path / "bin"
+        self.at.mkdir()
+        (self.at / "rclone").write_text(PROGRAM % sys.executable)
+        (self.at / "rclone").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{self.at}{os.pathsep}{os.environ['PATH']}")
+        self.does(takes=0)
+
+    def does(self, **what):
+        (self.at / "does.json").write_text(json.dumps(what))
+
+    def asked(self):
+        return (self.at / "asked").read_text().split() if (self.at / "asked").exists() else []
+
+    def copying(self):
+        """Its process number, once it has begun to copy."""
+        return (self.at / "copying").exists() and int((self.at / "copying").read_text() or 0)
+
+    def told_to_end(self):
+        return (self.at / "told to end").exists()
+
+
+@pytest.fixture()
+def program(cl, there, monkeypatch, tmp_path):
+    """OneNAS's own way of running rclone (not test_fixes_x15's stand-in for it), with a program of that name to run."""
+    from onenas import offsite, offsite_files
+    monkeypatch.setattr(offsite, "_rclone", there.real)
+    monkeypatch.setattr(offsite, "ASKS_EVERY", 0.05, raising=False)
+    monkeypatch.setattr(offsite_files, "restore_check", lambda fs: {"ok": True, "checked": 0, "bad": []})
+    return Program(monkeypatch, tmp_path)
+
+
+def _copy_in_the_background():
+    """Tonight's copy, in a thread of its own. Gives back the thread and where its answer goes."""
+    from onenas import offsite_files
+    went: list = []
+    t = threading.Thread(target=lambda: went.append(offsite_files.run(None, force=True)), daemon=True)
+    t.start()
+    return t, went
+
+
+A_LOT = "300 files changed or disappeared in the last hour (0 gone)."
+
+
+def _hold(on=True):
+    from onenas import changes, db
+    with db.connect() as c:
+        changes.hold(c, A_LOT) if on else changes.release(c)
+
+
+def test_a_hold_that_comes_while_a_folder_is_copied_ends_the_copying(cl, program):
+    """A big folder takes hours. The hold was looked for before each folder, so the one under way went on to its end, replacing
+    good copies by what had just changed all at once; only the next one waited."""
+    from onenas import db
+    program.does(takes=6)
+    t, went = _copy_in_the_background()
+    try:
+        assert _until(program.copying)
+        _hold()
+        t.join(3)
+        assert not t.is_alive(), "three seconds after the hold came, the folder is still being copied"
+        assert went == [None] and program.told_to_end()             # told, not killed: rclone gives up the upload it's in the middle of
+        st = cl.get("/api/offsite/files").json()["status"]
+        assert (st["state"], st["message"]) == ("held", "On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on.")
+        assert program.asked() == ["obscure", "sync"]               # and nothing after it: the nights kept there stay
+        with db.connect() as c:
+            assert db.get_state(c, "files_offsite_day") is None
+        # once it's lifted, the folder is copied from where it was, and the night ends as any other
+        _hold(False)
+        program.does(takes=0)
+        t, went = _copy_in_the_background()
+        t.join(10)
+        assert went == [True] and cl.get("/api/offsite/files").json()["status"]["message"].startswith("Copied 1 folder in ")
+        assert program.asked()[2:] == ["obscure", "sync", "obscure", "lsf"]
+    finally:
+        t.join(15)
+
+
+def test_a_hold_thats_lifted_again_at_once_doesnt_leave_the_folder_half_copied(cl, program, monkeypatch):
+    """rclone was ended for a hold, and by the time OneNAS looks, somebody has said that it's fine: the folder is copied after all,
+    and the page doesn't go on saying that it's being copied with nobody at it."""
+    from onenas import offsite_files
+    held, looks = offsite_files._held, []
+
+    def lifted_by_then(conn):
+        looks.append(1)
+        if program.told_to_end():
+            _hold(False)
+            program.does(takes=0)
+        return held(conn)
+    monkeypatch.setattr(offsite_files, "_held", lifted_by_then)
+    program.does(takes=6)
+    t, went = _copy_in_the_background()
+    try:
+        assert _until(program.copying)
+        _hold()
+        t.join(5)
+        assert not t.is_alive() and went == [True] and program.asked().count("sync") == 2
+        assert cl.get("/api/offsite/files").json()["status"]["state"] == "done"
+    finally:
+        t.join(15)
+
+
+def test_over_sftp_the_folder_under_way_is_copied_to_its_end(cl, program, monkeypatch):
+    """There rclone writes straight into the file: one that's cut off in the middle would stay in the copy as half of itself."""
+    from onenas import config
+    for k, v in (("OFFSITE_KIND", "sftp"), ("OFFSITE_HOST", "nas.example"), ("OFFSITE_USER", "me")):
+        monkeypatch.setattr(config, k, v)
+    program.does(takes=1.5)
+    t, went = _copy_in_the_background()
+    try:
+        assert _until(program.copying)
+        _hold()
+        t.join(8)
+        assert not t.is_alive() and went == [None] and not program.told_to_end()
+        assert program.asked() == ["obscure", "obscure", "sync"]    # the old nights stay, here too
+        assert cl.get("/api/offsite/files").json()["status"]["state"] == "held"
+    finally:
+        t.join(15)
+
+
+def test_an_rclone_that_may_be_stopped_answers_as_any_other(cl, program):
+    """What it says, why it failed and that it took too long come out the same whichever way it's run."""
+    from onenas import offsite
+    never = lambda: False
+    with offsite.stopped_when(never):
+        program.does(takes=0, out="2026-12-23/\n2026-12-24/\n")
+        assert offsite._rclone(["lsf", "files:versions"]) == "2026-12-23/\n2026-12-24/\n"
+        program.does(takes=0, code=3, err="2026/12/25 03:00:00 ERROR : : error listing: directory not found\n")
+        with pytest.raises(offsite.NotThere):
+            offsite._rclone(["lsf", "files:versions"])
+        program.does(takes=0.3, code=1, err="2026/12/25 03:00:00 ERROR : a.txt: Failed to copy: permission denied\n")
+        with pytest.raises(RuntimeError, match="^a.txt: Failed to copy: permission denied$"):
+            offsite._rclone(["sync", "/here", "files:current/X15/Docs"])
+        program.does(takes=8)
+        with pytest.raises(offsite.Slow, match="so OneNAS stopped waiting"):
+            offsite._rclone(["sync", "/here", "files:current/X15/Docs"], timeout=1)
+        with pytest.raises(ProcessLookupError):                     # and it isn't left running
+            os.kill(program.copying(), 0)
+    # outside of it nothing is asked, and nothing is stopped
+    program.does(takes=0.3, out="done\n")
+    assert offsite._rclone(["sync", "/here", "files:current/X15/Docs"]) == "done\n"
