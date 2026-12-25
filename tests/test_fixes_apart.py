@@ -99,3 +99,67 @@ def test_an_albums_card_is_of_the_files_its_page_shows(cl):
     assert ann.put(f"/api/albums/{smart}", json={"cover": boat}).status_code == 200
     assert ann.put(f"/api/albums/{smart}/share", json={"users": [bob]}).status_code == 200
     assert card(ann, smart) == (0, boat, boat) and card(bobs, smart) == (0, None, None)
+
+
+# ---------------------------------------------------------------- an account with another name
+def _get(link):
+    """A page of a link, for somebody who isn't signed in."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    return TestClient(api.app).get("/s/" + link["url"].rsplit("/", 1)[1])
+
+
+def test_what_was_shared_of_a_private_folder_is_still_of_that_folder_under_another_name(cl):
+    """A private folder has its account's name, and follows when that changes. What was shared or linked of it, locked in
+    it or filed into it stayed behind under the old name: lost to that account, and open to the same people again as soon
+    as another account got the old name and made a folder called the same."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    uid, bob = _account(cl, "Ann_B"), _account(cl, "Bob")
+    ann, bobs = _signin("Ann_B"), _signin("Bob")
+    boat, letter = _photo("Users/Ann_B/Trip/boat.jpg"), _file("Users/Ann_B/Post/letter.txt")
+    _file("Users/Ann_B/Safe/will.txt")
+    _account(cl, "Ann-B")                                       # a name that is nearly that one
+    near = _signin("Ann-B")
+    _file("Users/Ann-B/Trip/hers.txt")
+    for who, path in ((ann, "Users/Ann_B/Trip"), (near, "Users/Ann-B/Trip"), (cl, "Users/Ann_B/Post")):
+        assert who.post("/api/shared/folders", json={"path": path, "users": [bob]}).status_code == 200
+    links = [who.post("/api/shares", json={"path": "Users/Ann_B/Post"}).json() for who in (ann, cl)]
+    key = ann.post("/api/phone", json={"name": "Phone", "folder": "Users/Ann_B/Sent"}).json()["key"]
+    assert cl.post("/api/locked", json={"path": "Users/Ann_B/Safe"}).status_code == 200
+    assert cl.post("/api/rules", json={"name": "Slips", "pattern": "payslip", "target_folder": "Users/Ann_B/Slips"}).status_code == 200
+    assert cl.post("/api/automations", json={"name": "Slips", "match": {"pattern": "payslip", "folder": "Users/Ann_B/Sent"},
+                                             "actions": {"folder": "Users/Ann_B/Slips"}}).status_code == 200
+
+    assert cl.put(f"/api/accounts/{uid}", json={"name": "Ann"}).status_code == 200              # she stays signed in
+    _account(cl, "Ann_B")                                                                         # the next one of that name
+    other, scan, slip = _file("Users/Ann_B/Trip/other.jpg"), _file("Users/Ann_B/Post/scan.txt"), _file("Users/Ann_B/Slips/x.txt")
+    assert sorted(f["path"] for f in bobs.get("/api/shared").json()["folders"]) == ["Users/Ann-B/Trip", "Users/Ann/Post", "Users/Ann/Trip"]
+    assert [bobs.get(f"/api/items/{i}").status_code for i in (boat, letter, other, scan, slip)] == [200, 200, 404, 404, 404]
+    assert [f["path"] for f in ann.get("/api/shared").json()["mine"]] == ["Users/Ann/Trip"]
+    assert _signin("Ann_B").get("/api/shared").json()["mine"] == []
+    for page in map(_get, links):
+        assert page.status_code == 200 and "letter.txt" in page.text and "scan.txt" not in page.text
+    sent = TestClient(api.app).post("/api/send?name=day.txt", content=b"x", headers={"Authorization": f"Bearer {key}"})
+    assert sent.status_code == 200 and os.listdir(os.path.join(_root(), "Users/Ann/Sent")) == ["day.txt"]
+    # what's locked is locked, and what's filed goes to her
+    assert cl.get("/api/locked").json()["folders"] == ["Users/Ann/Safe"]
+    assert "Safe" not in ann.get("/api/browse", params={"path": "Users/Ann"}).text
+    assert [r["target_folder"] for r in cl.get("/api/rules").json()] == ["Users/Ann/Slips"]
+    assert [(a["match"]["folder"], a["actions"]["folder"]) for a in cl.get("/api/automations").json()] == [("Users/Ann/Sent", "Users/Ann/Slips")]
+
+
+def test_a_deleted_accounts_folder_isnt_open_to_anybody_any_more(cl):
+    """The links an account made end with it. What it shared with other accounts went on, also when somebody new got
+    the name and the folder, who wasn't told and couldn't end it."""
+    uid, bob = _account(cl, "Ann"), _account(cl, "Bob")
+    boat, plan = _photo("Users/Ann/Trip/boat.jpg"), _file("Apart/plan.txt")
+    bobs = _signin("Bob")
+    assert _signin("Ann").post("/api/shared/folders", json={"path": "Users/Ann/Trip", "users": [bob]}).status_code == 200
+    vic = _account(cl, "Vic", folders=["Apart/Vic"])
+    assert cl.post("/api/shared/folders", json={"path": "Apart", "users": [bob, vic]}).status_code == 200
+    assert bobs.get(f"/api/items/{boat}").status_code == 200 == _signin("Vic").get(f"/api/items/{plan}").status_code
+    assert cl.delete(f"/api/accounts/{uid}").status_code == 200
+    _account(cl, "Ann")
+    assert [f["path"] for f in bobs.get("/api/shared").json()["folders"]] == ["Apart"]               # what the owner shared stays
+    assert bobs.get(f"/api/items/{boat}").status_code == 404 and _signin("Vic").get(f"/api/items/{plan}").status_code == 200

@@ -10,6 +10,7 @@ What each account may call is an allowlist: anything not listed is refused, so a
 closed to other accounts until it is added here."""
 import contextvars
 import functools
+import json
 import logging
 import os
 import posixpath
@@ -393,12 +394,21 @@ def in_view(conn, *paths):
 
 
 def _home_renamed(conn, old: str, new: str) -> None:
-    """A home folder has another name now: what's written down of the files that were in it follows, as the index
-    does. By these paths an account is shown what it put in the Trash, moved, or has waiting in Review. Left as they
-    were, it would lose sight of all that, and who gets the old name next would see it."""
+    """A home folder has another name now: what's written down of it and of the files that were in it follows, as the
+    index does. By these paths an account is shown what it put in the Trash, moved, or has waiting in Review, and a
+    folder is shared, linked to, filed into or locked. Left as they were, it would lose all that, and who gets the old
+    name next would have it."""
+    from . import locked, rules
+    follow = (new, len(old) + 1, _esc(old) + "/%")
+    conn.execute("DELETE FROM folder_shares WHERE path || '/' LIKE %s", (_esc(new) + "/%",))        # of an earlier folder with that name
     for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path"),
-                       ("upload_links", "folder")):
-        conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", (new, len(old) + 1, _esc(old) + "/%"))
+                       ("upload_links", "folder"), ("shares", "path"), ("folder_shares", "path"), ("device_keys", "folder"), ("rules", "target_folder")):
+        conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", follow)
+    for col in ("match", "actions"):
+        conn.execute(f"""UPDATE automations SET {col} = jsonb_set({col}, '{{folder}}', to_jsonb(%s || substr({col}->>'folder', %s)))
+                         WHERE ({col}->>'folder') || '/' LIKE %s""", follow)
+    db.set_state(conn, "locked_folders", json.dumps(sorted(new + f[len(old):] if f"{f}/".startswith(f"{old}/") else f for f in locked.folders(conn))))
+    rules.invalidate()
 
 
 # ---------------------------------------------------------------- the owner manages accounts
@@ -546,6 +556,7 @@ def delete_account(uid: int, request: Request):
         r = c.execute("DELETE FROM users WHERE id = %s RETURNING name", (uid,)).fetchone()
         for t in ("shares", "upload_links") if r else ():      # so a new account with this name doesn't bring them back
             c.execute(f"UPDATE {t} SET revoked_at = now() WHERE created_by = %s AND revoked_at IS NULL", (r["name"],))
+        c.execute("DELETE FROM folder_shares WHERE from_who = %s", (f"user:{uid}",))        # nor have its folder open to others
     if r:
         activity.log("security", f"Deleted the account {r['name']}", request)
     return {"ok": True}
