@@ -255,7 +255,7 @@ def resolve_duplicates(body: dict = Body(...)):
             try:
                 moved.append(aside.move(r, [k]))
             except (organize.MoveError, OSError) as e:
-                failed.append({"id": rid, "error": str(e)})
+                failed.append({"id": rid, "error": getattr(e, "strerror", None) or str(e)})
     return {"moved": moved, "failed": failed}
 
 
@@ -319,5 +319,5 @@ def resolve_folder(body: dict = Body(...)):
             try:
                 moved.append(aside.move(r, kept))
             except (organize.MoveError, OSError) as e:
-                failed.append({"id": r["id"], "error": str(e)})
+                failed.append({"id": r["id"], "error": getattr(e, "strerror", None) or str(e)})
     return {"moved": moved, "failed": failed}

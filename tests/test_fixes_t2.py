@@ -568,6 +568,19 @@ def test_one_that_cant_be_put_back_waits_in_the_trash(cl, monkeypatch):
     assert _read(POOL) == PHOTO + b"beach.jpg"
 
 
+@pytest.mark.parametrize("road", ROADS)
+def test_why_a_copy_couldnt_be_moved_is_said_in_words(cl, monkeypatch, road):
+    from onenas import organize
+    _real_file(KEEP, PHOTO), _real_file(GOES, PHOTO)
+
+    def full(src, dst):
+        raise OSError(28, "No space left on device", _full(src), None, _full(dst))
+    monkeypatch.setattr(organize, "_move", full)
+    n, said = _aside(cl, road, KEEP, GOES)
+    # the page shows this: not the number of the error, nor where the folders are inside OneNAS's container
+    assert n == 0 and said.removeprefix(GOES + ": ") == "No space left on device" and _there(KEEP, GOES) == [KEEP, GOES]
+
+
 def test_a_second_name_for_a_file_is_no_copy_of_it(cl):
     a, b = "T2/Downloads/film.mkv", "T2/Films/The film.mkv"
     one = _real_file(a, b"a film, there once")
