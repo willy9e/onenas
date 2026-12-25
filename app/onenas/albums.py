@@ -20,11 +20,15 @@ from psycopg.types.json import Jsonb
 from . import accounts, db, delivery, organize, sensitive, thumbs
 
 router = APIRouter()
-SMART_KEYS = ("q", "kind", "category", "tag", "folder", "ext", "date_from", "date_to", "doc_type", "correspondent", "person", "sort")
+# The parts of a search an album can go by: every filter the Search page can set, and its order. A part that is missing
+# here is dropped without a word when a search is kept as an album (the sizes were: "Large videos" held every video).
+SMART_KEYS = ("q", "kind", "category", "tag", "folder", "ext", "date_from", "date_to", "size_min", "size_max", "doc_type", "correspondent",
+              "person", "sort")
 SMART_MOST = 200        # characters in one part of a smart album's search
 # What each part is called, when a person has to be told which one
 SMART_PART = {"q": "The words to look for", "kind": "The list of kinds", "category": "The list of categories", "tag": "The list of tags",
               "folder": "The folder's path", "ext": "The file type", "date_from": "The first day", "date_to": "The last day",
+              "size_min": "The smallest size", "size_max": "The largest size",
               "doc_type": "The list of document types", "correspondent": "The list of senders", "person": "The list of people", "sort": "The order"}
 
 
@@ -120,17 +124,23 @@ def _rule(smart: dict[str, Any]) -> dict[str, str]:
     """A smart album's search as a request gives it, down to the parts that say something. A part that is
     too long is refused, not cut: a list cut short ends in the middle of a tag or a name, and the album
     would quietly look for something nobody asked for."""
+    from .routes.common import _mb
     rule = {k: str(v) for k, v in smart.items() if k in SMART_KEYS and v is not None and str(v).strip()}
     for k, v in rule.items():
         if len(v) > SMART_MOST:
             raise HTTPException(400, f"{SMART_PART[k]} can't be longer than {SMART_MOST} characters in a smart album")
+    for k in ("size_min", "size_max"):      # one that can't be read is refused now: kept, the album would answer that at every opening
+        if k in rule:
+            _mb(rule, k)
     return rule
 
 
 def _looks_for(rule: dict[str, str]) -> bool:
     """Whether a smart album's search names anything to find. An order alone doesn't, nor does the top
-    folder or a list with nothing in it (","): the album would hold every file the account can see."""
-    return any(organize.safe_rel(v) if k == "folder" else k == "q" or v.replace(",", " ").strip()
+    folder, a list with nothing in it (",") or a smallest size of nothing: the album would hold every file
+    the account can see."""
+    from .routes.common import _mb
+    return any(organize.safe_rel(v) if k == "folder" else _mb(rule, k) > 0 if k == "size_min" else k == "q" or v.replace(",", " ").strip()
                for k, v in rule.items() if k != "sort")
 
 

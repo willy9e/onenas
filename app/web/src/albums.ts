@@ -8,8 +8,10 @@ import { S, onPage, sameAddress, view } from "./state";
 
 const browseLink = (p: string) => `#/browse/${p.split("/").map(encodeURIComponent).join("/")}`;
 const A: { page?: AlbumPage; shown: number; users?: { id: number; name: string }[] } = { shown: 0 };
+// Every filter of the Search page (FILTER_KEYS in search.ts) is here, as in the NAS's SMART_KEYS: one that's missing is
+// left out of the album without a word (the sizes were: "Large videos" kept as an album held every video)
 const SMART_LABEL: Record<string, string> = { q: "words", kind: "kind", category: "category", tag: "tag", folder: "folder", ext: "type", date_from: "from",
-  date_to: "to", doc_type: "document type", correspondent: "from", person: "person", sort: "order" };
+  date_to: "to", size_min: "at least", size_max: "at most", doc_type: "document type", correspondent: "from", person: "person", sort: "order" };
 
 function cover(a: AlbumCard) {
   const src = a.cover ? (a.mine ? `/api/thumb/${a.cover}` : `/api/albums/${a.id}/thumb/${a.cover}`) : "";
@@ -49,7 +51,7 @@ async function viewAlbum(id: number, more = false) {
   if (!more) { A.page = d; A.shown = 0; } else if (A.page) A.page.items.push(...d.items);
   A.shown += d.items.length;
   const a = d.album, p = A.page ?? d;
-  const smart = a.smart ? Object.entries(a.smart).filter(([k]) => k !== "sort").map(([k, v]) => `<span class="chip">${esc(SMART_LABEL[k] ?? k)}: ${esc(k === "person" ? "someone" : v)}</span>`).join(" ") : "";
+  const smart = a.smart ? Object.entries(a.smart).filter(([k]) => k !== "sort").map(([k, v]) => `<span class="chip">${esc(SMART_LABEL[k] ?? k)}: ${esc(k === "person" ? "someone" : k === "size_min" || k === "size_max" ? `${v} MB` : v)}</span>`).join(" ") : "";
   view().innerHTML = `<div class="toolbar"><a href="#/albums"><button class="sm ghost">${icon("back")} Albums</button></a><h2 style="margin:0">${esc(a.name)}</h2>
       <span class="muted small">${d.total.toLocaleString()} file${d.total === 1 ? "" : "s"}${a.shared_by ? ` · shared by ${esc(a.shared_by)}` : ""}</span>
       <span class="right row">${a.mine ? `<button class="sm" data-act="albumShare" data-id="${id}">${icon("users")} Share${d.shared_with.length ? ` (${d.shared_with.length})` : ""}</button><button class="sm" data-act="albumRename" data-id="${id}">Rename</button>` : ""}

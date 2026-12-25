@@ -311,3 +311,40 @@ def test_a_percent_sign_typed_into_search_is_looked_for_as_it_stands(cl):
     _file("X5/Tax_2025/a.txt")
     _file("X5/Tax 2025/b.txt")
     assert [f["path"] for f in offered("tax_2025")["folders"]] == ["X5/Tax_2025"]  # the other one alone
+
+
+# ---------------------------------------------------------------- Smart albums: a search's size limit
+def _sized(rel, mb):
+    """A file as the index has it, of so many megabytes."""
+    return _copy(rel, "s-" + rel, size=int(mb * 1024 * 1024))
+
+
+def test_a_smart_album_keeps_the_size_limit_of_its_search(cl):
+    """A search with a size limit, kept as a smart album, lost the limit without a word: "Large videos" from the
+    Analytics page, saved as an album, held every video there is."""
+    for rel, mb in (("X5/V/film.mkv", 2000), ("X5/V/talk.mov", 1500), ("X5/V/clip.mp4", 3), ("X5/V/notes.txt", 1), ("X5/V/huge.iso", 4000)):
+        _sized(rel, mb)
+    large = {"kind": "video", "size_min": "1024", "sort": "largest"}             # the link on Analytics: #/search?kind=video&size_min=1024&sort=largest
+    aid = cl.post("/api/albums", json={"name": "Large videos", "smart": large}).json()["id"]
+    got = cl.get(f"/api/albums/{aid}").json()
+    assert got["album"]["smart"] == large
+    assert ([i["name"] for i in got["items"]], got["total"]) == (["film.mkv", "talk.mov"], 2)          # clip.mp4 was in it too
+    # the other end, and both
+    small = cl.post("/api/albums", json={"name": "Small", "smart": {"size_max": "5", "sort": "name"}}).json()["id"]
+    assert [i["name"] for i in cl.get(f"/api/albums/{small}").json()["items"]] == ["clip.mp4", "notes.txt"]
+    assert cl.put(f"/api/albums/{aid}", json={"smart": {"size_min": "1.5", "size_max": "1800", "sort": "name"}}).status_code == 200
+    assert [i["name"] for i in cl.get(f"/api/albums/{aid}").json()["items"]] == ["clip.mp4", "talk.mov"]
+
+    # a size that can't be read isn't kept: the album would answer that at every opening
+    for bad in ("big", "1,5", "nan", "1e999"):
+        r = cl.post("/api/albums", json={"name": "Odd", "smart": {"kind": "video", "size_min": bad}})
+        assert r.status_code == 400 and r.json()["detail"].startswith("size_min isn't a number"), (bad, r.text)
+        r = cl.put(f"/api/albums/{aid}", json={"name": "Renamed", "smart": {"kind": "video", "size_max": bad}})
+        assert r.status_code == 400 and r.json()["detail"].startswith("size_max isn't a number"), (bad, r.text)
+    # nor is "at least nothing" something to look for: that's every file
+    for nothing in ({"size_min": "0"}, {"size_min": "0.0000001", "sort": "largest"}, {"size_min": "-3"}):
+        r = cl.post("/api/albums", json={"name": "All", "smart": nothing})
+        assert (r.status_code, r.json()["detail"]) == (400, "A smart album needs something to look for"), nothing
+    assert cl.post("/api/albums", json={"name": "Empty files", "smart": {"size_max": "0"}}).status_code == 200      # that does say something
+    assert sorted(a["name"] for a in cl.get("/api/albums").json()) == ["Empty files", "Large videos", "Small"]
+    assert cl.get(f"/api/albums/{aid}").json()["album"]["smart"] == {"size_min": "1.5", "size_max": "1800", "sort": "name"}
