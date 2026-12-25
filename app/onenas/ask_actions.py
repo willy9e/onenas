@@ -415,6 +415,7 @@ def undo(aid: int, request: Request):
                 c.execute("UPDATE ask_actions SET items = %s WHERE id = %s", (Jsonb(rest), aid))
         if not left:
             c.execute("UPDATE ask_actions SET undone_at = now() WHERE id = %s", (aid,))
-    activity.log("move" if a["kind"] == "move" else "settings",
-                 f"Undid an Ask change ({n:,} of {_files(n + len(skipped))})" if skipped else f"Undid an Ask change ({_files(n)})", request)
+    if n:
+        activity.log("move" if a["kind"] == "move" else "settings",
+                     f"Undid an Ask change ({n:,} of {_files(n + len(skipped))})" if skipped else f"Undid an Ask change ({_files(n)})", request)
     return {"undone": n, "skipped": skipped}

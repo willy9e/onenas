@@ -482,6 +482,15 @@ def test_ask_counts_files_in_words(cl):
     os.remove(_full("In/0.pdf"))
     r = _apply(cl, texts["move"], [ids[1]])
     assert (r["done"], r["failed"], r["message"]) == (0, 1, "Moved 0 files into Taxes") and len(_log()) == 8
+    # nor is taking a change back when nothing went back: it was taken off by hand since, or the file is gone
+    r = _apply(cl, texts["tag"], [ids[2]])
+    with_db("UPDATE items SET tags = '{}'")
+    assert _ok(cl.post(f"/api/ask/actions/{r['action_id']}/undo")) == {"undone": 0, "skipped": []}
+    r = _apply(cl, texts["move"], [ids[2]])
+    os.remove(_full(_path(ids[2])))
+    u = _ok(cl.post(f"/api/ask/actions/{r['action_id']}/undo"))
+    assert u["undone"] == 0 and len(u["skipped"]) == 1
+    assert _log()[8:] == [f"Ask: {one['tag']}", f"Ask: {one['move']}"]
 
 
 @pytest.mark.parametrize("ids", ["x", "12", ["x"], [None], [[1]], [{}], 5, {"a": 1}, True, [0], [-1], [2 ** 63], ["1e3"]], ids=str)
