@@ -371,6 +371,24 @@ def waiting(conn) -> int:
     return len(_waiting(db.get_state(conn, "notify_unsent"), datetime.now()))
 
 
+def tell(title, body, path="", event="test", priority="default") -> str:
+    """send() for an alert that's made between two rounds, the moment something happens: a backup that failed, files through
+    an upload link. One that no place takes just now is kept for the next round, as the round's own are. Hands back why it
+    has to wait, or ""."""
+    try:
+        send(title, body, path, event, priority)
+        return ""
+    except NotifyError as e:
+        log.warning("notification failed: %s", e)
+        why = str(e)
+    # Not among those the round keeps: it may be at it just now, in the other container, and writes those anew when it's done
+    with db.connect() as c:
+        c.execute("INSERT INTO state (key, value) VALUES ('notify_late', %s) "
+                  "ON CONFLICT (key) DO UPDATE SET value = concat_ws(',', state.value, EXCLUDED.value)",
+                  (json.dumps([title, body, path, event, priority, datetime.now().timestamp()]),))
+    return why
+
+
 def run(conn, now=None):
     """Called by the worker every few minutes. Returns how many messages went out."""
     if not enabled():
@@ -384,6 +402,8 @@ def run(conn, now=None):
         if d:
             msgs.append((*d, "digest", "default"))
             held = [m for m in held if m[3] != "digest"]               # an earlier day's summary that still waits has had its day
+    late = conn.execute("DELETE FROM state WHERE key = 'notify_late' RETURNING value").fetchone()       # what tell() kept since the last round
+    held += _waiting(f"[{late['value']}]" if late else None, now)
     # The new ones first, then those that wait. At the first that no place takes, the rest aren't tried in this round: each
     # would wait for its answer in turn. That one goes last: if it's the message itself they refuse, it isn't in the others' way
     line: list[tuple[Any, ...]] = [*((*m, None) for m in msgs), *held]

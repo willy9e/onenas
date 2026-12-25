@@ -209,9 +209,6 @@ def _tell(conn, link, who: str) -> None:
         return
 
     def go():
-        try:
-            notify.send("Files arrived", f"{who or 'Someone'} is sending files through “{link['title']}”. They're in {link['folder']}.",
-                        "#/browse/" + "/".join(quote(p) for p in link["folder"].split("/")), "upload")
-        except notify.NotifyError as e:
-            log.info("upload alert not sent: %s", e)
+        notify.tell("Files arrived", f"{who or 'Someone'} is sending files through “{link['title']}”. They're in {link['folder']}.",
+                    "#/browse/" + "/".join(quote(p) for p in link["folder"].split("/")), "upload")
     threading.Thread(target=go, daemon=True).start()

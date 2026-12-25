@@ -102,7 +102,7 @@ def watch(conn) -> str | None:
         hold(conn, text)
         text += " Off-site copies and clean-ups are on hold until you say it's fine."
     if notify.enabled() and "disk" in config.NOTIFY_EVENTS and notify._once(conn, "changes:mass", 6):
-        notify.send("Lots of files changed at once", text, "#/changes", "disk", "high")
+        notify.tell("Lots of files changed at once", text, "#/changes", "disk", "high")
     return text
 
 

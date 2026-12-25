@@ -242,6 +242,6 @@ def _tell(to, ip, ag):
     try:
         from . import notify
         if notify.enabled():
-            notify.send("OneNAS password reset", msg[:300], "#/settings/security", "signin", "high")
+            notify.tell("OneNAS password reset", msg[:300], "#/settings/security", "signin", "high")
     except Exception:
         pass

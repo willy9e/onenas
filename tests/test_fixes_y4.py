@@ -616,6 +616,71 @@ def test_a_daily_summary_that_still_waits_makes_way_for_the_next_days(cl, monkey
     assert [m for t, m in came if t == "OneNAS daily summary" and "couldn't be sent" in m] == []
 
 
+@pytest.mark.parametrize("url, at_once, later", [(AWAY, 0, 6), (BACK, 6, 0)])
+def test_nor_is_one_lost_that_goes_out_between_two_rounds(cl, monkeypatch, tmp_path, url, at_once, later):
+    """Some go out the moment something happens: lots of files changed at once, an off-site backup or copy that failed, a
+    password reset, files through an upload link, and an automation's. They were written down as told and lost the same way,
+    the off-site ones above all: the internet that's away is why the backup failed."""
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from onenas import changes, config, db, offsite, offsite_files, reset, uploads
+    _put_back(monkeypatch, *ALERTS)
+    at = datetime.now()
+    _place(cl, BACK, notify_digest_hour=(at.hour + 12) % 24, notify_events=["backup", "disk"])
+    assert _round(at) == (0, [])
+    _place(cl, url)
+
+    def no_internet(args, timeout=0):
+        raise RuntimeError("Couldn't reach the storage")
+    (tmp_path / "onenas-2026-12-21_0300.dump").write_bytes(b"x")
+    os.makedirs(f"{NAS}/Y4/Docs")
+    for what, name, value in [(offsite, "configured", lambda: True), (offsite, "BACKUP_DIR", str(tmp_path)), (offsite, "_rclone", no_internet),
+                              (config, "FILES_OFFSITE", ["Y4/Docs"]),
+                              (uploads, "threading", SimpleNamespace(Thread=lambda target, args=(), **kw: SimpleNamespace(start=lambda: target(*args))))]:
+        monkeypatch.setattr(what, name, value)
+    _duke(cl, notify=True)
+    with db.connect() as c:
+        c.execute("INSERT INTO file_events (kind, path) SELECT 'changed', 'Y4/' || g || '.docx.locked' FROM generate_series(1, 5) g")
+        assert "ransomware" in changes.watch(c)
+        changes.release(c)
+        uploads._tell(c, {"id": 1, "title": "Move-in photos", "folder": "Y4/In"}, "Anna")
+    assert offsite.send(None) is False and offsite_files.run(None, force=True) is False
+    reset._tell("", "192.168.1.9", "Firefox on Windows")
+    assert _batch() == 1
+    six = ["Duke", "Files arrived", "Lots of files changed at once", "Off-site backup failed", "Off-site copy problem", "OneNAS password reset"]
+    assert sorted(json.loads(h[2])["title"] for h in HOOKS) == six[:at_once]
+    # five minutes later the place can be reached: those that waited come, each once and saying when it's from
+    _place(cl, BACK)
+    n, came = _round(at + timedelta(minutes=5))
+    assert (n, sorted(t for t, _ in came)) == (later, six[:later])
+    assert all(m.endswith(": it couldn't be sent then.)") for _, m in came), came
+    assert _round(at + timedelta(minutes=10)) == (0, [])
+    # what the automation did, as History has it
+    assert _rows("SELECT detail FROM activity WHERE detail LIKE 'Automation%%'") == [{"detail": "Automation “Duke” on Y4/In/duke.pdf: " + (
+        "an alert" if at_once else "the alert didn't go out yet (webhook: Couldn't reach the notification service (ConnectionError))")}]
+
+
+def test_one_that_fails_while_a_round_is_at_it_isnt_lost_either(cl, monkeypatch):
+    """The web page's container and the other one both send alerts. A round writes down at its end what it has left."""
+    from datetime import datetime, timedelta
+    from onenas import notify
+    _put_back(monkeypatch, *ALERTS)
+    at = datetime.now()
+    _three_things(cl, at)
+    one = notify._send_one
+
+    def away(ch, title, *a):
+        if title == "NAS almost full":                      # the round has begun, and just now something else happens
+            notify.tell("Off-site backup failed", "Couldn't reach the storage", "#/settings/backups", "backup", "high")
+        raise notify.NotifyError("Couldn't reach the notification service")
+    monkeypatch.setattr(notify, "_send_one", away)
+    assert _round(at + timedelta(minutes=5)) == (0, [])
+    monkeypatch.setattr(notify, "_send_one", one)
+    n, came = _round(at + timedelta(minutes=10))
+    assert n == 4 and sorted(t for t, _ in came) == ["Call the landlord", "Lease ends in 3 days", "NAS almost full", "Off-site backup failed"]
+    assert _round(at + timedelta(minutes=15)) == (0, [])
+
+
 # ---------------------------------------------------------------- the test of the places for alerts
 def test_the_test_says_which_place_didnt_get_it(cl, monkeypatch):
     """With a second place added, "Send a test" answered "Sent. Check your phone." also when one of the two didn't get the

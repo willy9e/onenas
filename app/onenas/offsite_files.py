@@ -611,7 +611,7 @@ def _alert(conn, text):
     try:
         from . import notify
         if notify.enabled() and "backup" in config.NOTIFY_EVENTS and offsite._first(conn, "files_offsite:fail"):
-            notify.send("Off-site copy problem", text, "#/settings/backups", "backup", "high")
+            notify.tell("Off-site copy problem", text, "#/settings/backups", "backup", "high")
     except Exception:
         pass
 

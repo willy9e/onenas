@@ -183,12 +183,9 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
     if act.get("notify"):
         from . import notify
         if notify.enabled():
-            try:
-                notify.send(a["name"], f"{it['title'] or it['name']}" + (f": {note}" if note else "") + (f" ({'; '.join(said)})" if said else ""),
-                            f"#/search?open={it['id']}", "automation")
-                said.append("an alert")
-            except notify.NotifyError as e:
-                said.append(f"the alert didn't go out ({e})")
+            why = notify.tell(a["name"], f"{it['title'] or it['name']}" + (f": {note}" if note else "") + (f" ({'; '.join(said)})" if said else ""),
+                              f"#/search?open={it['id']}", "automation")
+            said.append(f"the alert didn't go out yet ({why})" if why else "an alert")
     text = "; ".join(said) or "nothing left to do"
     activity.log("move", f"Automation “{a['name']}” on {it['path']}: {text}"[:400], conn=conn, who="")
     return text[:300]

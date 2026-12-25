@@ -260,7 +260,7 @@ def send(conn, force=False):
     try:                 # after the lock: it can take a minute, and Send now is to start in the meantime
         from . import notify
         if notify.enabled() and "backup" in config.NOTIFY_EVENTS and _first(conn, "offsite:fail"):
-            notify.send("Off-site backup failed", why, "#/settings/backups", "backup", "high")
+            notify.tell("Off-site backup failed", why, "#/settings/backups", "backup", "high")
     except Exception:
         pass
     return False
