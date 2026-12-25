@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import stat
+import threading
 import time
 from contextlib import contextmanager
 
@@ -490,3 +491,144 @@ def test_a_folder_on_a_drive_of_its_own_goes_to_the_trash_and_back_with_all_that
     assert _kept() == ["_to_delete/T1/Drive/Box/a.jpg"] and _at("T1/Drive/Box/a.jpg") is None
     # and no copy that was only half way there is left anywhere, under the name it had until it was whole
     assert {n for _, ds, fs in os.walk(_full("")) for n in ds + fs if n.startswith(".onenas-")} <= {".onenas-versions"}
+
+
+def _days(monkeypatch, days):
+    """How long ago things came into the Trash, in days, as in test_fixes_s1.py. One that isn't named here is a file last
+    touched years ago, or a folder that has only just changed."""
+    from onenas import config, files
+
+    def when(full):
+        rel = os.path.relpath(full, os.path.realpath(config.DATA_ROOT))
+        return time.time() - 86400 * days.get(rel, 1000 if os.path.isfile(full) else 0)
+    monkeypatch.setattr(files, "_when", when)
+    return days
+
+
+def test_onenas_stopped_right_after_the_folders_row_was_written(cl, monkeypatch):
+    """The row that says a folder is in the Trash is written before the folder is moved (files.to_trash), and what's known
+    about its files is put aside before that too. Stopped right there, the folder is where it always was: started
+    again, OneNAS knows its files as before, tells nobody that they're gone, and the folder can go to the Trash, whole."""
+    from onenas import files, organize
+    a, b = _known("T1/Box/a.jpg"), _known("T1/Box/Deep/b.jpg")
+    before = {i: _knows(i) for i in (a, b)}
+    _run("INSERT INTO state (key, value) VALUES ('changes_since', '2026-01-01') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
+
+    def stopped(src, dst):
+        for t in ("moves", "trash_kept"):
+            _run(f"CREATE TABLE t1_{t} AS SELECT * FROM {t}")
+        raise RuntimeError("the server stopped here")
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(files, "_mv", stopped)
+            with pytest.raises(RuntimeError):
+                cl.post("/api/fs/trash", json={"folders": ["T1/Box"]})
+        for t in ("moves", "trash_kept"):                       # what was done after that wasn't when it was stopped
+            _run(f"DELETE FROM {t}")
+            _run(f"INSERT INTO {t} SELECT * FROM t1_{t}")
+    finally:
+        _run("DROP TABLE IF EXISTS t1_moves, t1_trash_kept")
+    row, = _rows("SELECT id, from_path, to_path FROM moves")
+    assert (row["from_path"], row["to_path"]) == ("T1/Box", "_to_delete/T1/Box") and len(_kept()) == 2 and not organize.busy()
+
+    files._stopped()
+    files._finish()
+    days = _days(monkeypatch, {})
+    assert files.empty_old() + files.empty_old() == 0           # twice: what's kept about a file that isn't there goes at the second look
+    _scan()
+    assert _listed(cl) == [] and _kept() == [] and _rows("SELECT 1 FROM file_events") == []
+    assert _at("T1/Box/a.jpg") == a and _at("T1/Box/Deep/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before
+    _trash(cl, folders=["T1/Box"])
+    assert _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True)]
+    days["_to_delete/T1/Box"] = 29
+    assert files.empty_old() == 0 and _restore(cl, "_to_delete/T1/Box") == ["T1/Box"]
+    assert {i: _knows(i) for i in (a, b)} == before and _kept() == []
+
+
+def test_the_same_folder_goes_to_the_trash_again_and_again(cl, monkeypatch):
+    """To the same place each time, with new rows in moves and new days, and its files are known each time it's back. A
+    second one of its name that goes in beside it has its own days, and its own files."""
+    from onenas import files
+    a = _known("T1/Box/a.jpg")
+    before, days = {a: _knows(a)}, _days(monkeypatch, {})
+    for _ in range(3):
+        _trash(cl, folders=["T1/Box"])
+        assert _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True)] and _kept() == ["_to_delete/T1/Box/a.jpg"] and files.empty_old() == 0
+        assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box"] and _at("T1/Box/a.jpg") == a and _knows(a) == before[a] and _kept() == []
+    _trash(cl, folders=["T1/Box"])
+    c = _known("T1/Box/c.jpg")
+    before[c] = _knows(c)
+    _trash(cl, folders=["T1/Box"])
+    assert _kept() == ["_to_delete/T1/Box (2)/c.jpg", "_to_delete/T1/Box/a.jpg"]
+    days.update({"_to_delete/T1/Box": 31, "_to_delete/T1/Box (2)": 2})      # the first one's days are over
+    assert files.empty_old() == 1 and _listed(cl) == [("_to_delete/T1/Box (2)", "T1/Box", True)] and _kept() == ["_to_delete/T1/Box (2)/c.jpg"]
+    assert _restore(cl, "_to_delete/T1/Box (2)") == ["T1/Box"] and _at("T1/Box/c.jpg") == c and _knows(c) == before[c]
+    days.clear()
+    _trash(cl, folders=["T1/Box"])                              # where the first one was, which is gone for good
+    assert _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True)] and files.empty_old() == 0
+    assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box"] and os.listdir(_full("T1/Box")) == ["c.jpg"] and _knows(c) == before[c]
+
+
+def test_a_name_that_ends_in_a_space_or_a_dot_is_known_again_too(cl):
+    """Such a name is a real one (organize.safe_rel, exact), and "Trip " is another folder than "Trip": each goes to the
+    Trash and comes back as itself, from the Trash page and with Undo, with what OneNAS knew about it."""
+    try:
+        _write("T1/try ./x ")
+    except OSError:
+        pytest.skip("this disk takes no such names")
+    a, b, c, d = (_known(f"T1/{n}") for n in ("Trip /a.jpg ", "Trip /Day 2./b.jpg", "Trip/c.jpg", "pic.jpg."))
+    before = {i: _knows(i) for i in (a, b, c, d)}
+    _trash(cl, d, folders=["T1/Trip "])
+    assert _listed(cl) == [("_to_delete/T1/Trip ", "T1/Trip ", True), ("_to_delete/T1/pic.jpg.", "T1/pic.jpg.", False)] and _at("T1/Trip/c.jpg") == c
+    assert _restore(cl, "_to_delete/T1/Trip /Day 2./b.jpg", "_to_delete/T1/pic.jpg.") == ["T1/Trip /Day 2./b.jpg", "T1/pic.jpg."]
+    undo, = _rows("SELECT id FROM moves WHERE to_path = '_to_delete/T1/Trip '")
+    os.rename(_full("T1/Trip "), _full("T1/aside"))             # the folder that was made for that one file
+    assert cl.post(f"/api/moves/{undo['id']}/undo").json() == {"path": "T1/Trip "}
+    os.rename(_full("T1/aside/Day 2."), _full("T1/Trip /Day 2."))
+    _trash(cl, folders=["T1/Trip"])
+    assert _restore(cl, "_to_delete/T1/Trip") == ["T1/Trip"]
+    assert [_at(f"T1/{n}") for n in ("Trip /a.jpg ", "Trip /Day 2./b.jpg", "Trip/c.jpg", "pic.jpg.")] == [a, b, c, d]
+    assert {i: _knows(i) for i in before} == before and _kept() == []
+
+
+def test_the_same_things_put_back_by_several_at_the_same_moment(cl, monkeypatch):
+    """Two people press "Put back", or one presses it twice. Each thing comes back once, under its own name, and is known;
+    who comes second hears that it isn't in the Trash any more, or got the rest."""
+    from onenas import files
+    a, b, i = _known("T1/Box/a.jpg"), _known("T1/Box/b.jpg"), _known("T1/pic.jpg")
+    before = {x: _knows(x) for x in (a, b, i)}
+    _trash(cl, i, folders=["T1/Box"])
+    real, said = files._mv, []
+    monkeypatch.setattr(files, "_mv", lambda src, dst: (time.sleep(0.3), real(src, dst)))
+    ask = lambda: said.append(cl.post("/api/trash/restore", json={"paths": ["_to_delete/T1/Box", "_to_delete/T1/pic.jpg"]}))
+    three = [threading.Thread(target=ask) for _ in range(3)]
+    for t in three:
+        t.start()
+    for t in three:
+        t.join(30)
+    assert len(said) == 3 and {r.status_code for r in said} <= {200, 404}
+    assert sorted(p for r in said if r.status_code == 200 for p in r.json()["paths"]) == ["T1/Box", "T1/pic.jpg"]
+    time.sleep(0.2)
+    files._finish()
+    assert sorted(os.listdir(_full("T1"))) == ["Box", "pic.jpg"] and _kept() == []
+    assert (_at("T1/Box/a.jpg"), _at("T1/Box/b.jpg"), _at("T1/pic.jpg")) == (a, b, i) and {x: _knows(x) for x in before} == before
+
+
+def test_a_folder_with_a_locked_one_in_it_goes_to_the_trash_and_back(cl):
+    """The owner may delete one, and what's in the locked folder stays unknown on the way: nothing about it is kept, and it
+    isn't in the index when it's back, while the files beside it are as they were."""
+    a, _ = _known("T1/Box/a.jpg"), _known("T1/Box/Private/p.jpg")
+    before = _knows(a)
+    assert cl.post("/api/locked", json={"path": "T1/Box/Private"}).status_code == 200
+    for way in ("the Trash page", "Undo"):
+        _trash(cl, folders=["T1/Box"])
+        _scan()
+        assert _kept() == ["_to_delete/T1/Box/a.jpg"] and os.path.isfile(_full("_to_delete/T1/Box/Private/p.jpg"))
+        if way == "Undo":
+            last = _rows("SELECT id FROM moves ORDER BY id DESC LIMIT 1")[0]["id"]
+            assert cl.post(f"/api/moves/{last}/undo").json() == {"path": "T1/Box"}
+        else:
+            assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box"]
+        _scan()
+        assert _at("T1/Box/a.jpg") == a and _knows(a) == before and _kept() == []
+        assert _rows("SELECT path FROM items") == [{"path": "T1/Box/a.jpg"}] and os.path.isfile(_full("T1/Box/Private/p.jpg"))
