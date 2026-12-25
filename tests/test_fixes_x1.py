@@ -35,16 +35,17 @@ def cl():
 
 # ---------------------------------------------------------------- two databases change places (backup/backup.sh)
 @contextlib.contextmanager
-def _meddled(nas, tmp_path, what):
+def _meddled(nas, tmp_path, what, which="ALLOW_CONNECTIONS false"):
     """The script's psql is another one for a while: `what` (a piece of shell) happens to the statements that change
-    the two databases' places, which are in $sql then. Whatever else the script asks goes to the real psql."""
+    the two databases' places (or to others: those with `which` in them), which are in $sql then. Whatever else the
+    script asks goes to the real psql."""
     bin_ = tmp_path / "meddled"
     bin_.mkdir(exist_ok=True)
     (bin_ / "psql").write_text(f"""#!/bin/sh
 real() {{ "{shutil.which("psql")}" "$@"; }}
 case "$*" in *"tc "*|*"Ac "*) real "$@"; exit ;; esac       # asked with -c: nothing comes on stdin
 sql=$(cat)
-case "$sql" in *"ALLOW_CONNECTIONS false"*) {what} ;; esac
+case "$sql" in *"{which}"*) {what} ;; esac
 printf '%s\\n' "$sql" | real "$@"
 """)
     (bin_ / "psql").chmod(0o755)
@@ -217,6 +218,26 @@ def test_a_name_that_cant_be_given_back_yet_is_given_back_later(nas, tmp_path):
         held.wait()
     nas.script()
     assert _both(nas) == ("abc", "")
+
+
+def test_with_no_database_at_all_it_says_so(nas):
+    """There's none that could have the name back, so there's nothing to wait for. It went on "changing places" for ever."""
+    nas.sql(f'DROP DATABASE "{nas.db}" WITH (FORCE)', "postgres")
+    said, _ = nas.script(nas.dump)
+    assert said["state"] == "failed" and "nothing was changed" in said["message"] and "does not exist" in said["message"], said
+    assert not (nas.st / "restore-swap").exists() and _both(nas) == ("", "")
+
+
+def test_a_backup_that_cant_be_told_to_wait_for_the_files_isnt_put_in_place(nas, tmp_path):
+    """A restored OneNAS doesn't scan before it's said that the files are here too. That's written into it just before
+    the two change places. When it couldn't be, they did so all the same, and OneNAS would have scanned at once and
+    forgotten every file that isn't here yet, with its tags."""
+    nas.add("d")
+    with _meddled(nas, tmp_path, "echo 'psql: error: FATAL:  the database system is in recovery mode' >&2; exit 2", "'move_waiting'"):
+        said, _ = nas.script(nas.dump)
+    assert said["state"] == "failed" and "nothing was changed" in said["message"] and "in recovery mode" in said["message"], said
+    assert _both(nas) == ("abcd", "")
+    assert nas.sql(f"SELECT count(*) FROM pg_database WHERE datname = '{nas.names[2]}'", "postgres") == "0"
 
 
 def test_what_an_older_version_left_in_the_middle_is_put_right(nas):

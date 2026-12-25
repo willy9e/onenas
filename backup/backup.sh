@@ -155,14 +155,14 @@ SQL
 # Open the door again, say how changing places ended, and clear away what isn't needed any more. Whether they did
 # is told by the number in the note, so also when this service was stopped in the middle: the loop below comes back
 # here for as long as there's a note. Returns 1 while the database doesn't answer, as just after a power cut, or while
-# the one that's to have its name back can't be given it.
+# the one that's to have its name back can't be given it. With none that could have it there's nothing to wait for.
 settle() {  # settle NUMBER restore|undo [ITEMS]. "-" for NUMBER: what there is to say has been said (cut_short)
   # An older version of this script changed the names one by one. What it left without its name gets it back.
   now=$(psql -d postgres -qAt 2>/dev/null <<SQL
 SELECT 'ALTER DATABASE "$before" RENAME TO "$PGDATABASE"' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$PGDATABASE') \gexec
 SELECT 'ALTER DATABASE "$new" RENAME TO "$before"' WHERE '$1 $2' = '- undo' AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$before') \gexec
 SELECT format('ALTER DATABASE %I WITH ALLOW_CONNECTIONS true', datname) FROM pg_database WHERE datname IN ('$PGDATABASE', '$before') AND NOT datallowconn \gexec
-SELECT oid FROM pg_database WHERE datname = '$PGDATABASE';
+SELECT coalesce((SELECT oid::text FROM pg_database WHERE datname = '$PGDATABASE'), (SELECT '' FROM pg_database WHERE datname = '$before'), 'none');
 SQL
 ) && [ -n "$now" ] || return 1
   if [ "$1" = "$now" ]; then
@@ -181,6 +181,15 @@ SQL
     esac
   fi
   rm -f "$ST/restore-swap"
+}
+
+# What has been restored so far can't be used: say why, and clear it away
+give_up() {  # give_up MESSAGE
+  dropdb --if-exists --force "$new" 2>/dev/null; cleared=$?
+  rstatus failed "$1"
+  # Postgres itself may have gone away in the middle of it (out of memory): then the loop below clears it when that's back
+  [ $cleared = 0 ] || note - restore
+  return 1
 }
 
 # Put a backup in place of what's here now (Settings -> Backups -> Move or restore). It's restored next
@@ -202,21 +211,20 @@ restore() {  # restore FILE | undo
   rstatus running "Restoring next to what's here now"
   dropdb --if-exists --force "$new" 2>/dev/null
   if ! createdb "$new" 2> "$ST/restore.log" || ! pg_restore --exit-on-error --no-owner --no-privileges -d "$new" "$file" 2> "$ST/restore.log"; then
-    dropdb --if-exists --force "$new" 2>/dev/null; cleared=$?
-    rstatus failed "The backup didn't restore, so nothing was changed: $(tail -c 200 "$ST/restore.log")"
-    # Postgres itself may have gone away in the middle of it (out of memory): then the loop below clears it when that's back
-    [ $cleared = 0 ] || note - restore
-    return 1
+    give_up "The backup didn't restore, so nothing was changed: $(tail -c 200 "$ST/restore.log")"; return
   fi
   n=$(psql -d "$new" -qAtc "SELECT count(*) FROM items" 2>> "$ST/restore.log" | tr -d ' ')
-  case "$n" in ''|*[!0-9]*) dropdb --if-exists --force "$new"; rstatus failed "That backup isn't from OneNAS, so nothing was changed."; return 1 ;; esac
+  case "$n" in ''|*[!0-9]*) give_up "That backup isn't from OneNAS, so nothing was changed."; return ;; esac
   # Until you say your files are here too: no scan (it would forget every file it can't find) and no
-  # off-site copy (it would clear out the copies there).
-  psql -d "$new" -q > /dev/null 2>> "$ST/restore.log" <<'SQL'
+  # off-site copy (it would clear out the copies there). One that doesn't know this isn't put in place.
+  if ! psql -d "$new" -q -v ON_ERROR_STOP=1 > /dev/null 2>> "$ST/restore.log" <<'SQL'
 INSERT INTO state (key, value) VALUES ('move_waiting', '1'), ('scan_requested', '0'),
   ('safety_hold', '{"at": "' || to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS+00:00') || '", "text": "Waiting for you to say your files are here, after a restore.", "by": "move"}')
   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 SQL
+  then
+    give_up "Couldn't put it in place, so nothing was changed: $(tail -c 200 "$ST/restore.log")"; return
+  fi
   rstatus running "Changing places" "$n"
   swap "$new" restore "$n"
 }
