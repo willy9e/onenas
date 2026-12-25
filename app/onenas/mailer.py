@@ -7,7 +7,7 @@ import base64
 import smtplib
 import ssl
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid
+from email.utils import make_msgid
 
 from . import config
 
@@ -68,9 +68,20 @@ def _connected(then):
         raise SendError(f"Couldn't send email through {host}:{port} ({type(e).__name__})")
 
 
+def _takes(s, sender, *others):
+    """Whether the server takes these addresses: one with a letter like ö in it is news to many of them."""
+    odd = next((a for a in (sender, *others) if not a.isascii()), None)
+    if odd and not s.has_extn("smtputf8"):
+        raise SendError(f"The email server doesn't take an address with a letter like ö in it, like {odd}. Use another one"
+                        + (" to send from (Settings → Security → Send as)." if odd == sender else "."))
+
+
 def sign_in():
     """Check the account works, without sending anything."""
-    _connected(lambda s: s.noop())
+    def then(s):
+        _takes(s, account()[4])
+        s.noop()
+    _connected(then)
 
 
 def send(to, subject, body):
@@ -78,9 +89,13 @@ def send(to, subject, body):
     if not (host and user and pw):
         raise SendError("Sending email isn't set up (Settings → Security → Password reset by email)")
     msg = EmailMessage()
-    msg["From"] = formataddr(("OneNAS", sender))
+    msg["From"] = f"OneNAS <{sender}>"
     msg["To"] = to
     msg["Subject"] = subject
     msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1] if "@" in sender else "onenas.local")
     msg.set_content(body)
-    _connected(lambda s: s.send_message(msg))
+
+    def then(s):
+        _takes(s, sender, to)
+        s.send_message(msg)
+    _connected(then)

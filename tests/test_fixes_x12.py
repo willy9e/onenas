@@ -861,7 +861,7 @@ def test_a_mail_folders_name_is_sent_the_way_imap_writes_it(typed, sent):
 
 
 class _Outbox(socketserver.StreamRequestHandler):
-    """The other way round: it takes mail to send."""
+    """The other way round: it takes mail to send. What it's asked is plain ASCII, unless it says that it takes more."""
     def handle(self):
         srv = self.server
 
@@ -869,36 +869,68 @@ class _Outbox(socketserver.StreamRequestHandler):
             self.wfile.write(x.encode() + b"\r\n")
         say("220 ready")
         for line in self.rfile:
-            cmd, *args = line.decode("ascii").split()
+            cmd, *args = line.decode("utf-8" if srv.utf8 else "ascii").split()
             if cmd.upper() == "EHLO":
                 say("250-here")
+                if srv.utf8:
+                    say("250-SMTPUTF8")
                 say("250 AUTH " + srv.offers)
             elif cmd.upper() == "AUTH":
                 ok = args[0] == "PLAIN" and base64.b64decode(args[1]) == f"\0{srv.user}\0{srv.password}".encode()
                 say("235 welcome" if ok else "535 no")
+            elif cmd.upper() == "DATA":
+                say("354 go on")
+                srv.taken.append(b"".join(iter(self.rfile.readline, b".\r\n")).decode())
+                say("250 ok")
             else:
                 say("221 bye" if cmd.upper() == "QUIT" else "250 ok")
 
 
-def test_email_goes_out_with_an_umlaut_in_the_password(monkeypatch):
+@pytest.fixture()
+def outbox(monkeypatch):
     """Left blank, the account for sending is the one for email import, with the same password."""
     from onenas import config, mailer
-    srv = _served(_Outbox, user="jörg@example.com", password="Käse & Brot", offers="LOGIN PLAIN")
-    for k, v in {"SMTP_HOST": "smtp.example.com", "SMTP_PORT": 465, "SMTP_USER": "", "SMTP_PASSWORD": "", "SMTP_FROM": "", "MAIL_USER": srv.user, "MAIL_PASSWORD": srv.password}.items():
+    srv = _served(_Outbox, user="jörg@example.com", password="Käse & Brot", offers="LOGIN PLAIN", utf8=False, taken=[])
+    for k, v in {"SMTP_HOST": "smtp.example.com", "SMTP_PORT": 465, "SMTP_USER": "", "SMTP_PASSWORD": "", "SMTP_FROM": "joerg@example.com", "MAIL_USER": srv.user, "MAIL_PASSWORD": srv.password}.items():
         monkeypatch.setattr(config, k, v)
     plain = mailer.smtplib.SMTP
     monkeypatch.setattr(mailer.smtplib, "SMTP_SSL", lambda host, port, **k: plain("127.0.0.1", srv.server_address[1], local_hostname="here", timeout=10))
-    try:
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_email_goes_out_with_an_umlaut_in_the_password(outbox):
+    from onenas import mailer
+    mailer.sign_in()
+    mailer.send("me@example.com", "Dein Code für OneNAS", "1234")
+    assert len(outbox.taken) == 1 and "From: OneNAS <joerg@example.com>" in outbox.taken[0]
+    outbox.offers = "CRAM-MD5"
+    with pytest.raises(mailer.SendError, match="a letter like ö"):
         mailer.sign_in()
-        srv.offers = "CRAM-MD5"
-        with pytest.raises(mailer.SendError, match="a letter like ö"):
-            mailer.sign_in()
-        srv.offers, srv.password = "PLAIN", "Käse & Bier"
-        with pytest.raises(mailer.SendError, match="didn't accept the user name or password"):
-            mailer.sign_in()
-    finally:
-        srv.shutdown()
-        srv.server_close()
+    outbox.offers, outbox.password = "PLAIN", "Käse & Bier"
+    with pytest.raises(mailer.SendError, match="didn't accept the user name or password"):
+        mailer.sign_in()
+
+
+def test_and_from_an_address_with_an_umlaut(outbox, monkeypatch):
+    """The user name is what it's sent from, unless there's another address under Send as. The sign-in worked, and sending
+    was an Internal Server Error."""
+    from onenas import config, mailer
+    monkeypatch.setattr(config, "SMTP_FROM", "")
+    outbox.utf8 = True
+    mailer.sign_in()
+    mailer.send("änna@example.com", "Code", "1234")
+    assert "From: OneNAS <jörg@example.com>" in outbox.taken[0] and "To: änna@example.com" in outbox.taken[0]
+    # and a server that has never heard of such addresses is named in plain words
+    outbox.utf8 = False
+    for what in (mailer.sign_in, lambda: mailer.send("me@example.com", "Code", "1234")):
+        with pytest.raises(mailer.SendError, match="a letter like ö in it, like jörg@example.com. .* Send as"):
+            what()
+    monkeypatch.setattr(config, "SMTP_FROM", "joerg@example.com")
+    with pytest.raises(mailer.SendError, match="like änna@example.com. Use another one.$"):
+        mailer.send("änna@example.com", "Code", "1234")
+    assert len(outbox.taken) == 1
 
 
 # ---------------------------------------------------------------- PDF forms and tools
