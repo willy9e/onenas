@@ -630,3 +630,80 @@ def test_the_test_says_which_place_didnt_get_it(cl, monkeypatch):
     says = _src("connections.ts")
     says = says[says.index("const answer = (t: TestResult, where: string)"):]
     assert "if (at) at.innerHTML = t.ok && !t.failed?.length ? `✓ ${esc(t.message)}` : `<span class=\"err\">${esc(t.message)}</span>`;" in says[:says.index("\n};\n")]
+
+
+# ---------------------------------------------------------------- automations beside Review
+def _batch():
+    """One round of the automations, as the intake container makes one: with a connection of its own."""
+    from onenas import automations, db
+    with db.connect() as c:
+        return automations.next_batch(c)
+
+
+def _duke(cl, name="duke.pdf", **does):
+    """A bill in Y4/In that the AI would put with the bills (it waits in Review), and an automation for files named so."""
+    for d in ("In", "Bills", "Filed"):
+        os.makedirs(f"{NAS}/Y4/{d}", exist_ok=True)
+    with open(f"{NAS}/Y4/In/{name}", "wb") as f:
+        f.write(b"a bill")
+    r = cl.post("/api/automations", json={"name": "Duke", "match": {"field": "name", "pattern": "duke"}, "actions": does})
+    assert r.status_code == 200, r.text
+    item = _file(f"Y4/In/{name}", title="Duke bill", size=6)
+    sid = _rows("""INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence)
+                   VALUES (%s, %s, %s, 'AI', 0.9) RETURNING id""", item, f"Y4/In/{name}", f"Y4/Bills/{name}")[0]["id"]
+    return item, sid
+
+
+def _in_review():
+    return {r["from_path"]: (r["to_path"], r["reason"]) for r in _rows("SELECT from_path, to_path, reason FROM suggestions WHERE status = 'pending'")}
+
+
+def test_an_automation_waits_while_a_files_suggestion_is_being_approved(cl, monkeypatch):
+    """Somebody approves a file's suggestion in Review, and the file is a long copy to another drive. At that moment the
+    automations get to the same file and take its waiting suggestion away for their own. The approval ended in a server
+    error although the file had moved, and History had no line to undo the move with."""
+    from onenas import organize
+    item, sid = _duke(cl, folder="Y4/Filed", review=True, add_tags=["duke"], remind_after=30)
+    real, met = organize._move, []
+
+    def slow(src, dst):
+        if not met:                                   # the copy is under way, and the automations get to the same file now
+            met.append(_batch())
+        return real(src, dst)
+    monkeypatch.setattr(organize, "_move", slow)
+    r = _quiet(cl).post(f"/api/suggestions/{sid}/approve", json={})
+    assert r.status_code == 200 and r.json() == {"to_path": "Y4/Bills/duke.pdf"}, (r.status_code, r.text[:200])
+    assert _rows("SELECT suggestion_id, from_path, to_path FROM moves") == [{"suggestion_id": sid, "from_path": "Y4/In/duke.pdf", "to_path": "Y4/Bills/duke.pdf"}]
+    assert os.path.exists(f"{NAS}/Y4/Bills/duke.pdf") and _rows("SELECT path, tags FROM items WHERE id = %s", item) == [{"path": "Y4/Bills/duke.pdf", "tags": []}]
+    # The automation left the file for its next round: none of what it does was done, and nothing is written down for it
+    assert met == [0] and _rows("SELECT * FROM reminders") == [] and _rows("SELECT * FROM automation_runs") == []
+    # Then it has its turn, each thing once. It is still a file of that name: its own move waits in Review now
+    assert _batch() == 1 and _batch() == 0
+    assert _in_review() == {"Y4/Bills/duke.pdf": ("Y4/Filed/duke.pdf", "Automation: Duke")}
+    assert _rows("SELECT tags FROM items WHERE id = %s", item) == [{"tags": ["duke"]}] and len(_rows("SELECT id FROM reminders")) == 1
+
+
+def test_nor_does_it_take_one_away_that_is_being_rejected(cl):
+    from onenas import db, organize
+    item, sid = _duke(cl, folder="Y4/Filed")
+    with db.connect() as person, organize._deciding(person, sid):
+        assert _batch() == 0 and _rows("SELECT * FROM automation_runs") == [] and list(_in_review()) == ["Y4/In/duke.pdf"]
+    # nobody is deciding any more: the automation moves the file itself, as it was told to
+    assert _batch() == 1 and _in_review() == {}
+    assert _rows("SELECT path FROM items WHERE id = %s", item) == [{"path": "Y4/Filed/duke.pdf"}] and os.path.exists(f"{NAS}/Y4/Filed/duke.pdf")
+    assert _rows("SELECT from_path, to_path FROM moves") == [{"from_path": "Y4/In/duke.pdf", "to_path": "Y4/Filed/duke.pdf"}]
+
+
+def test_an_automation_still_puts_its_own_suggestion_in_the_place_of_the_ais(cl, monkeypatch):
+    from onenas import organize
+    item, sid = _duke(cl, folder="Y4/Filed", review=True)
+    assert _batch() == 1
+    assert _in_review() == {"Y4/In/duke.pdf": ("Y4/Filed/duke.pdf", "Automation: Duke")} and _rows("SELECT id FROM suggestions WHERE id = %s", sid) == []
+    # and one that doesn't move files has no need to wait for Review: it tags the file while its suggestion is being approved
+    _rows("DELETE FROM automations RETURNING id")
+    item, sid = _duke(cl, "duke in may.pdf", add_tags=["duke"])
+    real, met = organize._move, []
+    monkeypatch.setattr(organize, "_move", lambda src, dst: (met.append(_batch()), real(src, dst))[1])
+    r = _quiet(cl).post(f"/api/suggestions/{sid}/approve", json={})
+    assert r.status_code == 200 and met == [1], (r.status_code, r.text[:200], met)
+    assert _rows("SELECT path, tags FROM items WHERE id = %s", item) == [{"path": "Y4/Bills/duke in may.pdf", "tags": ["duke"]}]

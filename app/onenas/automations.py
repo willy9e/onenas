@@ -123,6 +123,8 @@ def next_batch(conn) -> int:
                 try:
                     said = perform(conn, a, it)
                     done += 1
+                except Later:                     # nothing is written down for it: it has its turn at the next round
+                    continue
                 except Exception as e:
                     log.warning("automation %s on %s: %s", a["name"], it["path"], e)
                     said = f"Didn't work: {e}"[:300]
@@ -131,8 +133,26 @@ def next_batch(conn) -> int:
     return done
 
 
+class Later(Exception):
+    """Not now: somebody is deciding on this file's suggestion in Review at this moment."""
+
+
+def _make_way(conn, item_id: int) -> None:
+    """Take away what waits in Review for a file, for the automation's own move. Each under the suggestion's own lock
+    (organize._deciding): one that somebody is approving at this moment, a long copy to another drive, was taken away
+    under them. Their approval ended in a server error although the file had moved, with no line in History to undo it."""
+    for s in conn.execute("SELECT id FROM suggestions WHERE item_id = %s AND status = 'pending'", (item_id,)).fetchall():
+        try:
+            with organize._deciding(conn, s["id"]):
+                conn.execute("DELETE FROM suggestions WHERE id = %s AND status = 'pending'", (s["id"],))
+        except organize.MoveError:                # it is being approved or rejected right now
+            raise Later() from None
+
+
 def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
     act, said = a["actions"], []
+    if act.get("folder"):
+        _make_way(conn, it["id"])                 # first of all: when the file has to wait, nothing has been done to it yet
     if act.get("category") or act.get("add_tags"):
         conn.execute("""UPDATE items SET category = coalesce(%s, category), tags = (SELECT array(SELECT DISTINCT unnest(tags || %s::text[]))),
                         updated_at = now() WHERE id = %s""", (act.get("category"), act.get("add_tags") or [], it["id"]))
@@ -149,7 +169,6 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
     if act.get("folder"):
         d = it["doc_date"] or it["added_at"] or datetime.now()
         target = act["folder"].replace("{year}", f"{d:%Y}").replace("{month}", f"{d:%m}")
-        conn.execute("DELETE FROM suggestions WHERE item_id = %s AND status = 'pending'", (it["id"],))
         sid = organize.propose(conn, it, {"confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}",
                                           "named": True, "itself": not act.get("review")})
         if sid and not act.get("review"):
