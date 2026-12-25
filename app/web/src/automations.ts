@@ -3,6 +3,7 @@
 import type { Actions, Automation, Reminder } from "./types";
 import { $, $maybe, api, debounce, errText, esc, field, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { ensureFolderList } from "./search";
+import { stillOpen } from "./preview";
 import { S, onPage, view } from "./state";
 
 let list: Automation[] = [];
@@ -80,7 +81,7 @@ export async function remindersHTML(id: number, ends: string | null | undefined)
   return `${r.map(x => `<div class="row small">${icon("bell")}<span class="grow">${esc(x.text || "Reminder")} <span class="muted">${x.due ? fmtDate(x.due) : "once it has an end date"}${x.before_days != null ? ` (${x.before_days} days before it ends)` : ""}${x.sent_at ? " · sent" : ""}</span></span><button class="x" data-act="rmDrop" data-id="${x.id}" data-item="${id}" data-ends="${esc(ends ?? "")}" aria-label="Remove">${icon("x")}</button></div>`).join("")}
     <button class="sm" data-act="rmAdd" data-item="${id}" data-ends="${esc(ends ?? "")}">${icon("bell")} Remind me…</button>`;
 }
-const showReminders = async (id: number, ends: string) => { const b = $maybe("#pvrem"); if (b) b.innerHTML = await remindersHTML(id, ends); };
+const showReminders = async (id: number, ends: string) => { const b = stillOpen(id) ? $maybe("#pvrem") : null; if (b) b.innerHTML = await remindersHTML(id, ends); };
 
 export const actions = {
   auNew: () => form({ name: "", match: { ...M }, actions: {} }),

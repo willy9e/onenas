@@ -53,6 +53,7 @@ export function safetyHTML(vs: VersionsSummary | null) {
 export const actions = {
   verShow: el => guard(async () => {
     const id = Number(el.dataset.id), vs = await api<FileVersion[]>(`/api/items/${id}/versions`);
+    if (!stillOpen(id)) return;             // another file's details are open by now: its versions aren't these, and Put back is for this one
     $("#pvver").innerHTML = `<div class="list verlist">${vs.map(v => `<div class="it"><div class="grow"><div class="name small">${v.current ? "<b>Now</b>" : `Saved ${fmtDateTime(v.saved_at)}`}</div>
         <div class="path">${fmtBytes(v.size)}${v.mtime ? ` · dated ${fmtDateTime(v.mtime)}` : ""}</div></div>
         ${v.current ? "" : `<a class="btn sm" href="/api/items/${id}/versions/${v.id}/file" target="_blank" rel="noopener">${icon("eye")} Open</a>${canManage() ? `<button class="sm" data-act="verRestore" data-id="${id}" data-v="${v.id}">Put back</button>` : ""}`}</div>`).join("")}</div>`;

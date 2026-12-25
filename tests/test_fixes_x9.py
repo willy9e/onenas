@@ -236,6 +236,18 @@ def test_whats_typed_in_a_files_details_is_saved_to_that_file():
         assert "if (stillOpen(id)) await openPreview(id);" in part and part.count("openPreview(") == 1
 
 
+def test_what_comes_late_for_one_file_isnt_shown_in_another_ones_details():
+    """A file's earlier versions, and a reminder just added or taken off, came into the details of the file opened since. Put back,
+    there, put back the first file's version. (Tried in a browser.)"""
+    show = _part(_src("safety.ts"), "  verShow:", "\n  }),")
+    at = [show.index(x) for x in ("await api<FileVersion[]>", "if (!stillOpen(id)) return;", '$("#pvver").innerHTML = ')]
+    assert at == sorted(at)
+    assert 'const b = stillOpen(id) ? $maybe("#pvrem") : null; if (b) b.innerHTML = await remindersHTML(id, ends);' in _src("automations.ts")
+    # what the details ask for by themselves goes in the place that was drawn for it, if that's still on the page
+    opened = _part(_src("preview.ts"), "export async function openPreview(", "\n}\n")
+    assert all(f"{place}.isConnected" in opened for place in ("rem", "pf", "fw"))
+
+
 def test_what_lies_over_a_page_goes_when_another_one_opens():
     """Back is how a box is closed on a phone. It opened the page before and left the box lying on top of that one: Add a
     phone, a folder to pick, the photo on the screen, a page's own options. (Tried in a browser: thirteen of thirteen stayed.)"""
