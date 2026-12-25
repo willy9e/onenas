@@ -359,3 +359,16 @@ def test_a_pins_picture_fills_its_frame():
     theirs = next(s.strip() for s in theirs if "marker-pane img" in s)
     ours = re.search(r"^([^{}\n]*\.mthumb img)\{width:100%;height:100%", _static("app.css"), re.M)[1]
     assert weight(ours) > weight(theirs), (ours, theirs)
+
+
+# ---------------------------------------------------------------- Albums: choosing files
+def test_the_count_of_selected_files_in_an_album_goes_along():
+    """Ticking files in an album left "0 selected" above them, whichever way they were ticked: by the box or by the picture."""
+    js = _page("albums.ts")
+    shown = re.search(r'<span class="small" id="(\w+)">\$\{S\.sel\.size\} selected</span>', js)
+    assert shown, "nothing says where the count is"
+    tick = _between(js, "const tick = (", "\n};\n")
+    assert "S.sel.add(id)" in tick and "S.sel.delete(id)" in tick and f'"#{shown[1]}"' in tick and "`${S.sel.size} selected`" in tick
+    for act in ("albumOpen", "albumPick"):
+        part = _between(js, f"  {act}: ", "\n  album")
+        assert "tick(" in part and "S.sel.add(" not in part, act

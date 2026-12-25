@@ -1,7 +1,7 @@
 // Albums (picked by hand, or smart: a saved search that fills itself) and what's shared between
 // the accounts on this NAS (albums.py)
 import type { Actions, AlbumCard, AlbumPage, Item, SharedPage } from "./types";
-import { api, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
+import { $maybe, api, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
 import { pref } from "./prefs";
 import { S, onPage, view } from "./state";
 
@@ -56,7 +56,7 @@ async function viewAlbum(id: number, more = false) {
       ${a.mine ? `<button class="sm ghost" data-act="albumDelete" data-id="${id}">Delete album</button>` : ""}</span></div>
     ${smart ? `<p class="small">Smart album: ${smart} <a href="#/search?${new URLSearchParams(a.smart ?? {}).toString()}">Open as a search</a></p>` : ""}
     ${d.shared_with.length && a.mine ? `<p class="muted small">Shared with ${esc(d.shared_with.map(u => u.name).join(", "))}.</p>` : ""}
-    ${S.selecting && !a.smart ? `<div class="row" style="margin-bottom:10px"><span class="small">${S.sel.size} selected</span><button class="sm" data-act="albumRemove" data-id="${id}">Take out of the album</button></div>` : ""}
+    ${S.selecting && !a.smart ? `<div class="row" style="margin-bottom:10px"><span class="small" id="alsel">${S.sel.size} selected</span><button class="sm" data-act="albumRemove" data-id="${id}">Take out of the album</button></div>` : ""}
     <div id="albumform"></div>
     ${p.items.length ? `<div class="pgrid">${p.items.map(it => tileFor(a, it)).join("")}</div>` : `<div class="empty">${a.smart ? "Nothing matches this search yet." : "Nothing in this album yet. Select photos or files elsewhere and choose Add to album."}</div>`}
     ${A.shown < d.total ? `<div style="text-align:center;margin:14px"><button class="sm" data-act="albumMore" data-id="${id}">Show more</button></div>` : ""}`;
@@ -153,15 +153,21 @@ export async function shareFolder(path: string) {
   await api("/api/shared/folders", { method: "POST", body: { path, users: ids } }); toast("Shared");
 }
 
+/** A file in the album ticked, or its tick taken away: the count above them goes along */
+const tick = (id: number, on: boolean) => {
+  if (on) S.sel.add(id); else S.sel.delete(id);
+  const n = $maybe("#alsel"); if (n) n.textContent = `${S.sel.size} selected`;
+};
+
 export const actions = {
   albumNew: () => guard(async () => { const name = prompt("Album name:"); if (!name?.trim()) return; const r = await api<{ id: number }>("/api/albums", { method: "POST", body: { name: name.trim() } }); location.hash = `#/albums/${r.id}`; }),
   albumNewSmart: () => { toast("Search for what the album should hold, then choose Save as smart album"); location.hash = "#/search"; },
   albumOpen: el => {
     const a = A.page?.album, it = A.page?.items.find(x => x.id === Number(el.dataset.id)); if (!a || !it) return;
-    if (S.selecting) { const ck = el.querySelector<HTMLInputElement>(".ck"); if (ck) { ck.checked = !ck.checked; ck.checked ? S.sel.add(it.id) : S.sel.delete(it.id); } return; }
+    if (S.selecting) { const ck = el.querySelector<HTMLInputElement>(".ck"); if (ck) { ck.checked = !ck.checked; tick(it.id, ck.checked); } return; }
     lightbox(a, it);
   },
-  albumPick: (el, e) => { e.stopPropagation(); const id = Number(el.dataset.id); el.checked ? S.sel.add(id) : S.sel.delete(id); },
+  albumPick: (el, e) => { e.stopPropagation(); tick(Number(el.dataset.id), el.checked); },
   albumSelect: el => { S.selecting = !S.selecting; S.sel.clear(); viewAlbum(Number(el.dataset.id)); },
   albumRemove: el => guard(async () => { if (!S.sel.size) return; await api(`/api/albums/${el.dataset.id}`, { method: "PUT", body: { remove: [...S.sel] } }); toast(`Took out ${S.sel.size}`); S.sel.clear(); S.selecting = false; viewAlbum(Number(el.dataset.id)); }),
   albumMore: el => guard(() => viewAlbum(Number(el.dataset.id), true)),
