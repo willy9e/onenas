@@ -952,6 +952,14 @@ private final class Leaf: UIViewController, UIScrollViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         lay(in: view.bounds.size)
+        center()
+    }
+
+    /// The home bar's room can come or go with the page as big as it was: a page laid out before it's
+    /// turned to has none yet.
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        view.setNeedsLayout()
     }
 
     override func viewWillAppear(_ animated: Bool) {
