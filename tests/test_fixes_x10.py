@@ -307,3 +307,24 @@ def test_history_doesnt_give_a_number_it_cant_know(cl):
     assert f"const cut = rows.length >= {most[1]} ? rows[rows.length - 1].batch : null;" in page and "m.batch === cut" in page
     assert '${cut ? " or more" : ""}' in row and re.search(r'>Undo\$\{[^<]*cut[^<]*</button>', row) and 'data-n="${cut ? "" : open}"' in row
     assert '"all the "' in _between(js, "  undoBatch:", "await api")
+
+
+# ---------------------------------------------------------------- Browse: into the Trash, or not
+def test_the_nas_says_which_files_it_left_where_they_are(cl):
+    """What Browse has to read in the answer: a file in an app's library doesn't go to the Trash."""
+    ids = [_file(f"X10/Family.photoslibrary/originals/{i}.jpg") for i in range(25)]
+    r = cl.post("/api/fs/trash", json={"item_ids": ids[:1]}).json()
+    assert r["trashed"] == 0 and os.path.exists(_full("X10/Family.photoslibrary/originals/0.jpg"))
+    assert r["errors"] == ["X10/Family.photoslibrary/originals/0.jpg: That's part of an app library (like a Lightroom catalog); changing it would break the app"]
+    assert len(cl.post("/api/fs/trash", json={"item_ids": ids}).json()["errors"]) == 20                 # only the first twenty are named
+    assert cl.post("/api/fs/trash", json={"item_ids": [987654321]}).json() == {"trashed": 0, "errors": []}      # gone meanwhile: no error
+
+
+def test_a_file_that_stays_where_it_is_isnt_said_to_be_in_the_trash():
+    """Delete in a file's details said "In the Trash" and closed them, whatever the NAS had answered."""
+    js = _page("browse.ts")
+    one, some, folder = (_between(js, f"  {a}:", end) for a, end in (("fsTrashItem", "\n  fsTrashSel:"), ("fsTrashSel", "\n  fsTrashFolder:"), ("fsTrashFolder", "\n  lockFolder:")))
+    refused = re.search(r"if \(r\.errors\.length\) \{ toast\(r\.errors\[0\][^)]*\); return; \}", one)
+    assert refused and refused.start() < one.index("closePreview()")               # its details stay open
+    assert 'r.trashed ? "In the Trash" : ' in one and 'r.trashed ? "In the Trash" : ' in folder and "r.errors[0]" in folder
+    assert "r.errors[0]" in some and '"20 or more"' in some

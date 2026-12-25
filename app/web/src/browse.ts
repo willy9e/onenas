@@ -135,11 +135,14 @@ export const actions = {
   fsMoveSel: () => guard(async () => { const to = await pickFolder(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to…`, S.browsePath || ""); if (to === null) return;
     const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { item_ids: [...S.sel], to } }); toast(`Moved ${r.moved}${r.errors.length ? `; ${r.errors.length} couldn't move` : ""}. Undo it from History.`, 4000); S.sel.clear(); updateBulk(); render(); }),
   fsTrashItem: el => guard(async () => { if (!confirm("Move this file to the Trash? You can put it back from the Trash.")) return;
-    await api("/api/fs/trash", { method: "POST", body: { item_ids: [Number(el.dataset.id)] } }); toast("In the Trash"); closePreview(); render(); }),
+    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [Number(el.dataset.id)] } });
+    if (r.errors.length) { toast(r.errors[0], 6000); return; }            // it stays where it is, and its details open
+    toast(r.trashed ? "In the Trash" : "It isn't there any more"); closePreview(); render(); }),
   fsTrashSel: () => guard(async () => { if (!confirm(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to the Trash? You can put them back from the Trash.`)) return;
-    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [...S.sel] } }); toast(`${r.trashed} in the Trash`); S.sel.clear(); updateBulk(); render(); }),
+    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [...S.sel] } }), left = r.errors.length;       // the first 20 that stay where they are
+    toast(`${r.trashed} in the Trash${left ? `; ${left < 20 ? left : "20 or more"} couldn't go there: ${r.errors[0]}` : ""}`, left ? 6000 : undefined); S.sel.clear(); updateBulk(); render(); }),
   fsTrashFolder: el => guard(async () => { if (!confirm(`Move the folder ${el.dataset.path} and everything in it to the Trash? You can put it back from the Trash.`)) return;
-    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { folders: [el.dataset.path] } }); toast(r.errors.length ? r.errors[0] : "In the Trash"); render(); }),
+    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { folders: [el.dataset.path] } }); toast(r.errors.length ? r.errors[0] : r.trashed ? "In the Trash" : "It isn't there any more"); render(); }),
   lockFolder: el => guard(async () => {
     if (!confirm(`Lock ${el.dataset.path}?\n\nOneNAS will forget everything it indexed inside it (it won't be in search, Ask, Home or alerts), turn off its share links, and ask for your password to open it. The files themselves don't change.`)) return;
     const r = await api<{ folders: string[]; forgot: number }>("/api/locked", { method: "POST", body: { path: el.dataset.path } }); S.locked = r.folders; toast(`Locked. OneNAS forgot ${r.forgot} indexed file${r.forgot === 1 ? "" : "s"} inside.`, 4500); render(); }),
