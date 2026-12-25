@@ -178,12 +178,19 @@ struct TabPages<Root: View>: View {
     /// The stack's keeper, when something outside the tab pushes onto it.
     var router: Router?
     @ViewBuilder var root: Root
+    /// How high the strips stand right now.
+    @State private var strips: CGFloat = 0
 
     var body: some View {
         @Bindable var pages = router ?? own
         NavigationStack(path: $pages.path) { root.withRoutes() }
             .environment(pages)
-            .withMiniPlayer()
+            // Over the pages, and each page leaves them room at its foot itself: a stack doesn't pass
+            // on to its pages what's inset around it, and the last rows stayed under the strips.
+            .environment(\.stripsRoom, strips)
+            .overlay(alignment: .bottom) {
+                Strips().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { strips = $0 }
+            }
     }
 }
 
@@ -256,6 +263,18 @@ struct Strips: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The height of the strips that lie over the foot of a tab's pages.
+    @Entry fileprivate var stripsRoom: CGFloat = 0
+}
+
+/// A page whose last rows scroll clear of the strips, and whose own buttons at the foot stand above them.
+private struct AboveStrips: ViewModifier {
+    @Environment(\.stripsRoom) private var room
+
+    func body(content: Content) -> some View { content.safeAreaPadding(.bottom, room) }
+}
+
 extension View {
     /// Opens a page for what's picked, as soon as something is: for what can't be a link itself,
     /// like a picture that opens large first.
@@ -263,16 +282,11 @@ extension View {
         modifier(Opens(picked: picked, place: place))
     }
 
-    /// The playing song's strip, above the tab bar.
-    func withMiniPlayer() -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) { Strips() }
-    }
-
     func withRoutes() -> some View {
         // The app's own background behind every page, whatever the page is made of. The routes hang on
         // that and not on the page: around a tab's first page, they had SwiftUI make whatever was open
         // over it anew when a folding iPhone was opened, and a film started over, a sheet lost its text.
-        background { Theme.bg.ignoresSafeArea().routes() }
+        modifier(AboveStrips()).background { Theme.bg.ignoresSafeArea().routes() }
     }
 
     private func routes() -> some View {
@@ -325,6 +339,6 @@ extension View {
     /// A page opened from another, on the app's own background, with its title in the bar: unless it's
     /// told, that's as big as the title of the page it was opened from.
     private func opened() -> some View {
-        background(Theme.bg.ignoresSafeArea()).navigationBarTitleDisplayMode(.inline)
+        modifier(AboveStrips()).background(Theme.bg.ignoresSafeArea()).navigationBarTitleDisplayMode(.inline)
     }
 }
