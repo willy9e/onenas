@@ -14,9 +14,6 @@ from urllib.parse import urlsplit
 METADATA_HOSTS = {"metadata.google.internal", "metadata", "instance-data", "instance-data.ec2.internal"}
 
 
-TYPO = "There's a mistake in that address. Look for two dots in a row, or a letter in the number after the colon"
-
-
 class BadTarget(ValueError):
     pass
 

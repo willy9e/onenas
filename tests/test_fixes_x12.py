@@ -1208,7 +1208,7 @@ def test_a_mistake_in_an_address_is_said_in_plain_words(nas, monkeypatch, url):
     """The same tests were an Internal Server Error over an address that can't be one."""
     from onenas import config, targets
     for r in (nas.post("/api/setup/test", json={"service": "immich", "url": url, "token": "abc"}), nas.post("/api/transcribe/test", json={"url": url})):
-        assert r.status_code == 200 and r.json()["ok"] is False and "a mistake in that address" in r.json()["message"], r.text
+        assert r.status_code == 200 and r.json()["ok"] is False and "isn't an address OneNAS can use" in r.json()["message"], r.text
     monkeypatch.setattr(targets, "check", lambda *a: None)                    # the transcripts themselves have no such check
     assert "couldn't reach the speech-to-text server" in nas.post("/api/transcribe/test", json={"url": url}).json()["message"]
     monkeypatch.setattr(config, "IMMICH_URL", url)                            # one that's saved doesn't keep the right one from being tested
