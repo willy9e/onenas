@@ -4,6 +4,7 @@ import logging
 import os
 import posixpath
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -899,14 +900,19 @@ def _put_back(conn, path, tables, links) -> bool:
     k = conn.execute("""SELECT item_id > (SELECT last_value FROM items_id_seq) AS ahead, ARRAY(SELECT jsonb_object_keys(item)) AS item,
                                (SELECT jsonb_object_agg(t.key, (SELECT jsonb_agg(c) FROM jsonb_object_keys(t.value->0) c)) FROM jsonb_each(linked) t) AS linked
                         FROM trash_kept WHERE path = %s FOR UPDATE""", (path,)).fetchone()
-    full = os.path.join(config.DATA_ROOT, path)
+    # One look at the disk says both whether it's there and what it is. Between two, a folder that is renamed or moved
+    # right now takes the file away: it would pass for something that's no file, and what's kept would be dropped.
+    try:
+        there = os.lstat(os.path.join(config.DATA_ROOT, path)) if k else None
+    except (OSError, ValueError):
+        there = None
     # It went to the Trash again meanwhile, or elsewhere, and this went along or is about to. (When the file never turns
     # up, files._forget_emptied clears it.)
-    if not k or not os.path.lexists(full):
+    if not k or not there:
         return False
     # For a file that's there, and that scans keep in the index. And not under a number this index hasn't given out yet
     # (an older backup was restored by hand since): a new file would get it too
-    if not k["ahead"] and os.path.isfile(full) and not os.path.islink(full) and not locked.is_locked(conn, path) and files._scans_keep(conn, path):
+    if not k["ahead"] and stat.S_ISREG(there.st_mode) and not locked.is_locked(conn, path) and files._scans_keep(conn, path):
         # No waiting for the disk after each file of a big folder: what's written after them waits for all of it
         conn.execute("SET LOCAL synchronous_commit TO off")
         # What the index has at this path is about a file that's gone, or is this very file, met by a scan a moment ago

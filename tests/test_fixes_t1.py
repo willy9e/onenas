@@ -622,6 +622,51 @@ def test_the_folder_renamed_and_moved_meanwhile_takes_everything_along(cl, halfw
     assert {i: _knows(i) for i in (a, b)} == before and _kept() == []
 
 
+def test_the_folder_moved_at_the_moment_a_file_of_it_is_put_back_takes_that_one_along_too(cl, monkeypatch):
+    """Whether the file is there, and whether it is a file, is one look at the disk. Between two, a folder that Browse
+    moves just then took the file away: it passed for something that's no file, and what was known about it was dropped."""
+    from onenas import files, organize
+    a, b = _known("T1/Box/a.jpg"), _known("T1/Box/b.jpg")
+    before = {i: _knows(i) for i in (a, b)}
+    os.makedirs(_full("T1/Elsewhere"))
+    box = os.path.realpath(_full("T1/Box"))                                   # as Browse names it
+    _trash(cl, folders=["T1/Box"])
+    back, look, mv = organize._put_back, os.lstat, files._mv
+    at, moved, went, said, wrong = [], threading.Event(), [], [], []
+
+    def one(conn, path, *more):
+        at.append(path)
+        try:
+            return back(conn, path, *more)
+        finally:
+            at.pop()
+
+    def carry(src, dst):
+        mv(src, dst)
+        if src == box:
+            moved.set()
+
+    def lstat(path, *more, **kw):
+        seen = look(path, *more, **kw)
+        if at and path == _full("T1/Box/b.jpg") and not went:                 # b.jpg is looked at, and right then the folder goes
+            ask = lambda: said.append(cl.post("/api/fs/move", json={"folders": ["T1/Box"], "to": "T1/Elsewhere"}).json())
+            went.append(threading.Thread(target=ask, daemon=True))
+            went[0].start()
+            if not moved.wait(20):                                            # (put_back would log an error here, and go on)
+                wrong.append("the folder wasn't moved")
+        return seen
+    monkeypatch.setattr(organize, "_put_back", one)
+    monkeypatch.setattr(files, "_mv", carry)
+    monkeypatch.setattr(os, "lstat", lstat)
+    _restore(cl, "_to_delete/T1/Box")
+    assert went and not wrong, wrong
+    went[0].join(20)
+    assert said == [{"moved": 1, "errors": []}]
+    _settled()
+    assert _at("T1/Elsewhere/Box/a.jpg") == a and _at("T1/Elsewhere/Box/b.jpg") == b
+    assert {i: _knows(i) for i in (a, b)} == before and _kept() == []
+
+
 def test_a_home_folder_with_its_accounts_new_name_takes_everything_along(cl, monkeypatch):
     from onenas import files, organize
     ann = cl.post("/api/accounts", json={"name": "Ann", "password": "Another-Strong-Pass-88", "role": "editor"}).json()["id"]
