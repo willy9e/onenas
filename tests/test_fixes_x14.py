@@ -279,3 +279,30 @@ def test_two_devices_that_each_lock_a_page_off_in_one_moment_both_keep_theirs(cl
     assert 'body: on ? { lock_pages: [page] } : { unlock_pages: [page] } });' in tick
     assert '"menu.hidden"' not in tick and tick.count("api<PrefsReply>(") == 1
     assert "lockSave(async () => {" in tick and "t.locked = r.locked;" in tick and "finally { await redraw(); }" in tick
+
+
+# ---------------------------------------------------------------- Settings, Menu
+def test_a_start_page_the_account_cant_open_is_marked_as_a_tab_is(cl):
+    """Every account comes with Home as the page OneNAS opens on. One kept to some folders has no Home and always
+    lands on Browse, yet its own account page, and the owner's form for it, said "Open OneNAS on: Home". A phone tab
+    it can't open is marked "(not for this account)"; the start page was not."""
+    assert cl.post("/api/accounts", json={"name": "Kid", "role": "viewer", "folders": "Audiobooks", "password": OTHER}).status_code == 200
+    kid = next(a for a in cl.get("/api/accounts").json() if a["name"] == "Kid")
+    assert kid["folders"] == ["Audiobooks"]
+    assert _signin("Kid").get("/api/prefs").json()["prefs"]["menu.start"] == "home"            # what it comes with, never chosen
+    assert cl.get(f"/api/accounts/{kid['id']}/prefs").json()["prefs"]["menu.start"] == "home"   # and what the owner's form is given
+    router = _src("router.ts")
+    nav = _part(router, "export const ROLE_NAV: ", "};")
+    assert "home" not in re.findall(r'"(\w+)"', nav[nav.index("limited: ["):].split("]")[0])
+    # where such an account lands, and any other whose start page isn't one of its own
+    assert 'if (!["me", "search"].includes(route) && !mayOpen(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }' in router
+
+    form = _part(_src("menu-settings.ts"), "export function menuHTML() {", "\n}\n")
+    # the saved page stays a choice until another is picked (n29), under a name that says it isn't theirs
+    assert '(has(a[0]) || a[0] === start)).map((a): [string, string] => [a[0], has(a[0]) ? a[1] : away(a[0])]);' in form
+    assert form.index("const away = (r: string) =>") < form.index("const start = cur(\"menu.start\")")
+    # and the page it opens on in its place is said beside it, by the router's own rule
+    assert 'lands = role === "limited" ? "browse" : "home"' in form
+    assert 'F({ k: "menu.start", label: "Open OneNAS on", opts: starts, help: has(start) ? "" : `OneNAS opens on ${there.find(n => n[0] === lands)?.[1] ?? lands} instead.` })' in form
+    # the owner's own form has every page: nothing is marked there
+    assert 'export const opens = (role: ReturnType<typeof meRole>, r: string) => role === "owner" || ' in router

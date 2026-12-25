@@ -75,12 +75,15 @@ export function menuHTML() {
   // a tab of which item, going by the same sets: a page that's alone of its set for this account has an item of its own
   const merged = new Map<string, string>();
   for (const [k, label, members] of sets) if (cur(k)) members.slice(1).forEach(m => merged.set(m, label));
-  // the start page that's saved stays a choice, so the box shows it and any other can be picked
-  const start = cur("menu.start"), starts = navAll().filter(a => ["home", "search", "browse", "photos", "deadlines", "review", "status"].includes(a[0]) && (has(a[0]) || a[0] === start));
   // A tab's choices are the pages there are. A saved tab that isn't one of them (Ask, one of the usual four, without
   // the AI add-on) is shown as what it is, so it is kept when another tab changes, and not as the list's first page.
   const there = navAll();
   const away = (r: string) => `${there.find(n => n[0] === r)?.[1] ?? NAV.find(n => n[0] === r)?.[1] ?? MERGE_TAB[r] ?? r.charAt(0).toUpperCase() + r.slice(1)} (${there.some(n => n[0] === r) ? "not for this account" : "not on this OneNAS"})`;
+  // The start page that's saved stays a choice, so the box shows it and any other can be picked. One that isn't a page of this account's is
+  // marked as a tab is, and the page OneNAS opens on in its place is said beside it (router.ts's render): every account comes with Home, and
+  // the box said just "Home" for one kept to some folders, which always lands on Browse.
+  const start = cur("menu.start"), lands = role === "limited" ? "browse" : "home";
+  const starts = there.filter(a => ["home", "search", "browse", "photos", "deadlines", "review", "status"].includes(a[0]) && (has(a[0]) || a[0] === start)).map((a): [string, string] => [a[0], has(a[0]) ? a[1] : away(a[0])]);
   const sel = (i: number, v: string) => `<select data-menutab="${i}" aria-label="Tab ${i + 1}">${has(v) ? "" : `<option value="${esc(v)}" selected>${esc(away(v))}</option>`}${all.map(([r, l]) => `<option value="${r}" ${r === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
   const F = (f: Field) => fieldHTML(f);
   return `${whoBar()}
@@ -101,7 +104,7 @@ export function menuHTML() {
     ${sets.length ? `<div class="field"><label>Pages that share one menu item, as tabs at the top</label><div class="chips">${sets.map(([k, label, members]) =>
       `<label class="chip check"><input type="checkbox" data-pref="${k}" ${cur(k) ? "checked" : ""}> ${esc(label)}: ${members.map(m => esc(all.find(a => a[0] === m)?.[1] ?? (m === "cleanup" ? "Free up space" : m))).join(" + ")}</label>`).join("")}</div></div>` : ""}
     <h3>Start page, phone and badges</h3>
-    ${F({ k: "menu.start", label: "Open OneNAS on", opts: starts.map(a => [a[0], a[1]]) })}
+    ${F({ k: "menu.start", label: "Open OneNAS on", opts: starts, help: has(start) ? "" : `OneNAS opens on ${there.find(n => n[0] === lands)?.[1] ?? lands} instead.` })}
     <div class="field"><label>The phone's tab bar (4 tabs, then More)</label><div class="row wrap">${cur("menu.tabs").map((v, i) => sel(i, v)).join("")}</div>
       <div class="small muted" style="margin-top:4px">A tab whose page is hidden above, or isn't there, leaves its place to the next page of the menu.</div></div>
     ${!less || has("review") ? F({ k: "menu.badge_review", label: "Review's count", opts: yes("Show it", "Hide it") }) : ""}
