@@ -177,7 +177,7 @@ export async function loadFacets() {
   $("#facets").innerHTML = `
     <div class="row mobile-only" style="margin-bottom:10px"><strong class="grow">Filters</strong><button class="ghost" data-act="toggleFacets">${icon("x")}</button></div>
     ${list("kind", f.kind, "File type")}${list("doc_type", f.doc_type || [], "Document type")}${list("correspondent", f.correspondent || [], "From")}${list("category", f.category, "Category")}
-    ${f.tag.length ? `<div class="facet"><h5>Tags</h5><div class="chips">${f.tag.map(r => `<span class="chip" style="cursor:pointer;${has("tag", r.v) ? "background:var(--accent);color:var(--accent-ink)" : ""}" data-act="facet" data-k="tag" data-v="${esc(r.v)}">${esc(r.v)} <span class="muted">${r.n}</span></span>`).join("")}</div></div>` : ""}
+    ${f.tag.length ? `<div class="facet"><h5>Tags</h5><div class="chips">${f.tag.map(r => `<span class="chip" style="cursor:pointer;${has("tag", r.v) ? "background:var(--fill);color:var(--accent-ink)" : ""}" data-act="facet" data-k="tag" data-v="${esc(r.v)}">${esc(r.v)} <span class="muted">${r.n}</span></span>`).join("")}</div></div>` : ""}
     ${years}
     <div class="facet"><h5>Date</h5><div class="two"><input type="date" data-act="fin" data-k="date_from" value="${esc(P.date_from || "")}" aria-label="From"><input type="date" data-act="fin" data-k="date_to" value="${esc(P.date_to || "")}" aria-label="To"></div></div>
     <div class="facet"><h5>Size (MB)</h5><div class="two"><input inputmode="decimal" placeholder="min" data-act="fin" data-k="size_min" value="${esc(P.size_min || "")}"><input inputmode="decimal" placeholder="max" data-act="fin" data-k="size_max" value="${esc(P.size_max || "")}"></div></div>
