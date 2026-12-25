@@ -431,7 +431,10 @@ def restore(request: Request, body: dict = Body(...)):
     _need_password(request, body.get("password"))
     f = _load(body)
     secret = unseal(f["secrets"], body["passphrase"]) if body.get("passphrase") and isinstance(f.get("secrets"), dict) else None
-    parts = [p for p in (body.get("parts") or SECTIONS) if p in SECTIONS]
+    asked = body.get("parts")
+    if asked is not None and not (isinstance(asked, list) and all(isinstance(p, str) for p in asked)):         # only a request made by hand
+        raise HTTPException(400, f'"parts" should be a list of the parts to load, of these: {", ".join(SECTIONS)}, browser. Leave it out to load all of them.')
+    parts = [p for p in (asked or SECTIONS) if p in SECTIONS]
     from . import setup
     with db.connect() as c:
         with c.transaction():
@@ -443,7 +446,7 @@ def restore(request: Request, body: dict = Body(...)):
                  + (" with passwords and keys" if secret else "")
                  + "".join(f"; its {LABEL[k]} need the {name} add-on and weren't loaded" for k, name in left.items()), request)
     return {"done": done, "not_loaded": left,
-            "browser": _look(f["browser"]) if isinstance(f.get("browser"), dict) and "browser" in (body.get("parts") or ["browser"]) else None}
+            "browser": _look(f["browser"]) if isinstance(f.get("browser"), dict) and "browser" in (asked or ["browser"]) else None}
 
 
 # ---------------------------------------------------------------- hourly copy for the backups

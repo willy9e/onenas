@@ -161,6 +161,40 @@ def test_with_the_rentals_addon_a_files_properties_load_as_before():
     assert _rows("SELECT detail FROM activity WHERE kind = 'settings' ORDER BY id DESC LIMIT 1")[0]["detail"].endswith("0 places in long audio)")
 
 
+def _quiet(cl):
+    """The same session, where a mistake of OneNAS's own comes back as the "Internal Server Error" a browser would get."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    q = TestClient(api.app, raise_server_exceptions=False)
+    q.cookies.update(cl.cookies)
+    return q
+
+
+RULES = [{"name": "Bills", "pattern": "bill"}]
+
+
+@pytest.mark.parametrize("parts", [5, True, 0, "rules", [5], [["rules"]], {"rules": True}], ids=repr)
+def test_parts_that_arent_a_list_of_names_get_a_sentence(cl, parts):
+    """Only a request made by hand: with a number or true for the parts to load, it ended in a bare "Internal Server Error".
+    Some of the others loaded everything, or nothing without a word."""
+    r = _quiet(cl).post("/api/config-backup/restore", json={"file": _made(rules=RULES), "password": TEST_PASSWORD, "parts": parts})
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"] == ('"parts" should be a list of the parts to load, of these: settings, rules, saved_searches, review_views, '
+                                  'properties, playlists, play_positions, browser. Leave it out to load all of them.')
+    assert _rows("SELECT name FROM rules") == []                       # and nothing is loaded
+
+
+def test_parts_that_are_left_out_still_mean_all_of_them(cl):
+    f = _made(rules=RULES, saved_searches=[{"name": "Bills", "params": {"q": "bill"}}], browser={"onenas.theme": "dark"})
+    assert _load(cl, f, parts=["saved_searches", "widgets"]) == {"done": {"saved_searches": 1}, "not_loaded": {}, "browser": None}
+    assert _rows("SELECT name FROM rules") == []                       # only the part that was asked for; one this OneNAS doesn't know is passed over
+    assert _load(cl, f, parts=["browser"]) == {"done": {}, "not_loaded": {}, "browser": {"onenas.theme": "dark"}}
+    for parts in ({}, {"parts": None}, {"parts": []}):                 # as the web app and the iPhone app send it: without any
+        _rows("DELETE FROM rules RETURNING id")
+        r = _load(cl, f, **parts)
+        assert r["done"]["rules"] == 1 and r["browser"] == {"onenas.theme": "dark"}, parts
+
+
 # ---------------------------------------------------------------- Settings: addresses
 ADDRESSES = ("OLLAMA_URL", "OLLAMA_MODEL", "IMMICH_URL", "IMMICH_PUBLIC_URL", "TRANSCRIBE_URL", "ONENAS_URL", "NOTIFY_PROVIDER", "NOTIFY_URL", "NTFY_URL")
 
