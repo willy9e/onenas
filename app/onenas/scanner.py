@@ -588,12 +588,16 @@ def still_shut(conn, met=()) -> set[str]:
 
 
 def note_locked_roads(conn, roads: set[str]) -> None:
-    """Writes down the other roads to a locked volume (locked_roads). What was waiting there to be read, or for the AI,
-    waits no more: nothing in a locked folder goes to either."""
-    from . import db, locked
+    """Writes down the other roads to a locked volume (locked_roads). Nothing there waits for the AI any more, which never
+    gets to see what's locked: no file that wasn't read yet, or only by the rules (reading.process_batch), and no picture
+    it hasn't been asked about (sensitive.next_batch)."""
+    from . import db, locked, sensitive
     db.set_state(conn, "locked_roads", json.dumps(sorted(roads)) if roads else None)
     for p in roads:
-        conn.execute("UPDATE items SET status = 'done' WHERE status IN ('new', 'extracted') AND path LIKE %s", (locked._like(p),))
+        conn.execute("UPDATE items SET status = 'done', error = NULL, read_by = NULL WHERE path LIKE %s AND (status <> 'done' OR read_by = 'rules')",
+                     (locked._like(p),))
+        conn.execute(f"""UPDATE items SET sensitive = coalesce(sensitive, false), sensitive_by = 'unreadable'
+                         WHERE path LIKE %s AND kind IN ('image', 'video') AND {sensitive.TODO}""", (locked._like(p),))
 
 
 def forget_twice(conn, twice: set[str], part: bool = False, roads: Iterable[str] = ()) -> None:

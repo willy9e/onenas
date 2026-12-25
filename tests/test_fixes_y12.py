@@ -839,12 +839,22 @@ def test_a_file_sent_to_a_locked_drive_by_its_other_road_isnt_listed(cl, monkeyp
 
 
 def test_whats_waiting_on_a_locked_drive_isnt_read(cl, monkeypatch):
-    """Papers put there after the lock were listed as new by the other road: they'd still be read, and go to the AI."""
+    """Papers put there after the lock were listed as new by the other road: they'd still be read, and go to the AI.
+    So would a photo it hasn't looked at yet, and a paper that the rules read while there was no AI."""
+    from onenas import db, reading, sensitive
     _two_roads(monkeypatch)
-    for name, status in (("scan.txt", "new"), ("letter.txt", "extracted")):
-        _file(f"Volume1/usb/{name}", status=status)
-    _file("Volume1/b.txt", status="new")
+    for at in ("Volume1/usb", "Volume1/Docs"):
+        for name, cols in (("scan.pdf", {"status": "new"}), ("letter.pdf", {"status": "extracted"}), ("photo.jpg", {}), ("bill.pdf", {"read_by": "rules"})):
+            _file(f"{at}/{name}", text_content="To pay by the first of the month. " * 9, **cols)
+    _file("Volume1/usb/nude.jpg", sensitive=True, sensitive_by="changed")       # marked, and another picture was saved over it
+
+    def waits():
+        ai, args = reading.waiting_sql()
+        with db.connect() as c:
+            return sorted(r["path"] for r in c.execute(
+                f"SELECT path FROM items WHERE status = 'new' OR {ai} OR kind = 'image' AND {sensitive.TODO}", args))
+    assert len(waits()) == 9
     _lock_usb(cl)
     _scan()
-    assert {r["path"]: r["status"] for r in _rows("SELECT path, status FROM items")} == {
-        "Volume1/usb/scan.txt": "done", "Volume1/usb/letter.txt": "done", "Volume1/b.txt": "new"}
+    assert waits() == ["Volume1/Docs/bill.pdf", "Volume1/Docs/letter.pdf", "Volume1/Docs/photo.jpg", "Volume1/Docs/scan.pdf"]
+    assert _rows("SELECT sensitive FROM items WHERE name = 'nude.jpg'") == [{"sensitive": True}]
