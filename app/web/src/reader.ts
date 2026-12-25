@@ -31,7 +31,7 @@ export async function openReader(id: number, ext: string, title: string, place: 
 }
 
 async function epub(id: number, title: string, place: string, done: () => void) {
-  const here = sameAddress(), b = await api<EpubBook>(`/api/library/epub/${id}`);
+  const here = sameAddress("over"), b = await api<EpubBook>(`/api/library/epub/${id}`);
   if (!here()) return;
   if (!b.chapters.length) throw new Error("There's nothing to read in that book");
   const all = b.sizes.reduce((a, x) => a + x, 0) || 1;
@@ -70,7 +70,7 @@ async function epub(id: number, title: string, place: string, done: () => void) 
 
 async function pages(id: number, ext: string, title: string, place: string, done: () => void) {
   // a PDF's `total`, not its `pages`: those are the first 3,000 only, and every page can be read
-  const here = sameAddress(), pdf = ext === ".pdf", n = pdf ? (await api<PdfInfo>(`/api/pdf/${id}`)).total : (await api<ComicBook>(`/api/library/comic/${id}`)).pages;
+  const here = sameAddress("over"), pdf = ext === ".pdf", n = pdf ? (await api<PdfInfo>(`/api/pdf/${id}`)).total : (await api<ComicBook>(`/api/library/comic/${id}`)).pages;
   if (!here()) return;
   if (!n) throw new Error("There are no pages in that book");
   let i = Math.min(n - 1, Number(place) || 0), rtl = !pdf && ls("rdrtl") === "1", wide = ls("rdwide") === "1";

@@ -247,9 +247,22 @@ def test_whats_pressed_while_the_next_page_loads_belongs_to_the_page_before():
     _in_turn(state, "const stillBefore = () => before !== null && view().firstElementChild === before.first;", "export const opening = (name: string) => {",
              "before = { address: before && stillBefore() ? before.address : address, first: view().firstElementChild };", "address = location.hash; page = name; opened++;",
              "export const arrived = () => { before = null; };",
-             "export const sameAddress = () => { const at = before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };")
+             'export const sameAddress = (over?: "over") => { const at = !over && before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };')
     # the page has come once what draws it is done, whether it could be drawn or not, and only when it's still the one that's open
     _in_turn(_part(_read(WEB, "router.ts"), "export async function render(", "\n}\n"), "opening(name);", "await guard(() => fn(params, rest));", "if (!here()) return;", "arrived();")
+
+
+def test_what_comes_up_over_the_page_comes_also_while_the_next_page_loads():
+    """Play, Read or "Add to an album", pressed on the page before, did nothing and said nothing then: by that page's address, it
+    had been left. But they lead nowhere, and were asked for last: what comes up over whichever page is open is dropped only when
+    another one was opened since it was pressed. (Tried in a browser.)"""
+    texts = {os.path.basename(p): _read(p) for p in glob.glob(os.path.join(WEB, "*.ts")) if os.path.basename(p) != "state.ts"}
+    over = {name: text.count('sameAddress("over")') for name, text in texts.items() if 'sameAddress("over")' in text}
+    assert over == {"albums.ts": 2, "browse.ts": 1, "connections.ts": 1, "library.ts": 2, "music.ts": 1, "player.ts": 1, "reader.ts": 2, "security.ts": 1}
+    # every box that waits for the NAS before it opens is one of those (test_fixes_x9.py), and nothing that leads to another page
+    for name, text in texts.items():
+        assert not re.search(r'sameAddress\("over"\)[^\n]*\n?[^\n]*if \(here\(\)\) (?:go\(|location\.hash = )', text), name
+    assert not any('sameAddress("over")' in _read(p) for p in glob.glob(os.path.join(ADDONS, "*", "web", "*.ts")))
 
 
 def test_a_deleted_album_goes_from_the_list_thats_open_by_then():

@@ -133,7 +133,7 @@ export const actions = {
     answer(t, "#sttMsg"); }),
   cloudTest: el => guard(async () => { const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}/test`, { method: "POST" }); toast(t.ok ? t.message : "Failed: " + t.message, 5000); }),
   calSub: () => guard(async () => {
-    const here = sameAddress(), c = await api<ConnectionsState>("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");
+    const here = sameAddress("over"), c = await api<ConnectionsState>("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");
     if (!here()) return;
     const local = /\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|[^/]*\.local\b|[^/.:]+[:/])/.test(url);
     const bg = document.createElement("div"); bg.className = "modal-bg";

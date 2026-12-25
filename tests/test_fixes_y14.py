@@ -175,7 +175,7 @@ def test_what_an_addons_button_brings_late_isnt_put_over_the_page_opened_since()
     another page was opened drew the add-on's page over that one, or led off it: to the list after a Delete, to the new
     vehicle after Add, back to Recipes when Look again was done. (Run on the built files, with answers that came late:
     "Car 3" under Home's address; and Car 4's page under Car 3's address, when both had been looked at.)"""
-    assert "export const sameAddress = () => { const at = before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };" in _src("state.ts")
+    assert 'export const sameAddress = (over?: "over") => { const at = !over && before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };' in _src("state.ts")
     brings = re.compile(r"(?<![\w.])(?:go\(|reload\(\)|view[A-Z]\w*\(|unitsLoad\(\))|location\.hash = ")
     found = []
     for xid in IDS:

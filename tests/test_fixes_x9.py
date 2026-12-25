@@ -195,8 +195,8 @@ def test_a_film_or_a_book_from_the_library_doesnt_open_over_the_page_opened_sinc
     def in_turn(part, *lines):               # noted before the wait, and asked after it, before anything is opened
         at = [part.index(x) for x in lines]
         assert at == sorted(at), lines
-    in_turn(_part(lib, "export async function playVideo(", "\n}\n"), "here = sameAddress();", 'await ask("movies")', "if (!here()) return;", "await openPlayer(")
-    in_turn(_part(lib, "async function read(", "\n}\n"), "here = sameAddress(),", "await api", "if (!here()) return;", "return openReader(")
+    in_turn(_part(lib, "export async function playVideo(", "\n}\n"), 'here = sameAddress("over");', 'await ask("movies")', "if (!here()) return;", "await openPlayer(")
+    in_turn(_part(lib, "async function read(", "\n}\n"), 'here = sameAddress("over"),', "await api", "if (!here()) return;", "return openReader(")
     assert "sameAddress" in _part(lib, "import { onPage,", "\n")
 
 
@@ -205,7 +205,7 @@ def test_what_a_button_brings_late_isnt_put_over_the_page_opened_since():
     in, whatever page was open by then: Scan under the Trash's address, one album or PDF form over another, a film that started
     to play a page further on. (Tried in a browser, with an answer that took a second.) The page's name isn't enough to go by
     there: another album is a page of the same name."""
-    assert "export const sameAddress = () => { const at = before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };" in _src("state.ts")
+    assert 'export const sameAddress = (over?: "over") => { const at = !over && before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };' in _src("state.ts")
 
     def in_turn(part, *lines):               # noted before the wait, and asked after it, before anything is drawn
         at = [part.index(x) for x in lines]
@@ -220,10 +220,10 @@ def test_what_a_button_brings_late_isnt_put_over_the_page_opened_since():
     browse = _src("browse.ts")
     in_turn(_part(browse, "export async function uploadFiles(", "\n}\n"), "here = sameAddress();", "await fetch(", "if (here()) render();")
     in_turn(_part(browse, "export async function viewLocked(", "\n}\n"), 'here = onPage("browse");', '"/api/locked/open"', "if (here()) viewLocked(path);")
-    in_turn(_part(_src("player.ts"), "export async function openPlayer(", "\n}\n"), "here = sameAddress(), info = await api", "if (!here()) return;", "draw();")
+    in_turn(_part(_src("player.ts"), "export async function openPlayer(", "\n}\n"), 'here = sameAddress("over"), info = await api', "if (!here()) return;", "draw();")
     reader = _src("reader.ts")
     for kind in ("epub", "pages"):
-        in_turn(_part(reader, f"async function {kind}(", "\n}\n"), "here = sameAddress(),", "await api", "if (!here()) return;", "shell(title")
+        in_turn(_part(reader, f"async function {kind}(", "\n}\n"), 'here = sameAddress("over"),', "await api", "if (!here()) return;", "shell(title")
     in_turn(_part(reader, "export async function openReader(", "\n}\n"), "await pages(", "if (!R) return;", '$("#rdx").onclick')
     for file, view, acts in (("albums.ts", "viewAlbum", ("albumRemove", "albumRename", "albumShare")), ("people.ts", "viewPerson", ("personName", "personHide"))):
         src = _src(file)
@@ -327,7 +327,7 @@ def test_a_box_thats_still_on_its_way_doesnt_open_over_the_next_page():
             ("connections.ts", "  calSub:", "\n  }),\n", '"/api/connections"', "if (!here()) return;"),
             ("security.ts", "  tfStart:", "\n  }),\n", '"/api/security/2fa/start"', "if (!here()) return;")):
         part = _part(_src(file), start, end)
-        at = [part.index(x) for x in ("const here = sameAddress()", asks, box, 'bg.className = "modal-bg"')]
+        at = [part.index(x) for x in ('const here = sameAddress("over")', asks, box, 'bg.className = "modal-bg"')]
         assert at == sorted(at), start
     # The other way round for the key a phone sends with: made once it's asked for, and never shown again, so its box is brought back
     phone = _part(_src("phone.ts"), "  phNew:", "  phDel:")

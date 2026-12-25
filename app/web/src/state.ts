@@ -145,5 +145,6 @@ export const onPage = (...names: string[]) => { const n = opened; return () => n
 /** For what a button brings once the NAS has answered: its page drawn again, the player, a book. Called as it's pressed; what comes back
  *  says whether the same address is still open. The page's name wouldn't do there: the next album or PDF is a page of the same name.
  *  Pressed on a page that was left already, while the next one loads, it's that page's address that counts: the one in the bar is the
- *  next one's, and Delete led away from there to the list of what was deleted. */
-export const sameAddress = () => { const at = before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };
+ *  next one's, and Delete led away from there to the list of what was deleted. Not for what comes up over whichever page is open (a
+ *  film, a book, a box to pick in: `over`). That was asked for last, and nothing else has been opened since: it comes. */
+export const sameAddress = (over?: "over") => { const at = !over && before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };

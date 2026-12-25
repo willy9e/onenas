@@ -215,7 +215,7 @@ export function savePos(done: boolean) {
 }
 
 export function pickPlaylist(ids: number[]) {
-  const here = sameAddress();
+  const here = sameAddress("over");
   return api<Playlist[]>("/api/music/playlists").then(pls => {
     if (!here()) return;
     const bg = document.createElement("div"); bg.className = "modal-bg";

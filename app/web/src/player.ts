@@ -35,7 +35,7 @@ const total = () => P?.info.duration || (P ? P.off + (vid()?.duration || 0) : 0)
 
 export async function openPlayer(what: PlayWhat) {
   $("#player audio") && $<HTMLAudioElement>("#player audio").pause();
-  const here = sameAddress(), info = await api<PlayInfo>(`/api/play/${what.id}`);
+  const here = sameAddress("over"), info = await api<PlayInfo>(`/api/play/${what.id}`);
   if (!here()) return;         // a disk that was asleep can take ten seconds, and the page was left meanwhile
   if (!info.video) throw new Error("There's no video in that file, or it couldn't be read");
   if (!$("#vp")) draw();

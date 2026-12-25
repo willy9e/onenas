@@ -118,7 +118,7 @@ async function users() {
 }
 
 function pickUsers(title: string, chosen: number[], note: string): Promise<number[] | null> {
-  const here = sameAddress();
+  const here = sameAddress("over");
   return users().then(us => !here() ? null : new Promise(done => {
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><p class="muted small">${note}</p>
@@ -135,7 +135,7 @@ function pickUsers(title: string, chosen: number[], note: string): Promise<numbe
 
 /** Choose an album (or a new one) for these files */
 export async function addToAlbum(ids: number[]) {
-  const here = sameAddress(), list = (await api<AlbumCard[]>("/api/albums")).filter(a => !a.smart && (a.mine || a.others_add));
+  const here = sameAddress("over"), list = (await api<AlbumCard[]>("/api/albums")).filter(a => !a.smart && (a.mine || a.others_add));
   if (!here()) return;
   const bg = document.createElement("div"); bg.className = "modal-bg";
   bg.innerHTML = `<div class="modal"><h2>Add ${ids.length} to an album</h2>

@@ -424,7 +424,7 @@ export const actions = {
   }),
   tfStart: () => guard(async () => {
     const pw = await askPassword("Turn on two-step sign-in"); if (!pw) return;
-    const here = sameAddress(), r = await api<{ qr: string; secret: string }>("/api/security/2fa/start", { method: "POST", body: { password: pw } });
+    const here = sameAddress("over"), r = await api<{ qr: string; secret: string }>("/api/security/2fa/start", { method: "POST", body: { password: pw } });
     if (!here()) return;
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Scan this with your authenticator app</h3>
