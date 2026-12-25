@@ -903,8 +903,6 @@ def test_a_mail_server_that_cant_take_such_a_password_is_said_in_plain_words(nas
     # nor is an address that can't be one an Internal Server Error
     r = nas.post("/api/setup/test", json=_login(mailbox, host="imap..example.com")).json()
     assert r["ok"] is False and r["message"] == "That isn't an address OneNAS can use. It should look like imap.gmail.com", r
-    n, said = _checked(nas, mail_host="imap..example.com", mail_user=mailbox.user, mail_password=mailbox.password)
-    assert n == 0 and said.startswith("Couldn't reach imap..example.com:993")
 
 
 def test_an_app_password_copied_with_its_spaces_is_taken(nas, mailbox):
@@ -912,6 +910,12 @@ def test_an_app_password_copied_with_its_spaces_is_taken(nas, mailbox):
     mailbox.user, mailbox.password, mailbox.offers = "me@example.com", "abcd efgh ijkl mnop", ""
     r = nas.post("/api/setup/test", json=_login(mailbox, token="abcd\u00a0efgh\u00a0ijkl\u00a0mnop")).json()
     assert r["ok"] is True, r
+
+
+def test_an_address_that_cant_be_one_doesnt_end_the_look_for_new_mail(nas, mailbox):
+    """Saving one isn't refused: only the Test box looks at it first."""
+    n, said = _checked(nas, mail_host="imap..example.com", mail_user=mailbox.user, mail_password=mailbox.password)
+    assert n == 0 and said.startswith("Couldn't reach imap..example.com:993")
 
 
 @pytest.mark.parametrize("typed, sent", [
