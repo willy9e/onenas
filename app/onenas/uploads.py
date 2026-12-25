@@ -166,7 +166,7 @@ async def receive(token: str, request: Request, name: str = Query(...), who: str
         try:
             out = os.fdopen(fd, "wb")
             try:
-                async for chunk in request.stream():
+                async for chunk in files._unless_silent(request).stream():
                     size += len(chunk)
                     if size > room:
                         raise HTTPException(413, "That's more than this link has room for")

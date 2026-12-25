@@ -5,6 +5,7 @@ duplicates and undone conversions already go. The Trash lists what's there, puts
 they were, and empties itself after Trash days (Settings → Rules; 0 keeps everything). Emptying
 by hand asks first. Every move is recorded, so History can undo it too. What OneNAS knows about a
 file waits with it in there, and comes back or goes for good with it (organize.keep, put_back)."""
+import asyncio
 import contextlib
 import errno
 import heapq
@@ -29,6 +30,7 @@ router = APIRouter()
 log = logging.getLogger("onenas.files")
 TRASH = organize.QUARANTINE
 MAX_UPLOAD = 20 * 1024 ** 3                      # 20 GB a file
+SILENCE = 120                                    # seconds without a single byte after which an upload is given up
 SHOWN = 5000                                     # the Trash page lists this many things, the newest
 BAD_NAME = set('\\/:*?"<>|')
 TOO_LONG = "That name is too long. Use a shorter one."
@@ -152,6 +154,19 @@ def _fits(folder: str, name: str) -> None:
         return
     if 0 < most < len(os.fsencode(name)):
         raise HTTPException(400, TOO_LONG)
+
+
+def _unless_silent(request: Request) -> Request:
+    """The request, to read the file from that comes with it. A phone that has left the Wi-Fi, or a laptop that was shut,
+    doesn't say goodbye: its connection stays open, and the rest was waited for for ever, with a hidden half of the file in
+    the folder. The limit is on the silence: a file may take hours, for as long as some of it keeps coming."""
+    async def receive() -> Any:
+        try:
+            return await asyncio.wait_for(request.receive(), SILENCE)
+        except TimeoutError:
+            # The connection goes too. Whoever comes back to it after all would go on in the middle of the file
+            raise HTTPException(408, "The rest of that file didn't come. Send it again.", headers={"Connection": "close"}) from None
+    return Request(request.scope, receive)
 
 
 def _not_ours(rel):
@@ -452,7 +467,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
             fd, tmp = await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
             out = os.fdopen(fd, "wb")
             try:
-                async for chunk in request.stream():
+                async for chunk in _unless_silent(request).stream():
                     size += len(chunk)
                     if size > MAX_UPLOAD:
                         raise HTTPException(413, "That file is bigger than 20 GB")

@@ -214,9 +214,10 @@ async def send(request: Request, name: str = ""):
         return d, full
     d, full = await pool(begin)
     ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
-    body: Any = request.stream()
+    heard = files._unless_silent(request)
+    body: Any = heard.stream()
     if ctype == "multipart/form-data":
-        form = await request.form(max_files=1, max_fields=5)
+        form = await heard.form(max_files=1, max_fields=5)
         part = next((v for v in form.values() if not isinstance(v, str)), None)
         text = next((v for v in form.values() if isinstance(v, str)), "")
         name = name or (part.filename if part else "") or ""
