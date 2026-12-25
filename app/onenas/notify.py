@@ -1,6 +1,6 @@
 """Phone notifications: ntfy, Pushover, Telegram, or a webhook (e.g. Home Assistant).
 
-Alerts (each sent once, then not again for a while):
+Alerts (each sent once, then not again for a while; one that no place takes is kept for a later round):
   backup   a scheduled backup (Time Machine, File History, …) is overdue
   disk     the NAS is over 90% full
   update   a new OneNAS version is out
@@ -329,25 +329,62 @@ def analytics_fmt(n):
         n /= 1024
 
 
+# An alert is written down as told while it's made (_once, a reminder's sent_at, where the sign-ins were read up to). One
+# that no place took, the alert service or the internet being away at that minute, is kept and goes out at a later
+# round: for this many days, and no more than this many of them
+KEEP_DAYS = 7
+KEEP_MOST = 50
+
+
+def _waiting(kept, now):
+    """The alerts no place has taken yet, each with when it was made: (title, body, path, event, priority, at)."""
+    try:
+        rows = json.loads(kept or "[]")
+    except ValueError:
+        rows = []
+    return [tuple(r) for r in rows if isinstance(r, list) and len(r) == 6 and now.timestamp() - r[5] < KEEP_DAYS * 86400]
+
+
+def waiting(conn) -> int:
+    """How many alerts are kept to go out later, for Settings to say beside the last error."""
+    return len(_waiting(db.get_state(conn, "notify_unsent"), datetime.now()))
+
+
 def run(conn, now=None):
     """Called by the worker every few minutes. Returns how many messages went out."""
     if not enabled():
         return 0
     now = now or datetime.now()
+    kept = db.get_state(conn, "notify_unsent")
+    held = _waiting(kept, now)
     msgs = alerts(conn)
     if now.hour == config.NOTIFY_DIGEST_HOUR and _once(conn, f"digest:{now.date()}", 23):
         d = digest(conn)
         if d:
             msgs.append((*d, "digest", "default"))
-    sent = 0
-    for title, body, path, event, prio in msgs:
-        try:
-            send(title, body, path, event, prio)
+            held = [m for m in held if m[3] != "digest"]               # an earlier day's summary that still waits has had its day
+    # The new ones first, then those that wait. At the first that no place takes, the rest aren't tried in this round: each
+    # would wait for its answer in turn. That one goes last: if it's the message itself they refuse, it isn't in the others' way
+    line: list[tuple[Any, ...]] = [*((*m, None) for m in msgs), *held]
+    sent, n, last, why = 0, 0, [], ""
+    try:
+        for n, (title, body, path, event, prio, at) in enumerate(line):
+            # one that comes late says when it's from: "in 3 days" and "95% used" were true then
+            send(title, body + (f"\n(From {datetime.fromtimestamp(at):%b %-d, %H:%M}: it couldn't be sent then.)" if at else ""), path, event, prio)
             sent += 1
-        except NotifyError as e:
-            log.warning("notification failed: %s", e)
-            db.set_state(conn, "notify_error", str(e)[:300])
-    if sent:
+        n = len(line)
+    except NotifyError as e:
+        log.warning("notification failed: %s", e)
+        last, why = [line[n]], str(e)[:300]
+    finally:
+        left = [[*m[:5], m[5] or now.timestamp()] for m in (*line[n + 1:], *last)]
+        if len(left) > KEEP_MOST:
+            left = sorted(left, key=lambda m: m[5])[-KEEP_MOST:]
+        if json.dumps(left) != (kept or "[]"):
+            db.set_state(conn, "notify_unsent", json.dumps(left))
+    if why:
+        db.set_state(conn, "notify_error", why)
+    elif sent:
         db.set_state(conn, "notify_error", "")
     return sent
 

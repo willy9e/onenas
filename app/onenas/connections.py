@@ -137,6 +137,9 @@ def overview(request: Request):
         st = json.loads(db.get_state(c, "cloud_status") or "{}")
         drives = [cloud.public(r, st) for r in cloud.remotes(c)]
         notify_err = db.get_state(c, "notify_error") or ""
+        kept = notify.waiting(c) if notify_err else 0          # alerts that no place took: they aren't lost
+        if kept:
+            notify_err += f". {kept} alert{'s are' if kept != 1 else ' is'} kept, and will be sent when it works again."
         cloud_running = db.get_state(c, "cloud_running") == "1"
     ha_url = f"{base}/api/ha/{ha}"
     return {"calendar_url": f"{base}/calendar/{cal}.ics", "ha_url": ha_url, "ha_yaml": ha_yaml(ha_url),

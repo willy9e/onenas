@@ -355,3 +355,104 @@ def test_the_look_every_few_seconds_drops_what_is_gone_too(cl, monkeypatch):
     assert config.AUTH["hash"] and cl.post("/api/setup/complete").status_code == 200 and config.SETUP_DONE is True
     look("password_hash", "setup_done")
     assert config.AUTH["hash"] is None and config.SETUP_DONE is False
+
+
+# ---------------------------------------------------------------- alerts that no place took
+ALERTS = ("NOTIFY_PROVIDER", "NOTIFY_URL", "NOTIFY_TOKEN", "NTFY_URL", "NOTIFY_EMAIL", "ONENAS_URL", "NOTIFY_DIGEST_HOUR", "NOTIFY_EVENTS")
+BACK, AWAY = "http://127.0.0.1:8777/hook", "http://127.0.0.1:9/hook"
+
+
+def _place(cl, url, **more):
+    """The one place for alerts: a webhook at this address."""
+    assert cl.put("/api/settings", json={"notify_provider": "webhook", "notify_url": url, **more}).status_code == 200
+
+
+def _round(when):
+    """One round of the alerts, as the worker makes one every few minutes: how many went out, and what arrived."""
+    from onenas import db, notify
+    HOOKS.clear()
+    with db.connect() as c:
+        n = notify.run(c, now=when)
+    return n, [(m["title"], m["message"]) for m in (json.loads(h[2]) for h in HOOKS)]
+
+
+def _three_things(cl, when):
+    """A place for alerts that works, and three things worth one: the NAS is 95% full, a lease ends in 3 days, and a
+    reminder somebody set is for today."""
+    from datetime import date, timedelta
+    from onenas import db
+    _place(cl, BACK, notify_digest_hour=(when.hour + 12) % 24)
+    assert cl.post("/api/notify/test").json()["ok"] is True
+    assert _round(when) == (0, [])                          # the first round only notes where the sign-ins begin
+    with db.connect() as c:
+        db.set_state(c, "analytics_volume", json.dumps({"disk": {"total": 100, "used": 95, "free": 5}, "backups": []}))
+    lease = _file("Y4/lease.pdf", title="Lease ends: 41 Main St", expires=date.today() + timedelta(days=3))
+    _rows("INSERT INTO reminders (item_id, text, on_date) VALUES (%s, 'Call the landlord', current_date) RETURNING id", lease)
+
+
+def test_an_alert_that_no_place_took_comes_when_one_can_be_reached_again(cl, monkeypatch):
+    """It was written down as told while it was made. When the alert service or the internet was away at that minute, "NAS
+    almost full" came a day late, and a reminder somebody set, or "Lease ends in 3 days", never came at all."""
+    from datetime import datetime, timedelta
+    from onenas import db, notify
+    _put_back(monkeypatch, *ALERTS)
+    at = datetime(2026, 12, 21, 15, 0)
+    _three_things(cl, at)
+    asked, one = [], notify._send_one
+    monkeypatch.setattr(notify, "_send_one", lambda ch, title, *a: asked.append(title) or one(ch, title, *a))
+    _place(cl, AWAY)                                        # the alert service can't be reached just now
+    assert _round(at + timedelta(minutes=5)) == (0, [])
+    tried, said = list(asked), cl.get("/api/connections").json()["notify_error"]
+    _place(cl, BACK)                                        # five minutes later it can
+    n, came = _round(at + timedelta(minutes=10))
+    assert n == 3 and sorted(t for t, _ in came) == ["Call the landlord", "Lease ends in 3 days", "NAS almost full"], came
+    # said with each: when it's from, since "in 3 days" and "95% used" were true then
+    assert all(m.endswith("\n(From Dec 21, 15:05: it couldn't be sent then.)") for _, m in came), came
+    with db.connect() as c:
+        assert cl.get("/api/connections").json()["notify_error"] == "" and db.get_state(c, "notify_unsent") == "[]"
+    assert _round(at + timedelta(minutes=15)) == (0, [])    # each once
+    # While it was away the place was asked once in the round, not once for each alert, and Settings said that they're kept
+    assert len(tried) == 1 and said == "webhook: Couldn't reach the notification service (ConnectionError). 3 alerts are kept, and will be sent when it works again."
+
+
+def test_an_alert_the_service_refuses_isnt_in_the_way_of_the_others(cl, monkeypatch):
+    """One that no place takes is tried again for a week, at the end of the line: the others don't wait behind it."""
+    from datetime import datetime, timedelta
+    from onenas import db, notify
+    _put_back(monkeypatch, *ALERTS)
+    at = datetime(2026, 12, 21, 15, 0)
+    _three_things(cl, at)
+    one = notify._send_one
+
+    def picky(ch, title, *a):
+        if title == "NAS almost full":
+            raise notify.NotifyError("The notification service said no (400): too full")
+        return one(ch, title, *a)
+    monkeypatch.setattr(notify, "_send_one", picky)
+    assert _round(at + timedelta(minutes=5)) == (0, [])                  # it's the first in the line: the rest wait for the next round
+    n, came = _round(at + timedelta(minutes=10))
+    assert n == 2 and [t for t, _ in came] == ["Lease ends in 3 days", "Call the landlord"]
+    assert cl.get("/api/connections").json()["notify_error"] == (
+        "webhook: The notification service said no (400): too full. 1 alert is kept, and will be sent when it works again.")
+    # a new alert isn't kept waiting by it either
+    lease = _rows("SELECT id FROM items WHERE path = 'Y4/lease.pdf'")[0]["id"]
+    _rows("INSERT INTO reminders (item_id, text, on_date) VALUES (%s, 'Pay the deposit', current_date) RETURNING id", lease)
+    assert _round(at + timedelta(minutes=15)) == (1, [("Pay the deposit", "Lease ends: 41 Main St.")])
+    # a week on it is given up, and Settings no longer says that one is kept
+    assert _round(at + timedelta(days=7, minutes=6)) == (0, [])
+    with db.connect() as c:
+        assert db.get_state(c, "notify_unsent") == "[]"
+    assert cl.get("/api/connections").json()["notify_error"] == "webhook: The notification service said no (400): too full"
+
+
+def test_a_daily_summary_that_still_waits_makes_way_for_the_next_days(cl, monkeypatch):
+    from datetime import datetime, timedelta
+    _put_back(monkeypatch, *ALERTS)
+    at = datetime(2026, 12, 21, 15, 0)
+    _three_things(cl, at)
+    _place(cl, AWAY, notify_digest_hour=8)
+    assert _round(at.replace(hour=8) + timedelta(days=1)) == (0, [])     # the summary of the 22nd, and the three, wait
+    _place(cl, BACK)
+    n, came = _round(at.replace(hour=8) + timedelta(days=2))
+    assert n == 4 and [t for t, _ in came].count("OneNAS daily summary") == 1
+    assert [m for t, m in came if t == "OneNAS daily summary" and "couldn't be sent" in m] == []
