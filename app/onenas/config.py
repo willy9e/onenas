@@ -404,7 +404,7 @@ SETTINGS = {
     "reader_rests": ("READER_RESTS", _bool, False),
     "github_token": ("GITHUB_TOKEN", str, True),
     "update_check": ("UPDATE_CHECK", _update_freq, False),
-    "inbox_folder": ("INBOX_FOLDER", lambda v: str(v or "").strip().strip("/"), False),
+    "inbox_folder": ("INBOX_FOLDER", lambda v: str(v or "").replace("\\", "/").strip().strip("/"), False),
     "auto_file": ("AUTO_FILE", _bool, False),
     "auto_file_min": ("AUTO_FILE_MIN", lambda v: min(1.0, max(0.5, float(v))), False),
     "ocr_inbox": ("OCR_INBOX", _bool, False),

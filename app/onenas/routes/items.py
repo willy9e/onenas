@@ -6,7 +6,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from .. import accounts, config, db, delivery, intake, mail, organize, prefs, reading, sensitive, shipping, thumbs
-from .common import ITEM_COLS, _ids, _live_pairs, conn
+from .common import ITEM_COLS, _ids, _like_prefix, _live_pairs, conn
 
 router = APIRouter()
 
@@ -179,7 +179,7 @@ def intake_status():
                                ORDER BY pdf_lock IS NULL, name, id LIMIT 200""", op).fetchall()
         inbox = intake.inbox_rel()
         waiting = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE path LIKE %s",
-                            (*op, (inbox or "\0") + "/%")).fetchone()["n"] if inbox else 0
+                            (*op, _like_prefix(inbox))).fetchone()["n"] if inbox else 0
     alive = st["intake_alive"] and time.time() - int(st["intake_alive"]) < 120
     return {"online": bool(alive), "inbox": inbox, "in_inbox": waiting, "auto_file": config.AUTO_FILE,
             "mail_enabled": config.MAIL_ENABLED, "mail_last": st["mail_last"], "mail_error": st["mail_error"],

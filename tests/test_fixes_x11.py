@@ -133,3 +133,66 @@ def test_photos_leaves_out_a_folder_with_a_backslash_in_its_name_and_not_another
     def shown(sent):
         return "".join(sorted(p["name"][0] for p in cl.get("/api/photos/nas", params={"exclude": sent}).json()["items"]))
     assert (shown("Photos/Old\\New"), shown("Photos/OldNew"), shown("Photos/Old_New")) == ("bc", "ac", "ab")
+
+
+def test_only_the_inbox_itself_is_filed_without_asking_and_counted(cl, monkeypatch):
+    """In the pattern a _ stands for any character, so an inbox called My_Scans had a folder My Scans in it too: with
+    auto-filing on, what lay there went where the AI thought it belonged, and nobody had asked."""
+    from onenas import config, db, intake, organize
+    monkeypatch.setattr(config, "INBOX_FOLDER", "My_Scans")
+    monkeypatch.setattr(config, "AUTO_FILE", True)
+    _folder("Bills")
+    ids = [_file(rel, rel.encode()) for rel in ("My_Scans/bill.pdf", "My Scans/water.pdf", "MyXScans/gas.pdf")]
+    with db.connect() as c:
+        for i in ids:
+            it = c.execute("SELECT * FROM items WHERE id = %s", (i,)).fetchone()
+            assert organize.propose(c, it, {"confidence": 0.99, "suggested_folder": "Bills", "suggested_name": "", "tags": [], "reason": "A bill"})
+        assert (cl.get("/api/intake").json()["in_inbox"], intake.auto_file(c)) == (1, 1)
+    assert _here("Bills") == ["bill.pdf"] and _here("My Scans") == ["water.pdf"] and _here("MyXScans") == ["gas.pdf"]
+
+
+def test_an_inbox_typed_the_way_of_windows_is_the_same_inbox_everywhere(cl, monkeypatch):
+    """The inbox's own work took Papers\\In for the folder In in Papers, as was meant. The apps were told Papers\\In, a
+    folder that isn't there to add files to, and the daily summary found nothing in it."""
+    from onenas import config, db, intake, notify
+    monkeypatch.setattr(config, "INBOX_FOLDER", "Inbox")                # put back when this test is over
+    assert cl.put("/api/settings", json={"inbox_folder": "Papers\\In\\"}).status_code == 200
+    _file("Papers/In/letter.pdf")
+    assert intake.inbox_rel() == cl.get("/api/config").json()["inbox"] == cl.get("/api/intake").json()["inbox"] == "Papers/In"
+    monkeypatch.setattr(config, "NOTIFY_EVENTS", ["review"])
+    with db.connect() as c:
+        assert "1 file in Papers/In." in (notify.digest(c) or ("", ""))[1]
+
+
+def test_another_road_to_a_folder_is_told_by_all_of_its_name(cl, monkeypatch):
+    """A folder in a volume that's another volume again isn't indexed twice, or at all when that one is locked. With a
+    backslash in its name, that was done to the folder of that name without it."""
+    from onenas import db, scanner
+    road, beside = _file("Usb/a\\b/x.txt"), _file("Usb/ab/x.txt")
+    with db.connect() as c:
+        scanner.forget_twice(c, {"Usb/a\\b"})
+        assert [r["id"] for r in c.execute("SELECT id FROM items")] == [beside]
+    # one that leads to a locked volume isn't walked, and what was known by it stays
+    road = _file("Usb/a\\b/x.txt")
+    os.remove(_full("Usb/ab/x.txt"))
+    monkeypatch.setattr(scanner, "still_shut", lambda conn, met=(): {"Usb/a\\b"})
+    with db.connect() as c:
+        scanner.scan(c)
+        assert [r["id"] for r in c.execute("SELECT id FROM items")] == [road]
+
+
+def test_a_folder_looked_at_or_left_out_is_told_by_all_of_its_name(cl, monkeypatch):
+    """The same for a look at one folder, which forgets what's gone from there, and for a folder that's left out: with a
+    backslash in its name, the folder of that name without it lost its files' tags."""
+    from onenas import config, db, scanner
+    looked, beside = _file("My\\Scans/a.txt"), _file("MyScans/b.txt")
+    with db.connect() as c:
+        scanner.scan(c, "My\\Scans")
+        assert {r["id"] for r in c.execute("SELECT id FROM items")} == {looked, beside}
+        os.remove(_full("My\\Scans/a.txt"))
+        scanner.scan(c, "My\\Scans")
+        assert [r["id"] for r in c.execute("SELECT id FROM items")] == [beside]
+        out = _file("My\\Scans/a.txt")
+        monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["My\\Scans"])
+        scanner.forget_excluded(c)
+        assert [r["id"] for r in c.execute("SELECT id FROM items")] == [beside] != [out]

@@ -237,7 +237,7 @@ def settled_files(conn, inbox):
     """Inbox files that have finished copying and haven't been looked at yet."""
     now = time.time()
     seen = {r["path"]: (r["size"], r["mtime"]) for r in conn.execute(
-        "SELECT path, size, mtime FROM intake_seen WHERE path = %s OR path LIKE %s", (inbox, inbox + "/%"))}
+        "SELECT path, size, mtime FROM intake_seen WHERE path = %s OR path LIKE %s", organize._at_or_in(inbox))}
     out = []
     for full, st in scanner.walk(_full(inbox)):
         name = os.path.basename(full)
@@ -301,7 +301,7 @@ def auto_file(conn):
     rows = conn.execute(
         "SELECT s.id, s.from_path, s.to_path, s.reason FROM suggestions s JOIN items i ON i.id=s.item_id WHERE s.status='pending' "
         "AND s.confidence >= %s AND i.path LIKE %s ORDER BY s.id",
-        (config.AUTO_FILE_MIN, inbox + "/%")).fetchall()
+        (config.AUTO_FILE_MIN, organize._at_or_in(inbox)[1])).fetchall()
     # An automation's isn't the AI's to be sure of: one that moves a file does so itself, so what's waiting from one is
     # there to be asked about ("Ask me first, in Review"), and with all its certainty it would be carried out unasked.
     rows = [r for r in rows if not (r["reason"] or "").startswith("Automation: ")]

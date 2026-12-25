@@ -256,10 +256,10 @@ def reread_new_images(conn):
 def forget_excluded(conn):
     """Drop what's indexed inside folders now left out (Settings → Drives & folders). Not counted as
     deletions in What changed: the files are still there."""
-    from . import db
+    from . import db, locked
     n = 0
     for p in config.EXCLUDE_FOLDERS:
-        n += db.delete_many(conn, "items", "path = %s OR path LIKE %s", (p, p.replace("%", r"\%").replace("_", r"\_") + "/%"))
+        n += db.delete_many(conn, "items", "path = %s OR path LIKE %s", (p, locked._like(p)))
     if n:
         log.info("left out %d files in excluded folders", n)
     return n
@@ -442,10 +442,10 @@ def scan(conn, sub=None):
         note_away(conn, away)
         stay = [*away, *sorted(roads)]              # nor is what was known by another road to a locked volume gone: it isn't walked any more
         keep = " ".join("AND i.path NOT LIKE %s" for _ in stay)
-        likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in stay]
+        likes = [locked._like(a) for a in stay]
         where, args = f"{unseen} {keep}", [began, *likes]
         if sub:
-            where, args = f"{where} AND (i.path = %s OR i.path LIKE %s)", [*args, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"]
+            where, args = f"{where} AND (i.path = %s OR i.path LIKE %s)", [*args, sub, locked._like(sub)]
         emptied = None
         gone: list = []
 
@@ -743,10 +743,10 @@ def forget_twice(conn, twice: set[str], part: bool = False, roads: Iterable[str]
     """What was indexed there before OneNAS noticed is forgotten, not recorded as deleted: the files are all
     still there, and indexed by their other road. Thousands of "deletions" would set off the mass-change alarm.
     Not by the roads to a locked volume (`roads`): there it's all that's known of those files."""
-    from . import db
+    from . import db, locked
     n = 0
     for p in sorted(twice.difference(roads)):
-        args = (p, p.replace("%", r"\%").replace("_", r"\_") + "/%")
+        args = (p, locked._like(p))
         n += db.delete_many(conn, "items", "path = %s OR path LIKE %s", args)
         db.delete_many(conn, "file_events", "path = %s OR path LIKE %s", args)
     if n:
