@@ -21,7 +21,7 @@ import unicodedata
 from collections import deque
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterator
 
 import psycopg
 from psycopg import OperationalError
@@ -97,8 +97,11 @@ def missing(folder):
     gets by typing it ("Old ", with a space at its end), and none of that very name is there now. "" as a rule. picked
     tidies the name then, which is right for what somebody has just typed, but the files would land in its neighbour "Old".
     With a backslash in it, it was typed: on Windows that's a slash, and an automation's folder and Scan's were kept the
-    way they were typed for a long time (up to v0.23.20). An AI may write one that way, too."""
-    if picked(folder) in (safe_rel(folder, exact=True), safe_rel((folder or "").replace("\\", "/"), exact=True)):
+    way they were typed for a long time (up to v0.24.0). An AI may write one that way, too. A line end or a tab in it is a
+    space for picked: that's no other folder either."""
+    def plain(p):
+        return p and p.translate(UNSEEN)
+    if plain(picked(folder)) in (plain(safe_rel(folder, exact=True)), plain(safe_rel((folder or "").replace("\\", "/"), exact=True))):
         return ""
     return f"There's no folder called “{folder}” right now. Its drive may be unplugged, or it was renamed."
 
