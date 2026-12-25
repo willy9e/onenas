@@ -11,7 +11,7 @@ import { parseHash } from "./router";
 import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
 import { S, onPage, view } from "./state";
 import { addonsHTML, loadAddonsList } from "./addons-page";
-import { loadMove, moveHTML } from "./movein";
+import { followMove, loadMove, moveHTML } from "./movein";
 import { loadPhones, loadUploads, phonesHTML, uploadsHTML } from "./phone";
 import { followOffsite, offFilesHTML } from "./offfiles";
 import { backupCard, drivesCard } from "./status";
@@ -131,7 +131,7 @@ export async function viewSettings(params: Params, rest?: string) {
       <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
   const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
   tuck();
-  if (wizard && S.step === "welcome") loadMove().then(() => { if (here()) $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`); });
+  if (wizard && S.step === "welcome") loadMove().then(() => { if (here()) $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`); }).then(followMove);
   if (S.step === "ai") smartDraw();
   if (S.step === "done") doneChecks();
   if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
@@ -199,6 +199,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
     if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); watchSystem(); }
   if (parts.includes("offfiles")) followOffsite();
+  if (parts.includes("move")) followMove();
 }
 
 /** Settings → Backups a moment after a backup was asked for, a try of one, or a look at the drives: what's said of those, and of the copy that's on

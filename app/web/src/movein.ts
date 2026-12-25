@@ -48,7 +48,14 @@ export function moveHTML(wizard = false): string {
 
 async function redraw() {
   clearTimeout(timer);
+  if (!$maybe("#mvbox")) return;          // the page was left
   await loadMove(); const b = $maybe("#mvbox"); if (b) b.outerHTML = moveHTML(!!$maybe(".wizard"));
+  followMove();
+}
+
+/** Asks how a restore goes until it has ended, for as long as the page is open: also one that was under way when it was opened */
+export function followMove() {
+  clearTimeout(timer);
   if (["running", "swapped"].includes(mv?.status?.state ?? "") || (mv === null && $maybe("#mvbox"))) timer = setTimeout(redraw, 3000);
 }
 

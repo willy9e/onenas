@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from conftest import TEST_PASSWORD, add_addons
+from conftest import ROOT, TEST_PASSWORD, add_addons
 from test_fixes_x4 import _file as _indexed, _full, _mode, _whose, _write, cl as own  # noqa: F401  (own is a fixture: the owner, on a NAS folder of its own)
 from test_backups import SCRIPT as BACKUP, _env as _backup_env
 from test_drive_details import drives  # noqa: F401  (a fixture: a hard drive and an SSD in the latest check, and the owner)
@@ -798,6 +798,30 @@ def test_a_backup_put_back_remembers_nothing_said_about_its_folders(nas):
     said, _ = nas.script(sorted(f.name for f in nas.out.glob("onenas-*.dump"))[-1])
     assert said["state"] == "swapped", said
     assert nas.sql("SELECT string_agg(key, ' ' ORDER BY key) FROM state") == "move_waiting safety_hold scan_requested theme"
+
+
+def _page(name):
+    """A page of the web app, as it is written: it has no tests of its own."""
+    with open(os.path.join(ROOT, "app", "web", "src", name), encoding="utf-8") as f:
+        return f.read()
+
+
+def _function(src, start):
+    return src[src.index(start):].split("\n}\n")[0]
+
+
+def test_a_page_opened_during_a_restore_goes_on_asking_how_it_ends():
+    """Only its own buttons started that. Opened, or loaded again, while a backup was being put back, Settings → Backups showed
+    "When it's done, sign in…" for good, also when the restore had long ended."""
+    movein, settings = _page("movein.ts"), _page("settings.ts")
+    redraw, follow = _function(movein, "async function redraw("), _function(movein, "export function followMove(")
+    assert '["running", "swapped"]' in follow and "timer = setTimeout(redraw" in follow
+    # each time it's drawn again it goes on, and it stops once the page isn't there any more
+    assert redraw.index('if (!$maybe("#mvbox")) return;') < redraw.index("await loadMove()") < redraw.index("followMove();")
+    # and the two places that show it start it, when it's on the page: Settings → Backups, and the first step of the setup
+    group, welcome = _function(settings, "export async function viewSettingsGroup("), next(x for x in settings.splitlines() if "moveHTML(true)" in x)
+    assert group.index("view().innerHTML =") < group.index('if (parts.includes("move")) followMove();')
+    assert welcome.index("moveHTML(true)") < welcome.index(".then(followMove);")
 
 
 # ---------------------------------------------------------------- the backup service
