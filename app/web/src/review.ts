@@ -31,7 +31,7 @@ export async function viewReviewHistory() {
       <span class="muted small">Undo an approval to move the file back; undo a rejection to see the suggestion again.</span></div>
     ${undoable.length ? `<div class="rvbulk"><label class="small"><input type="checkbox" data-act="rvhAll" ${sel.size && undoable.every(r => sel.has(r.id)) ? "checked" : ""}> Select all shown</label>
       <button class="sm" data-act="rvhUndoSel" ${sel.size ? "" : "disabled"}>Undo selected${sel.size ? ` (${sel.size.toLocaleString()})` : ""}</button>
-      <button class="sm" data-act="rvhUndoAll">Undo all ${d.total.toLocaleString()}${filtered ? " matching" : ""}</button></div>` : ""}
+      <button class="sm" data-act="rvhUndoAll">Undo ${d.total > RVH_MOST ? "" : "all "}${rvhSome(d.total)}${filtered ? " matching" : ""}</button></div>` : ""}
     <div class="list">${h.rows.length ? h.rows.map(s => `
       <div class="it" data-hid="${s.id}">
         ${s.can_undo ? `<input type="checkbox" class="rvck" data-act="rvhPick" data-id="${s.id}" aria-label="Select" ${sel.has(s.id) ? "checked" : ""}>` : `<span class="rvck"></span>`}
@@ -50,15 +50,20 @@ export function rvhBar() {
   const n = S.rvh?.sel?.size ?? 0; b.disabled = !n; b.textContent = `Undo selected${n ? ` (${n.toLocaleString()})` : ""}`;
 }
 
+/** What one press of "Undo all" takes at most, the newest first (BULK_UNDO_MAX in routes/review.py) */
+const RVH_MOST = 5000;
+/** How many of `n` decisions that press takes, in words */
+const rvhSome = (n: number) => n > RVH_MOST ? `the newest ${RVH_MOST.toLocaleString()} of ${n.toLocaleString()}` : n.toLocaleString();
+
 // Undo many History decisions at once. rows: the ones picked (null: everything matching the filter).
 export function rvhBulk(body: { ids: number[] } | { filter: { status: string; q: string } }, n: number | undefined, rows: HistoryRow[] | null) {
   return guard(async () => {
     if (!n) return;
     const moves = rows ? rows.filter(r => r.status === "approved" && !r.undone_at).length
       : S.rvh?.status === "approved" || !S.rvh?.status ? -1 : 0;
-    const what = `${n.toLocaleString()} decision${n === 1 ? "" : "s"}`;
+    const what = `${rows ? n.toLocaleString() : rvhSome(n)} decision${n === 1 ? "" : "s"}`;
     const msg = moves > 0 ? `Undo ${what}? ${moves.toLocaleString()} file${moves === 1 ? "" : "s"} will move back where ${moves === 1 ? "it was" : "they were"}, and everything goes back in Review.`
-      : moves < 0 ? `Undo ${what}? Approved files move back where they were, and everything goes back in Review.`
+      : moves < 0 ? `Undo ${what}? Approved files move back where they were, and ${n > RVH_MOST ? `those ${RVH_MOST.toLocaleString()} go` : "everything goes"} back in Review.`
       : `Put ${what} back in Review?`;
     if (!confirm(msg)) return;
     toast("Undoing…");

@@ -234,3 +234,31 @@ def test_one_set_of_identical_files_is_called_one_set():
     """The top line of Duplicates said "1 sets of identical files"."""
     js = _between(_page("review.ts"), "export async function viewDupes()", "\n}\n")
     assert '<b>${d.total_groups.toLocaleString()}</b> set${d.total_groups === 1 ? "" : "s"} of identical files' in js
+
+
+# ---------------------------------------------------------------- Review's History: Undo all
+def test_undo_all_says_how_many_one_press_takes(cl, monkeypatch):
+    """History in Review offered "Undo all 7,412 matching" and asked about 7,412 decisions. One press takes the newest
+    5,000 of them: the page says so now, on the button and in its question, as Approve does."""
+    from onenas.routes import review
+    js = _page("review.ts")
+    most = re.search(r"^const RVH_MOST = (\d+);", js, re.M)
+    assert most and int(most[1]) == review.BULK_UNDO_MAX, "the page has to know how many one press takes"
+    assert "const rvhSome = (n: number) => n > RVH_MOST ? `the newest ${RVH_MOST.toLocaleString()} of ${n.toLocaleString()}` : n.toLocaleString();" in js
+    assert '<button class="sm" data-act="rvhUndoAll">Undo ${d.total > RVH_MOST ? "" : "all "}${rvhSome(d.total)}${filtered ? " matching" : ""}</button>' in _between(
+        js, "export async function viewReviewHistory()", "\n}\n")
+    # the question names what's picked when rows were ticked, and what one press takes when it's everything that matches
+    ask = _between(js, "export function rvhBulk(", "\n}\n")
+    assert "const what = `${rows ? n.toLocaleString() : rvhSome(n)} decision${n === 1 ? \"\" : \"s\"}`;" in ask
+    assert 'and ${n > RVH_MOST ? `those ${RVH_MOST.toLocaleString()} go` : "everything goes"} back in Review.`' in ask      # not "everything" of 7,412
+
+    # what those words rely on: it's the newest that are taken, and the rest are still there for the next press
+    monkeypatch.setattr(review, "BULK_UNDO_MAX", 3)
+    ids = [_rows("""INSERT INTO suggestions (item_id, from_path, to_path, status, decided_at)
+                    VALUES (%s, %s, 'Y9/Bills/' || %s, 'rejected', now() - make_interval(mins => %s)) RETURNING id""",
+                 _file(f"Y9/In/{k}.pdf"), f"Y9/In/{k}.pdf", f"{k}.pdf", k)[0]["id"] for k in range(1, 6)]
+    assert cl.get("/api/suggestions/history").json()["total"] == 5
+    r = cl.post("/api/suggestions/undo", json={"filter": {"status": "", "q": ""}})
+    assert r.status_code == 200 and r.json()["done"] == 3, r.text
+    assert [s["status"] for s in _rows("SELECT status FROM suggestions WHERE id = ANY(%s) ORDER BY id", ids)] == ["pending"] * 3 + ["rejected"] * 2
+    assert cl.get("/api/suggestions/history").json()["total"] == 2
