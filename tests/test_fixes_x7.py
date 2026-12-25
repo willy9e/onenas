@@ -127,6 +127,35 @@ def test_a_move_asked_for_goes_only_where_a_move_by_hand_does(cl, tmp_path):
     assert _apply(ed, text, [sf])["done"] == 1 and _path(sf) == "Taxes/2024/policy.pdf"
 
 
+def test_a_move_asked_for_keeps_the_files_where_scans_look(cl):
+    """Folders that Browse never shows, and never offers to move files to, could be named in words: the next scan forgot
+    the files, and a NAS empties its own recycle bin by itself. A file isn't a folder either: it was offered as one, and
+    then each file on the list failed with what the disk said."""
+    from onenas import config, db, storage
+    _account(cl, "Ed")
+    ed = _signin("Ed")
+    sf = _file("In/policy.pdf", correspondent="State Farm", text_content="State Farm policy")
+    _file("Taxes/readme.txt")
+    _file("Vault/plans.txt")
+    _dirs("docker/backup", "lost+found", "@Recycle", "Taxes/#recycle", "USB/@kvm")
+    assert _ok(cl.post("/api/locked", json={"path": "Vault"}))["folders"] == ["Vault"]
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"name": "USB", "path": "/volume2/USB"}]))
+        assert [d["name"] for d in storage.configured(c)] == ["USB"]
+    unseen, not_one, shut, app = "doesn't look inside a folder called", "is a file", "locked folder", "app library"
+    for who in (cl, ed):
+        for to, why in (("docker", unseen), ("docker/backup", unseen), ("Docker/backup", unseen), ("lost+found", unseen), ('"@Recycle"', unseen),
+                        ('"Taxes/#recycle"', app), ("Taxes/docker/x", unseen), ('"USB/@kvm"', unseen), ("Taxes/readme.txt", not_one),
+                        ("Taxes/readme.txt/x", not_one), ("Vault/plans.txt", shut), ("Vault/plans.txt/x", shut), ("Taxes/x.lrcat", app), ("Taxes/x.lrcat/y", app)):
+            text = f"move everything from State Farm into {to}"
+            for r in (who.post("/api/ask/plan", json={"text": text}), who.post("/api/ask/apply", json={"text": text, "ids": [sf]})):
+                assert r.status_code == 400 and why in r.json()["detail"], (to, r.text)
+                assert config.DATA_ROOT not in r.text, to
+    assert _path(sf) == "In/policy.pdf" and _rows("SELECT * FROM moves") == [] and sorted(os.listdir(_full("Taxes"))) == ["#recycle", "readme.txt"]
+    for to in ("Taxes/recycle", '"Taxes/@kvm"', "Taxes/readme"):           # like those, and none of them
+        assert _plan(ed, f"move everything from State Farm into {to}")["ids"] == [sf], to
+
+
 # ---------------------------------------------------------------- what Ask tells an account of
 def _ask(c, q, **more):
     """A question, answered: the lines of the reply."""

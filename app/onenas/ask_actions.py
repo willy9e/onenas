@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import accounts, activity, config, db, files, organize, sensitive
+from . import accounts, activity, config, db, files, organize, scanner, sensitive
 
 router = APIRouter()
 LIMIT = 2000
@@ -188,15 +188,24 @@ def _there(folder: str) -> str:
 
 def _open_to_moves(c, folder: str) -> None:
     """Refuses, in Browse's words, a folder that a move in Browse doesn't go to either: the Trash (which empties
-    itself), a locked folder, an app's own library, OneNAS's own folders, or a place outside the NAS. The next scan
-    would drop the files from the index, for everybody."""
+    itself), a locked folder, an app's own library, OneNAS's own folders, a place outside the NAS, or a folder that
+    Browse never shows (docker, a NAS's own recycle bin). The next scan would drop the files from the index, for everybody."""
+    from . import storage
     files._abs(folder)
-    parts = folder.split("/")
-    for n, name in enumerate(parts, 1):
-        files._not_ours("/".join(parts[:n]))
-        if not os.path.isdir(os.path.join(config.DATA_ROOT, *parts[:n])):       # it would be made: by a name Browse makes too
-            files._name(name)
     files._guard(c, folder + "/x")          # a file in it: of a library's own folder _guard says nothing
+    parts, volumes = folder.split("/"), {d["name"] for d in storage.configured(c)}
+    for n, name in enumerate(parts):
+        at = "/".join(parts[:n + 1])
+        files._not_ours(at)
+        if scanner.excluded(name) or scanner.system_here("/".join(parts[:n]), name, volumes):
+            raise HTTPException(400, f"OneNAS doesn't look inside a folder called “{name}”, so the files wouldn't be found there any more")
+        full = os.path.join(config.DATA_ROOT, at)
+        if os.path.isdir(full):
+            continue
+        if os.path.lexists(full):
+            raise HTTPException(400, f"“{at}” is a file, and files can only go into a folder")
+        files._name(name)                   # it would be made: by a name Browse makes too
+        files._guard(c, at)
 
 
 def _target(c, kind: str, target: str) -> str:
