@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from conftest import client, reset_db
+from conftest import TEST_PASSWORD, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -302,6 +302,8 @@ def test_history_shows_and_takes_back_only_what_the_account_may_see(cl):
     assert [r["id"] for r in h["rows"]] == [sids["a"]] and h["counts"] == {"approved": 1} and h["total"] == 1, h
     assert mom.get("/api/suggestions/history?q=Divorce").json()["total"] == 0
     assert mom.get("/api/suggestions/history?status=rejected").json()["rows"] == []           # it names the locked folder
+    assert cl.get("/api/suggestions/history").json()["counts"] == {"approved": 3}              # nor does it to the owner, until it's opened
+    assert cl.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
     h = cl.get("/api/suggestions/history").json()
     assert h["counts"] == {"approved": 3, "rejected": 1} and h["total"] == 4 and len(h["rows"]) == 4
 
@@ -340,7 +342,8 @@ def test_a_file_in_a_locked_folder_isnt_named_or_taken_out_by_history(cl):
     assert ed.get("/api/moves").json() == [] and ed.get("/api/suggestions/history").json()["rows"] == []
     r = ed.post(f"/api/moves/{move['id']}/undo")
     assert r.status_code == 409 and _there("S3b/Private/passport.pdf"), r.text
-    assert [m["id"] for m in cl.get("/api/moves").json()] == [move["id"]]                      # the owner is told as before
+    assert cl.get("/api/moves").json() == [] and cl.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
+    assert [m["id"] for m in cl.get("/api/moves").json()] == [move["id"]]                      # the owner is told, once it's open
 
 
 def test_a_files_page_names_no_private_folder_it_might_go_to(cl):
@@ -667,6 +670,8 @@ def test_what_changed_keeps_to_what_the_account_may_see(cl):
     assert {(e["path"], e["to_path"]) for e in d["events"]} == {("S3b/In/a.pdf", "S3b/Bills/a.pdf"), ("S3b/new.txt", None)}, d["events"]
     assert "Dad" not in str(d) and "Vault" not in str(d)
     assert mom.get("/api/changes?folder=Users/Dad").json()["events"] == []
+    assert len(cl.get("/api/changes").json()["events"]) == 5
+    assert cl.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
     assert len(cl.get("/api/changes").json()["events"]) == 7
 
 

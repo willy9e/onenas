@@ -598,7 +598,7 @@ def test_the_recycle_bins_of_other_nases_are_left_out(cl):
     assert not any(b in f.split("/") for f in scanner.list_folders(depth=3) for b in BINS)
     # and nothing new is put into one by hand: it would be nobody's at the next scan
     r = cl.post("/api/fs/upload", params={"path": "Shared/.recycle/ann", "name": "x.txt"}, content=b"x")
-    assert r.status_code == 200 and r.json()["id"] is None and sorted(_known()) == ["Media/Holiday/b.txt", "Shared/kept.txt"], r.text
+    assert (r.status_code, r.json()) == (400, {"detail": "The NAS keeps that folder for itself"}) and sorted(_known()) == ["Media/Holiday/b.txt", "Shared/kept.txt"]
 
 
 def test_what_an_older_version_indexed_in_a_recycle_bin_goes_without_an_alarm(cl, monkeypatch):

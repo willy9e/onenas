@@ -750,12 +750,13 @@ def test_a_file_brought_back_from_the_trash_by_undo_is_listed_at_once(monkeypatc
     left_out = ["S2a/Private/id.txt", "S2a/Left/old.txt", "S2a/Docs/letter.draft"]
     ids = [_file(rel) for rel in left_out]
     assert cl.post("/api/fs/trash", json={"item_ids": ids}).json()["trashed"] == 3
+    moves = [_move_from(cl, rel)["id"] for rel in left_out]                         # History doesn't name what was in a locked folder
     with db.connect() as c:
         db.set_state(c, "locked_folders", json.dumps(["S2a/Private"]))
     monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["S2a/Left"])
     monkeypatch.setattr(config, "EXCLUDE", [*config.EXCLUDE, "*.draft"])
-    for rel in left_out:
-        assert cl.post(f"/api/moves/{_move_from(cl, rel)['id']}/undo").json() == {"path": rel}
+    for rel, move in zip(left_out, moves):
+        assert cl.post(f"/api/moves/{move}/undo").json() == {"path": rel}
         assert os.path.exists(f"{_root()}/{rel}") and _indexed(rel) == []
 
     # An ordinary move undone keeps the file's row, as before
