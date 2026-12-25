@@ -218,33 +218,54 @@ def restore_check(fs: list[str]) -> dict:
     return {"ok": not bad, "checked": checked, "bad": bad}
 
 
+def _leads(link: str, places: list[tuple[str, str]]) -> str | None:
+    """Where a link leads. One that was made on the NAS with a whole path (ln -s /volume1/…) has it as the NAS knows it, and in here
+    there's nothing at that place: places are the main folder and the added volumes, by their path on the NAS and by where they are
+    here. None: it's somewhere on the NAS that OneNAS doesn't see."""
+    from . import storage
+    to = os.path.realpath(link)
+    at = None if os.path.lexists(to) else next(((path, here) for path, here in places if storage._within(to, path)), None)
+    if at:
+        to = os.path.realpath(os.path.join(at[1], os.path.relpath(to, at[0])))
+    return to if storage._within(to, os.path.realpath(config.DATA_ROOT)) else None
+
+
 def _links(done: list[str]) -> list[str]:
     """The links in the folders that were copied which lead to something that isn't in one of them. rclone passes over a link,
     and so it should (one may lead into a folder that's locked, or somebody else's), so what such a link leads to isn't off-site
-    at all, though it's in the folder for whoever looks into it. Each by where it is; where it leads is only looked at, not
-    gone into. Not the ones in what a copy leaves out, nor one that leads nowhere."""
-    from . import scanner
-    tops = [_real(f) for f in done]
-    out = []
-    for f in done:
-        top = _real(f)
-        at_top = _at_top(None, _place(f) or "")
+    at all, though it's in the folder for whoever looks into it. Each by where it is, and one in a locked folder by that folder:
+    what's in those isn't told, nor written down. Where it leads is only looked at, not gone into. Not the ones in what a copy
+    leaves out, nor one that leads nowhere."""
+    from . import locked, scanner, storage
+    with db.connect() as c:
+        shut, volumes = locked.folders(c), storage.configured(c)
+    places = [(d["path"], os.path.join(config.DATA_ROOT, d["name"])) for d in volumes]
+    if storage.host_root() != "/":
+        places.append((storage.host_root(), config.DATA_ROOT))
+    places.sort(key=lambda p: -len(p[0]))          # the main folder can be in a part of an added volume
+    root = os.path.realpath(config.DATA_ROOT)
+    tops = [(_real(f), _at_top(None, _place(f) or "")) for f in done]
+    copied = lambda to: any(storage._within(to, t) and not _is_own(os.path.relpath(to, t), at_top) for t, at_top in tops)
+    out: dict[str, str] = {}                      # by where they really are: a chosen folder can be in another one
+    for f, (top, at_top) in zip(done, tops):
         folders = [top]
         while folders:
             d = folders.pop()
             try:
-                inside = list(os.scandir(d))
-            except OSError:
+                with os.scandir(d) as inside:
+                    for e in inside:
+                        if e.is_symlink():
+                            to = _leads(e.path, places)
+                            if to is None or (os.path.exists(to) and not copied(to)):
+                                name = os.path.join(_name(f), os.path.relpath(e.path, top))
+                                out[e.path] = next((x for x in shut if accounts._in(os.path.relpath(e.path, root), [x])), name)
+                        elif (e.is_dir(follow_symlinks=False) and not e.name.startswith(".onenas-") and e.name not in scanner.SYSTEM_DIRS
+                              and not (d == top and e.name in at_top)):
+                            folders.append(e.path)
+            except OSError:                      # a folder that can't be read, or that went meanwhile: the copy went well all the same
                 continue
-            for e in inside:
-                if e.is_symlink():
-                    to = os.path.realpath(e.path)
-                    if os.path.exists(to) and not any(to == t or to.startswith(t + os.sep) for t in tops):
-                        out.append(os.path.join(_name(f), os.path.relpath(e.path, top)))
-                elif (e.is_dir(follow_symlinks=False) and not e.name.startswith(".onenas-") and e.name not in scanner.SYSTEM_DIRS
-                      and not (d == top and e.name in at_top)):
-                    folders.append(e.path)
-    return sorted(out)
+    # a name that an old computer wrote in its own letters is no text that the page can be sent
+    return sorted(os.fsencode(n).decode("utf-8", "replace") for n in out.values())
 
 
 def _held(conn) -> str | None:
@@ -506,8 +527,10 @@ def run(conn, force=False) -> bool | None:
         if not check["ok"]:
             msg += f", but {len(check['bad'])} file{'s' if len(check['bad']) != 1 else ''} read back differently: {', '.join(check['bad'][:3])}"
         if links:                        # or "Copied 1 folder" reads as if all that's in it were there now
+            shown = list(dict.fromkeys(links))[:3]          # a locked folder stands for all of its links
+            more = sum(x not in shown for x in links)
             msg += (f". {len(links)} link{'s' if len(links) != 1 else ''} in {'it' if n == 1 else 'them'} lead{'s' if len(links) == 1 else ''} to what isn't in a "
-                    f"chosen folder, and that isn't copied: {', '.join(links[:3])}{f' and {len(links) - 3} more' if len(links) > 3 else ''}")
+                    f"chosen folder, and that isn't copied: {', '.join(shown)}{f' and {more} more' if more else ''}")
         _status(conn, state="done" if check["ok"] else "failed", message=msg, folders=done, versions_removed=gone, check=check)
         activity.log("system", f"Copied {n} folder{'s' if n != 1 else ''} off-site", who="")
         if not check["ok"]:

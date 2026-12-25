@@ -587,6 +587,73 @@ def test_a_link_to_what_isnt_copied_is_said_on_the_page(cl, there):
                                                        "X15/Docs/Taxes, X15/Docs/copy 0.pdf, X15/Docs/copy 1.pdf and 4 more")
 
 
+def _said_of_links(page):
+    """What the page says of the links: the last sentence, without where they are; and where."""
+    says, _, where = page["status"]["message"].partition(" isn't copied: ")
+    return says.partition(" s. ")[2].partition(" lead")[0], where
+
+
+def test_a_link_with_the_whole_path_that_the_nas_has_is_said_too(cl, there, monkeypatch, tmp_path):
+    """Made on the NAS itself, over SSH, a link mostly says /volume1/…, which is nothing in OneNAS's container: it went for a link
+    that leads nowhere, and the page still said "Copied 1 folder" and no more."""
+    _nas_with_volumes(monkeypatch, tmp_path)                            # /volume1/data is the main folder, /volume2 is X15Disk
+    _file("X15/Archive/Taxes/2025.pdf", "the tax return")
+    for name, to in {"Taxes": "/volume1/data/X15/Archive/Taxes", "films": "/volume2/Film", "on a volume that OneNAS doesn't have": "/volume3/Pictures",
+                     "the same again.txt": "/volume1/data/X15/Docs/a.txt", "was removed": "/volume1/data/X15/Archive/2019"}.items():
+        os.symlink(to, f"{NAS}/X15/Docs/{name}")
+    went, page = _night(cl)
+    assert went and there.has() == ["X15/Docs/a.txt"], page["status"]
+    assert _said_of_links(page) == ("3 links in it", "X15/Docs/Taxes, X15/Docs/films, X15/Docs/on a volume that OneNAS doesn't have"), page["status"]["message"]
+    _choose(cl, "X15/Docs", "X15/Archive", "X15Disk")
+    assert _said_of_links(_night(cl)[1]) == ("1 link in them", "X15/Docs/on a volume that OneNAS doesn't have")
+    # one into a folder of the volume that's the NAS's own, which its copy leaves out
+    _file("X15Disk/@appdata/cloud/kept.db")
+    os.symlink("/volume2/@appdata/cloud", f"{NAS}/X15/Docs/cloud")
+    assert _said_of_links(_night(cl)[1]) == ("2 links in them", "X15/Docs/cloud, X15/Docs/on a volume that OneNAS doesn't have")
+
+
+def test_a_link_in_a_folder_thats_chosen_twice_is_counted_once(cl, there):
+    _file("X15/Archive/will.pdf", "the will")
+    _file("X15Disk/c.jpg")
+    os.symlink("../../X15Disk/c.jpg", f"{NAS}/X15/Docs/c.jpg")
+    _choose(cl, "X15", "X15/Docs")
+    assert _said_of_links(_night(cl)[1]) == ("1 link in them", "X15/Docs/c.jpg")
+
+
+def test_a_link_in_a_locked_folder_is_told_by_the_folder_alone(cl, there):
+    """What's in a locked folder is shown for the password only, and OneNAS writes nothing of it down: a name in it wasn't to be on
+    this page, nor in the database (and with that in every backup of it)."""
+    from onenas import db
+    _file("X15/Archive/will.pdf", "the will")
+    for link in ("Private/the divorce.pdf", "Private/more/the other will.pdf", "will.pdf"):
+        os.makedirs(os.path.dirname(f"{NAS}/X15/Docs/{link}"), exist_ok=True)
+        os.symlink(f"{NAS}/X15/Archive/will.pdf", f"{NAS}/X15/Docs/{link}")
+    assert cl.post("/api/locked", json={"path": "X15/Docs/Private"}).status_code == 200
+    went, page = _night(cl)
+    assert went and _said_of_links(page) == ("3 links in it", "X15/Docs/Private, X15/Docs/will.pdf"), page["status"]["message"]
+    with db.connect() as c:
+        assert not c.execute("SELECT key FROM state WHERE value LIKE '%%divorce%%' OR value LIKE '%%other will%%'").fetchall()
+
+
+def test_an_entry_the_disk_cant_tell_about_doesnt_fail_a_night_that_went_well(cl, monkeypatch):
+    """Everything was copied and read back by then. And a name from an old computer, in letters that are no text today, is one the
+    page can show: sent as it is, it kept the whole page from opening."""
+    from types import SimpleNamespace
+    from onenas import offsite_files
+    real, at = os.scandir, os.path.realpath(f"{NAS}/X15/Docs")
+
+    def unknown():
+        raise OSError(5, "Input/output error")
+
+    class Listed(list):
+        __enter__, __exit__ = lambda self: self, lambda self, *_: None
+    entry = lambda name, is_symlink: SimpleNamespace(name=name, path=f"{at}/{name}", is_symlink=is_symlink)
+    monkeypatch.setattr(offsite_files, "_leads", lambda link, places: None)
+    monkeypatch.setattr(os, "scandir", lambda d: Listed([entry("M\udcfcnchen", lambda: True), entry("broken", unknown)]) if d == at else real(d))
+    said = offsite_files._links(["X15/Docs"])
+    assert said == ["X15/Docs/M\ufffdnchen"] and json.dumps(said, ensure_ascii=False).encode()
+
+
 # ---------------------------------------------------------------- the Off-site row on Tasks
 def test_a_backup_that_failed_is_on_tasks_while_your_folders_are_on_hold(cl):
     """A hold is for what could clear out good copies: your folders wait, and the newest backup still goes there. One that failed
