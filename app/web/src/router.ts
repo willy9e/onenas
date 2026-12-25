@@ -56,9 +56,11 @@ export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[
 
 export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 
-/** Whether this account can open a page: the owner any, the others their own list plus what the add-ons give
- *  their kind of account (none of those for an account kept to folders). The menu and render() both ask this. */
-export const mayOpen = (r: string) => { const role = meRole(); return role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r)); };
+/** Whether a kind of account can open a page: the owner any, the others their own list plus what the add-ons give
+ *  that kind (none of those for an account kept to folders). */
+export const opens = (role: ReturnType<typeof meRole>, r: string) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r));
+/** The same for whoever is signed in. The menu and render() both ask this. */
+export const mayOpen = (r: string) => opens(meRole(), r);
 
 /** Pages that can share one menu item, as tabs (Settings → Menu): [option, label, icon, pages] */
 export const MERGES: [k: "menu.merge_files" | "menu.merge_photos" | "menu.merge_cleanup" | "menu.merge_history" | "menu.merge_system" | "menu.merge_review", label: string, icon: string, routes: string[]][] = [

@@ -248,3 +248,28 @@ def test_a_change_to_the_menu_starts_from_the_list_as_it_is_now():
     assert "saves.then(save)" in turn and "saves = p.catch(() => {})" in turn       # one that fails doesn't hold up the next
     fold = _part(_src("main.ts"), "  navGroup: el => guard(async () => {", "\n  }),")
     assert "inTurn(async () => {" in fold and '(await api<{ prefs: PrefValues }>("/api/prefs")).prefs["menu.collapsed"]' in fold
+
+
+# ---------------------------------------------------------------- another account's menu, set up by the owner
+def test_someone_elses_menu_offers_only_what_their_account_can_open(cl):
+    """The owner setting up a viewer's menu was offered every page there is: Review or Settings' own pages as a phone tab,
+    Status as the page to start on. The tab then didn't show for that account, and the start page landed it on Home."""
+    people = _people(cl)
+    # what the form goes by: each account's kind, and the folders one is kept to, as the list of accounts says
+    kinds = {a["name"]: ("limited" if a["folders"] else a["role"]) for a in cl.get("/api/accounts").json()}
+    assert kinds == {"Vera": "viewer", "Ed": "editor", "Lim": "limited", "Edlim": "limited"}
+    assert people["Vera"].get("/api/tasks").status_code == 403 and people["Lim"].get("/api/deadlines").status_code == 403
+    web, form = _src("router.ts"), _src("menu-settings.ts")
+    # one rule for what a kind of account can open, asked for whoever is signed in and for the account being set up
+    rule = _part(web, "export const opens = ", ";\n")
+    assert 'role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r))' in rule
+    assert "export const mayOpen = (r: string) => opens(meRole(), r);" in web
+    kind = _part(form, "const formRole = () => {", "\n};")
+    assert "if (!t) return meRole();" in kind and 'a.folders.length ? "limited" : a.role' in kind
+    assert "navAll().filter(n => opens(role, n[0]))" in _part(form, "const pages = () =>", "\n")
+    assert "S.prefTarget ? navAll()" not in form
+    # and what means nothing to such an account is left out of the form, whoever looks at it
+    menu = _part(form, "export function menuHTML() {", "\n}\n")
+    assert 'role = formRole(), less = role !== "owner"' in menu and "meRole()" not in menu
+    # a tab or a start page that's already saved and isn't theirs is still shown for what it is, until another is picked
+    assert "(has(a[0]) || a[0] === start)" in menu and '"not for this account"' in menu

@@ -161,7 +161,8 @@ def test_viewers_and_editors_can_open_the_add_on_pages_their_menu_shows():
     with open(os.path.join(ROOT, "addons", "recipes", "web", "index.ts")) as f:
         assert 'roles: { viewer: ["recipes"], editor: ["recipes"] }' in f.read()      # and the add-on tells the web so
     web = _src("router.ts")
-    may = _part(web, "export const mayOpen = ", "\n")
+    assert "export const mayOpen = (r: string) => opens(meRole(), r);" in web
+    may = _part(web, "export const opens = ", "\n")
     assert "ROLE_NAV[role].includes(r)" in may and 'role !== "limited" && addonRoles(role).includes(r)' in may
     # the menu and the check before a page opens ask the same question, so they can't come apart again
     assert "navAll().filter(([r]) => mayOpen(r))" in web
@@ -200,9 +201,9 @@ def test_everyone_gets_to_their_own_menu_and_the_options_for_everywhere(cl):
     assert "me.owner ?" in me                                      # the owner's are in Settings, as before
     # The menu form lists what the account can open, and leaves out what means nothing to it
     form = _src("menu-settings.ts")
-    assert "const pages = () => S.prefTarget ? navAll() : navAll().filter(n => mayOpen(n[0]));" in form
+    assert "const pages = () => { const role = formRole(); return navAll().filter(n => opens(role, n[0])); };" in form
     assert form.count("all = pages()") == 2 and "all = navAll()" not in form       # the list of items, and every choice made from it
-    for k, gate in (('"menu.badge_review"', 'has("review")'), ('"menu.badge_due"', 'has("deadlines")'), ('"menu.foot"', "!own"), ('"menu.saved"', 'meRole() !== "limited"')):
+    for k, gate in (('"menu.badge_review"', 'has("review")'), ('"menu.badge_due"', 'has("deadlines")'), ('"menu.foot"', "!less"), ('"menu.saved"', 'role !== "limited"')):
         line = next(x for x in form.splitlines() if f"F({{ k: {k}," in x)
         assert gate in line, (k, line)
     # A tick box says yes or no. It said "on", which the NAS refuses, so the pages that share a menu item couldn't be changed
@@ -215,7 +216,7 @@ def test_everyone_gets_to_their_own_menu_and_the_options_for_everywhere(cl):
     # Albums was called a tab of an item that isn't in Lim's menu
     assert "for (const [k, label, members] of sets) if (cur(k)) members.slice(1).forEach(m => merged.set(m, label));" in form
     assert form.index("const sets = MERGES.map(") < form.index("const merged = new Map")
-    assert '!own || addonNav().some(n => has(n[0])) ? F({ k: "addons.group",' in form
+    assert '!less || addonNav().some(n => has(n[0])) ? F({ k: "addons.group",' in form
     # Most people reach this on a phone. The names, their groups and the arrows didn't fit on one line there: the
     # tick boxes shrank to nothing and couldn't be seen
     with open(os.path.join(ROOT, "app", "onenas", "static", "app.css")) as f:
