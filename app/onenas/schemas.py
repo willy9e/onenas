@@ -1411,7 +1411,7 @@ class Addons(TypedDict):
 
 # ---------------------------------------------------------------- 0.20
 class PictureState(TypedDict):
-    """Searching photos by what's in them (pictures.py)."""
+    """Searching photos by what's in them (pictures.py). Search by meaning says the same of itself (meaning.py)."""
     on: bool
     ready: bool
     downloading: bool
@@ -1419,6 +1419,29 @@ class PictureState(TypedDict):
     error: str | None
     left: int | None
     bytes: int
+
+
+class ChipTest(TypedDict):
+    """The graphics chip measured against the processor on 8 photos' worth (pictures.chip_test, as the worker kept
+    it), or, while the model the chip uses is still being downloaded, only that it's waited for."""
+    use: bool
+    cpu_ms: float | None
+    chip_ms: float | None
+    why: str                            # why it isn't used ("" when it is), or what it's waiting for
+    waiting: NotRequired[bool]          # the chip's model is on its way (false: it couldn't be downloaded)
+    at: NotRequired[float]              # when it was measured
+    same: NotRequired[float | None]     # how close the chip's answers were to the processor's
+    sig: NotRequired[str]               # the build it was measured for
+    error: NotRequired[bool]            # it couldn't be tried at all: it's tried again at the next start
+
+
+class ChipState(TypedDict):
+    """Photo search on an Intel graphics chip (pictures.chip_state), for the owner."""
+    there: bool
+    on: bool
+    building: bool                      # the worker is being rebuilt with it, or without
+    failed: bool
+    test: ChipTest | None               # nothing while it's off, or not measured yet
 
 
 class PictureHit(TypedDict):
@@ -1762,6 +1785,8 @@ class ComicBook(TypedDict):
 
 ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/pictures"): PictureState,
+    ("GET", "/api/pictures/chip"): ChipState,
+    ("GET", "/api/meaning"): PictureState,
     ("GET", "/api/pictures/search"): PictureHits,
     ("GET", "/api/upload-links"): list[UploadLink],
     ("GET", "/api/phone"): Phones,

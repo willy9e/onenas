@@ -1260,3 +1260,61 @@ def test_a_version_put_back_settles_the_problem_the_file_had(cl, monkeypatch):
     assert cl.post(f"/api/items/{doc}/versions/{first}/restore").json()["ok"]
     assert cl.get("/api/integrity").json()["issues"] == [] and cl.get(f"/api/items/{doc}").json()["damaged"] is False
     assert [g["resolved"] for g in _rows("SELECT resolved FROM integrity_issues")] == ["restored"]
+
+
+# ---------------------------------------------------------------- the answers both apps read, checked for their shape
+MEASURED = {"at": 1765432100.5, "use": True, "cpu_ms": 412.3, "chip_ms": 97.0, "same": 0.9991, "why": "", "sig": "1.19.2:0123456789ab:3"}
+NOT_TRIED = {**MEASURED, "use": False, "cpu_ms": None, "chip_ms": None, "same": None, "why": "The chip couldn't be tried: no such device", "error": True}
+
+
+@pytest.fixture()
+def chip(cl, monkeypatch, tmp_path):
+    """A NAS with an Intel graphics chip, and the folder where the updater says how the worker was built. Nothing is
+    downloaded here."""
+    from onenas import pictures
+    (tmp_path / "state").mkdir()
+    monkeypatch.setattr(pictures, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(pictures, "_chip_there", lambda: True)
+    monkeypatch.setattr(pictures, "chip_model", lambda: None)
+    monkeypatch.setattr(pictures, "ready", lambda: False)
+    monkeypatch.delenv("PHOTO_CHIP", raising=False)
+    return tmp_path / "state"
+
+
+def test_the_answers_about_search_by_meaning_and_the_chip_are_checked_like_the_others(cl, chip, monkeypatch):
+    """Every answer the apps read is held against its shape in schemas.py while the tests run. These two weren't: a
+    change to either could break the iPhone app's Smart features page without a test noticing."""
+    from onenas import db, pictures, responses, schemas
+    both = {("GET", "/api/meaning"), ("GET", "/api/pictures/chip")}
+    assert both <= set(schemas.ROUTES)
+    responses.CHECKED.difference_update(both)
+    # what they hold is as it was
+    meaning = cl.get("/api/meaning").json()
+    assert meaning == {"on": meaning["on"], "ready": False, "downloading": False, "percent": None, "error": None, "left": None, "bytes": meaning["bytes"]}
+    assert cl.get("/api/pictures/chip").json() == {"there": True, "on": False, "building": False, "failed": False, "test": None}
+    (chip / "chip-request").write_text("openvino")
+    assert cl.get("/api/pictures/chip").json() == {"there": True, "on": False, "building": True, "failed": False, "test": None}
+    (chip / "chip-request").unlink()
+    (chip / "chip-status").write_text("openvino")
+    assert cl.get("/api/pictures/chip").json() == {"there": True, "on": True, "building": False, "failed": False, "test": None}      # not measured yet
+    for said in (MEASURED, NOT_TRIED):                          # what the worker kept of its test, each way it can come out
+        with db.connect() as c:
+            db.set_state(c, "chip_test", json.dumps(said))
+        assert cl.get("/api/pictures/chip").json() == {"there": True, "on": True, "building": False, "failed": False, "test": said}
+    monkeypatch.setattr(pictures, "ready", lambda: True)        # photo search is on, and the chip's own model is still coming
+    monkeypatch.setattr(pictures, "chip_ready", lambda: False)
+    monkeypatch.setitem(pictures._chip_get, "done", pictures.CHIP_MODEL[1] // 4)
+    monkeypatch.setitem(pictures._chip_get, "error", None)
+    assert cl.get("/api/pictures/chip").json()["test"] == {"use": False, "cpu_ms": None, "chip_ms": None, "waiting": True,
+                                                           "why": "Downloading the model the chip uses (350 MB): 25%"}
+    monkeypatch.setitem(pictures._chip_get, "error", "Couldn't download the chip's model: the line dropped")
+    assert cl.get("/api/pictures/chip").json()["test"]["waiting"] is False
+    assert both <= responses.CHECKED                            # each of those was held against its shape, and fitted
+    # and an answer that isn't what the apps expect is caught
+    n = len(responses.MISMATCHES)
+    responses.check("GET", "/api/meaning", json.dumps({k: v for k, v in meaning.items() if k != "left"}).encode())
+    responses.check("GET", "/api/pictures/chip", json.dumps({"there": True, "on": True, "building": False, "failed": False, "test": {**MEASURED, "use": "yes"}}).encode())
+    responses.check("GET", "/api/pictures/chip", json.dumps({"there": True, "on": True, "building": False, "failed": False, "test": None, "new": 1}).encode())
+    caught = responses.MISMATCHES[n:]
+    del responses.MISMATCHES[n:]
+    assert len(caught) == 3 and "left" in caught[0] and "test.use" in caught[1] and "new" in caught[2], caught

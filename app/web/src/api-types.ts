@@ -1432,7 +1432,7 @@ export interface Addons {
   pending: string[];
 }
 
-/** Searching photos by what's in them (pictures.py). */
+/** Searching photos by what's in them (pictures.py). Search by meaning says the same of itself (meaning.py). */
 export interface PictureState {
   on: boolean;
   ready: boolean;
@@ -1441,6 +1441,28 @@ export interface PictureState {
   error: string | null;
   left: number | null;
   bytes: number;
+}
+
+/** The graphics chip measured against the processor on 8 photos' worth (pictures.chip_test, as the worker kept it), or, while the model the chip uses is still being downloaded, only that it's waited for. */
+export interface ChipTest {
+  use: boolean;
+  cpu_ms: number | null;
+  chip_ms: number | null;
+  why: string;
+  waiting?: boolean;
+  at?: number;
+  same?: number | null;
+  sig?: string;
+  error?: boolean;
+}
+
+/** Photo search on an Intel graphics chip (pictures.chip_state), for the owner. */
+export interface ChipState {
+  there: boolean;
+  on: boolean;
+  building: boolean;
+  failed: boolean;
+  test: ChipTest | null;
 }
 
 export interface PictureHit {
