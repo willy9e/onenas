@@ -293,11 +293,12 @@ def _tops(f: str) -> set[str]:
 
 def _others(conn) -> dict[str, Any]:
     """The added volumes whose copies there may be another disk's. "asked": Drives & folders gave them their place on the NAS
-    (may_be_another), and nobody has looked yet whether what's there now is the disk that was copied; by name, with the moment.
-    "kept": it was looked at, and not all of the copy is on it (_elsewhere); by name, with the day it got its place. The disk from
-    before may have broken, with its files nowhere else any more, so nothing is cleared out of that copy, nor any of the nights
-    since then (prune), until the owner says that they may go (follow). Only those that are on the list: the copy of one that's
-    taken off stays as it is anyway (_how), and it's asked about again when it comes back."""
+    (may_be_another) or another filesystem is at it (_another_here), and nobody has looked yet whether what's there now is the disk
+    that was copied; by name, with the moment. "kept": it was looked at, and not all of the copy is on it (_elsewhere); by name,
+    with the day of that moment. The disk from before may have broken, with its files nowhere else any more, so nothing is cleared
+    out of that copy, nor any of the nights since then (prune), until the owner says that they may go (follow). "disks": the
+    filesystem each volume was on the last night, by name. Only those that are on the list: the copy of one that's taken off
+    stays as it is anyway (_how), and it's asked about again when it comes back."""
     from . import storage
     try:
         v = json.loads(db.get_state(conn, "files_offsite_other") or "null")
@@ -306,7 +307,7 @@ def _others(conn) -> dict[str, Any]:
     v = v if isinstance(v, dict) else {}
     on = {d["name"] for d in storage.configured(conn)}
     named = lambda k: {n: at for n, at in v[k].items() if n in on} if isinstance(v.get(k), dict) else {}
-    return {"asked": named("asked"), "kept": named("kept")}
+    return {k: named(k) for k in ("asked", "kept", "disks")}
 
 
 def may_be_another(conn, names: list[str]) -> None:
@@ -315,6 +316,22 @@ def may_be_another(conn, names: list[str]) -> None:
     if names:
         other, at = _others(conn), datetime.now(timezone.utc).isoformat()
         db.set_state(conn, "files_offsite_other", json.dumps({**other, "asked": {**other["asked"], **{n: at for n in names}}}))
+
+
+def _another_here(conn, away: set[str]) -> None:
+    """The disk that's put in for a broken one gets the same place from most NASes (/volume2 again), and then there's nothing to
+    choose in Drives & folders. But it's another filesystem than on the last night: that's asked about like another place. This only
+    ever asks. What tells is what's on it, so a NAS that says the wrong thing here, or nothing, does no harm."""
+    from . import storage
+    now = {n: fs for d in storage.configured(conn) if (n := d["name"]) not in away and (fs := storage.filesystem(n))}
+    if not now:
+        return
+    with conn.transaction():
+        conn.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")               # a choice of volumes made this moment waits for this
+        other = _others(conn)
+        was = other["disks"]
+        may_be_another(conn, [n for n, fs in now.items() if was.get(n, fs) != fs and n not in other["asked"]])       # one that's asked already keeps its moment
+        db.set_state(conn, "files_offsite_other", json.dumps({**_others(conn), "disks": {**was, **now}}))
 
 
 def _elsewhere(f: str) -> bool:
@@ -358,17 +375,18 @@ def _elsewhere(f: str) -> bool:
 
 
 def _tell_apart(conn, fs: list[str]) -> None:
-    """Looks at the volumes that were given their place anew (_others): is the disk that's there the one whose files are off-site? Not
-    before OneNAS has started with that choice: until then the disk from before is what's mounted, and its files would all be
-    found. One that isn't connected waits as well. Where not all of what's there of a chosen folder is on the volume, its
-    copy is kept. That's decided once: after a night that only added to the copy, both disks' files are in it. fs: the folders
-    that are about to be copied, for the page: with a big volume the look takes a while."""
+    """Looks at the volumes that may be another disk now (_others): is the one that's there the one whose files are off-site? Not
+    before OneNAS has started with what was chosen in Drives & folders: until then the disk from before is what's mounted, and its
+    files would all be found. One that isn't connected waits as well. Where not all of what's there of a chosen folder is on the
+    volume, its copy is kept. That's decided once: after a night that only added to the copy, both disks' files are in it. fs: the
+    folders that are about to be copied, for the page: with a big volume the look takes a while."""
     from . import storage
     with offsite._connection(conn) as c:
+        away = {*storage.offline(c), *storage.removed(c)}
+        _another_here(c, away)
         asked = _others(c)["asked"]
         if not asked or storage.applied() != storage._digest(storage.configured(c)):
             return
-        away = {*storage.offline(c), *storage.removed(c)}
     for name, since in asked.items():
         theirs = [f for f in config.FILES_OFFSITE if name in _tops(f)]
         if name in away or not theirs:       # with nothing of it chosen there's no copy to tell it by: asked again when there is
@@ -389,7 +407,7 @@ def _tell_apart(conn, fs: list[str]) -> None:
             if now["asked"].get(name) != since:          # it was given yet another place meanwhile: that's looked at the next time
                 continue
             day = datetime.fromisoformat(since).astimezone().date().isoformat()       # as the nights are called
-            db.set_state(c, "files_offsite_other", json.dumps({"asked": {n: at for n, at in now["asked"].items() if n != name},
+            db.set_state(c, "files_offsite_other", json.dumps({**now, "asked": {n: at for n, at in now["asked"].items() if n != name},
                                                                 "kept": {name: day, **now["kept"]} if other else now["kept"]}))
         if other:
             log.info("not all of what's off-site of %s is on it now: its copy is only added to", name)
@@ -403,9 +421,9 @@ def _kept(conn) -> list[str]:
 
 def _kept_says(names: list[str]) -> str:
     """For the page, in the words of the copy: the iPhone app shows those as they come, and has no button for it."""
-    its, it = ("its", "it") if len(names) == 1 else ("their", "them")
-    return (f"When {', '.join(names)} got {its} place in Drives & folders, not all of what was copied of {it} before was on {it}. That may be another disk, so nothing "
-            "is cleared out of that copy, and what's there now is added to it, until you press “The old files may go” in the web app (Settings → Backups)")
+    disk, it, copy = ("another disk", "it", "its copy") if len(names) == 1 else ("other disks", "them", "their copies")
+    return (f"{', '.join(names)} may be {disk} now: when OneNAS looked, not all of what was copied of {it} before was on {it}. So nothing is cleared out of {copy}, "
+            f"and what's there now is added to {it}, until you press “The old files may go” in the web app (Settings → Backups)")
 
 
 def _how(conn, f: str, place: str) -> str:
@@ -606,9 +624,9 @@ def versions() -> list[str]:
 
 
 def prune(conn=None) -> int:
-    """Remove nights older than FILES_OFFSITE_DAYS. Returns how many went. None goes of those since a volume got its place whose copy
-    is kept (_others): where the new disk has another file under the name of an old one, or an older one that was put back onto it,
-    the old one is in the night on which that was copied, and nowhere else."""
+    """Remove nights older than FILES_OFFSITE_DAYS. Returns how many went. None goes of those since there may be another disk whose
+    copy is kept (_others): where the new one has another file under the name of an old one, or an older one that was put back onto
+    it, the old one is in the night on which that was copied, and nowhere else."""
     with offsite._connection(conn) as c:
         kept = _others(c)["kept"]
         since = [kept[n] for n in _kept(c)]

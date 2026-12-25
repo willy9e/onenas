@@ -11,12 +11,12 @@ import { S } from "./state";
  *  what isn't on them any more: the copy's own words say why when it went well (the iPhone app has only those), and otherwise
  *  it's said here */
 function standing() {
-  const o = S.offf, st = o?.status, other = o?.other_disk ?? [], [its, it] = other.length === 1 ? ["its", "it"] : ["their", "them"];
+  const o = S.offf, st = o?.status, other = o?.other_disk ?? [], [disk, it, copy] = other.length === 1 ? ["another disk", "it", "its copy"] : ["other disks", "them", "their copies"];
   const lines = [
     st?.state ? `${st.state === "done" ? "✓ " : st.state === "failed" ? "✕ " : "… "}${esc(st.message)} · ${fmtDateTime(st.at)}${st.check ? ` · ${st.check.checked} file${st.check.checked === 1 ? "" : "s"} read back ${st.check.ok ? "and matched" : "and didn't match"}` : ""}` : "",
     ...(o?.putting_back ?? []).map(p => `… Putting back ${esc(p.folder)} into <code>${esc(p.to)}</code> · since ${fmtDateTime(p.at)}`),
     ...(o?.put_back ?? []).map(back => `${back.ok ? `✓ Put back ${esc(back.folder)} into <code>${esc(back.to)}</code>` : `✕ Putting back ${esc(back.folder)} failed: ${esc(back.error)}`} · ${fmtDateTime(back.at)}`),
-    other.length ? `${st?.state === "done" ? "" : `<div>When ${esc(other.join(", "))} got ${its} place in Drives &amp; folders, not all of what was copied of ${it} before was on ${it}. That may be another disk, so nothing is cleared out of that copy, and what's there now is added to it.</div>`}<button class="sm" data-act="offfFollow" style="margin-top:6px">The old files may go</button>` : "",
+    other.length ? `${st?.state === "done" ? "" : `<div>${esc(other.join(", "))} may be ${disk} now: when OneNAS looked, not all of what was copied of ${it} before was on ${it}. So nothing is cleared out of ${copy}, and what's there now is added to ${it}.</div>`}<button class="sm" data-act="offfFollow" style="margin-top:6px">The old files may go</button>` : "",
   ].filter(Boolean);
   return `<div id="offfst">${lines.length ? `<div class="card note small ${st?.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${lines.map(l => `<div>${l}</div>`).join("")}</div>` : ""}</div>`;
 }

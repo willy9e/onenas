@@ -486,6 +486,24 @@ def _mount_on(full: str) -> dict[str, str] | None:
         return None
 
 
+def filesystem(name: str) -> str | None:
+    """Which filesystem an added volume is now: its UUID, which goes with a disk wherever that's mounted, and which another disk
+    doesn't have, also at the same place. None: nothing is mounted there, or the NAS doesn't say (a ZFS pool has none here)."""
+    here = _mount_on(os.path.join(config.DATA_ROOT, name))
+    if not here:
+        return None
+    is_it = (("path", here["source"]), ("maj:min", here["majmin"]), ("name", os.path.basename(here["source"])))          # as overview() finds it
+    blocks = _blocks()
+    b = next((b for key, v in is_it for b in blocks if b.get(key) == v), {})
+    if b.get("uuid"):
+        return str(b["uuid"])
+    for line in (_file("btrfs") or "").splitlines():       # the kernel's own word for these, where lsblk can't look into a volume on LVM
+        p = line.split("\t")
+        if len(p) > 3 and str(b.get("kname") or b.get("name")) in p[3].split():
+            return p[0]
+    return None
+
+
 def _is_mounted(full: str) -> bool:
     """Whether a volume is mounted on this folder. ismount() can't tell when it's the volume that the main folder is a part
     of: it goes by the filesystem's number, and that's the same for both then. The container's own list of mounts can."""

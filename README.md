@@ -265,10 +265,10 @@ are read back and compared. **Put a folder back** copies one, as it is now or as
 into `_restored/` on the NAS without overwriting anything. The copy of a folder on a drive that
 isn't connected stays as it is, and so does that of a drive you took off the list in Drives &
 folders: files that come into a folder of the same name later are added to it. When a drive gets
-another place in Drives & folders and a folder or more than a few files of what was copied of it
-aren't on it, it may be another disk under the old name: nothing is cleared out of its copy, none of
-the nights since then goes, and what's on it now is added, until you press **The old files may go**
-on that page.
+another place in Drives & folders, or the NAS has put another disk at its place, OneNAS looks whether
+what was copied of it is on it. If more than a few files aren't, nothing is cleared out of its copy,
+none of the nights since then goes, and what's on it now is added, until you press **The old files
+may go** on that page.
 
 ## Home folders
 
