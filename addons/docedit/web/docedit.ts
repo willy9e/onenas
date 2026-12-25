@@ -3,7 +3,7 @@ import type { Actions, Item, Params } from "@core/types";
 import { $maybe, api, esc, guard, icon, toast } from "@core/dom";
 import { canManage } from "@core/browse";
 import { meRole } from "@core/router";
-import { view } from "@core/state";
+import { onPage, sameAddress, view } from "@core/state";
 
 interface Status { running: boolean; applied: boolean; waiting: boolean; pulling: boolean; error: string | null }
 interface Opened { config: Record<string, unknown>; api: string; editable: boolean; convert_to: string | null }
@@ -42,10 +42,11 @@ function waiting(st: Status): string {
 }
 
 export async function viewEdit(_params: Params, rest?: string) {
-  const id = Number(rest);
+  const here = onPage("edit"), id = Number(rest);
   if (editor) { try { editor.destroyEditor(); } catch { /* already gone */ } editor = null; }
   const back = `<button class="sm ghost" onclick="history.back()">${icon("back")} Back</button>`;
   const st = await api<Status>("/api/docedit/status").catch((): Status => ({ running: false, applied: false, waiting: false, pulling: false, error: null }));
+  if (!here()) return;
   if (!st.running) {
     view().innerHTML = `<div class="toolbar">${back}<h2 style="margin:0">Document editor</h2></div>${waiting(st)}`;
     const t = setTimeout(() => { if (location.hash.startsWith(`#/edit/${id}`)) viewEdit(_params, rest); }, 8000);
@@ -53,12 +54,14 @@ export async function viewEdit(_params: Params, rest?: string) {
     return;
   }
   const o = await api<Opened>(`/api/docedit/config/${id}`);
+  if (!here()) return;
   const doc = o.config.document as { title: string };
   view().innerHTML = `<div class="toolbar" style="margin-bottom:8px">${back}<b class="grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(doc.title)}</b>
       ${!o.editable && o.convert_to && canManage() ? `<button class="sm" data-act="docConvert" data-id="${id}">Save a copy as .${o.convert_to} to edit</button>` : ""}
       ${o.editable ? `<span class="muted small">Saves to the NAS as you go; the file as it was is kept in its earlier versions.</span>` : `<span class="muted small">Read only</span>`}</div>
     <div style="height:calc(100dvh - 150px);min-height:420px;border-radius:10px;overflow:hidden;border:1px solid var(--line)"><div id="ooEditor"></div></div>`;
   await loadScript(o.api);
+  if (!here()) return;                          // left while the editor's own program loaded: none is started in the page opened since
   const D = (window as unknown as { DocsAPI: DocsAPI }).DocsAPI;
   const mobile = matchMedia("(max-width: 820px)").matches;
   editor = new D.DocEditor("ooEditor", { ...o.config, width: "100%", height: "100%", type: mobile ? "mobile" : "desktop" });
@@ -69,8 +72,8 @@ export const actions: Actions = {
   docOpen: el => { location.hash = `#/edit/${el.dataset.id}`; },
   docRetry: () => guard(async () => { await api("/api/docedit/start", { method: "POST" }); toast("Asked the NAS to start the editor"); }),
   docConvert: el => guard(async () => {
-    const r = await api<{ id: number; path: string }>(`/api/docedit/convert/${el.dataset.id}`, { method: "POST" });
-    toast(`Saved ${r.path}`); location.hash = `#/edit/${r.id}`;
+    const here = sameAddress(), r = await api<{ id: number; path: string }>(`/api/docedit/convert/${el.dataset.id}`, { method: "POST" });
+    toast(`Saved ${r.path}`); if (here()) location.hash = `#/edit/${r.id}`;
   }),
 };
 

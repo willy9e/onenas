@@ -3,16 +3,18 @@ import type { InventoryItem, InventoryState } from "./types";
 import { canManage } from "@core/browse";
 import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
 import { money, thumbHTML } from "@core/items";
-import { closePreview } from "@core/preview";
+import { closePreview, stillOpen } from "@core/preview";
 import { go } from "@core/router";
-import { view } from "@core/state";
+import { onPage, sameAddress, view } from "@core/state";
 import { homeTabs } from "./upkeep";
 
 /** This page's own state */
 const S: { inv?: InventoryState; invDraft?: Partial<InventoryItem> | null; ivFiles: number[] } = { ivFiles: [] };
 
 export async function viewInventory() {
-  const d = await api<InventoryState>("/api/inventory"); S.inv = d;
+  const here = onPage("inventory"), d = await api<InventoryState>("/api/inventory");
+  if (!here()) return;
+  S.inv = d;
   const byCat: Record<string, InventoryItem[]> = {}; d.items.forEach(i => (byCat[i.category || "Other"] ||= []).push(i));
   view().innerHTML = `${homeTabs("inventory")}<div class="toolbar"><h2 style="margin:0">Inventory</h2><span class="muted small">${d.items.length} item${d.items.length === 1 ? "" : "s"} · ${money(d.total)}</span>
       <span class="right row"><button class="primary sm" data-act="invNew">${icon("plus")} Add</button>${d.items.length ? `<a class="btn sm" href="/api/inventory/export.csv" download>Spreadsheet</a><a class="btn sm" href="/api/inventory/claim.zip" download>${icon("download")} Claim pack</a>` : ""}</span></div>
@@ -49,16 +51,19 @@ export const actions = {
   invEdit: el => invForm(S.inv?.items.find(i => i.id === Number(el.dataset.id))),
   invCancel: () => { $("#invform").innerHTML = ""; },
   ivUnlink: el => { S.ivFiles = S.ivFiles.filter(i => i !== Number(el.dataset.id)); el.closest(".chip")?.remove(); },
-  ivFindGo: () => guard(async () => { const q = $<HTMLInputElement>("#ivFind").value.trim(); if (!q) return; const r = await api<SearchResult>(`/api/search?q=${encodeURIComponent(q)}&limit=8`);
-    $("#ivHits").innerHTML = r.results.map(x => `<a class="it" href="javascript:void 0" data-act="ivLink" data-id="${x.id}" data-name="${esc(x.title || x.name)}"><div class="grow"><div class="name">${esc(x.title || x.name)}</div><div class="path">${esc(x.path)}</div></div><span class="small">Link</span></a>`).join("") || `<div class="muted small">Nothing found.</div>`; }),
+  ivFindGo: () => guard(async () => { const q = $<HTMLInputElement>("#ivFind").value.trim(); if (!q) return; const box = $("#ivHits"), r = await api<SearchResult>(`/api/search?q=${encodeURIComponent(q)}&limit=8`);
+    if (!box.isConnected) return;               // the form was closed meanwhile, or another page opened
+    box.innerHTML = r.results.map(x => `<a class="it" href="javascript:void 0" data-act="ivLink" data-id="${x.id}" data-name="${esc(x.title || x.name)}"><div class="grow"><div class="name">${esc(x.title || x.name)}</div><div class="path">${esc(x.path)}</div></div><span class="small">Link</span></a>`).join("") || `<div class="muted small">Nothing found.</div>`; }),
   ivLink: el => { const id = Number(el.dataset.id); if (!S.ivFiles.includes(id)) { S.ivFiles.push(id); $("#ivFiles").insertAdjacentHTML("beforeend", `<span class="chip">${esc(el.dataset.name)} <a href="javascript:void 0" data-act="ivUnlink" data-id="${id}">✕</a></span>`); } el.remove(); },
   invSave: el => guard(async () => {
     const body = { name: $<HTMLInputElement>("#ivName").value, category: $<HTMLInputElement>("#ivCat").value, brand: $<HTMLInputElement>("#ivBrand").value, model: $<HTMLInputElement>("#ivModel").value, serial: $<HTMLInputElement>("#ivSerial").value, room: $<HTMLInputElement>("#ivRoom").value,
       purchased: $<HTMLInputElement>("#ivBought").value || null, price: $<HTMLInputElement>("#ivPrice").value, warranty_until: $<HTMLInputElement>("#ivWarr").value || null, notes: $<HTMLInputElement>("#ivNotes").value, files: S.ivFiles };
+    const here = sameAddress();
     if (el.dataset.id) await api(`/api/inventory/${el.dataset.id}`, { method: "PUT", body }); else await api("/api/inventory", { method: "POST", body });
-    toast("Saved"); viewInventory(); }),
-  invDelete: el => guard(async () => { if (!confirm("Remove this from the inventory? Its files stay where they are.")) return; await api(`/api/inventory/${el.dataset.id}`, { method: "DELETE" }); viewInventory(); }),
-  invFrom: el => guard(async () => { const pre = await api<Partial<InventoryItem>>(`/api/inventory/from/${el.dataset.id}`); closePreview(); S.invDraft = pre; go("inventory"); }),
+    toast("Saved"); if (here()) viewInventory(); }),
+  invDelete: el => guard(async () => { if (!confirm("Remove this from the inventory? Its files stay where they are.")) return; const here = sameAddress(); await api(`/api/inventory/${el.dataset.id}`, { method: "DELETE" }); if (here()) viewInventory(); }),
+  // (a button in a file's details: it leads on to the inventory only while those are still open)
+  invFrom: el => guard(async () => { const id = Number(el.dataset.id), pre = await api<Partial<InventoryItem>>(`/api/inventory/from/${id}`); if (!stillOpen(id)) return; closePreview(); S.invDraft = pre; go("inventory"); }),
 } satisfies Actions;
 
 /** "Add to inventory" in a receipt's details */

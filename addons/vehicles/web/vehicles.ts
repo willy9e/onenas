@@ -5,8 +5,8 @@ import { canManage } from "@core/browse";
 import { $, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { homeCard } from "@core/home";
 import { money } from "@core/items";
-import { go } from "@core/router";
-import { view } from "@core/state";
+import { go, parseHash } from "@core/router";
+import { onPage, sameAddress, view } from "@core/state";
 
 const V: { page?: VehiclePage; found: Found[] } = { found: [] };
 const d = (s: string | null | undefined) => s ? fmtDate(s + "T00:00:00") : "";
@@ -15,7 +15,8 @@ const mi = (n: number | null | undefined) => n == null ? "" : `${Math.round(n).t
 
 export async function viewVehicles(params: Params, rest?: string) {
   if (rest) return viewVehicle(Number(rest));
-  const list = await api<Vehicle[]>("/api/vehicles");
+  const here = onPage("vehicles"), list = await api<Vehicle[]>("/api/vehicles");
+  if (!here()) return;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Vehicles</h2>${canManage() ? `<button class="sm primary right" data-act="vhNew">${icon("plus")} Add a vehicle</button>` : ""}</div>
     <p class="muted small">Registration, insurance and inspection dates (they show in Coming up), the service log, mileage, and reminders like an oil change every 5,000 miles or 6 months.</p>
     <div id="vhform"></div>
@@ -40,11 +41,13 @@ document.addEventListener("submit", e => {
   const f = (e.target as Element).closest<HTMLFormElement>(".vhedit"); if (!f) return;
   e.preventDefault();
   const body = Object.fromEntries(new FormData(f)), id = f.dataset.id;
-  guard(async () => { const v = await api<Vehicle>(id ? `/api/vehicles/${id}` : "/api/vehicles", { method: id ? "PUT" : "POST", body }); toast(id ? "Saved" : "Vehicle added"); go("vehicles", {}, String(v.id)); });
+  guard(async () => { const here = sameAddress(), v = await api<Vehicle>(id ? `/api/vehicles/${id}` : "/api/vehicles", { method: id ? "PUT" : "POST", body }); toast(id ? "Saved" : "Vehicle added"); if (here()) go("vehicles", {}, String(v.id)); });
 });
 
 export async function viewVehicle(id: number) {
-  const p = V.page = await api<VehiclePage>(`/api/vehicles/${id}`), v = p.vehicle, can = canManage();
+  const here = onPage("vehicles"), p = await api<VehiclePage>(`/api/vehicles/${id}`), v = p.vehicle, can = canManage();
+  if (!here()) return;
+  V.page = p;                // kept once it's the page on the screen: its buttons act on this vehicle
   const dates: [string, string | null][] = [["Registration ends", v.reg_expires], ["Insurance ends", v.insurance_expires], ["Inspection due", v.inspection_expires]];
   view().innerHTML = `<div class="toolbar"><a href="#/vehicles" class="small">‹ Vehicles</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(v.name)}</h2><span class="muted">${[v.year, v.make, v.model].filter(Boolean).map(String).map(esc).join(" ")}${v.plate ? ` · ${esc(v.plate)}` : ""}${v.vin ? ` · VIN ${esc(v.vin)}` : ""}</span>
@@ -67,26 +70,32 @@ export async function viewVehicle(id: number) {
 }
 
 const val = (id: string) => ($maybe<HTMLInputElement>("#" + id)?.value ?? "").trim();
-const reload = () => V.page && viewVehicle(V.page.vehicle.id);
+// What a button does once the NAS has answered, it does only when its page is still the open one (sameAddress, noted as the
+// button is pressed): the answer may come after another page was opened. The page drawn again is the one in the address;
+// V.page is another vehicle's when that one's page was looked at meanwhile.
+const reload = () => viewVehicles({}, parseHash().rest);
 
 export const actions = {
   vhNew: () => { $("#vhform").innerHTML = formHTML(); $("#vhform input").focus(); },
   vhEdit: () => { if (V.page) $("#vhform").innerHTML = formHTML({ ...V.page.vehicle, keywords: V.page.vehicle.keywords.join(", ") as unknown as string[] }); },
   vhCancel: () => { $("#vhform").innerHTML = ""; },
-  vhDel: el => guard(async () => { if (!confirm("Delete this vehicle and its log? Its documents stay where they are.")) return; await api(`/api/vehicles/${el.dataset.id}`, { method: "DELETE" }); go("vehicles"); }),
+  vhDel: el => guard(async () => { if (!confirm("Delete this vehicle and its log? Its documents stay where they are.")) return; const here = sameAddress(); await api(`/api/vehicles/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("vehicles"); }),
   vhSvcNew: () => { $("#vhsvcform").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>Date</label><input id="svDay" type="date" value="${localDay()}"></div><div class="field"><label>What was done</label><input id="svWhat" placeholder="Oil change"></div>
       <div class="field"><label>Miles</label><input id="svMiles" type="number"></div><div class="field"><label>Cost</label><input id="svCost" inputmode="decimal"></div><div class="field"><label>Where</label><input id="svShop"></div></div>
       <div class="row"><button class="primary sm" data-act="vhSvcSave">Save</button><button class="sm" data-act="vhSvcCancel">Cancel</button></div>`; },
   vhSvcCancel: () => { $("#vhsvcform").innerHTML = ""; },
-  vhSvcSave: () => guard(async () => { if (!V.page) return; await api(`/api/vehicles/${V.page.vehicle.id}/service`, { method: "POST", body: { done_on: val("svDay"), what: val("svWhat"), mileage: val("svMiles"), cost: val("svCost"), shop: val("svShop") } }); toast("Logged"); reload(); }),
-  vhSvcDel: el => guard(async () => { if (!confirm("Delete this entry?")) return; await api(`/api/vehicle-service/${el.dataset.id}`, { method: "DELETE" }); reload(); }),
-  vhFind: el => guard(async () => { if (!V.page) return; el.disabled = true; V.found = await api<Found[]>(`/api/vehicles/${V.page.vehicle.id}/find`); el.disabled = false;
-    $("#vhsvcform").innerHTML = V.found.length ? `<div class="list small" style="margin-top:10px">${V.found.map((f, i) => `<div class="it"><div class="grow"><div class="name">${esc(f.what)}</div><div class="path">${d(f.done_on)} · ${esc(f.shop)} · ${money(f.cost)} · ${esc(f.path)}</div></div><button class="sm" data-act="vhUse" data-i="${i}">Add to log</button></div>`).join("")}</div>`
+  vhSvcSave: () => guard(async () => { if (!V.page) return; const here = sameAddress(); await api(`/api/vehicles/${V.page.vehicle.id}/service`, { method: "POST", body: { done_on: val("svDay"), what: val("svWhat"), mileage: val("svMiles"), cost: val("svCost"), shop: val("svShop") } }); toast("Logged"); if (here()) reload(); }),
+  vhSvcDel: el => guard(async () => { if (!confirm("Delete this entry?")) return; const here = sameAddress(); await api(`/api/vehicle-service/${el.dataset.id}`, { method: "DELETE" }); if (here()) reload(); }),
+  vhFind: el => guard(async () => { if (!V.page) return; const id = V.page.vehicle.id; el.disabled = true; const found = await api<Found[]>(`/api/vehicles/${id}/find`); el.disabled = false;
+    // listed only on the page of the vehicle they were found for: Add to log goes by the page that's open
+    const box = V.page.vehicle.id === id ? $maybe("#vhsvcform") : null; if (!box) return;
+    V.found = found;
+    box.innerHTML = V.found.length ? `<div class="list small" style="margin-top:10px">${V.found.map((f, i) => `<div class="it"><div class="grow"><div class="name">${esc(f.what)}</div><div class="path">${d(f.done_on)} · ${esc(f.shop)} · ${money(f.cost)} · ${esc(f.path)}</div></div><button class="sm" data-act="vhUse" data-i="${i}">Add to log</button></div>`).join("")}</div>`
       : `<p class="small muted">No receipts mentioning it that aren't in the log. Receipts are matched by the plate, VIN, make and model, and the other words you gave.</p>`; }),
-  vhUse: el => guard(async () => { if (!V.page) return; const f = V.found[Number(el.dataset.i)]; await api(`/api/vehicles/${V.page.vehicle.id}/service`, { method: "POST", body: { done_on: f.done_on, what: f.what, cost: f.cost, shop: f.shop, item_id: f.item_id } }); toast("Added. Add the miles if you know them."); reload(); }),
+  vhUse: el => guard(async () => { if (!V.page) return; const here = sameAddress(), f = V.found[Number(el.dataset.i)]; await api(`/api/vehicles/${V.page.vehicle.id}/service`, { method: "POST", body: { done_on: f.done_on, what: f.what, cost: f.cost, shop: f.shop, item_id: f.item_id } }); toast("Added. Add the miles if you know them."); if (here()) reload(); }),
   vhRemNew: () => { $("#vhremform").innerHTML = `<div class="grid2" style="margin-top:8px"><div class="field"><label>What</label><input id="rmWhat" placeholder="Oil change"></div><div class="field"><label>Every (miles)</label><input id="rmMiles" type="number" placeholder="5000"></div><div class="field"><label>or every (months)</label><input id="rmMonths" type="number" placeholder="6"></div></div><button class="primary sm" data-act="vhRemSave">Add reminder</button>`; },
-  vhRemSave: () => guard(async () => { if (!V.page) return; await api(`/api/vehicles/${V.page.vehicle.id}/reminders`, { method: "POST", body: { what: val("rmWhat"), every_miles: val("rmMiles"), every_months: val("rmMonths") } }); reload(); }),
-  vhRemDel: el => guard(async () => { await api(`/api/vehicle-reminders/${el.dataset.id}`, { method: "DELETE" }); reload(); }),
+  vhRemSave: () => guard(async () => { if (!V.page) return; const here = sameAddress(); await api(`/api/vehicles/${V.page.vehicle.id}/reminders`, { method: "POST", body: { what: val("rmWhat"), every_miles: val("rmMiles"), every_months: val("rmMonths") } }); if (here()) reload(); }),
+  vhRemDel: el => guard(async () => { const here = sameAddress(); await api(`/api/vehicle-reminders/${el.dataset.id}`, { method: "DELETE" }); if (here()) reload(); }),
 } satisfies Actions;
 
 export async function vehiclesHome(): Promise<string> {

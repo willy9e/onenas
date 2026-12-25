@@ -72,3 +72,153 @@ def test_an_addons_date_box_is_filled_in_with_the_day_it_is_here():
             assert line in text, f"{xid}/web/{name}.ts: {line}"
         # and in the file that's downloaded: the app's localDay is called, once for each of them
         assert len(re.findall(r"\(0,\w+\.localDay\)\(", _built(xid))) == len(lines), f"{xid}/web.js"
+
+
+# ---------------------------------------------------------------- an answer that comes after another page was opened
+def _part(src, start, end):
+    """The text of one function: from where it starts to where the next thing starts."""
+    a = src.index(start)
+    return src[a:src.index(end, a + len(start))]
+
+
+def _in_turn(part, *lines):
+    """Each of these is there, one after the other."""
+    at = 0
+    for x in lines:
+        assert x in part[at:], x
+        at = part.index(x, at) + len(x)
+
+
+def _views(xid):
+    """Every function of an add-on that draws its page, or a part of it, once the NAS has answered: its file and its lines."""
+    found = {}
+    for name, text in _pages(xid).items():
+        for m in re.finditer(r"^(?:export )?async function (view\w+|unitsLoad)\(.*?^}", text, re.S | re.M):
+            found[m[1]] = (name, m[0].splitlines())
+    return found
+
+
+def _waits(text):
+    """What a button, a choice or a form of an add-on's page asks the NAS: every guard(async () => {…}) that waits for an
+    answer, as what it does before the first wait, and what after it."""
+    out, starts = [], r"guard\(async \(\) => \{"
+    for m in re.finditer(starts, text):
+        rest = text[m.end():]
+        ends = [x.start() for x in (re.search(starts, rest), re.search(r"^  \w+: ", rest, re.M), re.search(r"^\}", rest, re.M)) if x]
+        before, wait, after = rest[:min(ends, default=len(rest))].partition("await ")
+        if wait:
+            out.append((before, after))
+    return out
+
+
+def test_an_addons_page_left_while_it_loads_isnt_drawn_over_the_next_one():
+    """An add-on's page drew when its answer came in, whatever page was open by then. The app drew the open page again
+    when that happened as a page was opened (router.ts), but not when an add-on's page drew itself again after a Save: left
+    during that, Vehicles, Upkeep or the Bank lay over Home, under Home's address. And what the page kept for its buttons
+    (which vehicle, which person) was then another's than the one on the screen."""
+    draws = re.compile(r'(?:view\(\)|\$\(["`]#[^)]*\)|\bbox)\.innerHTML =')
+    asks = re.compile(r'if \(!here\(\)\) return|if \(!location\.hash\.startsWith\("#/(?:ai|remote)"\)\) return|if \(!box\.isConnected\) return')
+    seen, late = [], []
+    for xid in IDS:
+        for name, (file, lines) in _views(xid).items():
+            seen.append(name)
+            asked = True
+            for line in lines:
+                if draws.search(line) and not asks.search(line) and (not asked or "await " in line):
+                    late.append(f"{xid}/web/{file}.ts {name}")
+                    break
+                asked = bool(asks.search(line)) or (asked and "await " not in line)
+    assert late == [] and len(seen) >= 20
+    # the app's own way to ask (state.ts), which add-ons get as "@core/state": an add-on is only ever added to the OneNAS
+    # it was made for, so its page can count on it (test_an_addons_date_box_is_filled_in_with_the_day_it_is_here)
+    assert "export const onPage = (...names: string[]) => { const n = opened; return () => n === opened && names.includes(page); };" in _src("state.ts")
+    assert "home, items, prefs, preview, router, search, state }" in _src("main.ts")
+    # A page asks under the name it's opened by (index.ts): under another one it would never be drawn at all. The AI's
+    # page and Remote access's ask by the address itself.
+    for xid in IDS:
+        opened_by = dict((fn, route) for route, fn in re.findall(r"(\w+): (view\w+)", _part(_page(xid, "index"), "pages: {", "}")))
+        assert opened_by, xid
+        for name, text in _pages(xid).items():
+            mine = {route for fn, route in opened_by.items() if re.search(rf"^export async function {fn}\(", text, re.M)}
+            assert set(re.findall(r'onPage\("(\w+)"\)', text)) == (set() if xid in ("ai", "remote") else mine), f"{xid}/web/{name}.ts"
+    # What a page keeps for its buttons is kept once it's drawn: the vehicle, the person, the trip or the property they act on
+    for xid, fn, kept in (("vehicles", "viewVehicle", "V.page = p;"), ("family", "viewPerson", "F.page = p;"), ("travel", "viewTrip", "T.page = p;"),
+                          ("business", "viewBusiness", "B = b;"), ("household", "viewUpkeep", "U.d = s;"), ("household", "viewInventory", "S.inv = d;"),
+                          ("binder", "viewBinder", "B.d = d;"), ("subscriptions", "viewSubscriptions", "S = s;"), ("resumes", "viewResumes", "R.d = r; R.pick = [];"),
+                          ("resumes", "viewApps", "R.apps = a;"), ("recipes", "viewRecipes", "all = d.recipes;"), ("recipes", "viewRecipe", "all = [r];"),
+                          ("recipes", "viewPlan", "all = list.recipes;"), ("rentals", "viewBank", "list = d; props = ps;"), ("rentals", "viewProperty", "R.propId = id;"),
+                          ("rentals", "unitsLoad", "R.units = d;")):
+        part = "\n".join(_views(xid)[fn][1])
+        ask = "if (!box.isConnected) return;" if fn == "unitsLoad" else "if (!here()) return;"
+        assert part.rindex("await ") < part.rindex(ask) < part.index(kept) and part.count(kept) == 1, fn
+    # The editor's page waits three times: for whether the editor runs, for the file, and for the editor's own program.
+    # Left during the last, an editor was started in the page opened since.
+    _in_turn("\n".join(_views("docedit")["viewEdit"][1]), 'const here = onPage("edit"),', 'await api<Status>("/api/docedit/status")', "if (!here()) return;", "if (!st.running) {",
+             "await api<Opened>(", "if (!here()) return;", "view().innerHTML = ", "await loadScript(o.api);", "if (!here()) return;", "editor = new D.DocEditor(")
+    # and so it is in the file a NAS downloads
+    for xid in IDS:
+        assert sorted(re.findall(r'\bonPage\("(\w+)"\)', "\n".join(_pages(xid).values()))) == sorted(re.findall(r'\(0,[\w$]+\.onPage\)\("(\w+)"\)', _built(xid))), xid
+
+
+def test_what_an_addons_button_brings_late_isnt_put_over_the_page_opened_since():
+    """On an add-on's page (Vehicles, Business, Family & pets, Travel and the others), a Save that the NAS answered after
+    another page was opened drew the add-on's page over that one, or led off it: to the list after a Delete, to the new
+    vehicle after Add, back to Recipes when Look again was done. (Run on the built files, with answers that came late:
+    "Car 3" under Home's address; and Car 4's page under Car 3's address, when both had been looked at.)"""
+    assert "export const sameAddress = () => { const at = location.hash; return () => location.hash === at; };" in _src("state.ts")
+    brings = re.compile(r"(?<![\w.])(?:go\(|reload\(\)|view[A-Z]\w*\(|unitsLoad\(\))|location\.hash = ")
+    found = []
+    for xid in IDS:
+        if xid in ("ai", "remote"):             # their one page asks by itself, by its address, wherever it's drawn again from
+            continue
+        for name, text in _pages(xid).items():
+            for before, after in _waits(text):
+                for m in brings.finditer(after):
+                    found.append(xid)
+                    asked = after[:m.start()]
+                    # noted as the button is pressed, and asked once the NAS has answered, right before the page is drawn
+                    # or left. A button in a file's details goes by those instead (Add to inventory).
+                    assert asked.endswith("if (here()) ") and "here = sameAddress()" in before or "if (!stillOpen(id)) return;" in asked, (xid, name, asked[-90:])
+    assert set(found) >= {"vehicles", "business", "family", "travel", "household", "resumes", "recipes", "binder", "subscriptions", "rentals",
+                          "docedit"} and len(found) >= 50
+    # The page drawn again is the one in the address. What the page kept may be another vehicle's by then: one's entry was
+    # saved, another's page was looked at, the first one's opened again, and the second was drawn under the first one's address.
+    assert "const reload = () => viewVehicles({}, parseHash().rest);" in _page("vehicles", "vehicles")
+    assert "const reload = () => viewFamily({}, parseHash().rest);" in _page("family", "family")
+    assert "const reload = () => viewTrips({}, parseHash().rest);" in _page("travel", "travel")
+    assert "const reload = () => { const { year } = parseHash().params; viewBusiness(year ? { year } : {}); };" in _page("business", "business")
+    # "Add to inventory" is a button in a receipt's details: it leads on only while those are still open
+    _in_turn(_part(_page("household", "inventory"), "  invFrom:", "\n"), "const id = Number(el.dataset.id), pre = await api", "if (!stillOpen(id)) return;", "closePreview(); S.invDraft = pre;", 'go("inventory");')
+    assert "export const stillOpen = (id: number) =>" in _src("preview.ts")
+    # and so it is in the file a NAS downloads
+    for xid in IDS:
+        assert len(re.findall(r"\bsameAddress\(\)", "\n".join(_pages(xid).values()))) == len(re.findall(r"\(0,[\w$]+\.sameAddress\)\(\)", _built(xid))), xid
+    assert len(re.findall(r"\(0,[\w$]+\.sameAddress\)\(\)", "".join(_built(x) for x in IDS))) >= 50
+
+
+def test_what_an_addon_finds_late_isnt_listed_on_another_page():
+    """Find receipts, Find their documents, Find its bookings and Find leases take a while. With another vehicle's page
+    opened meanwhile, the first one's receipts were listed there, and Add to log put them in the log of the vehicle that
+    was open. (Run on the built files: Car 3's receipt went to /api/vehicles/4/service.) With any other page open, or the
+    form closed, the answer ended in "Cannot set properties of null"."""
+    for xid, file, act, then, noted, asks, kept in (
+            ("vehicles", "vehicles", "vhFind", "vhUse", "const id = V.page.vehicle.id;", 'const box = V.page.vehicle.id === id ? $maybe("#vhsvcform") : null; if (!box) return;', "V.found = found;"),
+            ("family", "family", "fmFind", "fmUse", "const id = F.page.person.id;", 'const box = F.page.person.id === id ? $maybe("#fmsug") : null; if (!box) return;', "F.sug = sug;"),
+            ("travel", "travel", "trFind", "trUse", "const id = T.page.trip.id;", 'const box = T.page.trip.id === id ? $maybe("#trfound") : null; if (!box) return;', "T.found = found;"),
+            ("rentals", "properties", "unitFind", "unitUse", "const pid = R.propId;", 'const box = R.propId === pid ? $maybe("#unitform") : null; if (!box) return;', "R.unitSug = r.suggestions;")):
+        part = _part(_page(xid, file), f"  {act}: ", f"  {then}: ")
+        # which one is asked about is noted first; what was found is kept, and listed, only on that one's page
+        _in_turn(part, noted, "await api<", asks, kept, "box.innerHTML = ")
+        assert part.count("innerHTML") == 1 and part.count(kept) == 1, act
+    # What is written into a place on the page goes into the place it was asked from, if that is still there
+    for xid, file, act, then, place in (("binder", "binder", "bdFindGo", "bdPick", 'box = $("#bdHits")'), ("household", "inventory", "ivFindGo", "ivLink", 'box = $("#ivHits")'),
+                                        ("household", "upkeep", "upHist", "upLogDel", "box = $(`#uplog${id}`)"), ("resumes", "resumes", "rsCompare", "rsClose", 'out = $("#rsout")'),
+                                        ("resumes", "resumes", "rsCheck", "rsMenu", 'res = $("#rsres")'), ("rentals", "bank", "bkMore", "bkFind", 'rows = $("#bkrows")')):
+        part, name = _part(_page(xid, file), f"  {act}: ", f"  {then}: "), place.split(" = ")[0]
+        _in_turn(part, place, "await api<", f"if (!{name}.isConnected) return;", f"{name}.")
+        assert "$(" not in part.partition(".isConnected) return;")[2], act          # nothing is looked up on the page that's open by then
+    # the AI's Test of another computer, the way that page asks elsewhere
+    _in_turn(_part(_page("ai", "ai"), "  aiTest: ", "  aiPull: "), "await api<", 'const msg = $maybe("#aiMsg"); if (!msg) return;', "msg.innerHTML = ")
+    # and a new invoice filled in from a document, which Business asks for once its page is drawn
+    assert ("const invoiceFrom = (id: number) => guard(async () => { const here = sameAddress(), pre = await api<Parameters<typeof invForm>[0]>(`/api/business/invoices/from/${id}`); "
+            "if (here()) invForm(pre); });") in _page("business", "business")

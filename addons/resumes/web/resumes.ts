@@ -5,7 +5,7 @@ import type { Check, Compare, JobApp, JobApps, ResumeDoc, Resumes } from "./type
 import { $, $$, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { thumbHTML } from "@core/items";
 import { go } from "@core/router";
-import { view } from "@core/state";
+import { onPage, sameAddress, view } from "@core/state";
 
 const R: { d?: Resumes; apps?: JobApps; pick: number[] } = { pick: [] };
 const d = (s: string | null | undefined) => s ? fmtDate(s + "T00:00:00") : "";
@@ -17,7 +17,9 @@ const tabs = (on: string) => `<div class="segl" style="margin-bottom:10px"><a hr
 
 export async function viewResumes(params: Params) {
   if (params.tab === "apps") return viewApps();
-  const r = R.d = await api<Resumes>("/api/resumes"); R.pick = [];
+  const here = onPage("resumes"), r = await api<Resumes>("/api/resumes");
+  if (!here()) return;
+  R.d = r; R.pick = [];
   const doc = (x: ResumeDoc, person: string) => `<div class="it"><label class="rspick" title="Pick two to compare"><input type="checkbox" data-rspick="${x.item_id}"></label>
       <div class="tn" data-act="open" data-id="${x.item_id}">${thumbHTML({ id: x.item_id, kind: x.kind, ext: x.ext, sensitive: x.sensitive })}</div>
       <div class="grow" data-act="open" data-id="${x.item_id}"><div class="name">${esc(x.title)} ${x.current ? '<span class="chip">current</span>' : ""}</div><div class="path">${esc(x.path)}${x.dated ? ` · ${d(x.dated)}` : ""}</div></div>
@@ -33,8 +35,10 @@ export async function viewResumes(params: Params) {
 }
 
 async function viewApps() {
-  const a = R.apps = await api<JobApps>("/api/job-apps");
+  const here = onPage("resumes"), a = await api<JobApps>("/api/job-apps");
   if (!R.d) R.d = await api<Resumes>("/api/resumes").catch(() => ({ people: [], hidden: 0 }));
+  if (!here()) return;
+  R.apps = a;
   const open = a.apps.filter(x => !["rejected", "withdrawn"].includes(x.status));
   view().innerHTML = `${tabs("apps")}<div class="toolbar"><h2 style="margin:0">Applications</h2>
       <span class="muted small">${a.statuses.filter(s => a.counts[s]).map(s => `${a.counts[s]} ${STATUS[s][0].toLowerCase()}`).join(" · ") || "none yet"}</span>
@@ -82,10 +86,11 @@ export const actions = {
     if (R.pick.length !== 2) { toast("Tick two versions to compare"); return; }
     const dates = Object.fromEntries((R.d?.people ?? []).flatMap(p => [...p.resumes, ...p.covers]).map(x => [x.item_id, x.dated ?? ""]));
     const [a, b] = [...R.pick].sort((x, y) => (dates[x] ?? "").localeCompare(dates[y] ?? ""));
-    const c = await api<Compare>(`/api/resumes/compare?a=${a}&b=${b}`);
-    $("#rsout").innerHTML = `<div class="card"><div class="row"><b class="grow">From “${esc(c.a.title)}” to “${esc(c.b.title)}”</b><span class="small"><span class="rsadd">+${c.added}</span> <span class="rsdel">−${c.removed}</span></span><button class="x" data-act="rsClose" aria-label="Close">${icon("x")}</button></div>
+    const out = $("#rsout"), c = await api<Compare>(`/api/resumes/compare?a=${a}&b=${b}`);
+    if (!out.isConnected) return;               // another page by now
+    out.innerHTML = `<div class="card"><div class="row"><b class="grow">From “${esc(c.a.title)}” to “${esc(c.b.title)}”</b><span class="small"><span class="rsadd">+${c.added}</span> <span class="rsdel">−${c.removed}</span></span><button class="x" data-act="rsClose" aria-label="Close">${icon("x")}</button></div>
       <div class="rsdiff">${c.lines.filter((l, i, all) => l.op !== "same" || all.slice(Math.max(0, i - 2), i + 3).some(n => n.op !== "same")).map(l => `<div class="${l.op}">${l.op === "added" ? "+ " : l.op === "removed" ? "− " : "  "}${esc(l.text)}</div>`).join("") || '<div class="muted">No differences in their text.</div>'}</div></div>`;
-    $("#rsout").scrollIntoView({ block: "start" });
+    out.scrollIntoView({ block: "start" });
   }),
   rsClose: () => { $("#rsout").innerHTML = ""; },
   rsCheckOpen: () => {
@@ -97,8 +102,9 @@ export const actions = {
       <button class="primary sm" data-act="rsCheck">Check</button><div id="rsres"></div></div>`;
   },
   rsCheck: () => guard(async () => {
-    const r = await api<Check>("/api/resumes/check", { method: "POST", body: { item_id: Number(v("rsDoc")), posting: ($("#rsPost") as HTMLTextAreaElement).value } });
-    $("#rsres").innerHTML = `<div style="margin-top:12px"><b>${r.score}%</b> of the posting's key terms are in the resume.
+    const res = $("#rsres"), r = await api<Check>("/api/resumes/check", { method: "POST", body: { item_id: Number(v("rsDoc")), posting: ($("#rsPost") as HTMLTextAreaElement).value } });
+    if (!res.isConnected) return;               // closed meanwhile, or another page opened
+    res.innerHTML = `<div style="margin-top:12px"><b>${r.score}%</b> of the posting's key terms are in the resume.
       <div class="small" style="margin-top:8px">Missing:</div><div class="chips">${r.missing.map(k => `<span class="chip due over">${esc(k)}</span>`).join("") || '<span class="small muted">none</span>'}</div>
       <div class="small" style="margin-top:8px">Has:</div><div class="chips">${r.found.map(k => `<span class="chip">${esc(k)}</span>`).join("") || '<span class="small muted">none</span>'}</div>
       <p class="small muted">Only add what's true of you. Matching the posting's own words helps with the systems that screen resumes.</p></div>`;
@@ -112,9 +118,9 @@ export const actions = {
       <div class="row wrap"><button class="primary sm" data-act="rsSaveMark" data-id="${id}">Save</button><button class="sm" data-act="rsCurrent" data-id="${id}" data-person="${esc(person)}">Make it the current one</button><button class="sm ghost" data-act="rsHide" data-id="${id}">Not a resume</button></div></div>`;
     $("#rsout").scrollIntoView({ block: "start" });
   },
-  rsSaveMark: el => guard(async () => { await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { person: v("rsPerson"), kind: v("rsKind") } }); toast("Saved"); viewResumes({}); }),
-  rsCurrent: el => guard(async () => { await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { current: true, for_person: el.dataset.person } }); toast("Marked current"); viewResumes({}); }),
-  rsHide: el => guard(async () => { await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { hidden: true } }); toast("Left out"); viewResumes({}); }),
+  rsSaveMark: el => guard(async () => { const here = sameAddress(); await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { person: v("rsPerson"), kind: v("rsKind") } }); toast("Saved"); if (here()) viewResumes({}); }),
+  rsCurrent: el => guard(async () => { const here = sameAddress(); await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { current: true, for_person: el.dataset.person } }); toast("Marked current"); if (here()) viewResumes({}); }),
+  rsHide: el => guard(async () => { const here = sameAddress(); await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { hidden: true } }); toast("Left out"); if (here()) viewResumes({}); }),
   rsAdd: el => guard(async () => { await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { added: true, hidden: false } }); toast("Added to Resumes"); }),
   jaNew: () => { $("#jaform").innerHTML = appForm(); $("#jaCo").focus(); },
   jaEdit: el => { const x = R.apps?.apps.find(a => a.id === Number(el.dataset.id)); $("#jaform").innerHTML = appForm(x); $("#jaform").scrollIntoView({ block: "start" }); },
@@ -122,10 +128,10 @@ export const actions = {
   jaSave: el => guard(async () => {
     const body = { company: v("jaCo"), role: v("jaRole"), link: v("jaLink"), status: v("jaStatus"), applied_on: v("jaOn") || null, follow_up: v("jaFu") || null,
       interview_on: v("jaIv") || null, contact: v("jaContact"), resume_id: v("jaRes") || null, cover_id: v("jaCov") || null, notes: ($("#jaNotes") as HTMLTextAreaElement).value };
-    await api(el.dataset.id ? `/api/job-apps/${el.dataset.id}` : "/api/job-apps", { method: el.dataset.id ? "PUT" : "POST", body });
-    toast("Saved"); go("resumes", { tab: "apps" });
+    const here = sameAddress(); await api(el.dataset.id ? `/api/job-apps/${el.dataset.id}` : "/api/job-apps", { method: el.dataset.id ? "PUT" : "POST", body });
+    toast("Saved"); if (here()) go("resumes", { tab: "apps" });
   }),
-  jaDel: el => guard(async () => { if (!confirm("Delete this application?")) return; await api(`/api/job-apps/${el.dataset.id}`, { method: "DELETE" }); go("resumes", { tab: "apps" }); }),
+  jaDel: el => guard(async () => { if (!confirm("Delete this application?")) return; const here = sameAddress(); await api(`/api/job-apps/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("resumes", { tab: "apps" }); }),
 } satisfies Actions;
 
 /** "Add to Resumes" in a document's details, for one OneNAS didn't recognize */

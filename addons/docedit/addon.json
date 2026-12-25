@@ -8,6 +8,6 @@
   "files": {
     "addon_docedit/__init__.py": "7a8941cf4326cc38324e6dadcd3248fbce07f5f3b02de9fa743e0bc596304f8a",
     "addon_docedit/docedit.py": "1e8b7420eaf2c47d75dd0c4d82d73c617b954f9736f197e52ee22fcd31340b27",
-    "web.js": "4230213318bbfdd475be3a5ef655934279746ee57f47d8769284b6506745d0e4"
+    "web.js": "dc8a81821214b6d6ef8f299594c5712b556ad893840234465c488452a8822a69"
   }
 }

@@ -3,7 +3,7 @@ import type { Actions } from "@core/types";
 import type { UpkeepLog, UpkeepState, UpkeepTask } from "./types";
 import { $, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { money } from "@core/items";
-import { view } from "@core/state";
+import { onPage, sameAddress, view } from "@core/state";
 
 const U: { d?: UpkeepState } = {};
 const d = (s: string | null | undefined) => s ? fmtDate(s + "T00:00:00") : "";
@@ -15,7 +15,9 @@ export const homeTabs = (on: "inventory" | "upkeep") => `<div class="segl noprin
   <a href="#/inventory" class="${on === "inventory" ? "on" : ""}">Inventory</a><a href="#/upkeep" class="${on === "upkeep" ? "on" : ""}">Upkeep</a></div>`;
 
 export async function viewUpkeep() {
-  const s = U.d = await api<UpkeepState>("/api/upkeep");
+  const here = onPage("upkeep"), s = await api<UpkeepState>("/api/upkeep");
+  if (!here()) return;
+  U.d = s;
   const days = (t: UpkeepTask) => t.next_due ? Math.round((new Date(t.next_due + "T00:00:00").getTime() - Date.now()) / 864e5) : null;
   view().innerHTML = `${homeTabs("upkeep")}<div class="toolbar"><h2 style="margin:0">Upkeep</h2><span class="muted small">${s.tasks.length} job${s.tasks.length === 1 ? "" : "s"}${s.spent_year ? ` · ${money(s.spent_year)} in the last year` : ""}</span>
       <button class="primary sm right" data-act="upNew">${icon("plus")} Add a job</button></div>
@@ -51,21 +53,22 @@ export const actions = {
   upSave: el => guard(async () => {
     const body = { name: val("upName"), every_months: Number(val("upEvery")) || 12, last_done: val("upLast") || null, inventory_id: val("upItem") || null,
       place: val("upPlace"), notes: val("upNotes") };
-    await api(el.dataset.id ? `/api/upkeep/${el.dataset.id}` : "/api/upkeep", { method: el.dataset.id ? "PUT" : "POST", body });
-    toast("Saved"); viewUpkeep();
+    const here = sameAddress(); await api(el.dataset.id ? `/api/upkeep/${el.dataset.id}` : "/api/upkeep", { method: el.dataset.id ? "PUT" : "POST", body });
+    toast("Saved"); if (here()) viewUpkeep();
   }),
-  upDel: el => guard(async () => { if (!confirm("Delete this job and its history?")) return; await api(`/api/upkeep/${el.dataset.id}`, { method: "DELETE" }); viewUpkeep(); }),
+  upDel: el => guard(async () => { if (!confirm("Delete this job and its history?")) return; const here = sameAddress(); await api(`/api/upkeep/${el.dataset.id}`, { method: "DELETE" }); if (here()) viewUpkeep(); }),
   upDone: el => { const id = el.dataset.id ?? ""; $(`#uplog${id}`).innerHTML = `<div class="grid2" style="margin-top:8px">
       <div class="field"><label>Done on</label><input id="udOn${id}" type="date" value="${localDay()}"></div>
       <div class="field"><label>Who did it</label><input id="udWho${id}" placeholder="Me, or the company"></div>
       <div class="field"><label>Cost</label><input id="udCost${id}" inputmode="decimal"></div><div class="field"><label>Notes</label><input id="udNotes${id}"></div></div>
       <button class="primary sm" data-act="upDoneSave" data-id="${id}">Save</button>`; },
-  upDoneSave: el => guard(async () => { const id = el.dataset.id ?? "";
+  upDoneSave: el => guard(async () => { const id = el.dataset.id ?? "", here = sameAddress();
     await api(`/api/upkeep/${id}/done`, { method: "POST", body: { done_on: val(`udOn${id}`) || null, who: val(`udWho${id}`), cost: val(`udCost${id}`) || null, notes: val(`udNotes${id}`) } });
-    toast("Done. The next time moved on."); viewUpkeep(); }),
-  upHist: el => guard(async () => { const id = el.dataset.id ?? ""; const log = await api<UpkeepLog[]>(`/api/upkeep/${id}/log`);
-    $(`#uplog${id}`).innerHTML = log.length ? `<table class="small" style="margin-top:8px">${log.map(l => `<tr><td>${d(l.done_on)}</td><td>${esc(l.who)}</td><td>${l.cost != null ? money(l.cost) : ""}</td><td>${esc(l.notes)}</td>
+    toast("Done. The next time moved on."); if (here()) viewUpkeep(); }),
+  upHist: el => guard(async () => { const id = el.dataset.id ?? "", box = $(`#uplog${id}`); const log = await api<UpkeepLog[]>(`/api/upkeep/${id}/log`);
+    if (!box.isConnected) return;               // another page by now
+    box.innerHTML = log.length ? `<table class="small" style="margin-top:8px">${log.map(l => `<tr><td>${d(l.done_on)}</td><td>${esc(l.who)}</td><td>${l.cost != null ? money(l.cost) : ""}</td><td>${esc(l.notes)}</td>
         <td>${l.item_id ? `<a href="javascript:void 0" data-act="open" data-id="${l.item_id}">${esc(l.file_name ?? "receipt")}</a>` : ""}</td><td><a href="javascript:void 0" data-act="upLogDel" data-id="${l.id}" aria-label="Remove">✕</a></td></tr>`).join("")}</table>`
       : `<p class="small muted">Not done yet.</p>`; }),
-  upLogDel: el => guard(async () => { await api(`/api/upkeep-log/${el.dataset.id}`, { method: "DELETE" }); viewUpkeep(); }),
+  upLogDel: el => guard(async () => { const here = sameAddress(); await api(`/api/upkeep-log/${el.dataset.id}`, { method: "DELETE" }); if (here()) viewUpkeep(); }),
 } satisfies Actions;

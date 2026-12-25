@@ -3,14 +3,16 @@ import type { Actions, SearchResult } from "@core/types";
 import type { Binder, Entry } from "./types";
 import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
 import { money } from "@core/items";
-import { view } from "@core/state";
+import { onPage, sameAddress, view } from "@core/state";
 
 const B: { d?: Binder; link: number | null } = { link: null };
 const val = (id: string) => ($maybe<HTMLInputElement>("#" + id)?.value ?? "").trim();
 const day = (s: string | null | undefined) => s ? fmtDate(s + "T00:00:00") : "";
 
 export async function viewBinder() {
-  const d = B.d = await api<Binder>("/api/binder");
+  const here = onPage("binder"), d = await api<Binder>("/api/binder");
+  if (!here()) return;
+  B.d = d;
   const filled = d.sections.reduce((n, s) => n + s.entries.length, 0);
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Emergency binder</h2>
       <span class="right row"><a class="btn sm" href="/api/binder/print" target="_blank" rel="noopener">${icon("download")} Print</a><button class="sm primary" data-act="bdSave">Save to the NAS</button></span></div>
@@ -45,17 +47,18 @@ export const actions = {
   bdEdit: el => { const e = B.d?.sections.flatMap(s => s.entries).find(x => x.id === Number(el.dataset.id)); if (!e) return; clearForms(); $(`#bdform-${e.section}`).innerHTML = form(e.section, e); },
   bdCancel: () => clearForms(),
   bdUnlink: () => { B.link = null; $("#bdDoc").innerHTML = '<span class="muted">None</span>'; },
-  bdFindGo: () => guard(async () => { const q = val("bdFind"); if (!q) return; const r = await api<SearchResult>(`/api/search?q=${encodeURIComponent(q)}&limit=8`);
-    $("#bdHits").innerHTML = r.results.map(x => `<a class="it" href="javascript:void 0" data-act="bdPick" data-id="${x.id}" data-name="${esc(x.title || x.name)}"><div class="grow"><div class="name">${esc(x.title || x.name)}</div><div class="path">${esc(x.path)}</div></div><span>Link</span></a>`).join("") || '<div class="muted">Nothing found.</div>'; }),
+  bdFindGo: () => guard(async () => { const q = val("bdFind"); if (!q) return; const box = $("#bdHits"), r = await api<SearchResult>(`/api/search?q=${encodeURIComponent(q)}&limit=8`);
+    if (!box.isConnected) return;               // the entry was closed meanwhile, or another page opened
+    box.innerHTML = r.results.map(x => `<a class="it" href="javascript:void 0" data-act="bdPick" data-id="${x.id}" data-name="${esc(x.title || x.name)}"><div class="grow"><div class="name">${esc(x.title || x.name)}</div><div class="path">${esc(x.path)}</div></div><span>Link</span></a>`).join("") || '<div class="muted">Nothing found.</div>'; }),
   bdPick: el => { B.link = Number(el.dataset.id); $("#bdDoc").innerHTML = `${esc(el.dataset.name)} <a href="javascript:void 0" data-act="bdUnlink">✕</a>`; $("#bdHits").innerHTML = ""; },
   bdSaveEntry: el => guard(async () => {
     const body = { section: val("bdSec"), title: val("bdTitle"), body: ($("#bdBody") as HTMLTextAreaElement).value, item_id: B.link };
-    await api(el.dataset.id ? `/api/binder/${el.dataset.id}` : "/api/binder", { method: el.dataset.id ? "PUT" : "POST", body });
-    toast("Saved"); viewBinder();
+    const here = sameAddress(); await api(el.dataset.id ? `/api/binder/${el.dataset.id}` : "/api/binder", { method: el.dataset.id ? "PUT" : "POST", body });
+    toast("Saved"); if (here()) viewBinder();
   }),
-  bdDel: el => guard(async () => { if (!confirm("Delete this entry?")) return; await api(`/api/binder/${el.dataset.id}`, { method: "DELETE" }); viewBinder(); }),
+  bdDel: el => guard(async () => { if (!confirm("Delete this entry?")) return; const here = sameAddress(); await api(`/api/binder/${el.dataset.id}`, { method: "DELETE" }); if (here()) viewBinder(); }),
   bdUseDoc: el => guard(async () => { const name = el.dataset.name ?? "Document"; const sec = /insur|policy/i.test(name) ? "insurance" : /will|trust|directive|attorney/i.test(name) ? "wishes" : "places";
-    await api("/api/binder", { method: "POST", body: { section: sec, title: name, item_id: Number(el.dataset.id) } }); toast("Added"); viewBinder(); }),
-  bdSave: () => guard(async () => { const r = await api<{ documents: number }>("/api/binder/save", { method: "POST" });
-    toast(`Saved into the Emergency binder folder, with ${r.documents} document${r.documents === 1 ? "" : "s"}`, 4000); viewBinder(); }),
+    const here = sameAddress(); await api("/api/binder", { method: "POST", body: { section: sec, title: name, item_id: Number(el.dataset.id) } }); toast("Added"); if (here()) viewBinder(); }),
+  bdSave: () => guard(async () => { const here = sameAddress(), r = await api<{ documents: number }>("/api/binder/save", { method: "POST" });
+    toast(`Saved into the Emergency binder folder, with ${r.documents} document${r.documents === 1 ? "" : "s"}`, 4000); if (here()) viewBinder(); }),
 } satisfies Actions;

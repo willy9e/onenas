@@ -2,11 +2,12 @@ import type { Item, Params } from "@core/types";
 import { api, esc, icon } from "@core/dom";
 import { hasAddon } from "@core/addons";
 import { money } from "@core/items";
-import { view } from "@core/state";
+import { onPage, view } from "@core/state";
 
 export async function viewTaxes(params: Params) {
   const y = Number(params.year) || new Date().getFullYear() - (new Date().getMonth() < 9 ? 1 : 0);
-  const d = await api<TaxYear>(`/api/taxes/${y}`);
+  const here = onPage("taxes"), d = await api<TaxYear>(`/api/taxes/${y}`);
+  if (!here()) return;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Taxes</h2><select data-act="taxYear" aria-label="Tax year">${Array.from({ length: 8 }, (_, i) => new Date().getFullYear() - i).map(v => `<option ${v === y ? "selected" : ""}>${v}</option>`).join("")}</select>
       <span class="right"><a class="btn primary sm" href="/api/taxes/${y}/zip" download>${icon("download")} Download tax pack</a></span></div>
     <p class="muted small">Your ${y} tax documents in one place: forms (which usually arrive early the next year), property tax, donations and more${hasAddon("rentals") ? ", plus each rental's income and expenses" : ""}. The download is a zip for your accountant with a README. It's a starting point, not tax advice: check it before using it.</p>

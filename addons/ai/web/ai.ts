@@ -94,7 +94,8 @@ export const actions: Actions = {
     const url = val("aiUrl"); if (!url) return;
     $("#aiMsg").innerHTML = '<span class="muted">Testing…</span>';
     const t = await api<{ ok: boolean; message: string; models?: string[] }>("/api/ai/test", { method: "POST", body: { url } });
-    $("#aiMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+    const msg = $maybe("#aiMsg"); if (!msg) return;          // the test can take a while: another page may be open by now
+    msg.innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
     if (!t.ok) return;
     const models = t.models ?? [], has = (m: string) => models.some(x => x === m || x === `${m}:latest`);
     $("#aiList").innerHTML = models.map(m => `<option value="${esc(m)}">`).join("");

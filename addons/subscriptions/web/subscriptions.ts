@@ -4,7 +4,7 @@ import type { Sub, Subs } from "./types";
 import { $, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
 import { homeCard } from "@core/home";
 import { money } from "@core/items";
-import { view } from "@core/state";
+import { onPage, sameAddress, view } from "@core/state";
 
 let S: Subs | null = null;
 const d = (s: string | null) => s ? fmtDate(s + "T00:00:00") : "";
@@ -12,8 +12,10 @@ const STATUS: Record<string, string> = { "": "", keep: "keeping", cancel: "to ca
 const EVERY: Record<string, string> = { weekly: "a week", monthly: "a month", quarterly: "every 3 months", yearly: "a year" };
 
 export async function viewSubscriptions() {
-  S = await api<Subs>("/api/subscriptions");
-  const s = S, on = s.subscriptions.filter(x => x.active), old = s.subscriptions.filter(x => !x.active);
+  const here = onPage("subscriptions"), s = await api<Subs>("/api/subscriptions");
+  if (!here()) return;
+  S = s;
+  const on = s.subscriptions.filter(x => x.active), old = s.subscriptions.filter(x => !x.active);
   const row = (x: Sub) => `<div class="it subrow ${x.status === "cancel" ? "cancel" : ""}"><div class="grow"><div class="name">${esc(x.name)} ${x.status ? `<span class="chip">${STATUS[x.status]}</span>` : ""}${x.price_rise ? `<span class="chip due">up from ${money(x.price_rise.from)}</span>` : ""}</div>
       <div class="path">${money(x.amount)} ${EVERY[x.cadence]} · ${x.times} charges since ${d(x.since)} · last ${d(x.last)}${x.active ? ` · next about ${d(x.next)}` : ""} · from ${x.source === "bank" ? "the bank" : "receipts"}${x.name !== x.found_as ? ` (“${esc(x.found_as)}”)` : ""}</div></div>
     <div style="text-align:right"><b>${money(x.per_year)}</b><div class="small muted">a year</div></div>
@@ -36,10 +38,10 @@ async function mark(key: string, patch: Partial<Sub>) {
 
 export const change = {
   subMark: (el: HTMLInputElement) => guard(async () => {
-    const key = el.dataset.k ?? "", v = el.value; el.value = "";
+    const here = sameAddress(), key = el.dataset.k ?? "", v = el.value; el.value = "";
     if (v === "rename") { const n = prompt("Call it:"); if (n === null) return; await mark(key, { name: n.trim() }); }
     else await mark(key, { status: v as Sub["status"] });
-    toast("Saved"); viewSubscriptions();
+    toast("Saved"); if (here()) viewSubscriptions();
   }),
 };
 
@@ -48,8 +50,8 @@ export const actions = {
   subTrialSave: () => guard(async () => {
     const n = ($("#trName") as HTMLInputElement).value.trim(), e = ($("#trEnds") as HTMLInputElement).value;
     if (!n || !e) return toast("A name and an end date, please");
-    await api(`/api/subscriptions/${encodeURIComponent("trial " + n.toLowerCase())}`, { method: "PUT", body: { name: n, status: "", trial_ends: e } });
-    toast("It'll be in Coming up"); viewSubscriptions();
+    const here = sameAddress(); await api(`/api/subscriptions/${encodeURIComponent("trial " + n.toLowerCase())}`, { method: "PUT", body: { name: n, status: "", trial_ends: e } });
+    toast("It'll be in Coming up"); if (here()) viewSubscriptions();
   }),
 } satisfies Actions;
 

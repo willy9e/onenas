@@ -4,8 +4,8 @@ import type { Business } from "./types";
 import { $, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { homeCard } from "@core/home";
 import { money } from "@core/items";
-import { go } from "@core/router";
-import { view } from "@core/state";
+import { go, parseHash } from "@core/router";
+import { onPage, sameAddress, view } from "@core/state";
 
 let B: Business | null = null;
 const d = (s: string | null) => s ? fmtDate(s + "T00:00:00") : "";
@@ -13,7 +13,9 @@ const v = (id: string) => ($maybe<HTMLInputElement>("#" + id)?.value ?? "").trim
 
 export async function viewBusiness(params: Params) {
   const year = Number(params.year) || new Date().getFullYear();
-  const b = B = await api<Business>(`/api/business?year=${year}`);
+  const here = onPage("business"), b = await api<Business>(`/api/business?year=${year}`);
+  if (!here()) return;
+  B = b;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">${esc(b.settings.name || "Business")}</h2>
       <select data-act="bizYear" aria-label="Year">${Array.from({ length: 6 }, (_, i) => new Date().getFullYear() - i).map(y => `<option ${y === year ? "selected" : ""}>${y}</option>`).join("")}</select>
       <span class="right row"><a class="btn sm" href="/api/business/report.csv?year=${year}" download>${icon("download")} Spreadsheet</a><button class="sm" data-act="bizSet">Settings</button></span></div>
@@ -42,7 +44,10 @@ function invTable(rows: Business["invoices"], unpaid: boolean) {
       <td>${i.paid_on ? `<span class="muted">paid ${d(i.paid_on)}</span>` : `<button class="sm" data-act="bizPaid" data-id="${i.id}">Paid</button>`} <a href="javascript:void 0" data-act="bizInvDel" data-id="${i.id}" aria-label="Delete">✕</a></td></tr>`).join("")}</table></div>`;
 }
 
-const reload = () => B && viewBusiness({ year: String(B.year) });
+// What a button does once the NAS has answered, it does only when the page is still the open one (sameAddress, noted as the
+// button is pressed): the answer may come after another page was opened. The year drawn again is the one in the address,
+// without its invoice_from, which was for the one time.
+const reload = () => { const { year } = parseHash().params; viewBusiness(year ? { year } : {}); };
 const clientOpts = (sel = "") => `<option value="">No client</option>${(B?.clients ?? []).map(c => `<option value="${c.id}" ${c.name === sel ? "selected" : ""}>${esc(c.name)}</option>`).join("")}`;
 
 function invForm(pre: { number?: string; amount?: number | null; issued?: string | null; due?: string | null; client?: string; item_id?: number } = {}) {
@@ -58,31 +63,33 @@ export const actions = {
   bizCancel: el => { $("#" + (el.dataset.t ?? "")).innerHTML = ""; },
   bizInvNew: () => invForm(),
   bizInvSave: () => guard(async () => {
+    const here = sameAddress();
     await api("/api/business/invoices", { method: "POST", body: { number: v("ivNum"), client_id: v("ivClient") || null, amount: v("ivAmt"), issued: v("ivIssued"), due: v("ivDue") || null, item_id: v("ivItem") || null } });
-    toast("Invoice added"); reload();
+    toast("Invoice added"); if (here()) reload();
   }),
-  bizPaid: el => guard(async () => { const on = prompt("Paid on (YYYY-MM-DD):", localDay()); if (!on) return; await api(`/api/business/invoices/${el.dataset.id}`, { method: "PUT", body: { paid_on: on } }); reload(); }),
-  bizInvDel: el => guard(async () => { if (!confirm("Delete this invoice? The document stays where it is.")) return; await api(`/api/business/invoices/${el.dataset.id}`, { method: "DELETE" }); reload(); }),
+  bizPaid: el => guard(async () => { const on = prompt("Paid on (YYYY-MM-DD):", localDay()); if (!on) return; const here = sameAddress(); await api(`/api/business/invoices/${el.dataset.id}`, { method: "PUT", body: { paid_on: on } }); if (here()) reload(); }),
+  bizInvDel: el => guard(async () => { if (!confirm("Delete this invoice? The document stays where it is.")) return; const here = sameAddress(); await api(`/api/business/invoices/${el.dataset.id}`, { method: "DELETE" }); if (here()) reload(); }),
   bizTripNew: () => { $("#biztrip").innerHTML = `<div class="grid2" style="margin-top:8px"><div class="field"><label>Date</label><input id="tpDay" type="date" value="${localDay()}"></div><div class="field"><label>Miles</label><input id="tpMiles" inputmode="decimal"></div>
       <div class="field"><label>Why</label><input id="tpWhy" placeholder="Client meeting"></div><div class="field"><label>From → to</label><input id="tpRoute"></div></div><button class="primary sm" data-act="bizTripSave">Add trip</button>`; },
-  bizTripSave: () => guard(async () => { await api("/api/business/mileage", { method: "POST", body: { day: v("tpDay"), miles: v("tpMiles"), purpose: v("tpWhy"), route: v("tpRoute") } }); reload(); }),
-  bizTripDel: el => guard(async () => { await api(`/api/business/mileage/${el.dataset.id}`, { method: "DELETE" }); reload(); }),
+  bizTripSave: () => guard(async () => { const here = sameAddress(); await api("/api/business/mileage", { method: "POST", body: { day: v("tpDay"), miles: v("tpMiles"), purpose: v("tpWhy"), route: v("tpRoute") } }); if (here()) reload(); }),
+  bizTripDel: el => guard(async () => { const here = sameAddress(); await api(`/api/business/mileage/${el.dataset.id}`, { method: "DELETE" }); if (here()) reload(); }),
   bizClientNew: () => { $("#bizclient").innerHTML = `<div class="grid2" style="margin-top:8px"><div class="field"><label>Name</label><input id="clName"></div><div class="field"><label>Email</label><input id="clEmail" type="email"></div></div><button class="primary sm" data-act="bizClientSave">Add client</button>`; },
-  bizClientSave: () => guard(async () => { await api("/api/business/clients", { method: "POST", body: { name: v("clName"), email: v("clEmail") } }); reload(); }),
+  bizClientSave: () => guard(async () => { const here = sameAddress(); await api("/api/business/clients", { method: "POST", body: { name: v("clName"), email: v("clEmail") } }); if (here()) reload(); }),
   bizSet: () => { const s = B?.settings; $("#bizform").innerHTML = `<div class="card" style="padding:16px;margin-bottom:14px"><div class="grid2"><div class="field"><label>Business name</label><input id="bsName" value="${esc(s?.name ?? "")}"></div>
       <div class="field"><label>Rate per mile</label><input id="bsRate" inputmode="decimal" value="${s?.rate ?? 0.7}"></div>
       <div class="field"><label>Folders with the business's receipts (one per line)</label><textarea id="bsFolders" rows="3">${esc((s?.folders ?? []).join("\n"))}</textarea></div>
       <div class="field"><label>Or documents tagged</label><input id="bsTag" value="${esc(s?.tag ?? "business")}"></div></div>
       <div class="row"><button class="primary sm" data-act="bizSetSave">Save</button><button class="sm" data-act="bizCancel" data-t="bizform">Cancel</button></div></div>`; },
   bizSetSave: () => guard(async () => {
+    const here = sameAddress();
     // a folder goes as it's written, a space at its end too (the NAS knows which folders there are): only empty lines are left out
     await api("/api/business/settings", { method: "PUT", body: { name: v("bsName"), rate: v("bsRate"), tag: v("bsTag"), folders: ($("#bsFolders") as HTMLTextAreaElement).value.split("\n").map(x => x.trim() ? x : "").filter(Boolean) } });
-    toast("Saved"); reload();
+    toast("Saved"); if (here()) reload();
   }),
 } satisfies Actions;
 
 /** A new invoice filled in from a document you sent */
-const invoiceFrom = (id: number) => guard(async () => { invForm(await api(`/api/business/invoices/from/${id}`)); });
+const invoiceFrom = (id: number) => guard(async () => { const here = sameAddress(), pre = await api<Parameters<typeof invForm>[0]>(`/api/business/invoices/from/${id}`); if (here()) invForm(pre); });
 
 export async function businessHome(): Promise<string> {
   const b = await api<Business>("/api/business").catch(() => null);

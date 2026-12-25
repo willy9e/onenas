@@ -9,6 +9,6 @@
     "addon_binder/__init__.py": "10e73b12877c02cc49ece41e06b36be41a2ea75e2fa65285e8ceb4aa228864be",
     "addon_binder/binder.py": "81ab161b8bb885c5344fa7b4f7995351d7c56fb8aee6bb53dbf0369fba1027c2",
     "addon_binder/schema.sql": "b693e5c99a1d9b20f0117484a59a306630b52f2e3ded67011849e07977316a36",
-    "web.js": "befbcfd86d2bee8142ceabfdf22ba7349f9ccc75829ade7224c11c011221ed7f"
+    "web.js": "ea5446af4ae51af9187634e3e437b0ff7885d4854f8374545bb003e33ce29afa"
   }
 }

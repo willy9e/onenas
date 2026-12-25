@@ -12,6 +12,6 @@
     "addon_ai/local.py": "00a77e49a82fedf217fb79f47d141a21a770abf1ba3ad0093a98712e169aa8cc",
     "addon_ai/models.py": "8db646f03862afb33342c11e4ec7640e6ea5716af21f4abbd1ac2a605eb150d2",
     "addon_ai/ollama.py": "9b2799905e40f8cd6d26838fd3c38aed09088a063dc70048ed377ce9069d505b",
-    "web.js": "eee44d9a130a902c276f9b16b28ffc4d10ab1ce2228f94a784b68103143070b1"
+    "web.js": "93f5978808ccecf5ccc3889c1bc2ea6c0e40092dfba246a9e244e2bc5305eb2f"
   }
 }
