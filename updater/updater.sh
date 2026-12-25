@@ -104,6 +104,7 @@ app_request() {
 heal_at=0
 heal() {
   proj=$(project); [ -n "$proj" ] || return
+  bring_back
   for c in $(docker ps -q --filter health=unhealthy --filter "label=com.docker.compose.project=$proj" 2>/dev/null); do
     n=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$c" 2>/dev/null)
     case "$n" in ''|*[!A-Za-z0-9_.-]*|updater) continue ;; esac
@@ -112,6 +113,19 @@ heal() {
     echo "$(date -u +%FT%TZ) $n" >> "$ST/restarts.log"; tail -n 40 "$ST/restarts.log" > "$ST/restarts.tmp" && mv "$ST/restarts.tmp" "$ST/restarts.log"
     again "$c"
   done
+}
+# When the NAS comes on, or its Docker does, Docker starts OneNAS, and tries that once. What it refuses then, over a volume
+# that's dead or isn't there yet, stays down, with no page left to say why. So OneNAS is started here: for the first LATE
+# minutes with all its volumes, as a drive or a share can take a while to come, and after that, every half hour, without the
+# one that Docker names. What somebody stopped has no error to it, and stays as it is.
+LATE=${LATE:-5}; refused=0
+bring_back() {
+  docker ps -aq --filter status=exited --filter status=created --filter "label=com.docker.compose.project=$proj" 2>/dev/null \
+    | xargs -r docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Error}}' 2>/dev/null \
+    | grep -qE '^(web|worker|intake) .' && down || { refused=0; return; }
+  refused=$((refused + 1))
+  if [ "$refused" -le "$LATE" ]; then log "Docker didn't start OneNAS. Trying again"; drives_up
+  elif [ $(((refused - LATE) % 30)) -eq 1 ]; then start_up last "$ST/update.log" docker compose up -d --no-deps web worker intake || log "OneNAS couldn't be started"; fi
 }
 
 # The document reader (Tika) rests while there's nothing to read: the web container asks for it to be

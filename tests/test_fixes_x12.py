@@ -309,10 +309,11 @@ def box(tmp_path):
 FILMS = T7 + "2"
 # OneNAS is running while $HOME/onenas is there: with the version it was started with, and the volumes it has mounted.
 # $DEAD is in the line of a drive that was pulled out: Docker says $SAYS, and by then it has stopped what was running.
+# $HOME/stopped is there once it's down: with what Docker said, or empty when somebody stopped it.
 ONENAS = """
 start() {
-  rm -f "$HOME/onenas"
-  if [ -n "$DEAD" ] && grep -q "$DEAD" "$ST/drives.compose.yml"; then echo "$SAYS" >&2; exit 1; fi
+  rm -f "$HOME/onenas" "$HOME/stopped"
+  if [ -n "$DEAD" ] && grep -q "$DEAD" "$ST/drives.compose.yml"; then echo "$SAYS" >&2; echo "$SAYS" > "$HOME/stopped"; exit 1; fi
   { cat VERSION; echo; jq -r '.services.web.volumes[]?.source' "$ST/drives.compose.yml"; } > "$HOME/onenas"
 }
 case "$*" in
@@ -327,6 +328,8 @@ case "$*" in
   "ps -a --format "*Names*) echo onenas-web-1 ;;
   "compose config "*) echo '{"name": "onenas"}' ;;
   "ps -q --filter health=unhealthy "*) [ ! -f "$HOME/hangs" ] || { rm "$HOME/hangs"; echo c1; } ;;
+  "ps -aq --filter status=exited --filter status=created "*) [ ! -f "$HOME/stopped" ] || echo c1 ;;
+  "inspect --format "*State.Error*) echo "web $(cat "$HOME/stopped")" ;;
   "inspect --format "*compose.project*compose.service*) echo onenas/web ;;
   "inspect --format "*compose.service*) echo web ;;
   "inspect -f "*) echo onenas-web ;;
@@ -418,6 +421,25 @@ def test_onenas_starts_without_volumes_when_nothing_else_helps(volumes, nas):
     assert _runs(volumes) == ["v1"] and volumes.status()["state"] == "failed"
     pending, error = _drives_page(nas)
     assert pending and error.endswith("Error response from daemon: invalid argument")
+
+
+def test_when_the_nas_comes_on_onenas_starts_too(volumes, nas):
+    """Docker tries that once. When it refused a volume then, OneNAS stayed down until somebody started it by hand."""
+    def comes_on(said=REFUSED):
+        (volumes.at / "onenas").unlink()
+        (volumes.at / "stopped").write_text(said)
+    comes_on()
+    volumes.turn()                                                      # the drive was only late
+    assert _runs(volumes) == ["v1", T7, FILMS] and _drives_page(nas) == (False, None)
+    comes_on()
+    volumes.turn(DEAD=f'"{T7}"', SAYS=REFUSED)                          # it still may be
+    assert _runs(volumes) is None and _drives_page(nas) == (False, None)
+    volumes.turn(DEAD=f'"{T7}"', SAYS=REFUSED, LATE="0")                # after five minutes it isn't waited for
+    pending, error = _drives_page(nas)
+    assert _runs(volumes) == ["v1", FILMS] and pending and error == REFUSED
+    comes_on(said="")                                                   # and what somebody stopped stays that way
+    volumes.turn(LATE="0")
+    assert _runs(volumes) is None
 
 
 def test_what_goes_wrong_for_another_reason_leaves_the_volumes_alone(volumes, nas):
