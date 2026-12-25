@@ -9,5 +9,6 @@ export interface Line { line: string; label: string; total: number; items: Expen
 export interface Business {
   year: number; income: number; lines: Line[]; miles: number; mileage_deduction: number; car_receipts_not_counted: number; expenses: number; net: number;
   invoices: Invoice[]; unpaid: Invoice[]; owed: number; overdue: number; clients: Client[]; trips: Trip[]; next_number: string;
+  packages: { sent: number; received: number; all: number };
   settings: { folders: string[]; tag: string; rate: number; name: string };
 }

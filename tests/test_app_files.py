@@ -112,3 +112,11 @@ def test_settings_say_what_was_left_out(nas):
     r = cl.put("/api/settings", json={"app_files": False, "app_files_keep": [f"/{MAC}/Library/", "../etc"]}).json()["values"]
     assert r["app_files"] is False and r["app_files_keep"] == [f"{MAC}/Library"]
     cl.put("/api/settings", json={"app_files": True, "app_files_keep": []})
+
+
+def test_a_nas_systems_own_folders_are_left_out_at_the_top_of_a_drive_only(nas):
+    put("ugos-adopt-backups/2026/fstab.txt", "@appstore/x/readme.txt", "@home/me/letter.txt", "Projects/ugos-notes/plan.txt", "ugos.txt")
+    assert indexed(nas) == {"@home/me/letter.txt", "Projects/ugos-notes/plan.txt", "ugos.txt"}
+    from onenas import appfiles
+    assert appfiles.child("ugos-adopt-backups", set(), True) == "The NAS's own system" and not appfiles.child("ugos-adopt-backups", set())
+    assert not any(appfiles.child(n, set(), True) for n in ("@home", "homes", "Backups", "ugosy", "docs"))

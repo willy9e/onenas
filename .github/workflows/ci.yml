@@ -101,6 +101,8 @@ jobs:
         run: docker run --rm -e CLIP_MODELS=/tmp/clip -v "$PWD/tests/clip_check.py:/clip_check.py:ro" onenas:ci python /clip_check.py
       - name: Search by meaning finds papers by what they're about (its real model)
         run: docker run --rm -e MEANING_MODEL=/tmp/meaning -e DATABASE_URL=postgresql://x -v "$PWD/tests/meaning_check.py:/meaning_check.py:ro" -v "$PWD/tests/ai:/ai:ro" onenas:ci python /meaning_check.py
+      - name: Shipping labels printed or scanned sideways are turned and read (the real OCR)
+        run: docker run --rm -e DATABASE_URL=postgresql://x -v "$PWD/tests/label_check.py:/label_check.py:ro" onenas:ci python /label_check.py
       - name: The image can convert video on a graphics chip, and starts on a NAS without one
         run: |
           docker run --rm onenas:ci sh -c 'ls -l /usr/lib/*/dri/ && test -e /usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so && test -e /usr/lib/x86_64-linux-gnu/dri/radeonsi_drv_video.so'
