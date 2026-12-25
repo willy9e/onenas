@@ -7,7 +7,7 @@
       "icon": "ask",
       "summary": "Summaries, better details and filing, hard scans read, and Ask: questions answered from your own files. Runs on this NAS or another computer; nothing leaves your network.",
       "description": "OneNAS already sorts files by rules, finds faces and searches photos and files by meaning without this. The AI reads better: it writes a summary of each file, copes with odd layouts and messy scans, picks a folder and a name, describes Immich photos, checks photos for nudity if you want them blurred, and answers questions in Ask with links to the files. Two ways to run it: on this NAS, with one click (a small model; about 8 GB to download and 13 GB on disk, for a NAS with 8 GB of memory or more; it reads a file in roughly 15 to 30 seconds, in the background), or with Ollama on another computer on your network, like a Mac or a PC with a graphics card, which is faster and can use a bigger model.",
-      "sha256": "4b7d4367d935d9eef948a068d236ebf42fcfbc81e4e02d93d96be489e68dae7b"
+      "sha256": "d6c698fe64a5ce24855286f64f8ecddb413636004f1915f2468afd47b0cd715e"
     },
     {
       "id": "binder",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "61c967a64cc64b605ad81b2eb91d983e628abc98039f1cc6a1393d9b2e7a7265"
+      "sha256": "fe47c7086cd3a70fbc8459a9f03ba7b76e6df4d9b5246598c46dde770c39bf2a"
     },
     {
       "id": "resumes",
@@ -119,7 +119,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "2f3ca84e6a491dc2433c3ec34bac9a83e819becee1b1e05922dbb400347a2644"
+      "sha256": "ee0e8268078ae49e1658744ffff47be18c5fb7dcbba2073eebfe6ce469bfb024"
     }
   ]
 }

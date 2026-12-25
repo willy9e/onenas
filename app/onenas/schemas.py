@@ -511,6 +511,7 @@ class Stats(TypedDict):
     due_30: int
     due_counts: dict[str, int]       # Coming up in the next month, week, and overdue
     missing_details: int
+    uncategorized: int               # read, but of no document type that's on the list
 
 
 class MailImport(TypedDict):

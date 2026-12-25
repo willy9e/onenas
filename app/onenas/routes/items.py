@@ -188,6 +188,7 @@ def reprocess(body: dict = Body(default={})):
     docs = "kind IN ('pdf','document','spreadsheet','presentation','email')"
     where = {"missing_details": f"status='done' AND doc_type IS NULL AND {docs}",
              "documents": f"status='done' AND {docs}",
+             "uncategorized": "status='done' AND NOT locked AND doc_type = 'other'",
              "errors": "status='error'"}.get(scope)
     if not where:
         raise HTTPException(400, "unknown scope")

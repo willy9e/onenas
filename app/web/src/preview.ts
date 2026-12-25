@@ -5,13 +5,20 @@ import { openPlayer } from "./player";
 import { damagedHTML, versionsHTML } from "./safety";
 import type { Actions, Address, Item, PdfForm } from "./types";
 import { canManage } from "./browse";
-import { $, $$, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, need, tgt, toast } from "./dom";
+import { $, $$, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, need, tgt, toast, typeName } from "./dom";
 import { dueChip, extBadge, itemHTML } from "./items";
 import { cameraRows, detailRows } from "./photos";
 import { canShare } from "./security";
 import { pref } from "./prefs";
 import { parseHash } from "./router";
 import { S } from "./state";
+
+/** The document types to pick from, under their headings */
+function typeOptions(now: string | null | undefined) {
+  const one = (t: string) => `<option value="${esc(t)}" ${now === t ? "selected" : ""}>${esc(typeName(t))}</option>`;
+  const groups = S.cfg.doc_type_groups ?? [], had = new Set(groups.flatMap(g => g.types));
+  return groups.map(g => `<optgroup label="${esc(g.label)}">${g.types.map(one).join("")}</optgroup>`).join("") + (S.cfg.doc_types ?? []).filter(t => !had.has(t)).map(one).join("");
+}
 
 /** The tab that was open, kept while going from file to file */
 let lastTab = "details";
@@ -62,7 +69,7 @@ export async function openPreview(id: number) {
       <div id="pvp-details" role="tabpanel" aria-labelledby="pvtab-details" ${tab === "details" ? "" : "hidden"}>
       <div class="details">
         <div class="field span2"><label>Title</label><input data-d="title" value="${esc(it.title || "")}" placeholder="${esc(it.name)}"></div>
-        <div class="field"><label>Document type</label><select data-d="doc_type"><option value="">(none)</option>${(S.cfg.doc_types || []).map(t => `<option ${it.doc_type === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></div>
+        <div class="field"><label>Document type</label><select data-d="doc_type"><option value="">(none)</option>${typeOptions(it.doc_type)}</select></div>
         <div class="field"><label>From</label><input data-d="correspondent" value="${esc(it.correspondent || "")}" placeholder="Company or person"></div>
         <div class="field"><label>Amount</label><input data-d="amount" inputmode="decimal" value="${it.amount != null ? esc(it.amount) : ""}" placeholder="0.00"></div>
         <div class="field"><label>Document date</label><input data-d="doc_date" type="date" value="${esc(it.doc_date || "")}"></div>

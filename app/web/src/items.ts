@@ -1,6 +1,6 @@
 import type { Actions, Item } from "./types";
 import { canManage } from "./browse";
-import { $, UI, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, snip, tgtEl, toast } from "./dom";
+import { $, UI, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, snip, tgtEl, toast, typeName } from "./dom";
 import { rerenderItems } from "./events";
 import { render } from "./router";
 import { S } from "./state";
@@ -38,7 +38,7 @@ export function dueChip(exp: string | null | undefined) {
 }
 
 export function chipsHTML(it: Item) {
-  const dt = (it.doc_type ? `<span class="chip kind">${esc(it.doc_type)}</span>` : "") + (it.amount != null ? `<span class="chip kind">${money(it.amount)}</span>` : "") + dueChip(it.expires);
+  const dt = (it.doc_type ? `<span class="chip kind">${esc(typeName(it.doc_type))}</span>` : "") + (it.amount != null ? `<span class="chip kind">${money(it.amount)}</span>` : "") + dueChip(it.expires);
   const c = dt + (it.category ? `<span class="chip cat">${esc(it.category)}</span>` : "");
   const t = (it.tags || []).slice(0, 6).map((x: string) => `<span class="chip">${esc(x)}</span>`).join("");
   const l = it.locked ? `<span class="chip lock" title="Edited by you; the AI won't change it">${icon("lock")}edited</span>` : "";

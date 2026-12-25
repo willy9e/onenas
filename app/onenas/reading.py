@@ -177,6 +177,8 @@ def _filled(result: dict[str, Any], plain: dict[str, Any]) -> dict[str, Any]:
     for f in ("title", "correspondent", "amount", "doc_date", "expires"):
         if result.get(f) in (None, "") and plain.get(f) not in (None, ""):
             result[f] = plain[f]
+    if result.get("doc_type") in (None, "other") and plain.get("doc_type") not in (None, "other"):
+        result["doc_type"] = plain["doc_type"]
     return result
 
 
