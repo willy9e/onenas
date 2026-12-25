@@ -526,3 +526,30 @@ def test_a_link_to_what_isnt_copied_is_said_on_the_page(cl, there):
     _choose(cl, "X15/Docs")
     assert _night(cl)[1]["status"]["message"].endswith(" s. 7 links in it lead to what isn't in a chosen folder, and that isn't copied: "
                                                        "X15/Docs/Taxes, X15/Docs/copy 0.pdf, X15/Docs/copy 1.pdf and 4 more")
+
+
+# ---------------------------------------------------------------- the Off-site row on Tasks
+def test_a_backup_that_failed_is_on_tasks_while_your_folders_are_on_hold(cl):
+    """A hold is for what could clear out good copies: your folders wait, and the newest backup still goes there. One that failed
+    stood behind "on hold" on Tasks for as long as the hold lasted, which can be days."""
+    from onenas import changes, db, offsite, offsite_files
+    row = lambda: next((t["state"], t["why"]) for t in cl.get("/api/tasks").json()["tasks"] if t["key"] == "offsite")
+    a_lot = "On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on."
+
+    def on_hold(backup, text="300 files changed or disappeared in the last hour (0 gone).", by="changes"):
+        with db.connect() as c:
+            changes.release(c)
+            offsite._status(c, state=backup, message="The storage is full" if backup == "failed" else "Sent it in 5 s")
+            offsite_files._status(c, state="done", message="Copied 1 folder in 2 s", folders=["X15/Docs"])
+            changes.hold(c, text, by)
+            assert offsite_files._held(c)
+        return row()
+    assert on_hold("failed") == ("failed", f"The storage is full · {a_lot}")
+    assert on_hold("failed", "You put it on hold.", "owner") == ("failed", "The storage is full · On hold: you put it on hold yourself. Say it's fine on What changed, and it carries on.")
+    assert on_hold("done") == ("paused", a_lot)                                 # as before
+    # after a restore nothing is sent, the backup neither: how the last one went before it isn't the news then
+    assert on_hold("failed", "Waiting for you to say your files are here, after a restore.", "move") == (
+        "paused", "On hold until you've said your files are here, after the restore: press Finish the move on Home.")
+    with db.connect() as c:
+        changes.release(c)
+    assert row() == ("failed", "The storage is full")

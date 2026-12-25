@@ -625,8 +625,10 @@ def all_tasks():
         elif key == "offsite":
             if not off_on:
                 r["state"] = "off"
-            elif on_hold:
+            elif on_hold and (on_hold.get("by") == "move" or off.get("state") != "failed"):
                 r["state"], r["why"] = "paused", changes.waits(on_hold)
+            elif on_hold:                    # your folders wait, but the newest backup still goes there (not after a restore): one that failed isn't behind the hold
+                r["state"], r["why"] = "failed", " · ".join(filter(None, [str(off.get("message") or ""), changes.waits(on_hold)]))
             elif r["state"] == "idle":       # two copies in one row, the backup's and the one of the chosen folders: either can have failed
                 bad = [who + str(s.get("message") or "") for who, s in (("", off), ("Your chosen folders: ", off_files)) if s.get("state") == "failed"]
                 if bad:
