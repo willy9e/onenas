@@ -93,6 +93,9 @@ def picked(path, kept=()):
 
 
 NAME_BYTES = 240          # a disk takes 255 bytes for one name; " (2)" and the endings of files being written need room
+# What nobody sees in a name, or can type again: a line end, a tab, a zero byte, which no disk takes. A name that comes with
+# a file, or from an AI, gets a space there (it's for str.translate). In one that somebody types it's refused (files._name).
+UNSEEN = dict.fromkeys([*range(32), 127], " ")
 
 
 def cut(text, most):
@@ -125,7 +128,7 @@ def build_target(item, result):
     top = folder.split("/")[0]
     if not os.path.isdir(os.path.join(config.DATA_ROOT, top)):
         return None
-    name = (result.get("suggested_name") or item["name"]).replace("/", "-").replace("\\", "-").strip()
+    name = ((result.get("suggested_name") or "").translate(UNSEEN).strip() or item["name"]).replace("/", "-").replace("\\", "-").strip()
     name = with_ending(name.strip(". ") or item["name"], item["name"])
     stem, ext = os.path.splitext(name)
     room = NAME_BYTES - len(ext.encode("utf-8", "surrogatepass"))

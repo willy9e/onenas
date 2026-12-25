@@ -230,7 +230,7 @@ async def send(request: Request, name: str = ""):
         body = pieces()
     said = ctype not in UNSAID
     ext = (EXT.get(ctype) or mimetypes.guess_extension(ctype) or "") if said else ""
-    base = re.sub(r"[\r\n\t]+", " ", name).strip()
+    base = re.sub(r"[\x00-\x1f\x7f]+", " ", name).strip()
     # A name made up here ends in the time's seconds, ".05", which is no ending: it always gets one.
     # A name the sender gave gets one only when it has none, and a number after a number is none there either
     # ("Scan 10.30.05", "Report v1.2"). Nor is it after a letter, when what the file is was said ("Invoice No.5").

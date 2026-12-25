@@ -207,3 +207,49 @@ def test_a_folder_looked_at_or_left_out_is_told_by_all_of_its_name(cl, monkeypat
         monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["My\\Scans"])
         scanner.forget_excluded(c)
         assert [r["id"] for r in c.execute("SELECT id FROM items")] == [beside] != [out]
+
+
+# ---------------------------------------------------------------- characters nobody sees
+UNWRITABLE = "That name has a character that can't be written. Use another one."
+
+
+@pytest.mark.parametrize("ch", ["\x00", "\n", "\t", "\x1b", "\x7f"])
+def test_a_name_with_a_character_nobody_sees_is_refused(cl, ch):
+    """A line end or a tab in the middle of a name was kept: a name that looks like another, and that nobody can type. A
+    zero byte, which no disk takes, was a server error."""
+    a, was = _file("Docs/a.txt"), cl.post("/api/fs/folder", json={"path": "", "name": "Taxes\n"}).json()["path"]
+    assert was == "Taxes"                       # at an end it goes, like a space
+    for where, asked in (("/api/fs/folder", {"path": "", "name": f"a{ch}b"}), ("/api/fs/rename", {"item_id": a, "name": f"a{ch}b.txt"}),
+                         ("/api/fs/rename", {"path": was, "name": f"a{ch}b"})):
+        r = cl.post(where, json=asked)
+        assert (r.status_code, r.json()["detail"]) == (400, UNWRITABLE), (where, asked)
+    assert _here() == ["Docs", "Taxes"] and _here("Docs") == ["a.txt"]
+
+
+def test_a_file_thats_there_under_such_a_name_can_get_a_better_one(cl):
+    """Put there over the network, or kept by an earlier version."""
+    i = _file("Docs/water\tbill\n2024.pdf")
+    assert cl.post("/api/fs/rename", json={"item_id": i, "name": "Water bill 2024.pdf"}).json()["path"] == "Docs/Water bill 2024.pdf"
+    assert _here("Docs") == ["Water bill 2024.pdf"]
+
+
+def test_a_file_thats_sent_with_such_a_name_is_taken_with_a_space_there(cl):
+    """Nobody typed that name for OneNAS, or sees what's wrong with it: the file isn't refused for it."""
+    _folder("In")
+    name = "Water\tbill\x002024.pdf"
+    link = urlparse(cl.post("/api/upload-links", json={"folder": "In", "ask_name": False}).json()["url"]).path
+    key = cl.post("/api/phone", json={"name": "Phone", "folder": "In"}).json()["key"]
+    sent = [cl.post("/api/fs/upload", params={"path": "In", "name": name}, content=b"from Browse"),
+            cl.put(f"{link}/file", params={"name": name}, content=b"by a link"),
+            cl.post("/api/send", params={"name": name}, content=b"from a phone", headers={"Authorization": f"Bearer {key}"})]
+    assert [r.status_code for r in sent] == [200, 200, 200], [r.text for r in sent]
+    assert _here("In") == ["Water bill 2024 (2).pdf", "Water bill 2024 (3).pdf", "Water bill 2024.pdf"]
+
+
+def test_a_name_the_ai_gives_has_no_character_in_it_that_nobody_sees(cl):
+    from onenas import organize
+    _folder("Bills")
+    asked = {"name": "scan.pdf"}
+    for name in ("Water\nbill 2024.pdf", "Water\tbill\x002024", "\nWater bill 2024\n"):
+        assert organize.build_target(asked, {"suggested_folder": "Bills", "suggested_name": name}) == "Bills/Water bill 2024.pdf", name
+    assert organize.build_target(asked, {"suggested_folder": "Bills", "suggested_name": "\n"}) == "Bills/scan.pdf"

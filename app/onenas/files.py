@@ -32,6 +32,7 @@ MAX_UPLOAD = 20 * 1024 ** 3                      # 20 GB a file
 SHOWN = 5000                                     # the Trash page lists this many things, the newest
 BAD_NAME = set('\\/:*?"<>|')
 TOO_LONG = "That name is too long. Use a shorter one."
+UNWRITABLE = "That name has a character that can't be written. Use another one."
 WAIT = 20                                        # seconds "Put back" waits for what's known about the files; the rest comes after its answer
 
 
@@ -105,10 +106,12 @@ def _name(n):
     n = str(n or "").strip()
     if not n or n in (".", "..") or any(ch in BAD_NAME for ch in n) or n.startswith(".onenas-"):
         raise HTTPException(400, 'Names can\'t be empty or use \\ / : * ? " < > |')
+    if any(ord(ch) in organize.UNSEEN for ch in n):
+        raise HTTPException(400, UNWRITABLE)
     try:
         size = len(n.encode())
     except UnicodeEncodeError:                  # half a character (a lone surrogate): no disk writes that
-        raise HTTPException(400, "That name has a character that can't be written. Use another one.") from None
+        raise HTTPException(400, UNWRITABLE) from None
     # A disk measures a name in bytes, and a letter outside the Latin alphabet is 2 to 4 of them
     if len(n) > 200 or size > organize.NAME_BYTES:
         raise HTTPException(400, TOO_LONG)
@@ -409,7 +412,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
 
     def begin():
         rel, full = _abs(path)
-        fname = _name(name)
+        fname = _name(name.translate(organize.UNSEEN))
         _not_ours(posixpath.join(rel, fname))
         with db.connect() as c:
             _guard(c, posixpath.join(rel, fname))
