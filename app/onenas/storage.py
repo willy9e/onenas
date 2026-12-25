@@ -375,11 +375,11 @@ def configured(conn) -> list[dict[str, str]]:
         return []
 
 
-def removed(conn) -> list[str]:
+def removed(conn, key: str = "drives_removed") -> list[str]:
     """Volumes taken off the list which OneNAS may still have mounted: until the pages have started again without
     them (tidy_removed). A scan leaves them out: read in once more, their files would count as deleted after that."""
     try:
-        v = json.loads(db.get_state(conn, "drives_removed") or "[]")
+        v = json.loads(db.get_state(conn, key) or "[]")
     except ValueError:
         return []
     on = {d["name"] for d in configured(conn)}
@@ -645,9 +645,16 @@ def start() -> None:
     threading.Thread(target=tidy, name="volumes", daemon=True).start()
 
 
+def former(conn) -> list[str]:
+    """The names of all volumes that were ever taken off the list, and aren't on it now. A folder called that is another one than the
+    volume's: it stayed because something was in it (a .DS_Store is enough), or a phone made it again to send its photos there."""
+    return removed(conn, "drives_former")
+
+
 def tidy_removed(conn) -> None:
     """At start: the empty folders left where a removed volume used to be mounted."""
     left = []
+    db.set_state(conn, "drives_former", json.dumps(sorted({*former(conn), *removed(conn)})))
     for n in removed(conn):
         full = os.path.join(config.DATA_ROOT, n)
         if _is_mounted(full):

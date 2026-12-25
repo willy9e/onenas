@@ -6,7 +6,8 @@ There it keeps the current copy (files/current/<folder>) and, for FILES_OFFSITE_
 night's earlier versions and deleted files (files/versions/<date>/<folder>): a file you changed or
 deleted by mistake, or one ransomware encrypted, can be got back as it was. After each copy a few
 files are read back and compared with the ones here (the restore test). The copy of a folder that
-isn't on the NAS right now (renamed, or on a drive that's unplugged) stays there as it is.
+isn't on the NAS right now (renamed, or on a drive that's unplugged) stays there as it is, and that
+of a drive that was taken off the list is never cleared out: see _how().
 
 "Put back" copies a folder from there into _restored/<date>/ on the NAS; nothing of yours is
 overwritten. By hand, on any computer with rclone, see README.md → Off-site backup.
@@ -60,7 +61,7 @@ def _linked(f: str) -> list[str]:
 
 
 def folders() -> list[str]:
-    """The chosen folders that are there. One on an added drive that isn't connected, or that was taken off the list, is not,
+    """The chosen folders that are there. One on an added drive that isn't connected, or that was just taken off the list, is not,
     whatever is in the folder the drive leaves behind (nothing, a .DS_Store, a file sent to it meanwhile): its copy would be
     cleared out as if every file on it had been deleted. Scans leave the same ones out."""
     there = {f: p for f in config.FILES_OFFSITE if (p := _place(f))}
@@ -141,6 +142,16 @@ def _held(conn) -> str | None:
     return said
 
 
+def _how(conn, f: str, place: str) -> str:
+    """What rclone is to do: "sync", so that the copy is as the folder is now, without what's gone from it. Not where a volume was that's
+    off the list now (storage.former): all of the volume's would go for the little that's in a folder of its name, and it may have
+    broken, with its files nowhere else any more. That little is added to them."""
+    from . import storage
+    with offsite._connection(conn) as c:
+        former = storage.former(c)
+    return "copy" if any(p.split(os.sep)[0] in former for p in (_name(f), place)) else "sync"
+
+
 def _copied(conn, f: str, today: str) -> bool | None:
     """Copy one folder there. False when it isn't on the NAS (any more), None when a hold came: its copy stays as it is.
     Something that can't be read is tried again, three times in all. rclone would do that by itself, but not look whether the
@@ -151,7 +162,7 @@ def _copied(conn, f: str, today: str) -> bool | None:
         if _held(conn):
             return None
         try:
-            offsite._rclone(["sync", os.path.join(config.DATA_ROOT, place), f"files:current/{_name(f)}",
+            offsite._rclone([_how(conn, f, place), os.path.join(config.DATA_ROOT, place), f"files:current/{_name(f)}",
                              "--backup-dir", f"files:versions/{today}/{_name(f)}", "--exclude", ".onenas-*/**",
                              *[a for p in _linked(f) for a in ("--exclude", p)], "--retries", "1"], timeout=24 * 3600)
             return True

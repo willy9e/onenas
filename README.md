@@ -258,7 +258,9 @@ same place and with the same passphrase as the off-site backups above, by rclone
 names are encrypted too. The latest copy is in `files/current/`; each night's changed and deleted
 files go to `files/versions/<date>/` and are kept for `FILES_OFFSITE_DAYS` (30). After each copy
 a few files are read back and compared. **Put a folder back** copies one, as it is now or as it was
-on a night, into `_restored/` on the NAS without overwriting anything.
+on a night, into `_restored/` on the NAS without overwriting anything. The copy of a folder on a drive
+that isn't connected stays as it is, and so does that of a drive you took off the list in Drives &
+folders: files that come into a folder of the same name later are added to it.
 
 ## Home folders
 

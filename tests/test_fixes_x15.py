@@ -73,7 +73,7 @@ class Rclone:
         from onenas import offsite
         return offsite.NotThere("directory not found")
 
-    def _sync(self, plain, opts):
+    def _sync(self, plain, opts, clears=True):
         src, dst, old = plain[0], self.path(plain[1]), self.path(opts["--backup-dir"])
         if not os.path.isdir(src):
             raise self._not_there()
@@ -81,7 +81,7 @@ class Rclone:
         wanted = lambda rel: not any(r.search(rel) for r in opts["--exclude"])
         read = lambda p: open(p, "rb").read()
         for rel in filter(wanted, self.has(plain[1])):
-            if rel not in here or read(os.path.join(src, rel)) != read(os.path.join(dst, rel)):
+            if read(os.path.join(src, rel)) != read(os.path.join(dst, rel)) if rel in here else clears:
                 os.makedirs(os.path.dirname(os.path.join(old, rel)), exist_ok=True)
                 os.replace(os.path.join(dst, rel), os.path.join(old, rel))
         for rel in filter(wanted, here):
@@ -89,6 +89,8 @@ class Rclone:
             shutil.copyfile(os.path.join(src, rel), os.path.join(dst, rel))
 
     def _copy(self, plain, opts):
+        if "--backup-dir" in opts:               # one of your folders
+            return self._sync(plain, opts, clears=False)
         src, dst = (p if os.path.isabs(p) else self.path(p) for p in plain)
         if not os.path.isdir(src):
             raise self._not_there()
@@ -144,15 +146,17 @@ def cl(there, monkeypatch, tmp_path):
     (tmp_path / "state" / "storage").mkdir(parents=True)
     monkeypatch.setattr(storage, "STATE_DIR", str(tmp_path / "state"))
     mine = [f"{NAS}/{d}" for d in ("X15", "X15Disk", "_restored")]
-    for d in mine:
-        shutil.rmtree(d, ignore_errors=True)
+
+    def clear():
+        for d in mine:
+            os.unlink(d) if os.path.islink(d) else shutil.rmtree(d, ignore_errors=True)
+    clear()
     _file("X15/Docs/a.txt")
     c = client(addons=())
     assert c.put("/api/settings", json={"offsite_kind": "s3", "offsite_bucket": "b", "offsite_key_id": "a made-up key", "offsite_secret": "a made-up secret",
                                         "offsite_passphrase": "a long passphrase", "files_offsite": ["X15/Docs"]}).status_code == 200
     yield c
-    for d in mine:
-        shutil.rmtree(d, ignore_errors=True)
+    clear()
 
 
 def _file(rel, says="as it was"):
@@ -275,6 +279,60 @@ def test_an_added_drive_that_isnt_there_keeps_its_copy_whatever_its_folder_holds
         db.set_state(c, "drives_removed", json.dumps(["X15Disk"]))
     went, page = _night(cl)
     assert went and page["missing"] == ["X15Disk", "X15Disk/Photos"] and there.has() == [all_of_it[0], all_of_it[2]]
+
+
+@pytest.mark.parametrize("left", [(".DS_Store",), ()])
+def test_a_drive_thats_taken_off_the_list_keeps_its_copy(cl, there, monkeypatch, left):
+    """It broke, say. Once OneNAS has started again without it, the folder it was mounted on goes, if it's empty: with a .DS_Store in it,
+    it stays, and a phone that goes on sending its photos there makes it again. It's a folder like any other then, and the next copy
+    cleared out all of the drive's for what's in there. 30 days later nothing was left of it."""
+    from onenas import db, storage
+    disk = Volume(monkeypatch)
+    _file("X15Disk/Photos/c.jpg")
+    os.symlink("../X15Disk/Photos", f"{NAS}/X15/Pictures")
+    chosen = ["X15/Docs", "X15Disk", "X15/Pictures"]
+    _choose(cl, *chosen)
+    assert _night(cl)[0]
+    all_of_it = there.has()
+    assert len(all_of_it) == 6 and there.has("files:versions") == []
+
+    def starts_again():
+        with db.connect() as c:
+            storage.tidy_removed(c)
+            assert storage.removed(c) == []
+    disk.goes(*left)
+    assert cl.post("/api/storage/drives", json={"drives": []}).status_code == 200
+    starts_again()
+    assert os.path.isdir(disk.top) == bool(left)
+    went, page = _night(cl)
+    assert went and page["missing"] == (chosen[2:] if left else chosen[1:]) and set(all_of_it) <= set(there.has()) and there.has("files:versions") == []
+    # what comes into a folder of that name goes there too, and what it takes the place of there is kept, as ever
+    starts_again()
+    new = ["X15/Pictures/sent from a phone.jpg", "X15Disk/Photos/sent from a phone.jpg"]
+    for rel in ("b.jpg", "sent from a phone.jpg"):
+        _file(f"X15Disk/Photos/{rel}", "another one")
+    for _ in range(2):
+        went, page = _night(cl)
+        assert went and page["missing"] == [] and page["status"]["message"].startswith("Copied 3 folders in ") and page["status"]["check"]["ok"], page
+        assert there.has() == sorted([*all_of_it, *new, *(f"X15Disk/{n}" for n in left)])
+        assert [f.split("/", 1)[1] for f in there.has("files:versions")] == ["X15/Pictures/b.jpg", "X15Disk/Photos/b.jpg"]
+    # the same with a link by that name, to where its files were moved
+    os.rename(disk.top, f"{NAS}/X15/Docs/from the drive")
+    os.symlink("X15/Docs/from the drive", disk.top)
+    _choose(cl, "X15Disk")
+    os.unlink(f"{NAS}/X15Disk/Photos/b.jpg")
+    before = there.has()
+    assert _night(cl)[0] and there.has() == before
+    # the drive is mended, and on the list again: its copy is as the drive is
+    _choose(cl, *chosen)
+    shutil.rmtree(f"{NAS}/X15/Docs/from the drive")
+    os.unlink(disk.top)
+    disk.comes()
+    _file("X15Disk/Photos/c.jpg")
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": "X15Disk"}]))
+    starts_again()
+    assert _night(cl)[0] and there.has() == all_of_it
 
 
 @pytest.mark.parametrize("system, own", [("179:1 / /", "/volume2"),                                   # most NASes: the system on a disk of its own
