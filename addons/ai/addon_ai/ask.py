@@ -80,19 +80,31 @@ STOP = set("""how much did does do i we my our me spend spent total sum paid pay
 cost costs what was were is are been this last year years so far expense expenses money dollars amount altogether
 overall since from between and or with get got have has had there their be by per each month months during over within""".split())
 # "Last month", "this week", "in the last three years": a stretch of days, which no list of years says. How many may be
-# in figures or in a word.
+# in figures or in a word, or a rough one ("a few" are three). What stands before it may say that the time until then
+# is meant ("before last month"), and from which year ("from 2024 to last month"); a year after it is the one it's in
+# ("the last three months of 2025", "this month last year").
 ONES = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
 TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
-COUNT = rf"\d{{1,4}}|(?:{'|'.join(TENS)})(?:[ -](?:{'|'.join(ONES[:9])}))?|{'|'.join(ONES)}"
-STRETCH = re.compile(r"\b(?:(?P<since>since) )?(?:the )?(?:(?P<which>this|last) (?P<one>week|month)"
-                     rf"|(?:last|past|previous) (?P<n>{COUNT}) (?P<unit>day|week|month|year)s?|past (?P<past>day|week|month|year))\b", re.I)
+ROUGH = {"couple": 2, "few": 3, "several": 3}
+COUNT = rf"\d{{1,4}}|(?:{'|'.join(TENS)})(?:[ -](?:{'|'.join(ONES[:9])}))?|{'|'.join(ONES)}|(?:a )?couple(?: of)?|few|several"
+A_YEAR = r"(?:last|this) year|(?:19|20)\d\d"
+UNTIL = "before|prior to|until|till|up to|through|by"
+STRETCH = re.compile(rf"\b(?:(?:from |since )?(?P<from>{A_YEAR}) (?P<to>to|{UNTIL}) |between (?P<between>{A_YEAR}) and |(?P<side>since|{UNTIL}) )?(?:the )?"
+                     r"(?:(?P<which>this|last) (?P<one>week|month)|(?P<two>week|month) before last(?: week| month)?|past (?P<past>day|week|month|year)"
+                     rf"|(?:last|past|previous) (?:(?:\d\d?|{'|'.join(ONES)}) ?(?:-|–|or|to) ?)?(?P<n>{COUNT}) (?P<unit>day|week|month|year)s?)\b"
+                     rf"(?: (?:of|in) (?P<of>{A_YEAR})\b| (?P<same>last year)\b)?", re.I)
+ONWARDS = re.compile(r"\b(?:(?:from|since) )?(?:the )?last (week|month) (?:onwards?|on(?=[,.?!]|$)|(?:up )?(?:to|until|till|through) (?:now|today|date|this (?:week|month)))\b", re.I)
+EVER = date(1900, 1, 1)             # where "before last month" begins, as "before 2020" does (ask_actions.years_in)
 
 
 def _count(said: str) -> int:
-    """ "24", "three" or "twenty-four" as a number."""
+    """ "24", "three", "twenty-four" or "a couple of" as a number."""
+    said = said.lower()
     if said.isdigit():
         return int(said)
-    tens, _, ones = said.lower().replace("-", " ").partition(" ")
+    if rough := [n for word, n in ROUGH.items() if word in said]:
+        return rough[0]
+    tens, _, ones = said.replace("-", " ").partition(" ")
     return (TENS.index(tens) + 2) * 10 + (ONES.index(ones) + 1 if ones else 0) if tens in TENS else ONES.index(tens) + 1
 
 
@@ -102,29 +114,53 @@ def _months_before(day: date, n: int) -> date:
     return date(y, m + 1, min(day.day, calendar.monthrange(y, m + 1)[1])) if y > 0 else date.min
 
 
+def _around(c, day: date, unit: str) -> tuple[date, date]:
+    """The whole month or week a day is in. A week begins on the day the account has chosen for its calendars."""
+    if unit == "month":
+        return day.replace(day=1), day.replace(day=calendar.monthrange(day.year, day.month)[1])
+    first = day - timedelta(days=(day.weekday() + (prefs.effective(c)["ui.week"] == "sun")) % 7)
+    return first, first + timedelta(days=6)
+
+
+def _stretch(c, m: re.Match[str]) -> tuple[date, date]:
+    """The days one of those means. "Last month" is the whole month before this one, as "last year" is a whole year;
+    "the last three months" are the three up to today, or to the end of the year they're said to be of."""
+    today = at = date.today()                       # at: the day it's counted from
+
+    def year(said: str) -> int:
+        return int(said) if said.isdigit() else today.year - said.lower().startswith("last")
+    one = (m["one"] or m["two"] or "").lower()
+    back = 2 if m["two"] else (m["which"] or "").lower() == "last"
+    past = year(m["of"] or m["same"] or "this year")
+    ends = bool(m["of"]) and past < today.year and bool(back or not one)
+    if ends:
+        at = date(past + 1, 1, 1)
+    elif past < today.year:                         # "this month last year": as if it were said then
+        at = _months_before(today, 12 * (today.year - past))
+    if one and not ends:
+        first, last = _around(c, _months_before(at, back) if one == "month" else at - timedelta(days=7 * back), one)
+    else:
+        n, unit = _count(m["n"] or "1"), (m["unit"] or m["past"] or one).lower()
+        first = _months_before(at, n * (12 if unit == "year" else 1)) if unit in ("month", "year") else at - timedelta(days=n * (7 if unit == "week" else 1))
+        last = at - timedelta(days=ends)
+    first, side = max(first, EVER), (m["to"] or m["side"] or "").lower()
+    if side == "since":                             # "since last month" goes on to the end of this one
+        last = max(last, _around(c, today, one)[1] if one else today)
+    elif side in ("before", "prior to"):
+        first, last = EVER, first - timedelta(days=1)
+    elif side and one:                              # "until last month" has that month in it, as "until 2020" has that year
+        first = EVER
+    if begin := m["from"] or m["between"]:
+        first = date(year(begin), 1, 1)
+    return first, last
+
+
 def stretches(c, q: str) -> tuple[list[tuple[date, date]], str]:
-    """The stretches of days a question means, the earliest first, and the question without them. "Last month" is the
-    whole month before this one, as "last year" is a whole year; "the last three months" are the three up to today.
-    A week begins on the day the account has chosen for its calendars."""
-    today, found = date.today(), []
-    for m in STRETCH.finditer(q):
-        if m["one"]:
-            back = m["which"].lower() == "last"
-            if m["one"].lower() == "month":
-                first = _months_before(today.replace(day=1), back)
-                end = today if m["since"] else first            # "since last month" goes on to the end of this one
-                last = end.replace(day=calendar.monthrange(end.year, end.month)[1])
-            else:
-                begun = (today.weekday() + (prefs.effective(c)["ui.week"] == "sun")) % 7        # days since this week began
-                first = today - timedelta(days=begun + 7 * back)
-                last = today + timedelta(days=6 - begun) if m["since"] else first + timedelta(days=6)
-        else:
-            n, unit = _count(m["n"] or "1"), (m["unit"] or m["past"]).lower()
-            first, last = (_months_before(today, n * (12 if unit == "year" else 1)) if unit in ("month", "year")
-                           else today - timedelta(days=n * (7 if unit == "week" else 1))), today
-        found.append((first, last))
+    """The stretches of days a question means, the earliest first, and the question without them."""
+    q = re.sub(r"\bprevious (?=(?:week|month|year)\b)", "last ", q, flags=re.I)
+    q = ONWARDS.sub(r"since last \1", q)                # "from last month until today"
     days: list[tuple[date, date]] = []
-    for first, last in sorted(found):                           # two that meet or overlap are one: "last month and this month"
+    for first, last in sorted(_stretch(c, m) for m in STRETCH.finditer(q)):         # two that meet or overlap are one: "last month and this month"
         if days and first <= days[-1][1] + timedelta(days=1):
             days[-1] = (days[-1][0], max(days[-1][1], last))
         else:
@@ -139,11 +175,12 @@ def totals(c, q, folder=None):
         return None
     q = " ".join(q.split())
     days, rest = stretches(c, q)                # first: the 2000 of "the last 2000 days" is no year
+    now = date.today().year
+    for said, year in (("(?:the )?year before last(?: year)?", now - 2), ("last year", now - 1), ("this year", now)):
+        rest = re.sub(rf"\b{said}\b", str(year), rest, flags=re.I)      # and then "from 2019 to last year" is read as any years are
     years, rest = ask_actions.years_in(rest)
-    if re.search(r"\blast year\b", q, re.I):
-        years.add(date.today().year - 1)
-    if re.search(r"\bthis year\b|\bsince last year\b", q, re.I) or not days and re.search(r"\bso far\b", q, re.I):       # "so far this month" isn't the year
-        years.add(date.today().year)
+    if not days and re.search(r"\bso far\b", q, re.I):       # "so far this month" isn't the year
+        years.add(now)
     year_list = sorted(years)
     words = [w for w in re.findall(r"[a-z0-9]{3,}", rest.lower()) if w not in STOP]
     if folder:
@@ -176,6 +213,8 @@ def totals(c, q, folder=None):
         by_year[y] = by_year.get(y, 0.0) + float(r["amount"])
     if len(year_list) > 12:           # "before 2020": the ones there was something in, not a hundred of them
         year_list = [y for y in year_list if y in by_year] or year_list[-1:]
+    if rows and days and days[0][0] == EVER and rows[-1]["d"] <= days[0][1]:           # "before last month": from the first there was, not from 1900
+        days[0] = (rows[-1]["d"], days[0][1])
     spans = [[d.isoformat() for d in one] for one in days]
     if not rows:
         return {"words": words, "years": year_list, "days": spans, "n": 0, "sum": 0.0, "by_year": {}, "rows": []}

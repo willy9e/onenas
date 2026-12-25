@@ -412,8 +412,8 @@ def _hear(monkeypatch):
     return sent
 
 
-HVAC = ["2016-02-01", "2023-06-14", "2023-06-15", "2024-06-15", "2025-06-14", "2025-06-15", "2026-03-14", "2026-03-15", "2026-04-30", "2026-05-01",
-        "2026-05-16", "2026-05-31", "2026-06-01", "2026-06-07", "2026-06-08", "2026-06-14", "2026-06-15", "2026-06-28"]
+HVAC = ["2016-02-01", "2023-06-14", "2023-06-15", "2024-06-15", "2025-06-14", "2025-06-15", "2025-09-30", "2025-11-20", "2025-12-18", "2026-03-14",
+        "2026-03-15", "2026-04-30", "2026-05-01", "2026-05-16", "2026-05-31", "2026-06-01", "2026-06-07", "2026-06-08", "2026-06-14", "2026-06-15", "2026-06-28"]
 
 
 def _hvac():
@@ -439,12 +439,26 @@ STRETCHES = [("last month", [MAY]), ("this month", [JUNE]), ("in the last three 
              ("this week and last month", [MAY, ("2026-06-14", "2026-06-20")])]
 
 
+# What stands before or after a stretch of days, or in place of its number. The bill of 2016 is the first there is.
+ELSEWHERE = [("before last month", ("2016-02-01", "2026-04-30")), ("until last month", ("2016-02-01", "2026-05-31")), ("up to this week", ("2016-02-01", "2026-06-20")),
+             ("before the last three months", ("2016-02-01", "2026-03-14")), ("since last month until today", ("2026-05-01", "2026-06-30")),
+             ("from 2025 to last month", ("2025-01-01", "2026-05-31")), ("since last year until last month", ("2025-01-01", "2026-05-31")),
+             ("between 2024 and last month", ("2024-01-01", "2026-05-31")), ("this year before last month", ("2026-01-01", "2026-04-30")),
+             ("this month last year", ("2025-06-01", "2025-06-30")), ("this week last year", ("2025-06-15", "2025-06-21")), ("since this month last year", ("2025-06-01", "2026-06-30")),
+             ("in the last three months of 2025", ("2025-10-01", "2025-12-31")), ("in the last two weeks of last year", ("2025-12-18", "2025-12-31")),
+             ("in the last month of 2025", ("2025-12-01", "2025-12-31")), ("in the last 3 months of this year", ("2026-03-15", "2026-06-15")),
+             ("in the last few months", ("2026-03-15", "2026-06-15")), ("over the past couple of years", ("2024-06-15", "2026-06-15")), ("in the last couple weeks", ("2026-06-01", "2026-06-15")),
+             ("in the last two or three months", ("2026-03-15", "2026-06-15")), ("in the last 1-2 years", ("2024-06-15", "2026-06-15")),
+             ("the previous month", MAY), ("the month before last", ("2026-04-01", "2026-04-30")), ("the week before last week", ("2026-05-31", "2026-06-06"))]
+
+
 def test_a_total_is_of_the_days_asked_about(ai, monkeypatch):
     """ "Last month" added up every year there is, and the AI was told to answer with that. "In the last three years"
-    looked for the word "three" as well and came to nothing."""
+    looked for the word "three" as well and came to nothing. And once these were read, "before last month" was only last
+    month, and "this month last year" was all of last year and this month."""
     _hvac()
     sent, wrong = _hear(monkeypatch), {}
-    for when, days in STRETCHES:
+    for when, days in [*STRETCHES, *((when, [days]) for when, days in ELSEWHERE)]:
         sent.clear()
         t = _total(ai, f"How much did I spend on HVAC {when}?")
         got = (t["sum"], t["words"], t["years"], t.get("days"))
@@ -458,8 +472,9 @@ def test_a_total_is_of_the_days_asked_about(ai, monkeypatch):
     t = _total(ai, "How much did I spend on HVAC last month?")
     assert (t["n"], [x["date"] for x in t["items"]], t["by_year"]) == (3, ["2026-05-31", "2026-05-16", "2026-05-01"], {"2026": float(_bills(MAY))})
     # and with no bill in those days it comes to nothing, not to all there is
-    none = _total(ai, "How much did I spend on plumbing and HVAC last month?")
-    assert (none["n"], none["sum"], none["days"]) == (0, 0.0, [list(MAY)])
+    for when, days in (("last month", MAY), ("before last month", ("1900-01-01", "2026-04-30")), ("in the last 9999 years", ("1900-01-01", "2026-06-15"))):
+        none = _total(ai, f"How much did I spend on plumbing and HVAC {when}?")
+        assert (none["n"], none["sum"], none["days"]) == (0, 0.0, [list(days)])
 
 
 def test_the_card_under_an_answer_says_which_days_its_total_is_of():
@@ -475,6 +490,8 @@ def test_a_total_of_years_is_still_of_those_years(ai):
     _hvac()
     for when, years, days in (("last year", [2025], []), ("this year", [2026], []), ("so far", [2026], []), ("since 2025", [2025, 2026], []),
                               ("from 2023 to 2025", [2023, 2024, 2025], []), ("in 2016", [2016], []), ("", [], []), ("in the last year", [2025], []),
+                              ("from 2023 to last year", [2023, 2024, 2025], []), ("before last year", [2016, 2023, 2024], []), ("since last year", [2025, 2026], []),
+                              ("the previous year", [2025], []), ("the year before last", [2024], []),
                               ("during 2025", [2025], []), ("within 2025", [2025], []), ("over 2025 and 2026", [2025, 2026], []),
                               ("in 2016 and last month", [2016], [MAY]), ("last year and this month", [2025], [JUNE]), ("so far this month", [], [JUNE])):
         t = _total(ai, f"How much did I spend on HVAC {when}?")
