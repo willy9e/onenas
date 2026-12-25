@@ -348,6 +348,72 @@ def test_the_main_folder_inside_a_volume_is_still_that(cl, monkeypatch, tmp_path
     assert v["how"] == "Not indexed. The main folder is inside it (@home/me); that part isn't indexed twice"
 
 
+# ---------------------------------------------------------------- a choice of volumes that was cut short
+def _starts():
+    """OneNAS's web app starts: what it does about the volumes beside that (storage.start), to the end."""
+    import threading
+    from onenas import storage
+    storage.start()
+    for t in threading.enumerate():
+        if t.name == "volumes":
+            t.join(10)
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_a_choice_of_volumes_cut_short_by_a_restart_is_applied_after_it(cl, monkeypatch, tmp_path, waiting):
+    """An update, say, stopped OneNAS in the minutes it takes to forget a big volume's files. The new list was saved, and nobody
+    asked the updater for it: the page said that it was being applied, until the button was pressed again. (waiting: that restart
+    was for the choice before, which had been made a moment ago.)"""
+    from onenas import storage
+    state = tmp_path / "state"
+    asked, page = (state / "drives-request").exists, lambda: cl.get("/api/storage").json()
+    _stick(cl, monkeypatch, tmp_path)
+    if not waiting:
+        os.unlink(state / "drives-request")                 # the updater has done that one
+
+    def stopped(*a):
+        raise ConnectionAbortedError("OneNAS is stopped")
+    with monkeypatch.context() as m:                        # in the middle of it, so what comes after doesn't happen either
+        m.setattr(storage, "forget", stopped)
+        m.setattr(storage, "request_apply", lambda drives: None)
+        with pytest.raises(ConnectionAbortedError):
+            cl.post("/api/storage/drives", json={"drives": []})
+    assert page()["drives"] == [] and page()["pending"] is True and asked() is waiting
+    _starts()
+    assert asked() and json.loads((state / "drives.json").read_text())["drives"] == []
+    os.unlink(state / "drives-request")                     # the updater is at it: it starts OneNAS with the new list, and writes that down
+    _starts()
+    assert not asked()
+    _started(state)
+    _starts()
+    assert not asked() and page()["pending"] is False
+
+
+def test_a_start_asks_for_no_volumes_that_nobody_chose_or_docker_refused(cl, monkeypatch, tmp_path):
+    from onenas import db
+    state = tmp_path / "state"
+    asked, page = (state / "drives-request").exists, lambda: cl.get("/api/storage").json()
+    _starts()
+    assert not asked() and not (state / "drives.json").exists()
+    # Docker refuses a choice, and OneNAS is started again with what it had: the same list would be refused over and over
+    monkeypatch.setenv("NAS_ROOT", "/volume1/data")
+    _plugged_in(state, "AAAA-1111")
+    Stick(cl, monkeypatch)
+    os.unlink(state / "drives-request")
+    refused = f"Error response from daemon: error while creating mount source path '{USB}'"
+    (state / "drives-error").write_text(refused)
+    _starts()
+    assert not asked() and (page()["pending"], page()["error"]) == (True, refused)
+    # A backup that was put back has the list of its day. Without a volume that's mounted, and read in as a folder like any
+    # other since, a restart would take that folder away, and its files would count as deleted: that's for somebody to choose
+    os.unlink(state / "drives-error")
+    _started(state)
+    with db.connect() as c:
+        db.set_state(c, "drives", "[]")
+    _starts()
+    assert not asked()
+
+
 # ---------------------------------------------------------------- which drive is testing itself
 def _testing(cl):
     """Whether the page of each drive says that its self-test is running: the hard drive's, the SSD's."""

@@ -11,6 +11,7 @@ plus any other volume, which then appears in Browse as a folder of its own at th
 one asks the updater to mount it into OneNAS's containers (state/drives.compose.yml) and restart them.
 Folders inside any of them can be left out (the exclude_folders setting).
 """
+import contextlib
 import json
 import logging
 import os
@@ -655,6 +656,8 @@ def request_apply(drives: list[dict[str, str]]) -> None:
         json.dump({"drives": [{"path": d["path"], "name": d["name"]} for d in drives], "digest": _digest(drives)}, f)
     os.replace(tmp, os.path.join(STATE_DIR, "drives.json"))
     open(os.path.join(STATE_DIR, "drives-request"), "w").close()
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(STATE_DIR, "drives-next"))
 
 
 # ---------------------------------------------------------------- API
@@ -794,6 +797,7 @@ def set_drives(request: Request, body: dict = Body(...)):
             db.set_state(c, "drives_swapped", json.dumps([d["name"] for d in want if d["name"] in other]))
             from . import offsite_files     # nor is the copy off-site of one that's new here, or at another place, cleared out for another disk's files
             offsite_files.may_be_another(c, [d["name"] for d in want if before.get(d["name"]) != d["path"]])
+            open(os.path.join(STATE_DIR, "drives-next"), "w").close()       # there until the updater has been asked for it (start)
         try:
             for name in off:               # they leave the index now, not as deletions on the next scan, and with them what a failed try left
                 forget(c, name)
@@ -805,11 +809,14 @@ def set_drives(request: Request, body: dict = Body(...)):
 
 def start() -> None:
     """Tidies up after the volumes that were taken off, beside OneNAS's start and not before it: when forgetting a big
-    one's files was cut short, the rest can still take minutes."""
+    one's files was cut short, the rest can still take minutes. The updater hadn't been asked for the new list then, so it
+    is now. (Only then: a list it was asked for and Docker refused isn't tried again by itself, nor one out of a backup.)"""
     def tidy() -> None:
         try:
             with _choosing, db.connect() as c:
                 tidy_removed(c)
+                if os.path.exists(os.path.join(STATE_DIR, "drives-next")):
+                    request_apply(configured(c))
         except Exception as e:           # scans go on leaving those volumes out (removed), and the next start tries again
             log.warning("couldn't tidy up after a volume that was taken off the list: %s", e)
     threading.Thread(target=tidy, name="volumes", daemon=True).start()
