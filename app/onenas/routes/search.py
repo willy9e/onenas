@@ -21,6 +21,9 @@ from .common import (
 )
 
 router = APIRouter()
+# Every file that was read is near to what's asked to some degree, so "Smart only" has no end of its own: it lists
+# the nearest this many, and says that many
+CLOSEST = 200
 
 @router.get("/api/search")
 def search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "", tag: str = "",
@@ -87,11 +90,16 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
         if mode in ("semantic", "hybrid") and not order:
             try:
                 vec = str(reading.embed(q, kind="query"))
-                sem = c.execute(
-                    f"""SELECT {ITEM_COLS}, NULL AS snippet FROM items
-                        WHERE embedding IS NOT NULL {where}
-                        ORDER BY embedding <=> %s::vector LIMIT %s""",
-                    [*params, vec, n]).fetchall()
+                # Postgres's index for nearness hands over the 40 nearest files and stops unless it's told to look
+                # further, and the search's filters are laid over those alone: the list ended at 40, and a search in
+                # one folder could find nothing of it. So it's told, as for photos (pictures.py)
+                with c.transaction():
+                    c.execute("SET LOCAL hnsw.ef_search = 400")
+                    sem = c.execute(
+                        f"""SELECT {ITEM_COLS}, NULL AS snippet FROM items
+                            WHERE embedding IS NOT NULL {where}
+                            ORDER BY embedding <=> %s::vector LIMIT %s""",
+                        [*params, vec, CLOSEST if mode == "semantic" else n]).fetchall()
             except reading.AIDown:
                 if reading.can_embed():          # not turned on isn't worth a note on every search
                     note = "Search by meaning isn't answering right now, so these are matches by words."
@@ -108,7 +116,8 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
     if order or mode == "keyword" or not sem:
         return {"results": kw[offset:offset + limit], "total": total, "note": note, **fix}
     if mode == "semantic":
-        return {"results": sem[offset:offset + limit], "total": max(total, len(sem)), "note": note, **fix}
+        # The count is of this list, not of the files with the words in them: "Load more" goes to its end, and ends there
+        return {"results": sem[offset:offset + limit], "total": len(sem), "note": note, **fix}
     scores: dict[int, float] = {}
     by_id: dict[int, Any] = {}
     for lst in (kw, sem):

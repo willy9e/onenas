@@ -83,3 +83,92 @@ def test_browse_names_nothing_inside_a_locked_folder_until_its_opened(cl):
     assert other.get("/api/browse", params={"path": "X5/Vault"}).json() == {"path": "X5/Vault", "folders": [], "files": []}
     assert cl.post("/api/locked/close").status_code == 200
     assert shut("X5/Vault") == {"path": "X5/Vault", "folders": [], "files": []}
+
+
+# ---------------------------------------------------------------- "Smart only": how many it says, and how far it looks
+def _meant(monkeypatch):
+    """Search by meaning is on, and whatever is asked means the same: the first of the numbers a file is known by."""
+    from onenas import config, reading
+    monkeypatch.setattr(reading, "embed", lambda text, kind="document": [1.0] + [0.0] * (config.EMBED_DIM - 1))
+    monkeypatch.setattr(reading, "can_embed", lambda: True)
+
+
+def _read_files(folder, n, word=""):
+    """n files in a folder that were read for their meaning: f1 is the nearest to what _meant asks for, each next one
+    a little further. With a word, it's in their names too."""
+    from onenas import config, db
+    with db.connect() as c:
+        c.execute("""INSERT INTO items (path, name, ext, status, size, embedding)
+                     SELECT %s || '/' || %s || 'f' || g || '.txt', %s || 'f' || g || '.txt', '.txt', 'done', 1,
+                            ('[1,' || (g * 0.01)::text || repeat(',0', %s) || ']')::vector
+                     FROM generate_series(1, %s) g""", (folder, word, word, config.EMBED_DIM - 2, n))
+
+
+def test_smart_only_says_how_many_it_lists(cl, monkeypatch):
+    """The number over a "Smart only" search was the number of files with the words in them, or of those loaded so far,
+    whichever was more: "90 files" over a list that ended at 70, or "30 files" and no Load more with 40 still to come."""
+    from onenas import db
+    from onenas.routes import search
+    _meant(monkeypatch)
+    _read_files("X5/Read", 70)
+    with db.connect() as c:             # and 90 that only have the word, which nothing was read of
+        c.execute("INSERT INTO items (path, name, ext, status, size) "
+                  "SELECT 'X5/Words/power ' || g || '.txt', 'power ' || g || '.txt', '.txt', 'done', 1 FROM generate_series(1, 90) g")
+    smart = lambda **more: cl.get("/api/search", params={"q": "power", "mode": "semantic", "exact": "1", "limit": 30, **more}).json()
+    pages = [smart(offset=o) for o in (0, 30, 60)]
+    assert [p["total"] for p in pages] == [70, 70, 70]                  # it was 90 each time
+    names = [r["name"] for p in pages for r in p["results"]]
+    assert names == [f"f{g}.txt" for g in range(1, 71)]                 # each once, the nearest first, and that's the end
+    assert smart(offset=70) == {"results": [], "total": 70, "note": None}
+    few = cl.get("/api/search", params={"q": "f7.txt", "mode": "semantic", "exact": "1", "limit": 30}).json()
+    assert few["total"] == 70 and len(few["results"]) == 30             # one file has those words: it said "30 files", and Load more never came
+    # the list has an end where nearness has none: the closest so many
+    monkeypatch.setattr(search, "CLOSEST", 50)
+    pages = [smart(offset=o) for o in (0, 30, 60)]
+    assert [(p["total"], len(p["results"])) for p in pages] == [(50, 30), (50, 20), (50, 0)]
+    # by words, and by both, the count is what it was
+    assert smart(mode="keyword")["total"] == 90
+    both = smart(mode="hybrid")
+    assert both["total"] == 90 and len(both["results"]) == 30
+
+
+def test_search_by_meaning_looks_past_the_forty_nearest(cl, monkeypatch):
+    """On a big library Postgres finds the nearest files with its index, and that hands over 40 and stops (pgvector's
+    way before its version 1.0). So "Smart only" ended at 40 files however many were asked for, and a filter was laid
+    over those 40 alone. Here the database is told to go by the index, as it does by itself with many files."""
+    from contextlib import contextmanager
+    import psycopg
+    from onenas import db
+    from onenas.routes import search
+    _meant(monkeypatch)
+    _read_files("X5/Many", 300)
+
+    @contextmanager
+    def by_index():
+        c = db._open()
+        try:
+            c.execute("SET enable_seqscan = off")
+            c.execute("SET enable_sort = off")
+            try:
+                c.execute("SET hnsw.iterative_scan = off")              # where there is such a thing, it's what an older one does
+            except psycopg.Error:
+                pass
+            yield c
+        finally:
+            c.close()
+    monkeypatch.setattr(search, "conn", by_index)
+    smart = lambda **more: cl.get("/api/search", params={"q": "power", "mode": "semantic", "exact": "1", "limit": 100, **more}).json()
+    r = smart()
+    assert [x["name"] for x in r["results"]] == [f"f{g}.txt" for g in range(1, 101)]          # it was f1 to f40
+    assert r["total"] == 200
+    assert [x["name"] for x in smart(offset=100)["results"]] == [f"f{g}.txt" for g in range(101, 201)]
+    # with a filter that leaves out the nearest ones: what's left is found too
+    late = smart(date_from="2026-06-01")
+    assert late["results"] == [] and late["total"] == 0
+    with db.connect() as c:
+        c.execute("UPDATE items SET mtime = '2026-07-01T12:00:00+00:00' WHERE path LIKE 'X5/Many/%%' AND name = ANY(%s)",
+                  ([f"f{g}.txt" for g in range(150, 300, 10)],))
+    late = smart(date_from="2026-06-01")
+    assert [x["name"] for x in late["results"]] == [f"f{g}.txt" for g in range(150, 300, 10)] and late["total"] == 15
+    both = smart(mode="hybrid", limit=60)                               # "Smart + keyword": nothing has the word, so these are by meaning
+    assert [x["name"] for x in both["results"]] == [f"f{g}.txt" for g in range(1, 61)]
