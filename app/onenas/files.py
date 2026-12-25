@@ -269,8 +269,13 @@ def new_folder(request: Request, body: dict = Body(...)):
     dest = os.path.join(full, name)
     if os.path.exists(dest):
         raise HTTPException(409, "There's already something with that name here")
+    first = posixpath.join(rel, name)
+    while (above := posixpath.dirname(first)) and not os.path.isdir(os.path.join(_root(), above)):
+        first = above                       # that one is gone, and made again with it
     with _disk():
         organize.make_dirs(dest, exist_ok=False)
+    with db.connect() as c:
+        accounts.folder_made(c, first)
     activity.log("move", f"Made the folder {posixpath.join(rel, name)}", request)
     return {"path": posixpath.join(rel, name)}
 

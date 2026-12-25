@@ -480,6 +480,60 @@ def test_a_link_to_a_folder_in_the_trash_waits_for_it(cl):
     assert _shows(share, "boat.txt") and _opens(share, upload) == [True] * 3
 
 
+def test_a_new_folder_isnt_shared_because_an_earlier_one_was(cl):
+    """The next folder of that name, made after the first went to the Trash: the link showed what was put into it, and so did the
+    share. (The link for putting files there may be why it's made again: that one goes on.)"""
+    _file("Family/Trips/boat.txt"), _file("Family/Trips/Deep/map.txt"), _folder("Family/TripsToo")
+    kid = _account(cl, "Kid", "viewer", folders=["Kids"])
+    share, upload = _links(cl, "Family/Trips")
+    deep, near = _links(cl, "Family/Trips/Deep")[0], _links(cl, "Family/TripsToo")[0]
+    for f in ("Family/Trips", "Family/TripsToo"):
+        assert cl.post("/api/shared/folders", json={"path": f, "users": [kid]}).status_code == 200
+    assert cl.post("/api/fs/trash", json={"folders": ["Family/Trips"]}).json()["trashed"] == 1
+    assert cl.post("/api/fs/folder", json={"path": "Family/Trips", "name": "Deep"}).json() == {"path": "Family/Trips/Deep"}       # with the one above it
+    diary, lost = _file("Family/Trips/diary.txt"), _file("Family/Trips/Deep/lost.txt")
+    kids = _signin("Kid")
+    assert [kids.get(f"/api/items/{i}").status_code for i in (diary, lost)] == [404, 404] and _finds(kids) == []
+    assert not _shows(share, "diary") and not _shows(deep, "lost") and _opens(share, upload) == [False, True, True]
+    assert _pointed_to(cl)["shared"] == ["Family/TripsToo"] and _opens(near, upload)[0]
+    assert "Ended 3 shares of an earlier folder called Family/Trips" in [r["detail"] for r in _rows("SELECT detail FROM activity")]
+    # and one that's shared from here on is
+    mine = _links(cl, "Family/Trips")[0]
+    assert cl.post("/api/fs/folder", json={"path": "Family/Trips", "name": "More"}).status_code == 200 and _shows(mine, "diary")
+
+
+def test_what_waits_in_review_follows_a_folder(cl):
+    """A suggestion for a file in it couldn't be approved any more, and one that files into it made the old folder again."""
+    inside, coming = _file("Family/Trips/ticket.pdf"), _file("Scans/boat.pdf")
+    _folder("Archive"), _account(cl, "Ann")
+    out, into = _waiting(inside, "Archive/ticket.pdf"), _waiting(coming, "Family/Trips/Boats/boat.pdf")
+    assert cl.post("/api/fs/rename", json={"path": "Family/Trips", "name": "Travel"}).status_code == 200
+    assert cl.post("/api/fs/move", json={"folders": ["Family/Travel"], "to": "Archive"}).json()["moved"] == 1
+    assert {x["id"]: (x["from_path"], x["to_path"]) for x in cl.get("/api/suggestions").json()} == {
+        out: ("Archive/Travel/ticket.pdf", "Archive/ticket.pdf"), into: ("Scans/boat.pdf", "Archive/Travel/Boats/boat.pdf")}
+    # Ann takes it into her own: what's filed for everybody doesn't go in there, nor what she has in there out of it
+    assert _signin("Ann").post("/api/fs/move", json={"folders": ["Archive/Travel"], "to": "Users/Ann"}).json()["moved"] == 1
+    assert cl.post(f"/api/suggestions/{out}/approve").status_code == 409
+    assert cl.post(f"/api/suggestions/{into}/approve").json() == {"to_path": "Archive/Travel/Boats/boat.pdf"}
+    assert sorted(_known()) == ["Archive/Travel/Boats/boat.pdf", "Users/Ann/Travel/ticket.pdf"] and not os.path.exists(_full("Family/Trips"))
+
+
+def test_a_cloud_drive_goes_on_in_its_folder(cl, monkeypatch):
+    """Its next copy made the old folder again, with everything that's on the drive once more."""
+    from onenas import cloud, db
+    _file("Cloud/Drive/a.txt"), _folder("Family")
+    drives = [{"name": n, "type": "drive", "token": {"access_token": n}, "folder": "", "dest": f"Cloud/{n}", "id": n} for n in ("Drive", "Work")]
+    into = []
+    monkeypatch.setattr(cloud, "_rclone", lambda args, conf, timeout: into.append(args[2]) or cloud.subprocess.CompletedProcess(args, 0, "", ""))
+    with db.connect() as c:
+        cloud.save_remotes(c, drives)
+        assert cl.post("/api/fs/rename", json={"path": "Cloud/Drive", "name": "Ours"}).status_code == 200
+        assert cl.post("/api/fs/move", json={"folders": ["Cloud/Ours"], "to": "Family"}).json()["moved"] == 1
+        assert cloud.remotes(c) == [{**drives[0], "dest": "Family/Ours"}, drives[1]]
+        assert cloud.sync_all(c) == 2 and into == [_full("Family/Ours"), _full("Cloud/Work")]
+    assert os.listdir(_full("Cloud")) == ["Work"]
+
+
 def test_a_link_to_one_file_follows_it(cl):
     """Renamed, moved, filed by Review, renamed by Tidy names, moved by asking, and back again. And a link to a file that was
     there before is none to the next one of its name."""
@@ -540,6 +594,28 @@ def test_what_is_locked_and_shared_goes_along_to_a_new_nas(cl):
     assert sorted(_known()) == ["P1/two.txt", "P2/one.txt", "Papers/three.txt"] and _finds(_signin("Kid")) == ["P1/two.txt", "P2/one.txt", "Papers/three.txt"]
 
 
+def test_what_was_private_on_the_old_nas_is_private_on_the_new_one(cl):
+    """Users is People there, and what was People is Old people. What had been moved or deleted in Users went on to Old people
+    with the rest: History and the Trash showed everybody the names of Ann's private files."""
+    from onenas import config, db
+    _account(cl, "Ann"), _account(cl, "Bob")
+    ann, bob = _signin("Ann"), _signin("Bob")
+    diary, old = _file("Users/Ann/diary.txt"), _file("Users/Ann/old.txt")
+    theirs = _file("People/list.txt")
+    for who, i, name in ((ann, diary, "may.txt"), (bob, theirs, "names.txt")):
+        assert who.post("/api/fs/rename", json={"item_id": i, "name": name}).status_code == 200
+    assert ann.post("/api/fs/trash", json={"item_ids": [old]}).json()["trashed"] == 1
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", "1")
+    os.rename(_full("People"), _full("Old people")), os.rename(_full("Users"), _full("People"))
+    assert cl.post("/api/move/folder", json={"pairs": [{"from": "Users", "to": "People"}, {"from": "People", "to": "Old people"}]}).status_code == 200
+    assert config.HOMES_FOLDER == "People"
+    past = lambda who: ([m["to_path"] for m in who.get("/api/moves").json() if not m["to_path"].startswith("_to_delete/")], "old.txt" in who.get("/api/trash").text)
+    assert past(bob) == (["Old people/names.txt"], False) and past(ann) == (["Old people/names.txt", "People/Ann/may.txt"], True)
+    assert ann.post("/api/trash/restore", json={"paths": ["_to_delete/Users/Ann/old.txt"]}).json()["errors"] == []
+    assert sorted(os.listdir(_full("People/Ann"))) == ["may.txt", "old.txt"]
+
+
 def test_what_goes_by_a_private_folder_follows_its_accounts_new_name(cl):
     """What test_fixes_apart.py doesn't look at: who's kept to a folder in it, what looks in it, and a link of the owner's to an
     earlier folder of the new name."""
@@ -583,6 +659,22 @@ def test_private_folders_stay_private_when_the_folder_they_are_in_gets_another_n
     monkeypatch.setattr(config, "HOMES_FOLDER", "Users")            # OneNAS starts again, and hasn't read its settings yet
     accounts.ensure_homes()
     assert os.path.isdir(_full(f"{kin}/People/Cleo")) and not os.path.exists(_full("Users"))
+
+
+def test_private_folders_that_come_into_a_shared_folder_are_private_there(cl):
+    """The owner takes Users into Family, which Ed shares with Kid: until OneNAS started the next time, Kid had everybody's
+    private files."""
+    _account(cl, "Ann")
+    kid, _ = _account(cl, "Kid", "viewer", folders=["Kids"]), _account(cl, "Ed")
+    diary, plan = _file("Users/Ann/diary.txt"), _file("Family/plan.txt")
+    ed, kids = _signin("Ed"), _signin("Kid")
+    assert ed.post("/api/shared/folders", json={"path": "Family", "users": [kid]}).status_code == 200
+    share = _links(ed, "Family")[0]
+    assert _finds(kids) == ["Family/plan.txt"]
+    assert cl.post("/api/fs/move", json={"folders": ["Users"], "to": "Family"}).json()["moved"] == 1
+    assert kids.get(f"/api/items/{diary}").status_code == 404 and _finds(kids) == [] and _finds(ed) == ["Family/plan.txt"]
+    assert not _shows(share, "plan") and _signin("Ann").get(f"/api/items/{diary}").status_code == 200 and ed.get(f"/api/items/{plan}").status_code == 200
+    assert "Ended 2 shares of the folder everybody's private folders are in" in [r["detail"] for r in _rows("SELECT detail FROM activity")]
 
 
 # ---------------------------------------------------------------- what an account is told of folders that aren't there for it
