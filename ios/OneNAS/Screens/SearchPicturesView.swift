@@ -224,12 +224,12 @@ struct SearchPicturesView: View {
 }
 
 /// A photo that's opened large, among the ones it was found with.
-private struct LookedAt: Identifiable {
+struct LookedAt: Identifiable {
     var id: String
 }
 
-/// A photo a search found, as a tile. As in Photos, a tap opens it, and shows a blurred one first.
-private struct FoundTile: View {
+/// A photo a search or Ask found, as a tile. As in Photos, a tap opens it, and shows a blurred one first.
+struct FoundTile: View {
     @Environment(Session.self) private var session
     var shot: Shot
     @Binding var viewing: LookedAt?
@@ -255,7 +255,7 @@ private struct FoundTile: View {
 
 /// Opens the photos of a page large, one to swipe to after the other, and marks them sensitive or not
 /// as Photos does.
-private struct LooksAtPhotos: ViewModifier {
+struct LooksAtPhotos: ViewModifier {
     @Environment(Session.self) private var session
     @Binding var shots: [Shot]
     @Binding var viewing: LookedAt?

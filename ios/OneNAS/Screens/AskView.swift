@@ -18,6 +18,8 @@ struct AskView: View {
     @State private var choosing = false
     /// The file whose number was tapped in an answer.
     @State private var cited: Item?
+    /// The photo that's looked at, of the ones an answer found.
+    @State private var desk = Asking.PictureDesk()
     @State private var problem: String?
     /// How much of the page shows between its bars.
     @State private var room: CGFloat = 0
@@ -81,6 +83,7 @@ struct AskView: View {
             FolderPicker(title: "Ask about which folder?") { talk.keep(to: $0, was: scope) }
         }
         .opens($cited) { Route.item($0) }
+        .modifier(Asking.LooksAtPictures(desk: desk))
         .problem($problem)
         .onChange(of: who, initial: true) { open() }
         .task { await look() }
@@ -128,7 +131,7 @@ struct AskView: View {
                     if talk.exchanges.isEmpty { welcome }
                     ForEach(talk.exchanges) { exchange in
                         let last = exchange.id == talk.exchanges.last?.id
-                        Asking.Turn(talk: talk, exchange: exchange, last: last, problem: $problem)
+                        Asking.Turn(talk: talk, exchange: exchange, desk: desk, last: last, problem: $problem)
                             // Part of it, so its question stands a little clear of the top when it's brought there
                             .padding(.vertical, 8)
                             // The last one takes a whole page, however short its answer is so far: that
@@ -219,7 +222,7 @@ struct AskView: View {
 
     /// The web's words for a page with nothing on it yet, and its examples, each a tap from being asked.
     private var welcome: some View {
-        let examples = Asking.examples.filter { mayChange || !$0.changes }
+        let examples = Asking.examples.filter { (mayChange || !$0.changes) && $0.since.map { session.config?.isAtLeast($0) == true } ?? true }
         return VStack(spacing: 14) {
             EmptyNote(icon: "questionmark.bubble", title: "Ask your files",
                         text: "Answers come only from your own indexed files, with links to the sources.")

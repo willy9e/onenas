@@ -17,6 +17,8 @@ extension Asking {
         /// The answer, as much of it as has come.
         fileprivate(set) var words = ""
         fileprivate(set) var sources: [Source] = []
+        /// The photos it found, for a question that wants to see some.
+        fileprivate(set) var pictures: [Picture] = []
         fileprivate(set) var totals: Totals?
         /// The question asked for a change to files: what would be done, waiting for a yes.
         fileprivate(set) var plan: Plan?
@@ -50,6 +52,7 @@ extension Asking {
 
         fileprivate func hear(_ line: Line, isOwner: Bool) {
             if let files = line.sources { sources = files }
+            if let found = line.photos { pictures = found }
             if let sum = line.totals { totals = sum }
             if let more = line.t { words += more }
             if let said = line.error {
@@ -63,9 +66,16 @@ extension Asking {
             again = true
             words = ""
             sources = []
+            pictures = []
             totals = nil
             trouble = nil
             aiFailed = false
+        }
+
+        /// Photos were marked sensitive, or not, while they were looked at.
+        fileprivate func keep(_ shots: [Shot]) {
+            let marks = Dictionary(shots.map { ($0.id, $0.sensitive) }) { $1 }
+            for i in pictures.indices { if let mark = marks["n\(pictures[i].id)"] { pictures[i].sensitive = mark } }
         }
 
         /// There's something to read, not just the blank line some models start with.
@@ -407,6 +417,8 @@ extension Asking {
         var text: String
         /// It changes files, so it's for accounts that may.
         var changes = false
+        /// The OneNAS that can first answer it.
+        var since: String?
         var id: String { text }
     }
 
@@ -415,6 +427,7 @@ extension Asking {
         Example(icon: "bolt", text: "How much did I pay for electricity last year?"),
         Example(icon: "checkmark.shield", text: "Which warranties expire in the next 3 months?"),
         Example(icon: "book.closed", text: "Find the manual for the dishwasher"),
+        Example(icon: "photo", text: "Show me photos with a dog in them", since: "0.23.18"),
         Example(icon: "folder", text: "Move all 2024 Duke bills into Bills/Duke", changes: true),
     ]
 
@@ -936,10 +949,63 @@ extension Asking {
 
 extension Asking {
     /// A question, on the accent's tint at the right, and its answer on a card under it.
+    /// The photo of an answer that's looked at large, kept by the page: hung on the answer, inside what
+    /// scrolls, SwiftUI makes the open photo anew when a folding iPhone is opened (see `FoundDesk`).
+    @MainActor @Observable
+    final class PictureDesk {
+        /// The answer the photo is in: that's what swiping moves through.
+        fileprivate var from: Exchange?
+        fileprivate var viewing: LookedAt?
+        /// Sensitive ones that were tapped to show.
+        fileprivate var shown: Set<String> = []
+    }
+
+    /// Opens what's tapped in the answers on this page.
+    struct LooksAtPictures: ViewModifier {
+        @Environment(Session.self) private var session
+        var desk: PictureDesk
+
+        func body(content: Content) -> some View {
+            let client = session.client
+            content.modifier(LooksAtPhotos(shots: Binding(get: { client.flatMap { c in desk.from?.pictures.map { c.shot($0) } } ?? [] }, set: { desk.from?.keep($0) }),
+                                           viewing: Binding(get: { desk.viewing }, set: { desk.viewing = $0 }),
+                                           shown: Binding(get: { desk.shown }, set: { desk.shown = $0 })))
+        }
+    }
+
+    /// The photos an answer found, as tiles under its words. They're this account's to see: the NAS leaves
+    /// out what it may not.
+    struct PictureGrid: View {
+        @Environment(Session.self) private var session
+        var exchange: Exchange
+        var desk: PictureDesk
+        @State private var width: CGFloat = 0
+        /// As big as they are in Photos.
+        @AppStorage(PhotoTile.Size.key) private var tileChoice = 0
+
+        var body: some View {
+            if let client = session.client {
+                let mode = session.config?.sensitiveMode ?? .blur
+                let viewing = Binding(get: { desk.viewing }, set: { (desk.from, desk.viewing) = (exchange, $0) })
+                LazyVGrid(columns: PhotoTile.columns(.nearest(tileChoice), in: width), spacing: PhotoTile.gap) {
+                    ForEach(exchange.pictures.map { client.shot($0) }.filter { !mode.leavesOut($0.sensitive) }) { shot in
+                        FoundTile(shot: shot, viewing: viewing, shown: Binding(get: { desk.shown }, set: { desk.shown = $0 }))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("askPictures")
+            }
+        }
+    }
+
     struct Turn: View {
         @Environment(Session.self) private var session
         var talk: Talk
         var exchange: Exchange
+        /// The page's, which opens the photo that's tapped.
+        var desk: PictureDesk
         /// Nothing was asked after it.
         var last: Bool
         /// What a change that didn't work said, for the page to show.
@@ -1011,6 +1077,7 @@ extension Asking {
                         }
                     }
                 }
+                if !exchange.pictures.isEmpty { PictureGrid(exchange: exchange, desk: desk) }
                 if let totals = exchange.totals { TotalCard(totals: totals, files: exchange.sources) }
                 if !exchange.sources.isEmpty { SourceList(files: exchange.sources) }
             }
@@ -1189,7 +1256,7 @@ extension Asking {
         private var isEmpty: Bool { !draft.contains { !$0.isWhitespace } }
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
             HStack(alignment: .bottom, spacing: 0) {
                 TextField(prompt, text: $draft, axis: .vertical)
                     // On its side, with the keyboard up, an iPhone has room for little more than this
@@ -1224,7 +1291,7 @@ extension Asking {
                     .font(.system(size: busy ? 12 : 15, weight: .bold))
                     .foregroundStyle(Theme.shared.accentInk)
                     .frame(width: 32, height: 32)
-                    .background(Theme.shared.accent, in: Circle())
+                    .background(Theme.shared.fill, in: Circle())
                     .opacity(busy || !isEmpty ? 1 : 0.45)
                     .frame(width: 46, height: 46)
                     .contentShape(Rectangle())

@@ -181,6 +181,9 @@ struct PhotoFacts: Decodable, Sendable {
     var meta: [String: PrefValue]?
     /// A Live Photo on the NAS: the number of the short video of the same name beside it.
     var liveId: Int?
+    /// Where it is, and the day its file has: for a photo that came without them.
+    var path: String?
+    var mtime: Date?
 
     /// The first of these the picture has, as the web's file panel looks them up.
     private func first(_ keys: String...) -> String {

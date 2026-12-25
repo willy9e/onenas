@@ -45,6 +45,14 @@ struct Shot: Identifiable, Hashable {
     /// A Live Photo, as far as the list it came in says.
     var isLive: Bool { live != nil || liveFile != nil }
 
+    /// The file on the NAS, and where it is when only the NAS's own answer about it says so: one that Ask
+    /// found comes without that.
+    func file(knowing extra: PhotoFacts?) -> Item? {
+        guard var file else { return nil }
+        if file.path.isEmpty, let path = extra?.path { file.path = path }
+        return file
+    }
+
     /// Immich writes when a photo was taken as the clock on the wall there read, sometimes with a
     /// zone on the end that isn't the photo's. As the web app does: read the clock, drop the zone.
     static func wallClock(_ text: String?) -> Date? {
@@ -123,6 +131,13 @@ extension OneNASClient {
         s.liveFile = video ? nil : item.liveId
         s.bytes = item.size
         s.file = item
+        return s
+    }
+
+    /// One that Ask found. It comes without its folder and its day: its details ask for them.
+    func shot(_ p: Asking.Picture) -> Shot {
+        var s = shot(Item(id: p.id, path: "", name: p.name, ext: Upkeep.ending(p.name), kind: p.kind))
+        s.sensitive = p.sensitive == true
         return s
     }
 
@@ -1144,7 +1159,7 @@ struct PhotoDetails: View {
         func pick(_ own: String?, _ read: String?) -> String { own?.isEmpty == false ? own! : read ?? "" }
         var out: [Fact] = []
         let kind = [shot.isVideo ? "Video" : nil, shot.length, shot.isLive || extra?.liveId != nil ? "Live Photo" : nil].compactMap { $0 }.joined(separator: " · ")
-        out.append(Fact(icon: "calendar", text: shot.taken?.asLongMoment ?? "Undated", detail: kind, strong: true))
+        out.append(Fact(icon: "calendar", text: (shot.taken ?? extra?.mtime)?.asLongMoment ?? "Undated", detail: kind, strong: true))
         let place = pick(shot.place, extra?.place)
         if !place.isEmpty { out.append(Fact(icon: "mappin.and.ellipse", text: place)) }
         let names = shot.people.isEmpty ? people : shot.people
@@ -1152,7 +1167,8 @@ struct PhotoDetails: View {
         let camera = [pick(shot.camera, extra?.camera), pick(shot.settings, extra?.settings), pick(shot.lens, extra?.lens)].filter { !$0.isEmpty }
         if let first = camera.first { out.append(Fact(icon: "camera", text: first, detail: camera.dropFirst().joined(separator: "\n"))) }
         if let caption = shot.caption, !caption.isEmpty { out.append(Fact(icon: "text.quote", text: caption)) }
-        if let file = shot.file { out.append(Fact(icon: "folder", text: Upkeep.place(file.folder))) }
+        // One that came without its place says nothing of it until the NAS has said
+        if let file = shot.file(knowing: extra), !file.path.isEmpty { out.append(Fact(icon: "folder", text: Upkeep.place(file.folder))) }
         let about = [extra?.format, shot.dims, Words.size(shot.bytes)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         if !shot.name.isEmpty {
             out.append(Fact(icon: shot.isVideo ? "film" : "photo", text: shot.name, detail: about))
@@ -1257,7 +1273,7 @@ struct PhotoDetails: View {
                     action("Open in Immich", icon: "arrow.up.forward.square").cardRow()
                 }
             }
-            if let file = shot.file, let onFile, reaches {
+            if let file = shot.file(knowing: extra), let onFile, reaches {
                 if canMark || shot.link != nil { CardDivider(inset: 48) }
                 Button { onFile(file) } label: {
                     action("Go to the file", icon: "doc", detail: "Open it, share it, keep it on this iPhone, add it to an album.")

@@ -21,6 +21,16 @@ enum Asking {
         var path: String
     }
 
+    /// A photo or a video found by what's in it, for a question like "photos with a dog in them" (OneNAS
+    /// 0.23.18 and later). An older NAS only looks through the words it has about files.
+    struct Picture: Codable, Sendable, Identifiable, Hashable {
+        var id: Int
+        var name: String
+        /// "image" or "video"
+        var kind: String?
+        var sensitive: Bool?
+    }
+
     /// What OneNAS itself added up for a "how much" question: the amounts on every document that
     /// matches, not only on the few the AI reads.
     struct Totals: Codable, Sendable, Hashable {
@@ -50,9 +60,11 @@ enum Asking {
     }
 
     /// One line of an answer as it streams: the files it's drawn from, then a total if the question
-    /// wants one, then its words a few at a time, then that it's done.
+    /// wants one, then its words a few at a time, then that it's done. A question for photos gets those.
     struct Line: Decodable, Sendable {
         var sources: [Source]?
+        /// Best first, or the newest first of a person's.
+        var photos: [Picture]?
         var totals: Totals?
         /// The next few words.
         var t: String?
@@ -64,13 +76,14 @@ enum Asking {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             sources = try? c.decode([Source].self, forKey: .sources)
+            photos = try? c.decode([Picture].self, forKey: .photos)
             totals = try? c.decode(Totals.self, forKey: .totals)
             t = try? c.decode(String.self, forKey: .t)
             error = try? c.decode(String.self, forKey: .error)
             done = try? c.decode(Bool.self, forKey: .done)
         }
 
-        enum CodingKeys: String, CodingKey { case sources, totals, t, error, done }
+        enum CodingKeys: String, CodingKey { case sources, photos, totals, t, error, done }
     }
 
     /// What a request to change files would do, with the files it means. Nothing has changed yet.

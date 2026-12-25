@@ -27,6 +27,36 @@ final class AskFixTests: XCTestCase {
         XCTAssertEqual(tagged.items.map(\.to), ["paid"])
     }
 
+    /// A question for photos brings them in a line of their own, ahead of the words. An older NAS has no
+    /// such line, and one that can't be read leaves the words to read.
+    func testAQuestionForPhotosBringsThem() throws {
+        func line(_ text: String) throws -> Asking.Line { try OneNASClient.decoder.decode(Asking.Line.self, from: Data(text.utf8)) }
+        let found = try line(#"{"photos":[{"id":7,"name":"IMG_1.jpg","kind":"image","sensitive":true},{"id":9,"name":"Clip.mov","kind":"video"}]}"#)
+        XCTAssertEqual(found.photos, [.init(id: 7, name: "IMG_1.jpg", kind: "image", sensitive: true), .init(id: 9, name: "Clip.mov", kind: "video")])
+        XCTAssertNil(found.t)
+        XCTAssertEqual(try line(#"{"photos":[]}"#).photos, [])
+        XCTAssertNil(try line(#"{"photos":"none","t":"Here"}"#).photos)
+        XCTAssertEqual(try line(#"{"photos":"none","t":"Here"}"#).t, "Here")
+        XCTAssertNil(try line(#"{"t":"Here"}"#).photos)
+
+        let nas = OneNASClient(base: URL(string: "http://nas.test:8000")!, token: "t")
+        let photo = nas.shot(found.photos![0]), clip = nas.shot(found.photos![1])
+        XCTAssertEqual(photo.id, "n7")
+        XCTAssertTrue(photo.sensitive)
+        XCTAssertFalse(photo.isVideo)
+        XCTAssertTrue(clip.isVideo)
+        XCTAssertFalse(clip.sensitive)
+        // It comes without its folder and its day. Until the NAS has said them, neither is made up.
+        XCTAssertFalse(PhotoDetails.facts(for: photo).contains { $0.icon == "folder" })
+        var facts = PhotoFacts()
+        facts.path = "Photos/2024/IMG_1.jpg"
+        facts.mtime = try XCTUnwrap(ISO8601DateFormatter().date(from: "2024-05-04T10:00:00Z"))
+        let known = PhotoDetails.facts(for: photo, extra: facts)
+        XCTAssertEqual(known.first { $0.icon == "folder" }?.text, "Photos/2024")
+        XCTAssertEqual(known.first?.text, facts.mtime?.asLongMoment)
+        XCTAssertEqual(photo.file(knowing: facts)?.path, "Photos/2024/IMG_1.jpg")
+    }
+
     /// How far a change has come whose answer got lost is seen by asking what is left of it to do.
     func testWhatIsLeftOfAChange() throws {
         var now = try plan()
