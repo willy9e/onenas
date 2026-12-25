@@ -157,7 +157,8 @@ def trash(request: Request, body: dict = Body(...)):
     """{"ids": [...], "similar": [...]}: those files to the Trash. An old video, an installer or a leftover file goes as
     asked. One that's on the list because another like it stays goes only while one does, whatever was ticked with it:
     when all of them were, or the list is older than what's on the disk, one stays and is named in `errors`. `similar`:
-    which of them were ticked under Similar photos, where a better shot of the same is what stays."""
+    which of them were ticked under Similar photos, where a better shot of the same is what stays. For the others only
+    another copy will do then. (The iPhone app doesn't say which: there either does.)"""
     from .routes.duplicates import Aside, as_known, damaged
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can clear space")
@@ -185,8 +186,11 @@ def trash(request: Request, body: dict = Body(...)):
         # The one the plan would keep comes first: when all of its kind were ticked that one stays, and the rest can go
         for i, r in sorted(asked.items(), key=lambda x: (x[0] not in best, len(x[1]["path"]), x[0])):
             stay = [k for k in like.get(i, []) if k["id"] not in (asked if i in alone else going)]
-            if i in extra:              # listed as exactly the same as another: one that only looks like it will do when that one goes too
-                twins = [k for k in stay if k["hash"] == r["hash"]]
+            twins = [k for k in stay if r["hash"] and k["hash"] == r["hash"]]
+            exact = "similar" in body and r["hash"] not in lesser
+            if exact:                   # ticked as an extra copy: on a list from before its twin was deleted, it's the last one
+                stay = twins
+            elif i in extra:            # listed as exactly the same as another: one that only looks like it will do when that one goes too
                 # ...or when that one is damaged, and so no copy of anything, and this one was ticked for the better shot that
                 # stays. Ticked as an extra copy, on a list from before the damage was found, it's the last good one: it stays
                 if twins and r["hash"] in lesser:
@@ -201,7 +205,8 @@ def trash(request: Request, body: dict = Body(...)):
                 else:
                     as_known(c, r)      # or it isn't one that can stay for the others
                     going.discard(i)
-                    raise organize.MoveError("nothing else like it would be left, so it stays" if len(like[i]) > 1 else "it isn't on this list any more, so it stays")
+                    raise organize.MoveError("it isn't on this list any more, so it stays" if len(like[i]) < 2 else
+                                             "its other copy isn't there any more, so it stays" if exact else "nothing else like it would be left, so it stays")
                 n += 1
                 freed += r["size"] or 0
             except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone

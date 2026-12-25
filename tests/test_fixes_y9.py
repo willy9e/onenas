@@ -704,6 +704,21 @@ def test_the_last_good_one_stays_in_the_clean_up_when_its_twin_was_found_damaged
     assert len(said) == 1 and said[0].startswith(BACKUP + ": ") and "bit-rot check" in said[0] and "Status" in said[0]
 
 
+def test_an_extra_copy_stays_in_the_clean_up_when_the_other_one_was_deleted_since(cl):
+    """The same with a list from before the other copy was deleted: "one copy of each is kept" is what it was ticked on, and
+    it went, as the last there was of that shot, for a retake that only looks like it. Ticked under Similar photos, on the
+    list as it is then, it goes."""
+    _retaken(SHOT, BACKUP)
+    listed = _cleanup(cl)
+    assert {key: list(files) for key, files in listed.items()} == {"duplicates": [BACKUP], "similar": [SHOT]}
+    assert cl.post("/api/fs/trash", json={"item_ids": [listed["similar"][SHOT]]}).json()["trashed"] == 1
+    assert _clear(cl, listed, BACKUP) == (0, [BACKUP + ": its other copy isn't there any more, so it stays"])
+    assert _there(SHOT, BACKUP, RETAKE) == [BACKUP, RETAKE]
+    listed = _cleanup(cl)
+    assert {key: list(files) for key, files in listed.items()} == {"similar": [BACKUP]}
+    assert _clear(cl, listed, BACKUP) == (1, []) and _there(SHOT, BACKUP, RETAKE) == [RETAKE]
+
+
 def test_the_clean_up_says_which_were_ticked_under_similar_photos(cl):
     """The NAS is told by the page: the same file, ticked on one list or on the other, is asked for with the same number.
     Asked without that, as the iPhone app does, it's taken for an extra copy: the safe way."""
