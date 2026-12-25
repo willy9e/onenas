@@ -875,6 +875,56 @@ def empty_old(conn=None):
     return n
 
 
+UNFINISHED_DAYS = 2             # without a change for so long, nobody is writing to it any more
+
+
+def _half(full: str) -> str:
+    """Is this a thing that OneNAS never finished, by a name that only it gives (scanner.UNFINISHED) and by what's there? Then
+    what it is: an "upload", an "attachment" or a "copy"."""
+    kind, name = scanner.UNFINISHED.fullmatch(os.path.basename(full)), os.path.basename(full)
+    if os.path.islink(full) or not kind:
+        return ""
+    if kind[1]:
+        return {"upload": "upload", "mail": "attachment"}.get(kind[1], "copy") if os.path.isfile(full) else ""
+    if not os.path.isdir(full):
+        return ""
+    # Eight letters alone: the folder a scan is made searchable in (intake.make_searchable), which has nothing but these in it
+    return "copy" if name.startswith(organize.TMP) or {"page.png", "out.pdf"} >= set(os.listdir(full)) > set() else ""
+
+
+def clear_unfinished(conn) -> int:
+    """What OneNAS was in the middle of writing when it was stopped, or when the drive went, still has the hidden name it was
+    written under. No list has it, and it would take up room for good. So it goes into the Trash, by a name that says what it
+    is: somebody may want to see what's there of it, and it's deleted in its time like anything else in there. Not a copy that
+    a note speaks of: that's cleared once its move is settled (organize.recover)."""
+    from . import changes
+    if changes.held(conn):
+        return 0
+    n, noted, copies = 0, organize.noted(conn), {f"{organize.TMP}{m['id']}" for m in organize._notes(conn)}
+    for rel in organize._text(scanner.unfinished(conn)):
+        full = os.path.join(_root(), rel)
+        try:
+            what = _half(full)
+            if not what or posixpath.basename(rel) in copies or noted(rel):
+                continue
+            all_of_it = (full, *(os.path.join(d, x) for d, ds, fs in os.walk(full) for x in (*ds, *fs)))
+            last = max(max(st.st_mtime, st.st_ctime) for st in map(os.lstat, all_of_it))
+            if time.time() - last < UNFINISHED_DAYS * 86400:
+                continue
+            _guard(conn, rel)
+            folder = os.path.isdir(full)
+            (organize._as_above if folder else organize.match_owner)(full, os.path.dirname(full))       # for when it's put back
+            rel = os.path.relpath(organize.place(full, os.path.join(os.path.dirname(full), f"Unfinished {what} {datetime.fromtimestamp(last).date()}")), _root())
+            organize.move(conn, rel, partial(organize.trash_place, conn, rel), "folder_trash" if folder else "trash")
+            n += 1
+        except (HTTPException, organize.MoveError, OSError) as e:
+            log.info("couldn't put %s into the Trash, which was never finished: %s", rel, getattr(e, "detail", e))
+    if n:
+        activity.log("move", f"Put {n} thing{'s' if n != 1 else ''} into the Trash that {'were' if n != 1 else 'was'} never finished: OneNAS was stopped, "
+                             "or a drive went, in the middle of an upload or a copy", conn=conn, who="")
+    return n
+
+
 def _settle_moves() -> None:
     """Finish what a crash or a power cut stopped in the middle: the moves (organize.recover), and then what was known about
     files that are out of the Trash since."""
@@ -897,6 +947,7 @@ def start(every=3600):
                 with db.connect() as c:
                     config.refresh(c)
                     empty_old(c)
+                    clear_unfinished(c)
             except Exception:
                 pass
             time.sleep(every)

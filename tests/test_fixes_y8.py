@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import time
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
@@ -402,3 +403,97 @@ def test_a_full_nas_says_so_whoever_sends(cl, monkeypatch, tmp_path_factory, way
             r = cl.post("/api/capture/page", content=photo, headers={"Content-Type": "image/jpeg"})
             assert (r.status_code, r.json()) == (507, {"detail": "The NAS is full"}), r.text
     assert go().status_code == 200 and len(_names("In")) == 1
+
+
+# ---------------------------------------------------------------- what OneNAS was still writing when it was stopped
+def _scan():
+    from onenas import db, scanner
+    with db.connect() as c:
+        scanner.scan(c)
+
+
+def _hourly(monkeypatch, later=0.0):
+    """What the web container does every hour (files.start), `later` days from now."""
+    from onenas import files
+
+    class Over(Exception):
+        pass
+
+    def sleep(seconds):
+        if seconds >= 3600:
+            raise Over
+
+    def thread(target, **_):
+        def start():
+            with pytest.raises(Over):
+                target()
+        return SimpleNamespace(start=start)
+    with monkeypatch.context() as m:
+        m.setattr(files, "time", SimpleNamespace(sleep=sleep, monotonic=time.monotonic, time=lambda: time.time() + later * 86400))
+        m.setattr(files, "threading", SimpleNamespace(Thread=thread))
+        files.start()
+
+
+def _under(rel="."):
+    """Every file under a folder, with what's in it."""
+    top = _full(rel)
+    return {os.path.relpath(os.path.join(d, f), top): open(os.path.join(d, f), "rb").read() for d, _, fs in os.walk(top) for f in fs}
+
+
+def test_what_was_never_finished_goes_into_the_trash(cl, monkeypatch):
+    """An upload, a mail's attachment and a copy from another drive have a hidden name until all of them is there. When OneNAS was
+    stopped in the middle of one, it kept that name: no list shows it and no scan counts it, so it took up room for good."""
+    half = {"Docs/.onenas-upload-k3j_9abc": b"half a film", ".onenas-upload-00000000": b"half at the top", "Docs/.onenas-mail-abcdefgh": b"half a bill",
+            "Docs/.onenas-moving-7/Film/film.mkv": b"half of another film", "Scans/.onenas-qwertyui/page.png": b"a page"}
+    own = {"Docs/letter.txt": b"mine", "Docs/.onenas-upload-notes.txt": b"mine", "Docs/.onenas-upload-A3J_9ABC": b"mine", "Docs/.onenas-uploads": b"mine",
+           "Docs/.onenas-moving-house/list.txt": b"mine", "Docs/.onenas-notebook/page.txt": b"mine", ".onenas-versions/ab/abcdef": b"an earlier version"}
+    for rel, body in (half | own).items():
+        _write(rel, body)
+    _scan()
+    _hourly(monkeypatch, 1.9)
+    assert _under() == half | own               # it may be written to right now
+    _hourly(monkeypatch, 2.1)
+    left = _under()
+    assert {p: b for p, b in left.items() if not p.startswith("_to_delete/")} == own
+    assert sorted(left.values()) == sorted((half | own).values())               # and nothing is deleted
+    today = time.strftime("%Y-%m-%d")
+    there = {e["from"]: e for e in cl.get("/api/trash").json()["items"]}
+    assert sorted(there) == [f"Docs/Unfinished attachment {today}", f"Docs/Unfinished copy {today}", f"Docs/Unfinished upload {today}",
+                             f"Scans/Unfinished copy {today}", f"Unfinished upload {today}"]
+    assert there[f"Docs/Unfinished copy {today}"]["folder"] and there[f"Docs/Unfinished copy {today}"]["bytes"] == len(b"half of another film")
+    # Somebody wants a look at one after all: it's a file like any other then
+    back = cl.post("/api/trash/restore", json={"paths": [there[f"Docs/Unfinished upload {today}"]["path"]]}).json()
+    assert back["paths"] == [f"Docs/Unfinished upload {today}"] and _read(back["paths"][0]) == b"half a film"
+    assert os.stat(_full(back["paths"][0])).st_mode & 0o777 == os.stat(_full("Docs")).st_mode & 0o666
+    _scan()
+    _hourly(monkeypatch, 9)
+    assert _read(back["paths"][0]) == b"half a film" and len(cl.get("/api/trash").json()["items"]) == 4
+    said = _rows("SELECT kind, detail, who FROM activity WHERE detail LIKE %s", "%never finished%")
+    assert [(r["kind"], r["who"]) for r in said] == [("move", "")] and said[0]["detail"].startswith("Put 5 things into the Trash that were never finished:")
+
+
+def test_what_isnt_finished_yet_is_left_alone(cl, monkeypatch):
+    """What's still being written, a copy whose move waits for its drive, what's in a folder locked since the scan, and all of it
+    while OneNAS is on hold."""
+    from onenas import changes, db, storage
+    left = ["Docs/.onenas-upload-aaaaaaaa", "Docs/.onenas-moving-7/film.mkv", "Docs/.onenas-moving-8/Box/new.mkv", "Safe/.onenas-upload-bbbbbbbb",
+            "Scans/.onenas-upload-cccccccc", "Moved/Sub/.onenas-upload-dddddddd"]
+    for rel in left:
+        _write(rel, rel.encode())
+    now = time.time() + 5 * 86400                       # both are days old, and there has just been more of them
+    for rel in (left[0], left[2]):
+        os.utime(_full(rel), (now - 60, now - 60))
+    monkeypatch.setattr(storage, "offline", lambda c: ["Away"])
+    with db.connect() as c:
+        c.execute("""INSERT INTO moving (id, what, from_path, to_path) VALUES (7, 'file', 'Away/film.mkv', 'Docs/film.mkv'),
+                                                                              (9, 'folder', 'Moved', 'Away/Moved')""")
+        _scan()
+        assert cl.post("/api/locked", json={"path": "Safe"}).status_code == 200
+        changes.hold(c, "A lot has changed")
+        _hourly(monkeypatch, 5)
+        assert set(_under()) == set(left)
+        changes.release(c)
+        _hourly(monkeypatch, 5)
+    stay = [*left[:4], left[5]]
+    assert {p for p in _under() if not p.startswith("_to_delete/")} == set(stay) and [_read(p) for p in stay] == [p.encode() for p in stay]
+    assert list(_under("_to_delete").values()) == [left[4].encode()]

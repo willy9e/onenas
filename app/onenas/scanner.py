@@ -32,6 +32,10 @@ AT_KEPT = {"@home", "@homes"}             # at the top of a volume every other "
 PSEUDO_FS = {"proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "ramfs", "cgroup", "cgroup2", "overlay", "squashfs", "mqueue", "debugfs", "tracefs", "securityfs",
              "pstore", "bpf", "fusectl", "configfs", "hugetlbfs", "autofs", "binfmt_misc", "nsfs", "efivarfs", "rpc_pipefs", "selinuxfs"}
 _pseudo: tuple[float, frozenset[str]] = (0.0, frozenset())
+# What OneNAS writes under a hidden name until all of it is there: an upload, an email's attachment, a version that's put back,
+# a document from the editor (with eight letters of tempfile's own), a copy from another drive (with the number of its note:
+# organize.TMP), and the folder a scan is made searchable in. Stopped in the middle, it leaves that behind, where no list has it
+UNFINISHED = re.compile(r"\.onenas-(?:(upload|mail|restore|edit|binder)-[a-z0-9_]{8}|moving-\d+|(?!versions)[a-z0-9_]{8})")
 
 
 def excluded(name):
@@ -70,7 +74,7 @@ def pseudo_mounts() -> frozenset[str]:
     return _pseudo[1]
 
 
-def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), unfinished=None,
+def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), left=None,
          sorter: appfiles.Sorter | None = None):
     """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
     locked folders. volumes: the names of the volumes added beside the main folder, in their order.
@@ -83,9 +87,8 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), un
     unread: a dict that is given what couldn't be read, each with why: a folder that couldn't be listed (its
     rights were changed, a share or a failing disk didn't answer), a file that couldn't be looked at. Passed
     over without a word, all that's in there would look deleted to whoever asked for the files.
-    unfinished: a list that is given the copies of moves that it meets (organize.TMP).
+    left: a set that is given where something of OneNAS's own is that isn't finished (UNFINISHED). Nor is that among the files.
     sorter: takes out programs' own folders and files (appfiles.py)."""
-    from . import organize
     base = config.DATA_ROOT
     pseudo = pseudo_mounts()
     first: dict[tuple[int, int], str] = {}          # the folders indexed as what they are, by their numbers on the disk ("": the main one)
@@ -134,8 +137,8 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), un
             here = "" if dirpath == base else os.path.relpath(dirpath, base).replace(os.sep, "/") + "/"
             if not here or here.split("/")[0] in volumes:
                 dirnames[:] = [d for d in dirnames if not ((here or d in volumes) and again(here + d))]
-        if unfinished is not None:
-            unfinished += [os.path.join(dirpath, d) for d in dirnames if d.startswith(organize.TMP)]
+        if left is not None:
+            left.update(os.path.relpath(os.path.join(dirpath, n), base) for n in (*dirnames, *filenames) if UNFINISHED.fullmatch(n))
         dirnames[:] = [d for d in dirnames if not excluded(d) and not config.library_dir(d)]
         if dirpath == base or (os.path.dirname(dirpath) == base and os.path.basename(dirpath) in volumes):
             dirnames[:] = [d for d in dirnames if not system_top(d)]
@@ -353,7 +356,7 @@ def scan(conn, sub=None):
     top = os.path.join(root, sub) if sub else root
     batch: list[tuple[str, str, str | None, int, datetime]] = []
     count = 0
-    from . import changes, db, locked, organize, storage
+    from . import changes, db, locked, storage
     storage.wait_for_look(conn)          # which disk is in each volume's place: asked when OneNAS has just started
     early = storage.unsure(storage.configured(conn))
     away = storage.offline(conn)
@@ -382,7 +385,7 @@ def scan(conn, sub=None):
         skip |= twice
 
         unread: dict[str, str] = {}
-        unfinished: list[str] = []
+        left: set[str] = set()
         inside = 0                  # files met in the main folder itself, not on a volume added beside it
 
         shut: set[str] = set()      # folders locked since this began
@@ -407,7 +410,7 @@ def scan(conn, sub=None):
             for f in lately():
                 locked.forget(conn, f)
         closed = [v for v in vols if v not in away and locked.is_locked(conn, v)]
-        for full, st in walk(top, skip, vols, twice, unread, closed, unfinished, sorter):
+        for full, st in walk(top, skip, vols, twice, unread, closed, left, sorter):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
@@ -420,7 +423,6 @@ def scan(conn, sub=None):
         if batch:
             put()
         cur.execute("ANALYZE scan_seen")
-        organize.clear_unfinished(conn, unfinished)
         roads = still_shut(conn, twice)
         note_locked_roads(conn, roads)
         forget_twice(conn, twice, bool(sub), roads)
@@ -484,6 +486,7 @@ def scan(conn, sub=None):
     if not sub:
         storage.read_in(conn, away)
         note_scan(conn, count, removed, took)
+        note_unfinished(conn, left)
         if early:            # they were passed by, and may well be there: again as soon as that's known, not in an hour
             db.set_state(conn, "scan_requested", "1")
         db.set_state(conn, "app_files", json.dumps(sorter.report()) if sorter else None)
@@ -754,6 +757,17 @@ def forget_twice(conn, twice: set[str], part: bool = False, roads: Iterable[str]
     known = main_twice(conn)
     if (twice - known) if part else (twice != known):
         db.set_state(conn, "main_twice", json.dumps(sorted(twice | known if part else twice)))
+
+
+def note_unfinished(conn, left: set[str]) -> None:
+    """Writes down where a full scan passed by something of OneNAS's own that isn't finished. Most is being written at this
+    moment. What isn't any more is for the web container to put away (files.clear_unfinished): the worker may only read."""
+    from . import db
+    db.set_state(conn, "unfinished", json.dumps(sorted(left)[:1000]) if left else None)
+
+
+def unfinished(conn) -> list[str]:
+    return sorted(_noted(conn, "unfinished"))
 
 
 def note_scan(conn, files: int, removed: int, seconds: float) -> None:

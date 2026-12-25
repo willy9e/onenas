@@ -613,7 +613,7 @@ def test_a_new_drive_gets_its_first_file(nas, monkeypatch):
 def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch):
     """The files are where they were. What was copied by then is on that drive, hidden, and in the way of nobody but whoever wonders
     what the drive is full of: it goes when the drive is back. Not what a move that's still going on is copying there."""
-    from onenas import organize
+    from onenas import db, files, organize
     ids = _box("C/Box")
     known = {i: _about(i) for i in ids}
     os.makedirs(_full(f"{DISK}/To"))
@@ -635,6 +635,9 @@ def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch):
     note = _rows("INSERT INTO moving (what, from_path, to_path) VALUES ('folder', 'C/Else', %s) RETURNING id", f"{DISK}/To/Else")[0]["id"]
     os.makedirs(_full(f"{DISK}/To/{organize.TMP}{note}/Else"))
     _scan()
+    monkeypatch.setattr(files, "UNFINISHED_DAYS", 0)
+    with db.connect() as c:                     # the scan says where it is, and the web container puts it into the Trash
+        files.clear_unfinished(c)
     assert _places()[1] == [f"{organize.TMP}{note}"] and left != f"{organize.TMP}{note}"
     _settle(monkeypatch)
     assert _places()[1] == [] and [_at(f"C/Box/{f}.jpg") for f in ("a", "Deep/b", "c")] == ids and {i: _about(i) for i in ids} == known
