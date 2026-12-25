@@ -441,13 +441,16 @@ def _drop_chip_model() -> None:
 def chip_model() -> None:
     """Download the chip's model when the chip is wanted and it isn't here (asked for from Settings, and
     looked at again every minute by the pages: an update can bring the need for it). Once the chip is off, one
-    that's here all the same goes: up to 0.23.14 it was downloaded again while the chip was being turned off."""
+    that's here all the same goes: up to 0.23.14 it was downloaded again while the chip was being turned off.
+    So does the one for a worker that then couldn't be built for the chip: the chip is off as before, and the page
+    has nothing to turn off."""
     with _starting:
-        if _chip_get["running"]:
+        if not _chip_asked():
+            if _chip_file("chip-status") in ("off", "failed"):
+                _chip_get["stop"] = True          # the build can fail while the model is still coming
+                _drop_chip_model()
             return
-        if _chip_file("chip-status") == "off" and not _chip_file("chip-request"):
-            return _drop_chip_model()
-        if time.time() - _chip_get["at"] < 300 or not _chip_asked() or not ready() or chip_ready():
+        if _chip_get["running"] or time.time() - _chip_get["at"] < 300 or not ready() or chip_ready():
             return                        # (a download that failed is tried again after five minutes)
         _chip_get.update(running=True, done=0, error=None, at=time.time(), stop=False)
 

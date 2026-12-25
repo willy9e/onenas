@@ -977,6 +977,32 @@ def test_a_chip_model_that_didnt_come_is_fetched_once_the_chip_is_built(cl, chip
     assert _updater(chip, "building", "openvino") == [[], ["vision_model.onnx"]] and line.sent == 10
 
 
+@pytest.mark.parametrize("when", [None, 4], ids=["here", "still coming"])
+def test_a_worker_that_couldnt_be_built_for_the_chip_leaves_no_model(cl, chip, monkeypatch, when):
+    """The page says that nothing changed and offers to try it again, not to turn it off: the 350 MB stayed for good."""
+    from onenas import pictures
+
+    def failed():
+        (chip / "chip-request").unlink(missing_ok=True)
+        (chip / "chip-status").write_text("failed")
+        pictures.chip_model()
+    line = Line(monkeypatch, WHOLE, {when: failed})
+    _ok(cl.post("/api/pictures/chip", json={"on": True}))
+    assert _settled() == ([] if when else ["vision_model.onnx"])
+    failed()
+    assert _settled() == [] and line.sent == (when + 1 if when else 10) and pictures._chip_get["error"] is None
+    assert cl.get("/api/pictures/chip").json() == {"there": True, "on": False, "building": False, "failed": True, "test": None}
+    # tried again, it's fetched for the worker that's being built, and stays when that one is
+    pictures._chip_get["at"] -= 0 if when else 301
+    line = Line(monkeypatch, WHOLE, {})
+    _ok(cl.post("/api/pictures/chip", json={"on": True}))
+    assert _settled() == ["vision_model.onnx"] and _updater(chip, "building", "openvino") == [["vision_model.onnx"]] * 2 and line.sent == 10
+    # one that couldn't be built without the chip goes on with it, and needs the model (.env, which the pages started with, has it)
+    monkeypatch.setenv("PHOTO_CHIP", "openvino")
+    failed()
+    assert _settled() == ["vision_model.onnx"]
+
+
 @pytest.mark.parametrize("which", ["photo search", "search by meaning"])
 def test_a_download_thats_cut_off_leaves_nothing_behind(monkeypatch, tmp_path, which):
     """The part that had come stayed, up to 137 MB, until somebody tried again."""
