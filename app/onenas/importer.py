@@ -181,9 +181,12 @@ def _why(ex: Exception) -> str:
 
 # ---------------------------------------------------------------- where each file goes, and its date
 def kind_of(paths: list[str]) -> str:
-    joined = "\n".join(paths[:2000]).lower()
-    if "takeout/" in joined or "google photos/" in joined:
+    """Whose export this is. Google's has Takeout at its top (in an unpacked one _folder sees to that), or is the folder
+    Google Photos by itself. A folder of one of those names further in used to make it Google's as well: Apple's
+    export, with an old Takeout that somebody keeps in their iCloud Drive, went to "Imports/Google iCloud Drive"."""
+    if any(p.replace("\\", "/").lstrip("/")[:14].lower().startswith(("takeout/", "google photos/")) for p in paths):
         return "google"
+    joined = "\n".join(paths[:2000]).lower()
     if "icloud" in joined or "photo details.csv" in joined:
         return "icloud"
     return "other"

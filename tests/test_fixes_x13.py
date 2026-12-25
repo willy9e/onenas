@@ -122,7 +122,7 @@ def test_a_json_of_somebodys_own_comes_along_from_icloud_too(imp):
     assert st["state"] == "done" and not st["errors"], st
     assert _tree("Photos", "Imports") == ["Imports/My things/notes/metadata.json", "Imports/iCloud Drive/Projects/config.json", "Imports/iCloud/Shared Albums/AlbumInfo.json"]
     assert st["message"] == "Imported 3 files; 0 were already on the NAS"
-    # an old Takeout kept in there makes the whole export count as Google's, and is somebody's own all the same
+    # an old Takeout kept in there used to make the whole export count as Google's, and was somebody's own all the same
     assert importer.target(f"{part}/iCloud Drive/old/Takeout/Google Photos/y.json", "google", None)
     assert importer.target("Downloads/Takeout 2/Google Fotos/Fotos von 2019/metadata.json", "google", None) is None
     # Apple's list goes by the photos' names, and has nothing to do with a .json that's called after one

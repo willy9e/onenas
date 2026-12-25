@@ -224,3 +224,35 @@ def test_a_folder_somebody_made_for_what_they_unpacked_can_be_picked(imp):
     # a file that's called Takeout is a file
     st = _run(c, [_unpack("Loose", {"Takeout": "no folder", "b.txt": "b"})])
     assert st["state"] == "done" and _tree("Imports/Loose") == ["Imports/Loose/Takeout", "Imports/Loose/b.txt"], (st, _tree("Imports"))
+
+
+# ---------------------------------------------------------------- whose export it is
+@pytest.mark.parametrize("unpacked", [False, True])
+def test_an_old_takeout_in_icloud_drive_doesnt_make_the_export_googles(imp, unpacked):
+    """A folder called Takeout or Google Photos, however deep, made an export Google's. Apple's, with an old Takeout
+    that somebody keeps in their iCloud Drive, went to "Imports/Google iCloud Drive"."""
+    files = {"iCloud Drive/Taxes/2023.txt": "t", "iCloud Drive/Old backups/Takeout/Keep/note.txt": "n", "iCloud Drive/Old backups/Google Photos/list.txt": "l"}
+    src = _unpack("iCloud Drive Part 1 of 2", files) if unpacked else _pack("iCloud Drive Part 1 of 2.zip", files)
+    st = _run(imp, [src])
+    assert st["state"] == "done" and not st["errors"], st
+    got = _tree("Photos", "Imports")
+    assert got == ["Imports/iCloud Drive/Old backups/Google Photos/list.txt", "Imports/iCloud Drive/Old backups/Takeout/Keep/note.txt",
+                   "Imports/iCloud Drive/Taxes/2023.txt"], f"they went to {got}"
+
+
+def test_a_takeout_at_the_top_of_somebodys_drive_is_a_folder_of_theirs(imp):
+    """Google saves an export to Drive, if asked to, in a folder called Takeout: right inside the one that's picked here."""
+    st = _run(imp, [_unpack("iCloud Drive", {"Takeout/Keep/note.txt": "n", "Taxes/2023.txt": "t"})])
+    assert st["state"] == "done" and not st["errors"], st
+    got = _tree("Photos", "Imports")
+    assert got == ["Imports/iCloud Drive/Takeout/Keep/note.txt", "Imports/iCloud Drive/Taxes/2023.txt"], f"they went to {got}"
+
+
+def test_a_folder_of_ones_own_with_an_old_takeout_deep_inside_isnt_googles_either(imp):
+    """It was copied to "Imports/Google Backups", all of it. It's a folder like any other: what's in it is on the NAS."""
+    c = imp
+    _unpack("Backups", {"2019/Takeout/Keep/note.txt": "n", "letters/a.txt": "a"})
+    _read()
+    st = _run(c, ["Y2/Backups"])
+    assert st["state"] == "done" and _tree("Photos", "Imports") == [], (st, _tree("Photos", "Imports"))
+    assert st["message"] == "Imported 0 files; 2 were already on the NAS (2 of them only in the folder you picked: keep that)"
