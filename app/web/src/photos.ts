@@ -279,7 +279,8 @@ export const photoTile = (a: Photo) => { const live = a.live && pref("photos.liv
 // Live Photos, like on an iPhone: hover a tile (or press and hold on a phone) to play its motion.
 // The clip loads only then, so a grid of Live Photos costs nothing until you look at one.
 export function livePlay(el: HTMLElement | null, sound: boolean) {
-  const src = el && (el.dataset.liveSrc || (el.dataset.live && `/api/immich/video/${el.dataset.live}`));
+  // `preview`: for the NAS's activity log, which has a file that's asked for as one somebody opened
+  const src = el && ((el.dataset.liveSrc && `${el.dataset.liveSrc}?preview=1`) || (el.dataset.live && `/api/immich/video/${el.dataset.live}`));
   if (!src || el.querySelector("video.livevid")) return;
   const v = Object.assign(document.createElement("video"), { className: "livevid", muted: !sound, playsInline: true, src });
   v.setAttribute("playsinline", ""); v.onerror = () => liveStop(el);

@@ -260,8 +260,8 @@ def _to_record(request, path):
 def _record_open(item_id, request):
     with db.connect() as c:
         row = c.execute("SELECT path FROM items WHERE id=%s", (item_id,)).fetchone()
-    if row:
-        activity.log("download", f"Opened {row['path']}", request, dedupe=600)
+    if row:         # a picture that plays under the mouse asks for the file too, and says so (livePlay in photos.ts): nobody opened it
+        activity.log("download", f"{'Played a preview of' if request.query_params.get('preview') else 'Opened'} {row['path']}", request, dedupe=600)
 
 
 def _refresh_settings(max_age):

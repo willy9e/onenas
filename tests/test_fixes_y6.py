@@ -150,6 +150,21 @@ def test_a_files_picture_plays_only_where_the_options_for_photos_and_videos_say_
     assert '{ k: "photos.autoplay", label: "Videos", opts: yes("Play a preview when you hover", "Don\'t") }' in opts
 
 
+def test_what_plays_under_the_mouse_isnt_in_the_activity_log_as_a_file_somebody_opened(nas):
+    """Where the options let a video or a Live Photo play on its picture, the mouse resting there fetches the file, and the
+    activity log had each of them as "Opened Movies/Film.mp4", though nobody had opened it. It says what it was now. It
+    still says that the file was sent: anyone could ask for a whole file that way, and the log would know nothing of it."""
+    # one place plays them all: in Browse, Search, Photos, and in a Live Photo's own details
+    play = _between(_page("photos.ts"), "export function livePlay(", "\n}\n")
+    assert "const src = el && ((el.dataset.liveSrc && `${el.dataset.liveSrc}?preview=1`) || (el.dataset.live && `/api/immich/video/${el.dataset.live}`));" in play
+    film = _copy("Y6/Film.mp4", b"0123456789")
+    log = lambda: [r["detail"] for r in nas.get("/api/activity?kind=download").json()["rows"]]
+    r = nas.get(f"/api/file/{film}?preview=1", headers={"Range": "bytes=0-"})            # as a <video> asks
+    assert r.status_code == 206 and r.content == b"0123456789" and log() == ["Played a preview of Y6/Film.mp4"]
+    # and opening it right after is a line of its own, as it always was
+    assert nas.get(f"/api/file/{film}").status_code == 200 and log() == ["Opened Y6/Film.mp4", "Played a preview of Y6/Film.mp4"]
+
+
 # ---------------------------------------------------------------- Rules: a rule's form closed before its count is in
 def test_a_rules_count_of_matching_files_goes_to_its_own_form_or_nowhere():
     """A rule's form says how many files its pattern matches, a moment after the typing and when the NAS has looked. Closed
