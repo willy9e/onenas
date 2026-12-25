@@ -198,8 +198,11 @@ def test_the_players_bar_blurs_a_marked_cover_and_the_lock_screen_gets_none():
     made = re.search(r"const q = d\.files\.map\(\(f\): Item => \(\{ id: f\.id, [^\n]*, sensitive: d\.sensitive \|\| f\.sensitive \}\)\);", listen)
     assert made, "what plays doesn't say that its cover is marked"
     play = _between(_page("music.ts"), "export function playQueue(", "\n}\n")
-    veiled = re.search(r'const veiled = !!x\.sensitive && pref\("photos\.sensitive"\) === "blur", cover = `<img src="/api/library/cover/\$\{x\.id\}" alt="" data-fallback="♪">`;', play)
+    veiled = re.search(r'const sens = x\.sensitive \? pref\("photos\.sensitive"\) : "show", veiled = sens === "blur";\n', play)
     assert veiled, "the bar shows a marked cover sharp"
+    # an account that hides them asks for none: a browser that has it from before, when it was shown, would draw that one
+    assert 'const cover = sens === "hide" ? `<span class="badge-ext">♪</span>` : `<img src="/api/library/cover/${x.id}" alt="" data-fallback="♪">`;' in play
+    assert 'return sens === "blur" ? `<span class="sens">${img}</span>` : img;' in _page("items.ts") and 'sens !== "hide" &&' in _page("items.ts")      # as in a list
     # blurred until tapped, as a file's picture in a list (.tn .sens in app.css, and the tap in photos.ts): nothing new to style
     bar = re.search(r'part\("\.pcov"\)\.innerHTML = player\.book \? `<span class="mucover tn">\$\{veiled \? `<span class="sens" style="[^"]*">\$\{cover\}</span>` : cover\}</span>` : coverHTML\(x\.id\);', play)
     assert bar and veiled.end() < bar.start()

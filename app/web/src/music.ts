@@ -150,8 +150,10 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
   part('[data-act="muShufToggle"]').setAttribute("aria-pressed", player.shuffle ? "true" : "false");
   const au = part<HTMLAudioElement>("audio");
   bar.classList.toggle("book", !!player.book); if (!player.book) au.playbackRate = 1;
-  // A book's cover that's marked sensitive is blurred until tapped for an account that blurs them, as a file's picture is in a list
-  const veiled = !!x.sensitive && pref("photos.sensitive") === "blur", cover = `<img src="/api/library/cover/${x.id}" alt="" data-fallback="♪">`;
+  // A book's cover that's marked sensitive is blurred until tapped for an account that blurs them, as a file's picture is in a list.
+  // One that hides them gets the sign for none: the NAS sends it no cover, but the browser may have kept one from before
+  const sens = x.sensitive ? pref("photos.sensitive") : "show", veiled = sens === "blur";
+  const cover = sens === "hide" ? `<span class="badge-ext">♪</span>` : `<img src="/api/library/cover/${x.id}" alt="" data-fallback="♪">`;
   part(".pcov").innerHTML = player.book ? `<span class="mucover tn">${veiled ? `<span class="sens" style="width:100%;height:100%">${cover}</span>` : cover}</span>` : coverHTML(x.id);
   part(".pmeta b").textContent = x.title || x.name.replace(/\.[^.]+$/, "");
   part(".pmeta span").textContent = [x.track_artist || x.artist, x.album].filter(Boolean).join(" · ");
