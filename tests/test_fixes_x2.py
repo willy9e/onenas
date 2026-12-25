@@ -265,3 +265,292 @@ def test_an_account_keeps_its_name_when_its_folder_cant_have_the_new_one(cl, mon
     assert cl.put(f"/api/accounts/{uid}", json={"name": "Bea"}).status_code == 200
     assert os.listdir(_full("Users")) == ["Bea"] and _known()["Users/Bea/diary.txt"] == (diary, ["keep"])
     assert by() == ["Bea", "Bea"] and _opens(*links)[:2] == [True, True]
+
+
+# ---------------------------------------------------------------- what's shared of a folder, and where that has gone
+def _key(who, folder):
+    r = who.post("/api/phone", json={"name": "Phone", "folder": folder})
+    assert r.status_code == 200, r.text
+    return r.json()["key"]
+
+
+def _sends(key, name):
+    return _anyone().post("/api/send", params={"name": name}, content=b"sent", headers={"Authorization": f"Bearer {key}"})
+
+
+def _shows(share, name):
+    r = _anyone().get(share)
+    return r.status_code == 200 and name in r.text
+
+
+def _all_that_goes_by_it(cl, folder, kid):
+    """Everything that can point to a folder: shared with an account, two links, a phone, an account that's kept to it, and what
+    looks in it or files into it. What has to hold for it, wherever it is by now."""
+    assert cl.post("/api/shared/folders", json={"path": folder, "users": [kid]}).status_code == 200
+    links, key = _links(cl, folder), _key(cl, f"{folder}/Phone")
+    _account(cl, "Gran", "viewer", folders=[folder])
+    assert cl.post("/api/saved", json={"name": "Trips", "params": {"folder": folder}}).status_code == 200
+    assert cl.post("/api/albums", json={"name": "Trips", "smart": {"folder": f"{folder}/Sub"}}).status_code == 200
+    assert cl.post("/api/rules", json={"name": "Tickets", "pattern": "ticket", "target_folder": f"{folder}/Tickets"}).status_code == 200
+    assert cl.post("/api/rules", json={"name": "Boarding", "field": "path", "pattern": f"{folder}/New/", "category": "Travel"}).status_code == 200
+    assert cl.post("/api/automations", json={"name": "Tickets", "match": {"pattern": "ticket", "folder": folder}, "actions": {"folder": f"{folder}/Tickets"}}).status_code == 200
+    assert cl.put("/api/prefs", json={"scan.folder": folder, "browse.start": folder, "dupes.exclude": ["Backups", folder]}).status_code == 200
+    assert cl.put("/api/review/views", json=[{"name": "All"}, {"name": "Trips", "src": folder.lower()}]).status_code == 200
+    assert cl.put("/api/settings", json={"exclude_folders": ["Backups", f"{folder}/Raw"]}).status_code == 200
+    return links, key
+
+
+def _pointed_to(cl):
+    return {"shared": [r["path"] for r in _rows("SELECT path FROM folder_shares ORDER BY path")],
+            "share": [r["path"] for r in _rows("SELECT path FROM shares WHERE revoked_at IS NULL ORDER BY path")],
+            "upload": [r["folder"] for r in _rows("SELECT folder FROM upload_links WHERE revoked_at IS NULL ORDER BY folder")],
+            "phone": [r["folder"] for r in _rows("SELECT folder FROM device_keys ORDER BY folder")],
+            "kept to": [a["folders"] for a in cl.get("/api/accounts").json() if a["name"] == "Gran"],
+            "saved": [x["params"]["folder"] for x in cl.get("/api/saved").json()],
+            "album": [r["folder"] for r in _rows("SELECT smart->>'folder' AS folder FROM albums ORDER BY id")],
+            "rule": [r["target_folder"] or r["pattern"] for r in cl.get("/api/rules").json()],
+            "automation": [(a["match"]["folder"], a["actions"]["folder"]) for a in cl.get("/api/automations").json()],
+            "options": [cl.get("/api/prefs").json()["prefs"][k] for k in ("scan.folder", "browse.start", "dupes.exclude")],
+            "view": [v.get("src") for v in cl.get("/api/review/views").json()], "left out": cl.get("/api/settings").json()["values"]["exclude_folders"]}
+
+
+def _all_at(folder):
+    return {"shared": [folder], "share": [folder], "upload": [folder], "phone": [f"{folder}/Phone"], "kept to": [[folder]], "saved": [folder], "album": [f"{folder}/Sub"],
+            "rule": [f"{folder}/Tickets", f"{folder}/New/"], "automation": [(folder, f"{folder}/Tickets")], "options": [folder, folder, ["Backups", folder]],
+            "view": [None, folder], "left out": ["Backups", f"{folder}/Raw"]}
+
+
+@pytest.mark.parametrize("ask, body, now", [("rename", {"path": "Family/My_Trips", "name": "Travel"}, "Family/Travel"),
+                                            ("move", {"folders": ["Family/My_Trips"], "to": "Archive"}, "Archive/My_Trips")])
+def test_what_is_shared_of_a_folder_follows_it(cl, ask, body, now):
+    """Links, the people it's shared with, phones and the rest all kept the old name: they stopped, a phone made the old folder
+    again, and the next folder of that name was open to all of them."""
+    old = "Family/My_Trips"
+    boat, near = _file(f"{old}/boat.txt"), _file("Family/MyxTrips/near.txt")
+    _folder("Archive")
+    kid = _account(cl, "Kid", "viewer", folders=["Kids"])
+    (share, upload), key = _all_that_goes_by_it(cl, old, kid)
+    beside = _links(cl, "Family/MyxTrips")                                          # a name that's nearly that one
+    r = cl.post(f"/api/fs/{ask}", json=body)
+    assert r.status_code == 200 and os.path.isdir(_full(now)), r.text
+    assert cl.post(f"/api/shares/{_rows('SELECT max(id) AS id FROM shares')[0]['id']}/end").status_code == 200
+    _rows("UPDATE upload_links SET revoked_at = now() WHERE folder = 'Family/MyxTrips' RETURNING id")
+    assert _pointed_to(cl) == _all_at(now) and not _shows(beside[0], "near")
+    # and they work, without anybody doing anything about it
+    kids, grans = _signin("Kid"), _signin("Gran")
+    assert [w.get(f"/api/items/{boat}").status_code for w in (kids, grans)] == [200, 200] and _finds(kids) == _finds(grans) == [f"{now}/boat.txt"]
+    assert _shows(share, "boat.txt") and _opens(share, upload) == [True] * 3 and os.path.isfile(_full(f"{now}/new.txt"))
+    assert _sends(key, "day.txt").status_code == 200 and os.listdir(_full(f"{now}/Phone")) == ["day.txt"]
+    assert not os.path.exists(_full(old))
+    # a new folder of the old name is a new folder
+    diary = _file(f"{old}/diary.txt")
+    assert not _shows(share, "diary") and _shows(share, "boat.txt")
+    # and what was left out of the index in it still is: nobody finds it all of a sudden
+    _write(f"{now}/Raw/scan.txt"), _write(f"{now}/Rawer.txt")
+    _scan()
+    assert f"{now}/Rawer.txt" in _known() and f"{now}/Raw/scan.txt" not in _known()
+    assert [w.get(f"/api/items/{diary}").status_code for w in (kids, grans)] == [404, 404]
+    assert cl.get(f"/api/items/{near}").status_code == 200
+
+
+def test_a_move_that_is_recorded_twice_ends_no_link(cl, monkeypatch):
+    """When the database restarts right after something moved, both who moved it and who finds the note (organize.recover) record
+    it. What had gone along to the new place isn't what was there before, the second time."""
+    from onenas import organize
+    record, done = organize._record, organize._home_done
+    monkeypatch.setattr(organize, "_record", lambda *a, **more: (record(*a, **more), record(*a, **more)))
+    monkeypatch.setattr(organize, "_home_done", lambda *a: (done(*a), done(*a)))
+    uid = _account(cl, "Ann")
+    _file("Family/Trips/boat.txt"), _file("Family/note.txt", b"the note"), _file("Users/Ann/Trips/hers.txt")
+    ours, hers = _links(cl, "Family/Trips"), _links(_signin("Ann"), "Users/Ann/Trips")
+    assert cl.post("/api/shared/folders", json={"path": "Users/Ann/Trips", "users": [_account(cl, "Kid")]}).status_code == 200
+    assert cl.post("/api/fs/rename", json={"path": "Family/Trips", "name": "Travel"}).status_code == 200
+    assert cl.put(f"/api/accounts/{uid}", json={"name": "Bea"}).status_code == 200
+    assert _opens(*ours) == _opens(*hers) == [True] * 3 and _pointed_to(cl)["shared"] == ["Users/Bea/Trips"]
+    assert _rows("SELECT * FROM moving") == []
+
+
+def test_a_link_to_an_earlier_folder_is_none_to_the_next_of_its_name(cl):
+    """One that was deleted over the network, say, with its link still on. Another folder gets the name."""
+    _file("Family/Travel/old.txt")
+    kid = _account(cl, "Kid", "viewer", folders=["Kids"])
+    share, upload = _links(cl, "Family/Travel")
+    assert cl.post("/api/shared/folders", json={"path": "Family/Travel/Sub", "users": [kid]}).status_code == 200
+    os.rename(_full("Family/Travel"), _full("elsewhere"))
+    _scan()
+    boat = _file("Family/Trips/Sub/boat.txt")
+    mine = _links(cl, "Family/Trips")
+    assert cl.post("/api/fs/rename", json={"path": "Family/Trips", "name": "Travel"}).status_code == 200
+    assert _opens(share, upload) == [False] * 3 and _shows(mine[0], "Sub")
+    assert _signin("Kid").get(f"/api/items/{boat}").status_code == 404
+    assert [x["live"] for x in sorted(cl.get("/api/shares").json(), key=lambda x: x["id"])] == [False, True]
+
+
+def test_what_goes_into_a_private_folder_is_private(cl):
+    """An editor takes a folder into their own: the links and shares that others made of it end, theirs go along. A phone goes on
+    sending where it did, and so do rules: nobody else's files start to go into somebody's private folder."""
+    boat, note = _file("Family/Trips/boat.txt"), _file("Family/note.txt")
+    _account(cl, "Ann")
+    kid = _account(cl, "Kid", "viewer", folders=["Kids"])
+    ann = _signin("Ann")
+    theirs, key = _all_that_goes_by_it(cl, "Family/Trips", kid)
+    hers = _links(ann, "Family/Trips")
+    gran = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Gran")
+    assert ann.post("/api/shared/folders", json={"path": "Family/Trips", "users": [gran]}).status_code == 200
+    ones = [who.post("/api/shares", json={"item_id": note}).json()["url"] for who in (cl, ann)]
+    ones = [u[u.index("/s/"):] for u in ones]
+    assert ann.post("/api/fs/move", json={"folders": ["Family/Trips"], "item_ids": [note], "to": "Users/Ann"}).json() == {"moved": 2, "errors": []}
+    now = "Users/Ann/Trips"
+    at = _pointed_to(cl)
+    assert at["shared"] == at["upload"] == [now] and at["share"] == ["Users/Ann/note.txt", now] and at["kept to"] == [[now]]
+    assert at["phone"] == ["Family/Trips/Phone"] and at["rule"] == ["Family/Trips/Tickets", "Family/Trips/New/"] and at["automation"] == [("Family/Trips", "Family/Trips/Tickets")]
+    assert _opens(*theirs) == [False] * 3 and _shows(hers[0], "boat.txt") and _opens(*hers) == [True] * 3
+    assert [_shows(u, "note.txt") for u in ones] == [False, True]
+    assert _signin("Kid").get(f"/api/items/{boat}").status_code == 404
+    assert _signin("Gran").get(f"/api/items/{boat}").status_code == 200                      # with whom she shares it herself
+    assert _sends(key, "day.txt").status_code == 200 and os.listdir(_full("Family/Trips/Phone")) == ["day.txt"]
+    # and out of it again: hers go along
+    _folder("Archive")
+    assert ann.post("/api/fs/move", json={"folders": [now], "to": "Archive"}).json()["moved"] == 1
+    at = _pointed_to(cl)
+    assert at["shared"] == at["upload"] == ["Archive/Trips"] and _opens(*hers) == [True] * 3 and _opens(*theirs) == [False] * 3
+    assert "Ended 3 shares as Family/Trips became Users/Ann/Trips" in [r["detail"] for r in _rows("SELECT detail FROM activity")]
+
+
+def test_a_folder_goes_out_of_sight_of_who_shared_it(cl):
+    """What an account passed on of a folder ends with its own sight of it, and its phone doesn't get to send where it may not
+    itself. What it had made when it could, and can't see any more, is as it was."""
+    from onenas import db
+    trip, song = _file("Family/Trips/boat.txt"), _file("Attic/Songs/song.txt")
+    _folder("Archive"), _file("Users/Vic/Camera/a.jpg")
+    kid = _account(cl, "Kid", "viewer", folders=["Kids"])
+    vid = _account(cl, "Vic", "viewer", folders=["Family", "Attic"])
+    vic, kids = _signin("Vic"), _signin("Kid")
+    for f in ("Family/Trips", "Attic/Songs"):
+        assert vic.post("/api/shared/folders", json={"path": f, "users": [kid]}).status_code == 200
+    key = _key(vic, "Users/Vic/Camera")
+    assert cl.put(f"/api/accounts/{vid}", json={"folders": ["Family"]}).status_code == 200
+    sees = lambda: [kids.get(f"/api/items/{i}").status_code for i in (trip, song)]
+    assert sees() == [200, 200]
+    assert cl.post("/api/fs/move", json={"folders": ["Family/Trips", "Users/Vic/Camera"], "to": "Archive"}).json()["moved"] == 2
+    assert cl.post("/api/fs/rename", json={"path": "Attic", "name": "Loft"}).status_code == 200
+    assert sees() == [404, 200]
+    assert _sends(key, "b.jpg").status_code == 200 and os.listdir(_full("Users/Vic/Camera")) == ["b.jpg"] and os.listdir(_full("Archive/Camera")) == ["a.jpg"]
+    with db.connect() as c:
+        assert [r["path"] for r in c.execute("SELECT path FROM folder_shares")] == ["Loft/Songs"]
+
+
+def test_a_link_to_a_folder_in_the_trash_waits_for_it(cl):
+    _file("Family/Trips/boat.txt")
+    share, upload = _links(cl, "Family/Trips")
+    assert cl.post("/api/fs/trash", json={"folders": ["Family/Trips"]}).json()["trashed"] == 1
+    assert not _shows(share, "boat.txt") and _opens(share, upload)[2] is False and not os.path.exists(_full("Family/Trips"))
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/Family/Trips"]}).json()["errors"] == []
+    assert _shows(share, "boat.txt") and _opens(share, upload) == [True] * 3
+
+
+def test_a_link_to_one_file_follows_it(cl):
+    """Renamed, moved, filed by Review, renamed by Tidy names, moved by asking, and back again. And a link to a file that was
+    there before is none to the next one of its name."""
+    a, b = _file("Family/boat.txt", b"the boat", title="Boat"), _file("Family/plan.txt", b"the plan")
+    _folder("Archive")
+    link = cl.post("/api/shares", json={"item_id": a}).json()["url"]
+    gone = cl.post("/api/shares", json={"item_id": b}).json()["url"]
+    link, gone = (u[u.index("/s/"):] for u in (link, gone))
+    at = lambda: _rows("SELECT path FROM items WHERE id = %s", a)[0]["path"]
+    page = lambda u: _anyone().get(u).text
+
+    def followed(rel):
+        assert at() == rel and _rows("SELECT path FROM shares ORDER BY id")[0]["path"] == rel
+        return os.path.basename(rel) in page(link)
+    assert cl.post("/api/fs/rename", json={"item_id": a, "name": "ship.txt"}).status_code == 200 and followed("Family/ship.txt")
+    new = _file("Family/boat.txt", b"another boat")
+    assert "ship.txt" in page(link) and "boat.txt" not in page(link) and new
+    assert cl.post("/api/fs/move", json={"item_ids": [a], "to": "Archive"}).json()["moved"] == 1 and followed("Archive/ship.txt")
+    undo = _rows("SELECT max(id) AS id FROM moves")[0]["id"]
+    assert cl.post(f"/api/moves/{undo}/undo").status_code == 200 and followed("Family/ship.txt")
+    batch = cl.post("/api/rename/apply", json={"ids": [a], "pattern": "{title} trip"}).json()["batch"]
+    assert followed("Family/Boat trip.txt")
+    assert cl.post(f"/api/moves/batch/{batch}/undo").json()["done"] == 1 and followed("Family/ship.txt")
+    sid = _rows("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s, 'Family/ship.txt', 'Archive/Ships/ship.txt', 0.9) RETURNING id", a)[0]["id"]
+    assert cl.post(f"/api/suggestions/{sid}/approve").status_code == 200 and followed("Archive/Ships/ship.txt")
+    # the plan is deleted over the network, and the ship gets its name
+    os.remove(_full("Family/plan.txt"))
+    _scan()
+    assert cl.post("/api/fs/move", json={"item_ids": [a], "to": "Family"}).json()["moved"] == 1
+    assert cl.post("/api/fs/rename", json={"item_id": a, "name": "plan.txt"}).status_code == 200 and followed("Family/plan.txt")
+    assert _anyone().get(gone).status_code == 404
+    # in the Trash it stops, and it works when it's put back
+    assert cl.post("/api/fs/trash", json={"item_ids": [a]}).json()["trashed"] == 1 and "the ship" not in page(link)
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/Family/plan.txt"]}).json()["errors"] == [] and "plan.txt" in page(link)
+
+
+def test_what_is_locked_and_shared_goes_along_to_a_new_nas(cl):
+    """After a restore on another NAS, folders are told to be somewhere else there. Their files went along, but what was locked in
+    one was open to every account with the next scan, and the links to it were links to the other."""
+    from onenas import db
+    for rel in ("P1/one.txt", "P1/Safe/will.txt", "P2/two.txt", "Docs/three.txt"):
+        _file(rel)
+    kid = _account(cl, "Kid", "viewer", folders=["P1"])
+    one, two = (_links(cl, d)[0] for d in ("P1", "P2"))
+    for d in ("P1", "P2", "Docs"):
+        assert cl.post("/api/shared/folders", json={"path": d, "users": [kid]}).status_code == 200
+    assert cl.post("/api/locked", json={"path": "P1/Safe"}).status_code == 200
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", "1")
+    os.rename(_full("P1"), _full("tmp")), os.rename(_full("P2"), _full("P1")), os.rename(_full("tmp"), _full("P2")), os.rename(_full("Docs"), _full("Papers"))
+    pairs = [{"from": "P1", "to": "P2"}, {"from": "P2", "to": "P1"}, {"from": "Docs", "to": "Papers"}]
+    assert cl.post("/api/move/folder", json={"pairs": pairs}).status_code == 200
+    assert cl.get("/api/locked").json()["folders"] == ["P2/Safe"]
+    assert _shows(one, "one.txt") and _shows(two, "two.txt") and not _shows(one, "Safe")
+    assert [a["folders"] for a in cl.get("/api/accounts").json()] == [["P2"]] and _pointed_to(cl)["shared"] == ["P1", "P2", "Papers"]
+    assert cl.post("/api/move/ready").status_code == 200
+    _scan()
+    assert sorted(_known()) == ["P1/two.txt", "P2/one.txt", "Papers/three.txt"] and _finds(_signin("Kid")) == ["P1/two.txt", "P2/one.txt", "Papers/three.txt"]
+
+
+def test_what_goes_by_a_private_folder_follows_its_accounts_new_name(cl):
+    """What test_fixes_apart.py doesn't look at: who's kept to a folder in it, what looks in it, and a link of the owner's to an
+    earlier folder of the new name."""
+    uid = _account(cl, "Ann")
+    _file("Users/Ann/Trips/boat.txt")
+    kid = _account(cl, "Kid", "viewer", folders=["Kids"])
+    _folder("Users/Bea/Trips")
+    stale = _links(cl, "Users/Bea/Trips")
+    os.removedirs(_full("Users/Bea/Trips"))
+    _all_that_goes_by_it(cl, "Users/Ann/Trips", kid)
+    assert cl.put(f"/api/accounts/{uid}", json={"name": "Bea"}).status_code == 200
+    assert _pointed_to(cl) == {**_all_at("Users/Bea/Trips"), "view": [None, "Users/Bea/trips"]} and _opens(*stale) == [False] * 3
+
+
+def test_private_folders_stay_private_when_the_folder_they_are_in_gets_another_name(cl, monkeypatch):
+    """Users is a folder like any other to the owner, who called it People in Browse. The setting that says where the private
+    folders are kept the old name: all accounts found everything in all of them."""
+    from onenas import accounts, config
+    _account(cl, "Ann"), _account(cl, "Bob"), _account(cl, "Vic", "viewer")
+    diary, old = _file("Users/Ann/Diary/may.txt"), _file("Users/Ann/Diary/april.txt")
+    ann, bob = _signin("Ann"), _signin("Bob")
+    share, upload = _links(ann, "Users/Ann/Diary")
+    keys = [_key(ann, "Users/Ann/Camera"), _key(_signin("Vic"), "Users/Vic/Camera")]           # hers may send anywhere, Vic's only there
+    _folder("Family")
+    assert ann.post("/api/fs/trash", json={"item_ids": [old]}).json()["trashed"] == 1
+    past = lambda who: ("april.txt" in who.get("/api/trash").text, "april.txt" in who.get("/api/moves").text)
+
+    def private(top):
+        assert config.HOMES_FOLDER == top == cl.get("/api/settings").json()["values"]["homes_folder"]
+        assert bob.get(f"/api/items/{diary}").status_code == 404 and _finds(bob) == [] and past(bob) == (False, False)
+        assert bob.get("/api/browse", params={"path": f"{top}/Ann"}).status_code == 404
+        assert ann.get(f"/api/items/{diary}").status_code == 200 and f"{top}/Ann/Diary/may.txt" in _finds(ann) and past(ann) == (True, True)
+        assert [_sends(k, "day.jpg").json()["message"] for k in keys] == [f"Saved to {top}/Ann/Camera", f"Saved to {top}/Vic/Camera"]
+        return _opens(share, upload) == [True] * 3
+    assert private("Users")
+    assert cl.post("/api/fs/rename", json={"path": "Users", "name": "People"}).status_code == 200 and private("People")
+    assert cl.post("/api/fs/move", json={"folders": ["People"], "to": "Family"}).json()["moved"] == 1 and private("Family/People")
+    kin = "Kin of 1950..2026, " + "and all who came with them, " * 3 + "in one place"         # a long name, and with dots in it
+    assert cl.post("/api/fs/rename", json={"path": "Family", "name": kin}).status_code == 200 and private(f"{kin}/People")
+    _account(cl, "Cleo")
+    monkeypatch.setattr(config, "HOMES_FOLDER", "Users")            # OneNAS starts again, and hasn't read its settings yet
+    accounts.ensure_homes()
+    assert os.path.isdir(_full(f"{kin}/People/Cleo")) and not os.path.exists(_full("Users"))
+    # (as it was, for the next test)
+    assert cl.put("/api/settings", json={"homes_folder": "Users"}).status_code == 200 and config.HOMES_FOLDER == "Users"

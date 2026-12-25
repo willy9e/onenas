@@ -861,7 +861,7 @@ def _record(conn, m: dict[str, Any], again: bool = False, part: bool = False) ->
         # Not noted any more? The database went away meanwhile, and recover() was first. It may have seen only some of what
         # there was to see, so it's done again, but not said twice in History
         gone = not conn.execute("DELETE FROM moving WHERE id = %s RETURNING id", (m["id"],)).fetchone()
-        m.update(part=part, told=gone and bool(conn.execute("SELECT 1 FROM moves WHERE from_path = %s AND to_path = %s AND moved_at >= %s",
+        m.update(part=part, gone=gone, told=gone and bool(conn.execute("SELECT 1 FROM moves WHERE from_path = %s AND to_path = %s AND moved_at >= %s",
                                                             (src, dst, m["started_at"])).fetchone()))
         if _trashed(dst) and m["what"] != "aside":
             keep(conn, src, dst, again=again or gone)
@@ -891,6 +891,8 @@ def _after(conn, m: dict[str, Any]) -> None:
         files._drop_empty(os.path.join(files._root(), m["from_path"]))
     if m["what"] == "home":
         _home_done(conn, m)
+    if m["what"] in ("folder", "home"):
+        config.refresh(conn, max_age=0)         # some settings name a folder: the one with all private folders in it, say (accounts.folder_moved)
     if m.get("back"):                           # not before the index has the new place: a row a scan made for such a file is on its way there too
         files._finish_soon()
 
@@ -901,9 +903,12 @@ def _item_at(conn, item_id: int | None, path: str) -> None:
     tags stays. seen_at says "touched just now": a scan that's under way would forget it otherwise (scanner.scan)."""
     if item_id is None:
         return
+    was = conn.execute("SELECT path FROM items WHERE id = %s", (item_id,)).fetchone()
     conn.execute("DELETE FROM items WHERE path = %s AND id <> %s AND EXISTS (SELECT 1 FROM items WHERE id = %s)", (path, item_id, item_id))
     conn.execute(f"UPDATE items SET path = %s, name = %s, {NEW_ENDING}, seen_at = now(), updated_at = now() WHERE id = %s",
                  (path, os.path.basename(path), ending(path), ending(path), item_id))
+    if was and was["path"] != path and conn.execute("SELECT 1 FROM shares WHERE path IN (%s, %s) LIMIT 1", (was["path"], path)).fetchone():
+        accounts.shares_moved(conn, {was["path"]: path})
 
 
 def _add_move(conn, m: dict[str, Any]) -> None:
@@ -932,8 +937,9 @@ def move_rows(conn, old: str, new: str, stay: Iterable[int] = ()) -> int:
     waiting = follow(conn, old, new)
     conn.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now(), updated_at = now() WHERE path LIKE %s AND id <> ALL(%s)",
                  (new, len(old) + 1, _at_or_in(old)[1], list(stay)))
-    for col in ("from_path", "to_path", "target"):
-        conn.execute(f"UPDATE moving SET {col} = %s || substr({col}, %s) WHERE {col} = %s OR {col} LIKE %s", (new, len(old) + 1, *_at_or_in(old)))
+    for col in ("from_path", "to_path", "target"):      # (the old name of a private folder is what that note is there to say: _home_done)
+        conn.execute(f"UPDATE moving SET {col} = %s || substr({col}, %s) WHERE ({col} = %s OR {col} LIKE %s) AND NOT (what = 'renamed' AND %s)",
+                     (new, len(old) + 1, *_at_or_in(old), col == "from_path"))
     return waiting
 
 
@@ -955,18 +961,21 @@ def _did_folder(conn, m: dict[str, Any]) -> None:
     conn.execute("DELETE FROM items d WHERE d.path LIKE %s AND EXISTS (SELECT 1 FROM items i WHERE i.path = %s || substr(d.path, %s) AND i.id <> ALL(%s))",
                  (_at_or_in(new)[1], old, len(new) + 1, stay))
     m["back"] = move_rows(conn, old, new, stay)
+    if m["what"] == "folder" and not m["gone"]:         # once: a second time, what went along to the new place would be taken for what was there before
+        accounts.folder_moved(conn, {old: new})
 
 
 def _did_home(conn, m: dict[str, Any]) -> None:
     """An account's own folder has its new name. More than the index goes by that, and it isn't lost either when this ends here."""
     _did_folder(conn, m)
-    conn.execute("INSERT INTO moving (what, from_path, to_path) VALUES ('renamed', %s, %s)", (m["from_path"], m["to_path"]))
+    if not m["gone"]:
+        conn.execute("INSERT INTO moving (what, from_path, to_path) VALUES ('renamed', %s, %s)", (m["from_path"], m["to_path"]))
 
 
 def _home_done(conn, m: dict[str, Any]) -> None:
     with conn.transaction():
-        accounts._home_renamed(conn, m["from_path"], m["to_path"])
-        conn.execute("DELETE FROM moving WHERE what = 'renamed' AND from_path = %s AND to_path = %s", (m["from_path"], m["to_path"]))
+        if conn.execute("DELETE FROM moving WHERE what = 'renamed' AND from_path = %s AND to_path = %s RETURNING id", (m["from_path"], m["to_path"])).fetchone():
+            accounts._home_renamed(conn, m["from_path"], m["to_path"])
 
 
 def _unlist(conn, m: dict[str, Any]) -> None:
