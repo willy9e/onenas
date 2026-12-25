@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -162,9 +163,10 @@ def photo_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = ""):
         return {"enabled": True, "items": [], "next": None, "error": f"Couldn't reach Immich ({type(e).__name__})"}
 
 
-# How many rows the NAS's own Photos reads to fill one page of 120: a few pages ahead, then on in longer reaches, and
-# where it stops for one request. Whole pages, each of them.
-NAS_READS = (2400, 24_000, 120_000)
+# How many rows the NAS's own Photos reads at a time to fill one page of 120: a few pages ahead, then further. Whole
+# pages, both of them. And for how many seconds it reads on: a request can't go on for as long as a slow NAS needs for
+# a hundred thousand rows, as the iPhone app takes half a minute's silence for a NAS that's off.
+NAS_READS, NAS_SECONDS = (2400, 24_000), 5.0
 
 
 @router.get("/api/photos/nas")
@@ -173,7 +175,7 @@ def nas_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = "", screensh
     Immich, or when its options say to show the NAS's own. A Live Photo is one thing here, as in Immich:
     the photo, which carries its short video's id."""
     from .. import sensitive
-    size, (ahead, far, most) = 120, NAS_READS
+    size, (ahead, far) = 120, NAS_READS
     where = ["kind = ANY(%s)", "path NOT LIKE '\\_to\\_delete/%%'"]
     params: list[Any] = [["video"] if kind == "videos" else ["image"] if kind == "photos" else ["image", "video"]]
     if not screenshots:
@@ -188,26 +190,29 @@ def nas_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = "", screensh
                               mtime::timestamp) AS taken
               FROM items WHERE {' AND '.join(where)}{sc}{sensitive.sql()}
               ORDER BY taken DESC NULLS LAST, id DESC LIMIT %s OFFSET %s"""
-    with conn() as c:
+    with conn() as c, c.transaction():
         # Without the Live Photos' videos a page can be left with little or nothing: nearly every video from a phone is
         # one. It goes on into the pages after it until it's full, and `next` is the first one it didn't get to. (Reading
         # rows ahead costs next to nothing beside putting the library in order, which each request does again.)
         # Right after a big copy from a phone, thousands of those videos stand in a row ahead of every photo, dated by
         # the day of the copy until they're read. Then it reads on, further at a time: a first page with nothing on it
-        # is all that Home asks for.
+        # is all that Home asks for. The files are still coming in then: read as they were at one moment, or each file
+        # that's new since the last read moves the rest along, and a photo is there twice.
+        c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         items: list[dict[str, Any]] = []
-        more, read = True, 0
-        while more and len(items) < size and read < most:
-            reach = far if read else ahead
+        more, reach, until = True, ahead, time.monotonic() + NAS_SECONDS
+        while more and len(items) < size and (reach == ahead or time.monotonic() < until):
             rows = c.execute(sql, [*params, *sp, reach + 1, (page - 1) * size]).fetchall()
             for at in range(0, reach, size):
                 if at % 600 == 0:                   # a few pages' at once: much quicker than one page's at a time
+                    if reach != ahead and time.monotonic() >= until:
+                        break
                     halves = _live_halves(c, rows[at:at + 600])
                 items += [r for r in rows[at:at + size] if r["id"] not in halves]
                 page, more = page + 1, len(rows) > at + size
                 if len(items) >= size or not more:
                     break
-            read += reach
+            reach = far
         _live_pairs(c, items)
     return {"items": items, "next": page if more else None}
 

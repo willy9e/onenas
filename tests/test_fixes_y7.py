@@ -1302,16 +1302,52 @@ def test_the_first_page_of_photos_isnt_empty_behind_a_big_copys_short_videos(cl)
     assert cl.get("/api/photos/nas?page=2").json()["items"][0]["name"] == "IMG_002600.HEIC"         # behind 2,480 videos still
 
 
-def test_photos_reads_on_only_so_far_for_one_page(cl, monkeypatch):
-    """A copy with more short videos in a row than that: the page is short or empty and names the next, as before, and
-    whoever asks on gets every photo once."""
+def test_photos_reads_on_only_for_so_long_for_one_page(cl, monkeypatch):
+    """A slow NAS, and more short videos in a row than it gets through in a few seconds: the page is short or empty and
+    names the next, as before, and whoever asks on gets every photo once. A request that went on for as long as it takes
+    would be given up by the iPhone app after half a minute, each time anew."""
     from onenas.routes import photos
-    monkeypatch.setattr(photos, "NAS_READS", (240, 480, 960))            # a page's pages ahead, a longer reach, and where it stops
-    _live_photos(1500)
+    real, now = photos._live_halves, [0.0]
+
+    def slowly(c, rows):
+        now[0] += 1
+        return real(c, rows)
+    monkeypatch.setattr(photos, "_live_halves", slowly)
+    monkeypatch.setattr(photos, "time", type("Clock", (), {"monotonic": staticmethod(lambda: now[0])}))
+    monkeypatch.setattr(photos, "NAS_READS", (600, 1200))
+    monkeypatch.setattr(photos, "NAS_SECONDS", 2.0)                      # it gets through 600 files in a second
+    _live_photos(3000)
     r = cl.get("/api/photos/nas").json()
-    assert r["items"] == [] and r["next"] == 11                 # 240 rows, then 480 and 480 more: ten pages of 120
+    assert r["items"] == [] and r["next"] == 11                 # 1,200 rows, ten pages of 120, in its two seconds
+    monkeypatch.setattr(photos, "NAS_SECONDS", 0.0)             # however slow it is, each request gets some way further
+    assert cl.get("/api/photos/nas").json()["next"] == 6
     names = [n for page in _pages(cl) for n in page]
-    assert len(names) == 1500 == len(set(names)) and not [n for n in names if n.endswith(".MOV")]
+    assert len(names) == 3000 == len(set(names)) and not [n for n in names if n.endswith(".MOV")]
+
+
+@pytest.mark.parametrize("change", ["more files come in", "a video is read"])
+def test_a_page_of_photos_read_while_files_come_in_has_each_photo_once(cl, monkeypatch, change):
+    """The page is read in two goes here, and the copy is still going on: a file that came in between the two moved all the
+    others along by one, so the last photos of the first go were the first of the second as well."""
+    from onenas.routes import photos
+    real, reads = photos._live_halves, []
+    monkeypatch.setattr(photos, "NAS_READS", (600, 1200))
+    _live_photos(700)
+    _rows("UPDATE items SET mtime = '2026-12-01T10:00:00+00:00' WHERE ext = '.mov' AND id IN (SELECT id FROM items WHERE ext = '.mov' ORDER BY id LIMIT 550) RETURNING id")
+    _rows("""INSERT INTO items (path, name, ext, size, mtime, status)
+             SELECT 'Phone/today ' || n || '.jpg', 'today ' || n || '.jpg', '.jpg', 1, timestamptz '2026-12-01T09:59:00+00:00' - n * interval '1 second', 'done'
+             FROM generate_series(1, 90) n RETURNING id""")       # 50 of these are in the first 600 rows, 40 in the next
+
+    def meanwhile(c, rows):
+        reads.append(len(rows))
+        if len(reads) == 1:
+            _rows("INSERT INTO items (path, name, ext, size, mtime, status) SELECT 'Phone/new ' || n || '.mov', 'new ' || n || '.mov', '.mov', 1, '2026-12-02T09:00:00+00:00', 'new' "
+                  "FROM generate_series(1, 20) n RETURNING id" if change == "more files come in" else
+                  "UPDATE items SET mtime = '2020-01-01T00:00:00+00:00' WHERE id IN (SELECT id FROM items WHERE ext = '.mov' ORDER BY id LIMIT 20) RETURNING id")
+        return real(c, rows)
+    monkeypatch.setattr(photos, "_live_halves", meanwhile)
+    names = [p["name"] for p in cl.get("/api/photos/nas").json()["items"]]
+    assert len(reads) > 1 and names[:90] == [f"today {n}.jpg" for n in range(1, 91)] and len(names) == len(set(names))
 
 
 # ---------------------------------------------------------------- earlier versions: one that can't be put back
