@@ -60,6 +60,12 @@ def test_a_label():
     assert shipping.shown(s)["url"] == "https://www.ups.com/track?tracknum=1Z5R89390357567127"
 
 
+@pytest.mark.parametrize("beside", ["2LBS 1", "2 LBS 1 OF", "2LBS 1OF 1", "2 LB 3 OZ 1OF1"])
+def test_the_weight_and_count_beside_a_name_arent_part_of_it(beside):
+    s = shipping.read(LABEL.replace("12 LBS  1 OF 1", beside))
+    assert s["from"]["name"] == "Jane Sample" and s["from"]["street"] == "12 Maple Ave" and s["weight"].startswith("2 lb")
+
+
 def test_other_countries_labels():
     s = shipping.read("DHL EXPRESS WORLDWIDE\nFrom: Max Muster\nHauptstrasse 12\n10115 Berlin\nGermany\nTo: Ana Silva\nCalle Mayor 5\n28013 Madrid\nSpain\nWAYBILL 33 1881 0025\n1.5 kg  1 of 1")
     assert (s["from"]["city"], s["from"]["country"], s["to"]["name"], s["to"]["zip"]) == ("Berlin", "Germany", "Ana Silva", "28013")

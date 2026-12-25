@@ -225,7 +225,7 @@ _TO = r"ship(?:ping|ped)?\s*to|deliver(?:y|ed)?\s*(?:to|address)|consignee|recip
 _FROM = r"ship(?:ped|ping)?\s*from|from|sender|shipper|return\s*(?:to|address)|absender|exp[eé]diteur|remitente"
 _TAG = re.compile(rf"^\W*(?:(?P<to>{_TO})|(?P<from>{_FROM}))\s*(?:[:.]\s*|$)|^\W*(?:(?P<to2>ship to|deliver to)|(?P<from2>ship from))\s+", re.I)
 # What a label prints around an address, on its lines or between them
-_NOISE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:lbs?|kgs?|oz)\b\.?|\b\d+\s+of\s+\d+\b|\bDWT:?\s*[\d, x]+|\b(?:tel|phone|ph)\b\W*[\d() +-]{7,}|\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b|\bSHP\s*(?:#|WT|DWT)\W*[\w ]*|\bact\s?wgt\b.*$|\bcad:.*$|\bdims:.*$", re.I)
+_NOISE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:lbs?|kgs?|oz)\b\.?(?:\s+\d{1,2}(?:\s*of)?\s*$)?|\b\d+\s*of\s*\d+\b|\bDWT:?\s*[\d, x]+|\b(?:tel|phone|ph)\b\W*[\d() +-]{7,}|\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b|\bSHP\s*(?:#|WT|DWT)\W*[\w ]*|\bact\s?wgt\b.*$|\bcad:.*$|\bdims:.*$", re.I)
 _SKIP = re.compile(r"track|billing|postage|priority mail|ground advantage|ups ground|\bref\b|reference|invoice|\bservice\b|^https?:|@|barcode|\bdate\b|\bweight\b|pirate ?ship|\bzone\b|signature|^\W*$|^[\W\d]+$|^\w$", re.I)
 _STREET = re.compile(r"^\d+[A-Z]?[\s,-]|^p\.?\s*o\.?\s*box|^(?:unit|apt|suite|ste|flat|floor)\b|\s\d+\s?[a-z]?$|\b(?:street|st|road|rd|avenue|ave|blvd|drive|dr|lane|ln|way|court|ct|hwy|highway|pkwy|straße|strasse|rue)\b\.?(?:\s+(?:n|s|e|w|ne|nw|se|sw|\W*\w+))?$", re.I)
 _COUNTRY = re.compile(r"^(?:usa|u\.s\.a\.|united states.*|canada|united kingdom|great britain|uk|australia|" + "|".join(v.lower() for v in COUNTRIES.values())
@@ -310,7 +310,7 @@ SERVICES = [(re.compile(p, re.I), n) for p, n in (
     (r"first[- ]class", "First-Class"), (r"express worldwide", "Express Worldwide"), (r"tracked 24", "Tracked 24"), (r"tracked 48", "Tracked 48"), (r"special delivery", "Special Delivery"), (r"expedited parcel", "Expedited Parcel"))]
 UPS_SERVICE = {"01": "Next Day Air", "02": "2nd Day Air", "03": "Ground", "12": "3 Day Select", "13": "Next Day Air Saver", "15": "Next Day Air Early", "YW": "Ground Saver"}
 CUES = [re.compile(p, re.I | re.M) for p in (
-    r"\bship\s*to\b|^\W*to:|deliver to|consignee", r"tracking\s*(?:#|no|number|id)|\btrk\b|usps tracking|waybill|\bawb\b", r"\b\d+(?:\.\d+)?\s*(?:lbs?|kgs?|oz)\b|\bweight\b", r"\b\d+ of \d+\b",
+    r"\bship\s*to\b|^\W*to:|deliver to|consignee", r"tracking\s*(?:#|no|number|id)|\btrk\b|usps tracking|waybill|\bawb\b", r"\b\d+(?:\.\d+)?\s*(?:lbs?|kgs?|oz)\b|\bweight\b", r"\b\d+\s*of\s*\d+\b",
     r"\bpostage\b|\bbilling:|bill sender|bill (?:third|3rd)", r"pirate ?ship|stamps\.com|shipstation|shippo|easypost|sendle|return label|shipping label|\breturn service requested\b", r"\bship(?:ping)? date\b|\bact ?wgt\b|\bdims\b")]
 _BILL = re.compile(r"\binvoice\b|\bsub ?total\b|order (?:number|confirm|summary|total|#)|\breceipt\b|amount due|total due|\bqty\b|\bdear\b", re.I)
 _NAMED = re.compile(r"^(\d{4}-\d{2}-\d{2})---(.+?)---", re.I)           # how Pirate Ship names a label: the date, to whom, the number
