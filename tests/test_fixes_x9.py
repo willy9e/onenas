@@ -242,6 +242,8 @@ def test_pages_turned_in_a_pdf_stay_when_the_page_is_drawn_again():
                                   "if (!await addFile(id)) return;", 'opened = rest ?? ""; draw();')]       # never with a list that's only half read
     assert at == sorted(at)
     assert "from \"./router\"" in _src("browse.ts") and "render(); })," in _part(_src("browse.ts"), "  fsMoveFolder:", "  fsMoveSel:")
+    # from the file itself it's read anew: that's how it's opened again when the NAS won't save it because it has changed
+    assert 'pdOpen: el => { closePreview(); opened = ""; go("pdf", {}, el.dataset.id ?? ""); },' in pdf
 
 
 def test_whats_typed_in_a_files_details_is_saved_to_that_file():

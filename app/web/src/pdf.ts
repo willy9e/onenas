@@ -4,6 +4,7 @@ import type { Actions, Item, Params, PdfInfo, SearchResult } from "./types";
 import { $, $$, $maybe, api, dirOf, esc, guard, icon, ls, need, toast } from "./dom";
 import { go } from "./router";
 import { chipsHTML } from "./form";
+import { closePreview } from "./preview";
 import { S, onPage, sameAddress, view } from "./state";
 
 interface Mark { kind: "black" | "stamp"; x: number; y: number; w: number; h: number; image?: string; label?: string }
@@ -204,7 +205,8 @@ function pickFile(): Promise<number | null> {
 }
 
 export const actions = {
-  pdOpen: el => go("pdf", {}, el.dataset.id ?? ""),
+  // Read anew also when its pages are here already: "Open it again", says the NAS when the file has changed and can't be saved
+  pdOpen: el => { closePreview(); opened = ""; go("pdf", {}, el.dataset.id ?? ""); },
   pdSel: () => { const ids = [...S.sel]; go("pdf", {}, ids.join(",")); },
   pdAdd: () => guard(async () => { const id = await pickFile(); if (id && await addFile(id)) { changed = true; redraw(); } }),
   pdAll: () => { sel = sel.size === pages.length ? new Set() : new Set(pages.map(p => p.key)); redraw(); },
