@@ -366,3 +366,20 @@ def test_a_folder_that_was_locked_while_it_waited_for_its_turn_stays_where_it_is
     assert began and "That's in a locked folder" in r.text and (r.status_code == 400 or not (r.json().get("moved") or r.json().get("trashed"))), r.text
     assert sorted(os.listdir(_full("T1"))) == ["Papers", "Safe"] and os.listdir(_full("T1/Papers")) == ["a.jpg"] and os.listdir(_full("T1/Safe")) == ["x.txt"]
     assert _kept() == [] and _listed(cl) == [] and _rows("SELECT 1 FROM moves") == []
+
+
+def test_locking_a_folder_forgets_what_went_to_the_trash_before_its_account_got_another_name(cl):
+    """Locking a folder has OneNAS forget all it knows of the files in it, also of those that went from there to the Trash
+    (locked.forget goes by where they were). When their account had another name then, that was in Users/Ann, and the
+    folder that's locked is in Users/Bea: what those files say, who is in them and what they show stayed in the database."""
+    ann = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
+    a, b, c = _known("Users/Ann/Secret/a.jpg"), _known("Users/Ann/Secret/Old/b.jpg"), _known("Users/Ann/c.jpg")
+    other = _known("Users/Ann_/Secret/d.jpg")                           # a name that only begins like hers
+    before = _knows(c)
+    _trash(cl, a, c, other, folders=["Users/Ann/Secret/Old"])
+    assert cl.put(f"/api/accounts/{ann}", json={"name": "Bea"}).status_code == 200
+    assert cl.post("/api/locked", json={"path": "Users/Bea/Secret"}).status_code == 200
+    assert _kept() == ["_to_delete/Users/Ann/c.jpg", "_to_delete/Users/Ann_/Secret/d.jpg"]
+    # what wasn't in it is still known, and what was comes back as it does for a locked folder: OneNAS knows nothing of it
+    assert _restore(cl, "_to_delete/Users/Ann/c.jpg", "_to_delete/Users/Ann/Secret/a.jpg") == ["Users/Bea/c.jpg", "Users/Bea/Secret/a.jpg"]
+    assert _at("Users/Bea/c.jpg") == c and _knows(c) == before and _at("Users/Bea/Secret/a.jpg") is None
