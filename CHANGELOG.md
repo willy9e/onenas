@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.24.0 - 2026-12-25
+
 ### Added
 - Install OneNAS by pasting one YAML file into your NAS's Docker app (UGREEN, Synology, Portainer…), without
   SSH: `onenas-install.yml`, explained in the README under Install.
