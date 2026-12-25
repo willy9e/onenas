@@ -1,6 +1,6 @@
 {
   "id": "shipping",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "name": "Shipping",
   "icon": "truck",
   "summary": "Every package in one place: what you sent and received, a Track button for each carrier, and an address book made from your labels.",

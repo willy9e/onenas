@@ -1,6 +1,6 @@
 {
   "id": "subscriptions",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "name": "Subscriptions",
   "icon": "repeat",
   "summary": "Recurring charges found in your bills and bank exports, with what they cost a year.",
