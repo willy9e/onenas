@@ -605,6 +605,7 @@ def test_what_was_private_on_the_old_nas_is_private_on_the_new_one(cl):
     for who, i, name in ((ann, diary, "may.txt"), (bob, theirs, "names.txt")):
         assert who.post("/api/fs/rename", json={"item_id": i, "name": name}).status_code == 200
     assert ann.post("/api/fs/trash", json={"item_ids": [old]}).json()["trashed"] == 1
+    _waiting(_file("Scans/letter.pdf"), "Users/Ann/Letters/letter.pdf")
     with db.connect() as c:
         db.set_state(c, "move_waiting", "1")
     os.rename(_full("People"), _full("Old people")), os.rename(_full("Users"), _full("People"))
@@ -614,6 +615,8 @@ def test_what_was_private_on_the_old_nas_is_private_on_the_new_one(cl):
     assert past(bob) == (["Old people/names.txt"], False) and past(ann) == (["Old people/names.txt", "People/Ann/may.txt"], True)
     assert ann.post("/api/trash/restore", json={"paths": ["_to_delete/Users/Ann/old.txt"]}).json()["errors"] == []
     assert sorted(os.listdir(_full("People/Ann"))) == ["may.txt", "old.txt"]
+    # nor does what waits in Review for hers go to the others' folder
+    assert [(x["from_path"], x["to_path"]) for x in cl.get("/api/suggestions").json()] == [("Scans/letter.pdf", "People/Ann/Letters/letter.pdf")]
 
 
 def test_what_goes_by_a_private_folder_follows_its_accounts_new_name(cl):

@@ -572,8 +572,10 @@ def folder_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = 
         if u and now != r["folder"] and (whole or sends_into(u, now) or not sends_into(u, r["folder"])):
             conn.execute("UPDATE device_keys SET folder = %s WHERE id = %s", (now, r["id"]))
     # What waits in Review, by where its file is and where it would go. Left as it was, one couldn't be approved any more, and
-    # another would make the old folder again. Not one that would take a file into a private folder now, or out of it
-    ins, wait = [_esc(old) + "/%" for old in went], []
+    # another would make the old folder again. Not one that would take a file into a private folder now, or out of it. (With
+    # `whole` they have gone along already, _past_follows: once more, and of two folders that go on in one another's name, what's
+    # for the first would go to the second)
+    ins, wait = [] if whole else [_esc(old) + "/%" for old in went], []
     for r in conn.execute("""SELECT s.id, s.from_path, s.to_path, i.path AS now FROM suggestions s JOIN items i ON i.id = s.item_id
                              WHERE s.status = 'pending' AND (s.from_path LIKE ANY(%s) OR s.to_path LIKE ANY(%s))""", (ins, ins)).fetchall():
         was = r["from_path"], r["to_path"]
