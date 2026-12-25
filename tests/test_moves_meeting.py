@@ -255,6 +255,66 @@ def test_the_biggest_folder_of_all_had_just_got_another_name(nas, other, monkeyp
     assert [_at(f"All of it/{n}.jpg") for n in range(25)] == ids
 
 
+def test_nothing_is_moved_onto_a_drive_that_isnt_there(nas, monkeypatch):
+    """The folder it leaves on the NAS is empty, and there: what's put into it is out of sight as soon as the drive is back."""
+    from onenas import config, db, intake, organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: True)              # Docker has mounted that empty folder
+    ids = {n: _known(f"{DISK}/{n}.jpg") for n in ("trashed", "moved", "filed")}
+    _trash(nas, ids["trashed"])
+    os.makedirs(_full("C/To"))
+    assert nas.post("/api/fs/move", json={"item_ids": [ids["moved"]], "to": "C/To"}).json()["errors"] == []
+    moved = _move_id()
+    x, box = _known("C/x.jpg"), _known("C/Box/a.jpg")
+    s = _rows("INSERT INTO suggestions (item_id, from_path, to_path) VALUES (%s, 'C/x.jpg', %s) RETURNING id", x, f"{DISK}/x.jpg")[0]["id"]
+    away = _full(DISK) + "-away"
+    os.rename(_full(DISK), away)
+    os.makedirs(_full(DISK))
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": DISK}]))
+    why = "The drive it goes to isn't connected right now"
+    r = nas.post("/api/trash/restore", json={"paths": [f"_to_delete/{DISK}/trashed.jpg"]})
+    assert r.status_code == 409 and r.json()["detail"] == why
+    r = nas.post(f"/api/moves/{moved}/undo")
+    assert r.status_code == 409 and r.json()["detail"] == why
+    assert nas.post("/api/fs/move", json={"item_ids": [x], "folders": ["C/Box"], "to": DISK}).json() == {"moved": 0, "errors": [f"C/x.jpg: {why}", f"C/Box: {why}"]}
+    r = nas.post(f"/api/suggestions/{s}/approve", json={})
+    assert r.status_code == 409 and r.json()["detail"] == why and _rows("SELECT status FROM suggestions WHERE id = %s", s) == [{"status": "pending"}]
+    # What OneNAS files by itself isn't even tried: fifty of those would be tried again and again, and nothing after them ever filed
+    second = _rows("INSERT INTO suggestions (item_id, from_path, to_path) VALUES (%s, 'C/Box/a.jpg', 'C/To/a.jpg') RETURNING id", box)[0]["id"]
+    _run("UPDATE suggestions SET confidence = 1 WHERE status = 'pending'")
+    tried = []
+    with monkeypatch.context() as m, db.connect() as c:
+        m.setattr(config, "AUTO_FILE", True)
+        m.setattr(intake, "inbox_rel", lambda: "C")
+        m.setattr(organize, "approve", lambda c, sid: tried.append(sid))
+        intake.auto_file(c)
+    assert tried == [second]
+    assert os.listdir(_full(DISK)) == [] and _rows("SELECT * FROM moving") == []
+    # and once it's back, all of that can be done
+    os.rmdir(_full(DISK))
+    os.rename(away, _full(DISK))
+    assert nas.post("/api/trash/restore", json={"paths": [f"_to_delete/{DISK}/trashed.jpg"]}).json()["errors"] == []
+    assert nas.post(f"/api/moves/{moved}/undo").status_code == 200 and nas.post(f"/api/suggestions/{s}/approve", json={}).status_code == 200
+    assert nas.post("/api/fs/move", json={"folders": ["C/Box"], "to": DISK}).json() == {"moved": 1, "errors": []}
+    assert [_at(f"{DISK}/{p}.jpg") for p in ("trashed", "moved", "x", "Box/a")] == [ids["trashed"], ids["moved"], x, box]
+
+
+def test_a_new_drive_gets_its_first_file(nas, monkeypatch):
+    """There's nothing on it, and that's how one that isn't connected looks. OneNAS knows of nothing on it either."""
+    from onenas import db, storage
+    x, box = _known("C/x.jpg"), _known("C/Box/a.jpg")
+    os.unlink(_full(f"{DISK}/here.txt"))
+    _scan()
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": DISK}]))
+        assert storage.offline(c) == [DISK]
+    asks = {"item_ids": [x], "folders": ["C/Box"], "to": DISK}
+    assert nas.post("/api/fs/move", json=asks).json()["moved"] == 0             # not mounted: that's the NAS's own folder
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: True)
+    assert nas.post("/api/fs/move", json=asks).json() == {"moved": 2, "errors": []}
+    assert (_at(f"{DISK}/x.jpg"), _at(f"{DISK}/Box/a.jpg")) == (x, box)
+
+
 def test_a_private_folder_gets_its_own_name_and_no_other(nas, other, monkeypatch):
     """Ann is Anna now, and OneNAS was stopped before her folder was. As that's finished after the start, she signs in, and for who has
     no folder yet one is made: hers isn't "Anna (2)" for that, which would be nobody's. It has its turn once more."""

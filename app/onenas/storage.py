@@ -706,13 +706,17 @@ def wait_for_look(conn) -> None:
         time.sleep(2)
 
 
+def _not_its_disk(drives: list[dict[str, str]]) -> set[str]:
+    return {d["name"] for d in drives if d.get("uuid")} if unsure(drives) else another(drives) | changed_since(drives)
+
+
 def offline(conn) -> list[str]:
     """Added volumes that aren't there right now (unplugged, not mounted yet, with another disk in their place, or connected
     since OneNAS has started): the scanner leaves their files in the index instead of counting them as deleted. One that has
     its disk written down counts as not there yet for as long as the health service hasn't said which disks OneNAS was
     started with."""
     drives = configured(conn)
-    other = {d["name"] for d in drives if d.get("uuid")} if unsure(drives) else another(drives) | changed_since(drives)
+    other = _not_its_disk(drives)
     out = []
     for d in drives:
         full = os.path.join(config.DATA_ROOT, d["name"])
@@ -723,6 +727,22 @@ def offline(conn) -> list[str]:
         if empty or not _is_mounted(full) or _only_its_folder(full, d["path"]) or d["name"] in other:
             out.append(d["name"])
     return out
+
+
+def away(conn, rel: str) -> bool:
+    """Is this a place on an added volume that isn't there right now? A scan takes one with nothing on it for that. But a new
+    one has nothing on it either until its first file is moved there: it is there when a drive is mounted on its folder,
+    and OneNAS knows of no file on it."""
+    d = next((d for d in configured(conn) if d["name"] == rel.split("/")[0]), None)
+    if not d or d["name"] not in offline(conn):
+        return False
+    full = os.path.join(config.DATA_ROOT, d["name"])
+    try:
+        if os.listdir(full) or not _is_mounted(full) or _only_its_folder(full, d["path"]) or _not_its_disk([d]):
+            return True
+    except OSError:
+        return True
+    return bool(conn.execute("SELECT 1 FROM items WHERE starts_with(path, %s) LIMIT 1", (d["name"] + "/",)).fetchone())
 
 
 def cant_tell(conn) -> list[str]:

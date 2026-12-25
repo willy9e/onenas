@@ -702,6 +702,14 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
     return None
 
 
+def _drive_there(conn, src: str, dst: str) -> None:
+    """Refuses what goes to an added drive that isn't connected right now: it would be in the empty folder that the drive leaves on
+    the NAS, and out of sight as soon as that is back."""
+    from . import storage
+    if src.split("/")[0] != dst.split("/")[0] and storage.away(conn, dst):
+        raise MoveError("The drive it goes to isn't connected right now")
+
+
 @contextmanager
 def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool = True, check: Callable[[], Any] | None = None,
            **more: Any) -> Iterator[dict[str, Any]]:
@@ -721,6 +729,7 @@ def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool 
                 if not _respelled(_full(src), _full(to)):
                     raise Taken("there's already something with that name there")
                 place = to
+            _drive_there(conn, src, place)
             if check:
                 check()
             if not folder:
@@ -1328,6 +1337,7 @@ def _approve(conn, suggestion_id, to_path):
     # by the file itself, and rename it to "name (2)"
     if _same_file(s["from_path"], target):
         raise MoveError("the file is already there")
+    _drive_there(conn, s["from_path"], target)
     try:
         return move(conn, s["from_path"], target, item_id=s["item_id"], suggestion_id=suggestion_id)
     except Exception as e:
