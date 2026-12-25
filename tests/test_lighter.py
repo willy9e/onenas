@@ -405,6 +405,42 @@ def test_compact_database(cl, monkeypatch):
     assert "compact.run(conn)" in w and 'if ai_ok is None and db.get_state(conn, "ai_ok") == "0":' in w
 
 
+def test_compact_waits_for_a_backup_without_holding_up_the_pages(cl):
+    """A backup keeps every table open until it's done. Compact, pressed meanwhile, stood in line for the table to itself,
+    and every page that needed it stood behind Compact, for as long as the backup took."""
+    import threading
+    import psycopg
+    from onenas import compact, db
+    assert cl.post("/api/database/compact").json() == {"ok": True}
+    with db.connect() as c:
+        db.set_state(c, "compacted", None)
+    with db.connect() as dump, db.connect() as page:
+        with dump.transaction():                                # as pg_dump does
+            dump.execute("SELECT count(*) FROM items").fetchone()
+
+            def work():
+                with db.connect() as w:
+                    compact.run(w)
+            t = threading.Thread(target=work)
+            t.start()
+            page.execute("SET statement_timeout = '3s'")
+            try:
+                for _ in range(10):
+                    page.execute("SELECT count(*) FROM items").fetchone()
+                    time.sleep(0.1)
+            except psycopg.errors.QueryCanceled:
+                pytest.fail("a page waited for the backup to end")
+            finally:
+                page.execute("RESET statement_timeout")
+            t.join(30)
+            assert not t.is_alive()
+            assert cl.get("/api/database").json()["running"] is True and cl.get("/api/database").json()["last"] is None          # still to do
+    with db.connect() as c:
+        compact.run(c)                                          # the worker's next round, once the backup is done
+    d = cl.get("/api/database").json()
+    assert d["running"] is False and d["last"]
+
+
 def test_empty_room_counts_the_indexes_and_not_long_texts(cl):
     from onenas import compact, db
     def items(c):
