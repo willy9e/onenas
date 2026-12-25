@@ -1308,6 +1308,7 @@ class CleanupPlan(TypedDict):
     bytes: int
     trash: FilesBytes
     trash_days: int
+    by_options: bool        # always: it goes by the owner's own options for Duplicates. The iPhone app holds back without this
 
 
 # ---------------------------------------------------------------- what changed

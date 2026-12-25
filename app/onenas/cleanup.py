@@ -95,7 +95,7 @@ def plan(conn, how: How) -> dict[str, Any]:
         add(x.key, x.label, x.why, conn.execute(f"SELECT {COLS} FROM items WHERE {x.which} AND {_not_trash()}{hide} ORDER BY size DESC", x.args).fetchall())
     things, size = files.trash_size()                # all of it, not what its page lists
     return {"groups": groups, "bytes": sum(g["bytes"] for g in groups),
-            "trash": {"files": things, "bytes": size}, "trash_days": config.TRASH_DAYS}
+            "trash": {"files": things, "bytes": size}, "trash_days": config.TRASH_DAYS, "by_options": True}
 
 
 @router.get("/api/cleanup")
@@ -158,7 +158,7 @@ def trash(request: Request, body: dict = Body(...)):
     asked. One that's on the list because another like it stays goes only while one does, whatever was ticked with it:
     when all of them were, or the list is older than what's on the disk, one stays and is named in `errors`. `similar`:
     which of them were ticked under Similar photos, where a better shot of the same is what stays. For the others only
-    another copy will do then. (The iPhone app doesn't say which: there either does.)"""
+    another copy will do then. (An older iPhone app doesn't say which: there either does.)"""
     from .routes.duplicates import Aside, as_known, damaged
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can clear space")

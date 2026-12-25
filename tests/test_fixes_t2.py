@@ -709,6 +709,7 @@ def test_folders_that_never_count_are_left_out_of_similar_photos(cl, kept, folde
 
 
 def test_similar_photos_in_the_clean_up_are_as_strict_as_you_chose(cl, kept):
+    assert cl.get("/api/cleanup").json()["by_options"] is True      # said to the iPhone app, which holds back where the plan goes by the usual ones
     look = 1 << 60
     first = _shot("T2/P/1.jpg", b"\xff\xd8 one", 0, look, 300)
     eight = _shot("T2/P/2.jpg", b"\xff\xd8 two", 1, look | 0xFF, 200)                     # 8 of the 64 bits are different

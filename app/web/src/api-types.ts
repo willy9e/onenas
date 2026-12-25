@@ -1326,6 +1326,7 @@ export interface CleanupPlan {
   bytes: number;
   trash: FilesBytes;
   trash_days: number;
+  by_options: boolean;
 }
 
 export interface ChangeCounts {

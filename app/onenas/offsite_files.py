@@ -422,7 +422,7 @@ def _kept(conn) -> list[str]:
 
 
 def _kept_says(names: list[str]) -> str:
-    """For the page, in the words of the copy: the iPhone app shows those as they come, and has no button for it."""
+    """For the page, in the words of the copy: the iPhone app shows those as they come, and an older one has no button for it."""
     disk, it, copy = ("another disk", "it", "its copy") if len(names) == 1 else ("other disks", "them", "their copies")
     return (f"{', '.join(names)} may be {disk} now: when OneNAS looked, not all of what was copied of {it} before was on {it}. So nothing is cleared out of {copy}, "
             f"and what's there now is added to {it}, until you press “The old files may go” in the web app (Settings → Backups)")
