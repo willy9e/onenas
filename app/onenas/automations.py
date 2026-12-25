@@ -48,6 +48,9 @@ def _clean(body: dict[str, Any], kept: tuple[str, ...] = ()) -> tuple[str, bool,
         folder = organize.picked(said, kept)
         if not folder:
             raise HTTPException(400, "The folder must be inside OneNAS")
+        if folder not in kept:              # nor the Trash or another folder of OneNAS's own, as for a rule (routes/filing_rules.py)
+            from . import files
+            files._not_ours(posixpath.join(folder, "x"))
         act.update(folder=folder, review=bool(a.get("review")))
     for cat in (match["category"], a.get("category")):
         if cat and cat not in config.CATEGORIES:

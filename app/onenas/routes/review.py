@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 
 from .. import accounts, config, db, files, organize, rules
 from .common import conn
+from .filing_rules import check_folder
 
 router = APIRouter()
 
@@ -203,6 +204,7 @@ def _rule_from(c, sid, folder):
     folder = organize.picked(folder or posixpath.dirname(s["to_path"]))
     if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
         raise HTTPException(400, "pick a folder inside an existing top-level folder")
+    check_folder(folder)
     who = (s["correspondent"] or "").strip()
     src = posixpath.dirname(s["from_path"])
     if len(who) >= 3:
@@ -321,7 +323,7 @@ def _destination(c, sid, to_path=None):
                 rel += ending
             if posixpath.basename(rel) not in (now, suggested):
                 files._name(posixpath.basename(rel))
-        files._not_ours(rel)
+    files._not_ours(rel)        # also what's on the card itself: a rule from before may still name one of OneNAS's own folders
     files._guard(c, rel)
     return rel if typed else None
 

@@ -1,11 +1,12 @@
 """Filing rules: make, change, test and apply them."""
 
+import posixpath
 import re
 
 import psycopg
 from fastapi import APIRouter, Body, HTTPException
 
-from .. import accounts, config, organize, rules
+from .. import accounts, config, files, organize, rules
 from .common import conn
 
 router = APIRouter()
@@ -55,7 +56,17 @@ def _rule_body(body, kept=""):        # kept: the folder it has already
         rules.validate(r)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if r["target_folder"] and r["target_folder"] != kept:
+        check_folder(r["target_folder"])
     return r
+
+
+def check_folder(folder):
+    """Refuses, in Browse's words, a folder that no rule may file into. One of OneNAS's own: what a rule put into the
+    Trash was emptied with it, and what it put among the originals of scans dropped out of every list at the next scan.
+    Not asked of the folder a rule has had since before this was refused: it can still be switched off, or given
+    another one, and files nothing there any more (organize.propose)."""
+    files._not_ours(posixpath.join(folder, "x"))            # a file in it
 
 
 @router.get("/api/rules")

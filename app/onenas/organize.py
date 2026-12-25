@@ -110,13 +110,27 @@ def build_target(item, result):
     return posixpath.join(folder, name)
 
 
+def ours(rel):
+    """Is this place one that OneNAS keeps for itself, where no file is to be filed? In the Trash, which empties itself
+    by its days; among the originals of scans, where no list ever shows it; under one of its working names. The same
+    answer as files._not_ours, which gives it in words."""
+    from fastapi import HTTPException
+
+    from . import files
+    try:
+        files._not_ours(rel)
+    except HTTPException:
+        return True
+    return False
+
+
 def allowed(conn, was, to, named=False):
     """May a file at `was` be suggested the place `to`? Not one in a locked folder: Review can't move anything there, and
-    to everyone but the owner that folder isn't there. And none in somebody's private folder, nor outside the one the
-    file is in: the others would lose sight of it, or all of them would get to see it. Unless the folder is `named`, by
-    a rule or an automation of the owner's."""
+    to everyone but the owner that folder isn't there. Nor one of OneNAS's own (ours), whoever names it. And none in
+    somebody's private folder, nor outside the one the file is in: the others would lose sight of it, or all of them
+    would get to see it. Unless the folder is `named`, by a rule or an automation of the owner's."""
     from . import accounts, locked
-    if locked.is_locked(conn, to):
+    if locked.is_locked(conn, to) or ours(to):
         return False
     if named or (accounts.home_in(was) == accounts.home_in(to) and posixpath.dirname(to) != config.HOMES_FOLDER):
         return True
@@ -126,11 +140,12 @@ def allowed(conn, was, to, named=False):
 def propose(conn, item, result):
     """Add a suggestion to Review. Returns its id, or None. In `result`, a rule or an automation of the owner's says that
     the folder is theirs (`named`), and an automation that moves the file itself says so too (`itself`): it goes where it
-    was told, also into a locked folder."""
+    was told, also into a locked folder. Never into the Trash or another folder of OneNAS's own (ours): a file that a
+    rule or an automation put there was emptied with the Trash, or dropped out of every list at the next scan."""
     if result["confidence"] < config.SUGGEST_MIN_CONFIDENCE or config.in_library(item["path"]):
         return None
     target = build_target(item, result)
-    if not target or target == item["path"]:
+    if not target or target == item["path"] or ours(target):
         return None
     exists = conn.execute(
         "SELECT 1 FROM suggestions WHERE item_id=%s AND status='pending'", (item["id"],)
