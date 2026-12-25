@@ -71,7 +71,7 @@ def _cut():
         c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()")
 
 
-def _cut_as(m, name, meanwhile):
+def _cut_as(m, name, meanwhile, cuts=True):
     """They're cut as it comes to `name` first, and somebody else does something right then. Whether it did."""
     from onenas import organize
     real, cut = getattr(organize, name), []
@@ -79,7 +79,8 @@ def _cut_as(m, name, meanwhile):
     def held(*a, **k):
         if not cut:
             cut.append(1)
-            _cut()
+            if cuts:
+                _cut()
             meanwhile()
         return real(*a, **k)
     m.setattr(organize, name, held)
@@ -117,13 +118,14 @@ def test_the_others_go_on_with_it_before_the_database_is_back(nas, other, monkey
     assert _kept() == [] and _rows("SELECT * FROM moving") == []
 
 
-def test_a_private_folder_gets_its_name_once(nas, other, monkeypatch):
+@pytest.mark.parametrize("name", ["_record", "_home_done"])
+def test_a_private_folder_gets_its_name_once(nas, other, monkeypatch, name):
     """As above. Done twice, what others may see of it was taken for something about an earlier folder of that name."""
     uid, eva = _account(nas, "Dora"), _account(nas, "Eva")
     i = _known("Users/Dora/Letters/a.jpg")
     _run("INSERT INTO folder_shares (path, user_id, from_who) VALUES ('Users/Dora/Letters', %s, %s)", eva, f"user:{uid}")
     with monkeypatch.context() as m:
-        cut = _cut_as(m, "_record", lambda: elsewhere(other, nas, "organize.recover(c)"))
+        cut = _cut_as(m, name, lambda: elsewhere(other, nas, "organize.recover(c)"), name == "_record")
         with contextlib.suppress(Exception):
             nas.put(f"/api/accounts/{uid}", json={"name": "Dorian"})
     assert cut

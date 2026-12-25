@@ -1030,9 +1030,11 @@ def _did_home(conn, m: dict[str, Any]) -> None:
 
 
 def _home_done(conn, m: dict[str, Any]) -> None:
+    """Once: by who gave the folder its name, or by whoever came across the note that says this is left to do."""
+    ends = m["from_path"], m["to_path"]
     with conn.transaction():
-        accounts._home_renamed(conn, m["from_path"], m["to_path"])
-        conn.execute("DELETE FROM moving WHERE what = 'renamed' AND from_path = %s AND to_path = %s", (m["from_path"], m["to_path"]))
+        if conn.execute("DELETE FROM moving WHERE what = 'renamed' AND from_path = %s AND to_path = %s RETURNING id", ends).fetchone():
+            accounts._home_renamed(conn, *ends)
 
 
 def _unlist(conn, m: dict[str, Any]) -> None:
