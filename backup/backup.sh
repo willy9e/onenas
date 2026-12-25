@@ -115,15 +115,16 @@ verify() {
   latest=$(ls -1 "$OUT"/onenas-*.dump 2>/dev/null | sort -r | head -n 1)
   [ -n "$latest" ] || { vstatus false "There's no backup to check yet."; return 1; }
   dropdb --if-exists "$scratch" 2>/dev/null
+  stale_scratch=1                  # until it's gone again
   if ! createdb "$scratch" 2> "$ST/verify.log"; then
     vstatus false "Couldn't make a scratch database: $(tail -c 200 "$ST/verify.log")" "$(basename "$latest")"; return 1
   fi
   if ! pg_restore --exit-on-error --no-owner --no-privileges -d "$scratch" "$latest" 2> "$ST/verify.log"; then
-    dropdb --if-exists "$scratch" 2>/dev/null
+    clear_scratch
     vstatus false "The backup didn't restore: $(tail -c 200 "$ST/verify.log")" "$(basename "$latest")"; return 1
   fi
   n=$(psql -d "$scratch" -tAc "SELECT count(*) FROM items" 2>> "$ST/verify.log" | tr -d ' ')
-  dropdb --if-exists "$scratch" 2>/dev/null
+  clear_scratch
   case "$n" in ''|*[!0-9]*) vstatus false "The backup restored, but its file list couldn't be read." "$(basename "$latest")"; return 1 ;; esac
   vstatus true "Restored into a scratch database and read back" "$(basename "$latest")" "$n"
   date +%F > "$ST/backup-verify-day"
@@ -132,6 +133,8 @@ verify() {
 # A check that was cut short (the NAS restarted, this service was rebuilt) left its scratch database there, as big as
 # OneNAS's own, until the next check: a month, or for good with the check switched off. Nothing is being checked when
 # this service starts, so it's cleared away then: at the first turn of the loop below at which the database answers.
+# The same when Postgres itself has gone away in the middle of a check (out of memory, or there was no room for a second
+# one as big): asked to clear up right after that it can't yet.
 stale_scratch=1
 clear_scratch() {
   [ -n "$stale_scratch" ] && [ "$scratch" != "${PGDATABASE:-}" ] || return 0

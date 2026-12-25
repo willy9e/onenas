@@ -1385,6 +1385,37 @@ def test_a_check_that_was_cut_short_leaves_no_scratch_database(tmp_path):
         stop(p)
 
 
+def test_a_check_that_takes_the_database_down_leaves_no_scratch_database(tmp_path):
+    """There isn't room for a second one as big, say, and Postgres stops over that: it was asked to clear the scratch database
+    away right then, while it was coming back, and never again. The disk stayed full until the next check."""
+    import signal
+    env = {**_backup_env(tmp_path, BACKUP_VERIFY_DAYS="0", PGDATABASE="onenas", ALIVE_EVERY="1"), "ONCE": ""}
+    bin_, dbs, st = tmp_path / "bin", tmp_path / "databases", tmp_path / "st"
+    for name, does in (("createdb", f'for last; do :; done\necho big > "{dbs}/$last"'),
+                       ("dropdb", f'[ ! -f "{st}/down" ] || exit 1\nfor last; do :; done\nrm -f "{dbs}/$last"'),
+                       ("pg_restore", f'touch "{st}/down"; echo "server closed the connection unexpectedly" >&2; exit 1'),
+                       ("psql", "cat > /dev/null 2>&1\necho 0"),
+                       ("sleep", 'exec /bin/sleep $(awk "BEGIN { print $1 / 20 }")')):
+        (bin_ / name).write_text(f"#!/bin/sh\n{does}\n")
+        (bin_ / name).chmod(0o755)
+    for d in (dbs, tmp_path / "out", st):
+        d.mkdir()
+    (dbs / "onenas").write_text("not to be touched")
+    (tmp_path / "out" / "onenas-2026-12-20_0300.dump").write_text("PGDMP")
+    (st / "backup-last-day").write_text(time.strftime("%Y-%m-%d"))           # no backup is due
+    (st / "verify-request").write_text("now")
+    p = subprocess.Popen(["sh", BACKUP], env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        _wait(lambda: (st / "backup-verify.json").exists(), "the check never ended")
+        assert "server closed the connection" in json.loads((st / "backup-verify.json").read_text())["message"]
+        assert sorted(f.name for f in dbs.iterdir()) == ["onenas", "onenas_restore_check"]
+        (st / "down").unlink()                                               # Postgres is back
+        _wait(lambda: [f.name for f in dbs.iterdir()] == ["onenas"], "the scratch database is still there")
+    finally:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+
+
 def _backups_page(tmp_path, monkeypatch):
     """The owner on a OneNAS that reads what this backup service says, and the service is there."""
     from conftest import client, reset_db
