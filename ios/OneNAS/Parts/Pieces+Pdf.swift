@@ -329,6 +329,8 @@ extension PdfTools {
         @State private var asksCancel = false
         @State private var points = 14.0
         @State private var room = CGSize.zero
+        /// Where the fold runs, while the iPhone is held half open.
+        @State private var fold: ClosedRange<CGFloat>?
         /// Whether the page can be seen. Until it can, nothing is put on it or moved about on it.
         @State private var sight = Face.Sight.coming
         /// How often its picture was asked for again.
@@ -362,6 +364,8 @@ extension PdfTools {
                         ScrollView { palette }
                     }
                     .frame(maxWidth: wide ? 250 : .infinity, alignment: .leading)
+                    // Held half open, the tools have the half before the fold and the page the one after it
+                    .frame(width: wide ? fold.map { max(0, $0.upperBound - 32) } : nil, alignment: .leading)
                     // Asked by the tools together: they're drawn twice over to see which way fits
                     .confirmationDialog("Turn the page?", isPresented: $asksTurn, titleVisibility: .visible) {
                         Button("Turn", role: .destructive, action: turn)
@@ -373,6 +377,7 @@ extension PdfTools {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0 }
+                .onGeometryChange(for: ClosedRange<CGFloat>?.self) { $0.fold } action: { fold = $0 }
                 .background(Theme.bg.ignoresSafeArea())
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
