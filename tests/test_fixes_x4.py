@@ -959,3 +959,26 @@ def test_a_name_thats_too_long_is_refused_in_words(cl, monkeypatch):
     longest = "a" * 196 + ".pdf"
     assert cl.post("/api/fs/upload", params={"path": "In", "name": longest}, content=b"x").json()["path"] == f"In/{longest}"
     assert _anon().put(named, params={"name": longest, "who": "Kit"}, content=b"x").status_code == 200 and _names("Drop/Kit") == [longest]
+
+
+def test_a_number_at_the_end_of_a_name_isnt_taken_for_an_ending(cl):
+    """"Scan 10.30.05" sent from a phone, as a photo or as a PDF, was stored like that: ".05" passed for its ending. It was
+    of no kind that is shown or read."""
+    from onenas import db
+    key = _phone(cl)
+
+    def sent(name, kind="image/jpeg", body=JPEG):
+        r = _anon().post("/api/send", params={"name": name}, content=body, headers={**key, "Content-Type": kind})
+        assert r.status_code == 200 and _read(f"In/{r.json()['name']}") == body, r.text
+        return r.json()["name"]
+    assert sent("Scan 10.30.05") == "Scan 10.30.05.jpg" and sent("Scan 10.30.06", "application/pdf", b"%PDF-1.7") == "Scan 10.30.06.pdf"
+    assert sent("Scan 10.30.07", "application/octet-stream") == "Scan 10.30.07.jpg"        # known by its first bytes
+    assert sent("Report v1.2", "application/pdf", b"%PDF-1.7 two") == "Report v1.2.pdf"
+    with db.connect() as c:
+        kinds = {r["name"]: (r["ext"], r["kind"]) for r in c.execute("SELECT name, ext, kind FROM items").fetchall()}
+    assert kinds["Scan 10.30.05.jpg"] == (".jpg", "image") and kinds["Scan 10.30.06.pdf"][0] == ".pdf"
+    # an ending stays one: with a letter in it, or a number after one, as the parts of a big file have
+    for name, kind in (("IMG_1.JPG", "image/jpeg"), ("a song 2.0.mp3", "image/jpeg"), ("clip.3gp", "image/jpeg"), ("big.pdf.001", "application/pdf"),
+                       ("Scan 10.30.05", "binary/octet-stream")):          # the last is how the iPhone app says "as it is"
+        assert sent(name, kind) == name
+    assert sent("Notes 1.2", "application/octet-stream", b"of no kind that's known") == "Notes 1.2"

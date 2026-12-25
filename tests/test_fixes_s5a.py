@@ -202,7 +202,7 @@ def test_a_send_without_a_name_gets_its_ending(cl):
     # a name the sender gave is kept as it is, and still gets an ending only when it has none
     sent = lambda name, kind: a.post("/api/send", params={"name": name}, content=JPEG, headers={**h, "Content-Type": kind}).json()["name"]
     assert sent("IMG_1", "image/jpeg") == "IMG_1.jpg" and sent("IMG_2.JPG", "image/jpeg") == "IMG_2.JPG"
-    assert sent("Holiday 10.30.05", "image/jpeg") == "Holiday 10.30.05" and sent("report.final", "application/pdf") == "report.final"
+    assert sent("Holiday 10.30.05", "image/jpeg") == "Holiday 10.30.05.jpg" and sent("report.final", "application/pdf") == "report.final"
 
 
 def test_plain_binary_data_gets_the_ending_its_first_bytes_call_for(cl):
