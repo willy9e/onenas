@@ -51,9 +51,11 @@ def weekly_send(request: Request):
 def get_analytics():
     with conn() as c:
         # The kept totals are everybody's and never written into. What names files and folders is cut to
-        # what this account may see: the largest files, and no row for another account's home folder.
+        # what this account may see: the largest files, and no row for another account's home folder. And the
+        # duplicates are counted as its Duplicates page counts them.
         idx = analytics.index_stats(c)
-        idx = {**idx, "largest": analytics.largest(c), "subfolders": accounts.visible(idx["subfolders"])}
+        idx = {**idx, "largest": analytics.largest(c), "subfolders": accounts.visible(idx["subfolders"]),
+               "cleanup": {**idx["cleanup"], "duplicates": analytics.duplicates(c)}}
         raw = db.get_state(c, "analytics_volume")
         running = db.get_state(c, "analytics_running") == "1" or db.get_state(c, "analytics_requested") == "1"
         fc = analytics.forecast(c)

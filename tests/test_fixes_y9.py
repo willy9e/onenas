@@ -166,3 +166,71 @@ def test_the_history_page_offers_the_older_moves():
     assert "viewHistory()" not in acts and acts.count("historyUndone(") == 2
     assert "historyUndone(m => m.batch === el.dataset.b && !left.has(m.id), here);" in _between(acts, "  undoBatch:", "\n  }),")
     assert re.search(r"^  undo: el => guard\(async \(\) => \{[^\n]*historyUndone\(m => m\.id === Number\(el\.dataset\.id\), here\);", acts, re.M)
+
+
+# ---------------------------------------------------------------- Duplicates: the folders that never count
+def _copy(rel, same, size=1000, **cols):
+    """A file as the index has it: every file with the same `same` holds the same, to the last byte."""
+    cols = {"path": rel, "name": os.path.basename(rel), "ext": os.path.splitext(rel)[1].lower(), "status": "done", "size": size, "hash": same,
+            "mtime": "2026-05-01T10:00:00+00:00", **cols}
+    return _rows(f"INSERT INTO items ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", *cols.values())[0]["id"]
+
+
+def _copies():
+    """Three sets of identical files. One is a set only by its copy in the backup folder, one has a copy there."""
+    _copy("Y9/Films/film.mkv", "film", 90_000), _copy("Y9-Backups/film.mkv", "film", 90_000)
+    lease = [_copy(f"Y9/Papers/{n}.pdf", "lease", 5000) for n in ("lease", "lease (1)")]
+    _copy("Y9-Backups/lease.pdf", "lease", 5000)
+    return lease, [_copy(f"Y9/Papers/notes{n}.txt", "notes", 10) for n in "12"]
+
+
+def test_duplicates_counts_no_copy_in_a_folder_that_never_counts(cl, monkeypatch):
+    """"Folders that never count" (where the backups are, say) took the copies in them off the page, and left them in
+    its top line: "3 sets of identical files" stood over two. The page was cut out of all the sets, too: the one
+    that frees most came first, and was a set only by its copy in the backup folder, so a first page of one was empty."""
+    monkeypatch.setenv("ONENAS_MEMO", "1")          # answers are kept, as on a NAS: one account's must not reach another
+    _account(cl, "Mom")
+    lease, notes = _copies()
+    every = (3, 90_000 + 2 * 5000 + 10)
+    got = cl.get("/api/duplicates").json()
+    assert (got["total_groups"], got["total_wasted"]) == every and [g["hash"] for g in got["groups"]] == ["film", "lease", "notes"]
+    assert cl.put("/api/prefs", json={"dupes.exclude": ["Y9-Backups"]}).status_code == 200
+    got = cl.get("/api/duplicates").json()
+    assert (got["total_groups"], got["total_wasted"]) == (2, 5000 + 10)
+    assert [(g["hash"], g["copies"], g["wasted"], sorted(f["id"] for f in g["files"])) for g in got["groups"]] == [
+        ("lease", 2, 5000, lease), ("notes", 2, 10, notes)]
+    # page by page, as the iPhone app reads it: every set once, and the end where the number says
+    pages = [cl.get(f"/api/duplicates?limit=1&offset={o}").json() for o in range(3)]
+    assert [[g["hash"] for g in p["groups"]] for p in pages] == [["lease"], ["notes"], []] and {p["total_groups"] for p in pages} == {2}
+    # the option is each account's own: for somebody who didn't set it every copy counts, and the owner's stay the owner's
+    mom = _signin("Mom").get("/api/duplicates").json()
+    assert (mom["total_groups"], mom["total_wasted"]) == every and len(mom["groups"]) == 3
+    assert cl.get("/api/duplicates").json()["total_groups"] == 2
+    # a name that is taken as it's written: a folder called 100%_done isn't every folder that starts with 100
+    _copy("Y9/100%_done/a.bin", "odd", 700), _copy("Y9/100 undone/a.bin", "odd", 700), _copy("Y9/Papers/a.bin", "odd", 700)
+    assert cl.put("/api/prefs", json={"dupes.exclude": ["Y9-Backups", "/Y9/100%_done/"]}).status_code == 200
+    got = cl.get("/api/duplicates").json()
+    assert (got["total_groups"], got["total_wasted"]) == (3, 5000 + 700 + 10)
+    assert next(g for g in got["groups"] if g["hash"] == "odd")["copies"] == 2
+
+
+def test_analytics_counts_the_copies_that_duplicates_counts(cl, monkeypatch):
+    """Analytics' "Duplicates" figure, which leads to that page, was of every copy on the NAS: of the ones in the
+    folders that never count as well."""
+    monkeypatch.setenv("ONENAS_MEMO", "1")          # the totals are kept once for everybody: this figure isn't one of them
+    _account(cl, "Mom")
+    _copies()
+    figure = lambda who: who.get("/api/analytics").json()["index"]["cleanup"]["duplicates"]
+    assert figure(cl) == {"files": 4, "bytes": 90_000 + 2 * 5000 + 10}
+    assert cl.put("/api/prefs", json={"dupes.exclude": ["Y9-Backups"]}).status_code == 200
+    assert figure(cl) == {"files": 2, "bytes": 5000 + 10}
+    top = cl.get("/api/duplicates").json()
+    assert top["total_wasted"] == figure(cl)["bytes"]                           # the two pages say the same
+    assert figure(_signin("Mom")) == {"files": 4, "bytes": 90_000 + 2 * 5000 + 10}      # each account's own: Mom didn't set it
+    assert figure(cl) == {"files": 2, "bytes": 5000 + 10}
+
+
+def test_one_set_of_identical_files_is_called_one_set():
+    """The top line of Duplicates said "1 sets of identical files"."""
+    js = _between(_page("review.ts"), "export async function viewDupes()", "\n}\n")
+    assert '<b>${d.total_groups.toLocaleString()}</b> set${d.total_groups === 1 ? "" : "s"} of identical files' in js

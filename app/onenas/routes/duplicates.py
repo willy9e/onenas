@@ -202,20 +202,35 @@ def dupe_hashes(c) -> list[tuple[str, int, int]]:
            GROUP BY hash HAVING count(*) > 1 ORDER BY (count(*) - 1) * max(size) DESC, hash""")]
 
 
+def _never(c) -> str:
+    """ " AND not in a folder the account that asks said never counts" (Duplicates' option: where the backups are,
+    say), for a query that's run with values for its places."""
+    from .. import prefs, similar
+    return similar._excluded_sql(prefs.effective(c)["dupes.exclude"])
+
+
 def _shown_sets(c) -> list[tuple[str, int, int]]:
     """dupe_hashes as the account that asks is shown them: made of the copies it may see, so not of those in somebody
-    else's private folder, of the pictures it hides, or of a file the bit-rot check found damaged. The pages are cut
-    out of this list and the totals are its own: cut out of everybody's, a page could have nothing on it that the
-    account is shown, with its own sets pages further on, under totals that weren't its own."""
+    else's private folder, of the pictures it hides, of a file the bit-rot check found damaged, or of the ones in the
+    folders it said never count. The pages are cut out of this list and the totals are its own: cut out of
+    everybody's, a page could have nothing on it that the account is shown, with its own sets pages further on,
+    under totals that weren't its own."""
     every = memo.get(c, "dupe-hashes", lambda: dupe_hashes(c))
     sc, sp = accounts.scope_sql()
-    hide = _hide()
+    hide, never = _hide(), _never(c)
     bad = c.execute("SELECT count(*) AS n, coalesce(max(id), 0) AS last FROM integrity_issues WHERE resolved IS NULL").fetchone()
-    if not (sc or hide or bad["n"]):
+    if not (sc or hide or bad["n"] or never):
         return every                     # every copy counts: the list read from the index alone
-    return memo.get(c, ("dupe-sets", sc, tuple(map(str, sp)), hide, bad["n"], bad["last"]), lambda: [(r["hash"], r["n"], int(r["sz"])) for r in c.execute(
-        f"""SELECT hash, count(*) AS n, max(size) AS sz FROM items WHERE hash = ANY(%s) AND size > 0{sc}{hide}{undamaged()}
+    return memo.get(c, ("dupe-sets", sc, tuple(map(str, sp)), hide, bad["n"], bad["last"], never), lambda: [(r["hash"], r["n"], int(r["sz"])) for r in c.execute(
+        f"""SELECT hash, count(*) AS n, max(size) AS sz FROM items WHERE hash = ANY(%s) AND size > 0{sc}{hide}{undamaged()}{never}
             GROUP BY hash HAVING count(*) > 1 ORDER BY (count(*) - 1) * max(size) DESC, hash""", [[h for h, _, _ in every], *sp])])
+
+
+def counted(c) -> dict[str, int]:
+    """How many extra copies the account that asks has in the sets it's shown, and what they take: the top line of
+    Duplicates, and Analytics' figure that leads to it."""
+    sets = _shown_sets(c)
+    return {"files": sum(n - 1 for _, n, _ in sets), "bytes": sum((n - 1) * sz for _, n, sz in sets)}
 
 
 @router.get("/api/duplicates")
@@ -226,10 +241,11 @@ def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=
         page = dup[offset:offset + limit]
         files: dict[str, list] = {}
         if page:
+            # nor the copies in the folders the account said never count: they're no part of its sets, or of the totals
             for r in c.execute(
                     f"""SELECT hash, json_agg(json_build_object('id', id, 'path', path, 'mtime', mtime, 'ext', ext,
                               'kind', kind) ORDER BY mtime) AS files
-                       FROM items WHERE hash = ANY(%s) AND size > 0{hide}{undamaged()} GROUP BY hash""", ([h for h, _, _ in page],)):
+                       FROM items WHERE hash = ANY(%s) AND size > 0{hide}{undamaged()}{_never(c)} GROUP BY hash""", ([h for h, _, _ in page],)):
                 files[r["hash"]] = r["files"]
         groups: list[dict[str, Any]] = [{"hash": h, "copies": n, "size": sz, "wasted": (n - 1) * sz, "files": files.get(h, [])}
                                         for h, n, sz in page]

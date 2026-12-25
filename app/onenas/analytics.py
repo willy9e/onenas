@@ -280,6 +280,14 @@ def largest(conn):
                         "ORDER BY size DESC NULLS LAST LIMIT 25", sp).fetchall()
 
 
+def duplicates(conn):
+    """How many extra copies of identical files there are and what they take, as Duplicates counts them for the
+    account asking. Not part of index_stats either: which copies count is each account's own. Not the ones in the
+    folders it said never count, in another account's home folder, or of the pictures it hides."""
+    from .routes.duplicates import counted
+    return counted(conn)
+
+
 def may_name(path: str) -> bool:
     """Whether the account asking may be told of a folder the volume walk came across: not of one in
     another account's home folder. The walk names folders from the volume's top, and OneNAS's own folder
@@ -313,10 +321,7 @@ def _index_stats(conn):
                      f"count(*) FILTER (WHERE ext IN ({','.join(repr(e) for e in sorted(config.RAW_EXT))})) AS raw "
                      f"FROM items WHERE {nas} AND kind='image' AND meta->>'Model' IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 10"),
     }
-    from .routes.duplicates import dupe_hashes
-    dh = memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))
-    dup = {"bytes": sum(sz * (n - 1) for _, n, sz in dh), "files": sum(n - 1 for _, n, _ in dh)}
-    # three totals in one pass over the table
+    # three totals in one pass over the table (the fourth, the duplicates, is each account's own: duplicates, above)
     inst_in = ",".join(repr(e) for e in INSTALLER_EXT)
     t = one(f"""SELECT count(*) FILTER (WHERE mtime < now() - interval '5 years') AS old_f,
                        coalesce(sum(size) FILTER (WHERE mtime < now() - interval '5 years'), 0) AS old_b,
@@ -328,7 +333,7 @@ def _index_stats(conn):
     old = {"files": t["old_f"], "bytes": t["old_b"]}
     inst = {"files": t["inst_f"], "bytes": t["inst_b"]}
     vids = {"files": t["vid_f"], "bytes": t["vid_b"]}
-    out["cleanup"] = {"duplicates": dup, "old": old, "installers": inst, "big_videos": vids}
+    out["cleanup"] = {"old": old, "installers": inst, "big_videos": vids}
     out["history"] = q("SELECT day, used, total FROM storage_history ORDER BY day DESC LIMIT 365")[::-1]
     return out
 
