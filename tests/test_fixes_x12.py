@@ -839,7 +839,7 @@ def test_a_mail_server_that_cant_take_such_a_password_is_said_in_plain_words(nas
     assert n == 0 and said == r["message"]
     # nor is an address that can't be one an Internal Server Error
     r = nas.post("/api/setup/test", json=_login(mailbox, host="imap..example.com")).json()
-    assert r["ok"] is False and r["message"].startswith("Couldn't reach imap..example.com:993"), r
+    assert r["ok"] is False and r["message"] == "That isn't an address OneNAS can use. It should look like imap.gmail.com", r
 
 
 def test_an_app_password_copied_with_its_spaces_is_taken(nas, mailbox):
