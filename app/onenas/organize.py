@@ -761,7 +761,9 @@ def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, uni
     undoes), `target` (the file that is to stay when this one is set aside because of it). Returns where it is now."""
     from . import scanner
     if isinstance(to, str):
-        to = scanner.known_as(conn, to)             # a rule may name a folder in the main one by way of a volume that has that inside it
+        # A rule may name a folder in the main one by way of a volume that has that inside it. (Only the folder it goes into:
+        # what's called as the main one is there can't be put in that one's place, and gets a name beside it)
+        to = accounts.among_homes(posixpath.join(scanner.known_as(conn, posixpath.dirname(to)), posixpath.basename(to)))
     with _noted(conn, what, src, to, unique, check, **more) as m:
         began, failed = time.monotonic(), None
         try:

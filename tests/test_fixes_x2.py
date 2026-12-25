@@ -752,6 +752,19 @@ def test_the_folder_that_has_the_main_folder_in_it_stays_where_it_is(cl, road):
     assert _signin("Ed").post("/api/fs/rename", json={"path": "Volume2/Films", "name": "Movies"}).json() == {"path": "Volume2/Movies"}
 
 
+def test_something_called_as_the_main_folder_goes_beside_it(cl, road):
+    """Its place in there was taken for the main folder itself: "me" became " (2)" at the top of the NAS."""
+    os.symlink(_full("Volume3"), _full("Volume2/more"))                 # and another volume met there, called otherwise
+    _file("me/a.txt"), _file("more/b.txt")
+    was = set(os.listdir(_full("")))
+    assert cl.post("/api/fs/move", json={"folders": ["me"], "to": "Volume2/@home"}).json() == {"moved": 1, "errors": []}
+    assert cl.post("/api/fs/move", json={"folders": ["more"], "to": "Volume2"}).json() == {"moved": 1, "errors": []}
+    assert sorted(_known()) == ["Volume2/@home/me (2)/a.txt", "Volume2/more (2)/b.txt"]
+    assert set(os.listdir(_full(""))) == was - {"me", "more"} and os.listdir(_full("Volume2/more (2)")) == ["b.txt"]
+    r = cl.post("/api/fs/rename", json={"path": "Volume2/@home/me (2)", "name": "me"})
+    assert r.status_code == 409 and "Volume2/@home/me (2)/a.txt" in _known()
+
+
 # ---------------------------------------------------------------- accounts from before a name was refused
 def test_the_owner_is_told_of_two_accounts_with_one_private_folder(cl):
     """Ann and "Ann." are both Users/Ann. Such a name is refused since, but nothing said that two accounts from before have
