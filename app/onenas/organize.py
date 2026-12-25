@@ -1411,9 +1411,10 @@ def _approve(conn, suggestion_id, to_path):
     # by the file itself, and rename it to "name (2)"
     if _same_file(s["from_path"], target):
         raise MoveError("the file is already there")
+    from . import livephoto
     _drive_there(conn, s["from_path"], target)
     try:
-        return move(conn, s["from_path"], target, item_id=s["item_id"], suggestion_id=suggestion_id)
+        return move(conn, s["from_path"], livephoto.place(s["from_path"], target), item_id=s["item_id"], suggestion_id=suggestion_id)
     except Exception as e:
         if str(e) != BUSY:                      # that's no reason not to be asked again
             conn.execute("UPDATE suggestions SET status='failed', error=%s, decided_at=now() WHERE id=%s AND status='pending'",

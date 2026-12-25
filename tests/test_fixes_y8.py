@@ -1,8 +1,11 @@
 """Files on their way in from Browse, upload links, phones and scans, and what's left of them when something goes
 wrong on the way (files.py, uploads.py, phone.py, capture.py, organize.py)."""
 import asyncio
+import io
 import json
 import os
+import shutil
+import subprocess
 import time
 from urllib.parse import urlencode
 
@@ -150,3 +153,177 @@ def test_eight_guests_who_vanished_dont_keep_the_others_out(cl, monkeypatch):
         return await _send(other, "ninth.txt", [b"hello"])
     assert _wait(party(), 20)[0] == 200
     assert _names("In") == ["ninth.txt"]
+
+
+# ---------------------------------------------------------------- the two halves of a Live Photo
+FFMPEG = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="no ffmpeg here")
+_made: dict[tuple, bytes] = {}
+
+
+def _photo(clock=None, more=b""):
+    """A small picture, taken when the phone's clock said `clock` (or it doesn't say when)."""
+    from PIL import Image
+    b, ex = io.BytesIO(), Image.Exif()
+    if clock:
+        ex.get_ifd(0x8769)[36867] = f"2026:07:04 {clock}"
+    Image.new("RGB", (8, 8), (200, 10, 10)).save(b, "JPEG", exif=ex)
+    return b.getvalue() + more
+
+
+def _clip(tmp_path, clock=None, utc=None, seconds=1, more=b""):
+    """Some seconds of red. An iPhone writes the time on its clock into its clips, others only the moment in UTC."""
+    if (clock, utc, seconds) not in _made:
+        full = tmp_path / "clip.mov"
+        said = ["-movflags", "use_metadata_tags", "-metadata", f"com.apple.quicktime.creationdate=2026-07-04T{clock}+0200"] if clock else []
+        said += ["-metadata", f"creation_time=2026-07-04T{utc}Z"] if utc else []
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=red:s=16x16:r=2:d={seconds}", *said, "-y", str(full)], check=True, timeout=30)
+        _made[clock, utc, seconds] = full.read_bytes()
+    return _made[clock, utc, seconds] + more
+
+
+def _file(rel, body=b"x"):
+    """A file on disk and in the index, read already. Its id."""
+    from onenas import db, scanner
+    _write(rel, body)
+    with db.connect() as c:
+        i = scanner.index_one(c, rel)
+        c.execute("UPDATE items SET status = 'done' WHERE id = %s", (i,))
+    return i
+
+
+def _rows(sql, *args):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute(sql, args).fetchall()
+
+
+ARRIVES = ["Browse", "an upload link", "a phone"]
+
+
+def _arrives(cl, way):
+    """A file that comes into In that way: what's told of it."""
+    if way == "Browse":
+        return lambda name, body: cl.post("/api/fs/upload", params={"path": "In", "name": name}, content=body)
+    if way == "an upload link":
+        link = _link(cl)
+        return lambda name, body: _anon().put(link, params={"name": name}, content=body)
+    key = {**_phone(cl), "Content-Type": "binary/octet-stream"}
+    return lambda name, body: _anon().post("/api/send", params={"name": name}, content=body, headers=key)
+
+
+def _whose():
+    """What's in In, each with whose it is: the word after the last bytes of the picture itself."""
+    return {name: _read(f"In/{name}").rsplit(b" ", 1)[-1].decode() for name in _names("In")}
+
+
+def _plays(cl, photo):
+    """The clip that OneNAS plays with this photo in In."""
+    i = _rows("SELECT id FROM items WHERE path = %s", f"In/{photo}")[0]["id"]
+    clip = cl.get(f"/api/items/{i}").json().get("live_id")
+    return clip and os.path.basename(_rows("SELECT path FROM items WHERE id = %s", clip)[0]["path"])
+
+
+@pytest.mark.parametrize("way", ARRIVES)
+def test_a_live_photos_clip_gets_the_number_of_its_photo(cl, way):
+    """A Live Photo is a photo and a clip of one name. The photo's was taken and it became "IMG_7 (2).HEIC"; the clip's was free
+    and it stayed IMG_7.MOV: it played with somebody else's photo, and the new one had none. Nothing here says when it was
+    taken: then a clip goes with the photo that came last of those that have none."""
+    send, ann = _arrives(cl, way), _file("In/IMG_7.HEIC", b"photo ann")
+    for name in ("IMG_7.HEIC", "IMG_7.MOV"):
+        assert send(name, b"a half of bob").status_code == 200
+    assert _whose() == {"IMG_7.HEIC": "ann", "IMG_7 (2).HEIC": "bob", "IMG_7 (2).MOV": "bob"}
+    assert _plays(cl, "IMG_7.HEIC") is None and _plays(cl, "IMG_7 (2).HEIC") == "IMG_7 (2).MOV" and ann
+    # and where nothing is in the way both keep their name, whichever of them comes first
+    for name in ("IMG_8.HEIC", "IMG_8.MOV", "IMG_9.MOV", "IMG_9.HEIC"):
+        assert send(name, b"a half of bob").status_code == 200
+    assert _names("In")[3:] == ["IMG_8.HEIC", "IMG_8.MOV", "IMG_9.HEIC", "IMG_9.MOV"]
+    # sent a second time from a phone, since the answer got lost, it's stored once
+    if way == "a phone":
+        from onenas import phone
+        before = _names("In")
+        for _ in range(2):
+            r = send("IMG_7.MOV", b"a half of bob")
+            assert (r.status_code, r.json()["name"]) == (200, "IMG_7 (2).MOV") and _names("In") == before
+            phone._stored.clear()       # OneNAS was restarted
+
+
+ANN, BOB = "10:00:00", "12:30:15"
+
+
+@FFMPEG
+@pytest.mark.parametrize("way", ARRIVES)
+@pytest.mark.parametrize("there, come, want", [
+    # whichever half comes first, and whatever of the first picture is there already
+    (["IMG_7.JPG"], ["IMG_7.JPG", "IMG_7.MOV"], {"IMG_7.JPG": "ann", "IMG_7 (2).JPG": "bob", "IMG_7 (2).MOV": "bob"}),
+    (["IMG_7.JPG"], ["IMG_7.MOV", "IMG_7.JPG"], {"IMG_7.JPG": "ann", "IMG_7 (2).JPG": "bob", "IMG_7 (2).MOV": "bob"}),
+    (["IMG_7.MOV"], ["IMG_7.JPG", "IMG_7.MOV"], {"IMG_7.MOV": "ann", "IMG_7 (2).JPG": "bob", "IMG_7 (2).MOV": "bob"}),
+    # neither name is taken, but a clip would play with both photos
+    (["IMG_7.jpeg"], ["IMG_7.JPG", "IMG_7.MOV"], {"IMG_7.jpeg": "ann", "IMG_7 (2).JPG": "bob", "IMG_7 (2).MOV": "bob"})])
+def test_the_dates_in_them_tell_whose_clip_it_is(cl, tmp_path_factory, way, there, come, want):
+    tmp, send = tmp_path_factory.mktemp("clips"), _arrives(cl, way)
+
+    def half(name, clock, who):
+        return _photo(clock, b" " + who) if name.endswith(("JPG", "jpeg")) else _clip(tmp, clock, more=b" " + who)
+    for name in there:
+        _file(f"In/{name}", half(name, ANN, b"ann"))
+    for name in come:
+        assert send(name, half(name, BOB, b"bob")).status_code == 200
+    assert _whose() == want
+
+
+@FFMPEG
+def test_what_belongs_together_stays_together(cl, tmp_path_factory):
+    """A clip that only has the moment in UTC, hours away from the clock its photo goes by; a photo that has lost its date; a
+    film with its poster, which isn't a Live Photo; and a second photo made of the first."""
+    tmp, send = tmp_path_factory.mktemp("clips"), _arrives(cl, "Browse")
+    for name, body in {"a.JPG": _photo("12:30:15"), "a.MP4": _clip(tmp, utc="10:30:14"), "b.MP4": _clip(tmp, utc="10:30:14"), "b.JPG": _photo("12:30:15"),
+                       "c.MOV": _clip(tmp, "12:30:15"), "c.JPG": _photo(), "d.JPG": _photo(), "d.MOV": _clip(tmp, "12:30:15"),
+                       "film.mp4": _clip(tmp, utc="09:11:12", seconds=12), "film.jpg": _photo("20:21:22"),
+                       "poster.jpg": _photo("20:21:22"), "poster.mp4": _clip(tmp, utc="09:11:12", seconds=12),
+                       "e.JPG": _photo("12:30:15"), "e.jpeg": _photo("12:30:15"), "e.MOV": _clip(tmp, "12:30:15")}.items():
+        assert send(name, body).json()["path"] == f"In/{name}"
+    # and with somebody else's photo there, also one that was taken two hours before to the second
+    for name, body, now in [("g.JPG", _photo("10:00:00"), "g.JPG"), ("g.JPG", _photo("12:30:15"), "g (2).JPG"), ("g.MP4", _clip(tmp, utc="10:30:14"), "g (2).MP4"),
+                            ("h.JPG", _photo("10:30:15"), "h.JPG"), ("h.JPG", _photo("12:30:15"), "h (2).JPG"), ("h.MOV", _clip(tmp, "12:30:15"), "h (2).MOV")]:
+        assert send(name, body).json()["path"] == f"In/{now}"
+
+
+@pytest.mark.parametrize("order", [["IMG_7.HEIC", "IMG_7.MOV"], ["IMG_7.MOV", "IMG_7.HEIC"]])
+def test_both_halves_of_a_live_photo_are_moved_to_one_name(cl, order):
+    """Moved in Browse, where only the photo's name is taken. Nothing in them says when they were taken, but both were ticked."""
+    _file("In/IMG_7.HEIC", b"photo ann")
+    ids = [_file(f"Cam/{name}", b"a half of bob") for name in order]
+    r = cl.post("/api/fs/move", json={"item_ids": ids, "to": "In"})
+    assert r.json() == {"moved": 2, "errors": []}, r.text
+    assert _whose() == {"IMG_7.HEIC": "ann", "IMG_7 (2).HEIC": "bob", "IMG_7 (2).MOV": "bob"}
+    assert _plays(cl, "IMG_7.HEIC") is None and _plays(cl, "IMG_7 (2).HEIC") == "IMG_7 (2).MOV"
+    # a number is one that's free for both: here only the clip's name is taken, and then only the photo's
+    for n, name in enumerate(["IMG_8.MOV", "IMG_8 (2).HEIC"]):
+        _file(f"In/{name}", b"a half of ann")
+    ids = [_file("Cam/" + name.replace("7", "8"), b"a half of bob") for name in order]
+    assert cl.post("/api/fs/move", json={"item_ids": ids, "to": "In"}).json()["moved"] == 2
+    assert sorted(k for k, v in _whose().items() if v == "bob" and "8" in k) == ["IMG_8 (3).HEIC", "IMG_8 (3).MOV"]
+    # where neither is taken, both keep theirs
+    os.makedirs(_full("New"))
+    ids = [r["id"] for r in _rows("SELECT id FROM items WHERE path LIKE 'In/IMG!_7 (2)%%' ESCAPE '!'")]
+    assert cl.post("/api/fs/move", json={"item_ids": ids, "to": "New"}).json()["moved"] == 2
+    assert _names("New") == ["IMG_7 (2).HEIC", "IMG_7 (2).MOV"]
+
+
+@FFMPEG
+@pytest.mark.parametrize("way", ["filed from Review", "asked for in Ask"])
+def test_a_live_photo_that_is_filed_keeps_its_clip(cl, tmp_path_factory, way):
+    """The same where each half is filed by itself: a rule, an automation or Review's yes, and Ask's "move ... to"."""
+    from onenas import db, organize
+    tmp = tmp_path_factory.mktemp("clips")
+    _file("In/IMG_7.JPG", _photo(ANN, b" ann"))
+    ids = [_file("Cam/IMG_7.MOV", _clip(tmp, BOB, more=b" bob")), _file("Cam/IMG_7.JPG", _photo(BOB, b" bob"))]
+    if way == "asked for in Ask":
+        r = cl.post("/api/ask/apply", json={"text": "move IMG_7 to In", "ids": ids, "folder": "Cam"}).json()
+        assert (r["done"], r["errors"]) == (2, []), r
+    else:
+        with db.connect() as c:
+            for i in ids:
+                it = c.execute("SELECT * FROM items WHERE id = %s", (i,)).fetchone()
+                organize.approve(c, organize.propose(c, it, {"confidence": 1.0, "suggested_folder": "In", "suggested_name": "", "reason": "Automation: phone"}))
+    assert _whose() == {"IMG_7.JPG": "ann", "IMG_7 (2).JPG": "bob", "IMG_7 (2).MOV": "bob"}

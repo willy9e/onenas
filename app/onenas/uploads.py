@@ -21,7 +21,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
-from . import accounts, activity, config, db, files, organize, scanner, shares
+from . import accounts, activity, config, db, files, livephoto, organize, scanner, shares
 
 log = logging.getLogger("onenas.uploads")
 router = APIRouter()
@@ -174,6 +174,7 @@ async def receive(token: str, request: Request, name: str = Query(...), who: str
             finally:
                 await pool(out.close)           # on a thread too (files.upload)
             def finish():
+                want = livephoto.spot(tmp, os.path.join(full, fname))
                 with db.connect() as c:
                     # counted before it's put in place, in one step, so uploads side by side can't go over the limit
                     ok = c.execute("""UPDATE upload_links SET files = files + 1, bytes = bytes + %s, last_used = now()
@@ -181,7 +182,7 @@ async def receive(token: str, request: Request, name: str = Query(...), who: str
                     if not ok:
                         raise HTTPException(413, "That's more than this link has room for")
                     organize.match_owner(tmp, full)
-                    dest = organize.place(tmp, os.path.join(full, fname))
+                    dest = organize.place(tmp, want)
                     rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
                     if files._scans_keep(c, rel):
                         scanner.index_one(c, rel)

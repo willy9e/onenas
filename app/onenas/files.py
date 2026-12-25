@@ -23,7 +23,7 @@ from typing import Any, Iterable, Iterator
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from . import accounts, activity, config, db, locked, organize, scanner, sensitive, tasks
+from . import accounts, activity, config, db, livephoto, locked, organize, scanner, sensitive, tasks
 from .routes.common import _id, _ids
 
 router = APIRouter()
@@ -348,6 +348,14 @@ def move(request: Request, body: dict = Body(...)):
         if not os.path.isdir(to_full):
             raise HTTPException(400, "Move into an existing folder")
         seen, kept = accounts.sight(c), sensitive.made_to_hide(c)
+        # The two halves of a Live Photo stay together, also where only one of their names is taken: the endings of each one's
+        # halves that are moved, by the path without them, and what the first of them is called now
+        halves: dict[str, list[str]] = {}
+        landed: dict[str, str] = {}
+        for r in c.execute("SELECT path, sensitive FROM items WHERE id = ANY(%s)", (ids,)).fetchall():
+            stem, end = posixpath.splitext(r["path"])
+            if livephoto.is_half(end) and seen(r["path"]) and not (kept and r["sensitive"]):
+                halves.setdefault(stem, []).append(end)
         for i in ids:
             it = c.execute("SELECT id, path, sensitive FROM items WHERE id = %s", (i,)).fetchone()
             # someone else's private file isn't there, nor a picture the owner hides from this account: it isn't named in the errors
@@ -359,8 +367,15 @@ def move(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if posixpath.dirname(rel) == to:
                     continue
-                _not_ours(posixpath.join(to, posixpath.basename(rel)))
-                organize.move(c, rel, posixpath.join(to, posixpath.basename(rel)), item_id=i)
+                dest = posixpath.join(to, posixpath.basename(rel))
+                _not_ours(dest)
+                stem, end = posixpath.splitext(rel)
+                both = halves.get(stem, []) if livephoto.is_half(end) else []
+                if both:
+                    dest = landed[stem] + end if stem in landed else livephoto.place(rel, dest, [e for e in both if e != end])
+                dest = organize.move(c, rel, dest, item_id=i)
+                if both:
+                    landed[stem] = posixpath.splitext(dest)[0]
                 done += 1
             except (HTTPException, organize.MoveError, OSError) as e:
                 if isinstance(e, organize.Gone):
@@ -477,7 +492,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
             # The temporary file was made for the user OneNAS runs as and nobody else. It gets its folder's owner
             # and permissions, so it opens over the NAS's own file sharing and in other apps too.
             await pool(organize.match_owner, tmp, full)
-            dest = await pool(organize.place, tmp, os.path.join(full, fname))
+            dest = await pool(organize.place, tmp, await pool(livephoto.spot, tmp, os.path.join(full, fname)))
         except BaseException:
             if tmp:
                 with contextlib.suppress(OSError):

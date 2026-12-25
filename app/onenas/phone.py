@@ -16,7 +16,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, config, db, files, organize, scanner, shares
+from . import accounts, activity, config, db, files, livephoto, organize, scanner, shares
 
 router = APIRouter()
 MAX_BYTES = 20 << 30
@@ -152,18 +152,16 @@ def _earlier(want: str, size: int, whole: str) -> str | None:
     what was sent. A file this process stored and nobody has touched since is known by the hash taken as it
     arrived. Any other is read again, the newest first, up to READ_AGAIN in all: a film would take
     longer than the phone waits. In doubt the answer is None, and it's stored as a second copy, as before."""
-    base, ext = os.path.splitext(want)
     same: list[tuple[str, int]] = []
-    at, n = want, 1
-    while os.path.lexists(at):
+    for at, free in livephoto.numbered(want):
+        if free is not None:                    # but the clip of a Live Photo may have a number further on (livephoto.spot)
+            continue
         try:
             st = os.stat(at, follow_symlinks=False)
             if stat.S_ISREG(st.st_mode) and st.st_size == size:
                 same.append((at, st.st_mtime_ns))
         except OSError:
             pass
-        n += 1
-        at = f"{base} ({n}){ext}"
     if same:
         # On a volume that takes IMG_1.JPG for IMG_1.jpg, only a name spelled the way the folder has it counts:
         # the answer names the file, and the index would list it a second time under the other spelling.
@@ -279,13 +277,14 @@ async def send(request: Request, name: str = ""):
 
         def finish():
             nonlocal placed
+            want = livephoto.spot(tmp, os.path.join(full, fname))
             with _placing:
                 dest = _earlier(os.path.join(full, fname), size, whole.hexdigest())
                 again = dest is not None        # already here from an earlier try: answered as then, and not stored twice
                 if dest is None:
                     organize.match_owner(tmp, full)
                     mtime = os.stat(tmp).st_mtime_ns    # the file's own time, which it keeps under its new name
-                    dest = organize.place(tmp, os.path.join(full, fname))
+                    dest = organize.place(tmp, want)
                     placed = True
                     _remember(dest, size, mtime, whole.hexdigest())
             rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))

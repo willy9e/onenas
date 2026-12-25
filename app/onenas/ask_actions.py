@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import accounts, activity, config, db, files, locked, organize, scanner, sensitive
+from . import accounts, activity, config, db, files, livephoto, locked, organize, scanner, sensitive
 
 router = APIRouter()
 LIMIT = 2000
@@ -347,7 +347,7 @@ def apply(request: Request, body: dict = Body(...)):
             batch = "ask-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
             for x in changes:
                 try:
-                    final = organize.move(c, x["path"], x["to"], item_id=x["id"], batch=batch)
+                    final = organize.move(c, x["path"], livephoto.place(x["path"], x["to"]), item_id=x["id"], batch=batch)
                 except (organize.MoveError, OSError) as e:
                     errors.append(f"{x['path']}: {e}")
                     continue
