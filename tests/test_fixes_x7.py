@@ -851,9 +851,13 @@ def test_a_businesss_folder_is_the_one_that_was_meant(more):
     _ok(more.put("/api/business/settings", json={"folders": ["Biz/Old "]}))
     os.rename(_full("Biz"), _full("Away"))                  # its drive is unplugged, and the form is saved for its rate
     assert _ok(more.put("/api/business/settings", json={"folders": ["Biz/Old "], "rate": 0.5}))["folders"] == ["Biz/Old "]
-    # the page sent each line without the spaces at its ends
-    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "addons", "business", "web", "business.ts"), encoding="utf-8") as f:
-        assert 'value.split("\\n").filter(x => x.trim())' in f.read()
+    # the page sent each line without the spaces at its ends: its source did, and so did the built file that browsers load
+    import re
+    web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "addons", "business")
+    with open(os.path.join(web, "web", "business.ts"), encoding="utf-8") as f:
+        assert 'value.split("\\n").map(x => x.trim() ? x : "").filter(Boolean)' in f.read()
+    with open(os.path.join(web, "web.js"), encoding="utf-8") as f:
+        assert not re.search(r"\.map\((\w+)=>\1\.trim\(\)\)\.filter\(Boolean\)", f.read())
 
 
 # ---------------------------------------------------------------- the models OneNAS downloads for itself
