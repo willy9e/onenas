@@ -468,3 +468,98 @@ def test_the_warning_that_lots_changed_names_no_file_of_a_locked_folder_while_it
         assert said(cl) == [not hidden] * 2, folder
         other = _browser(cl)
         assert other.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200 and said(other) == [True, True]
+
+
+# ---------------------------------------------------------------- Undo, out of a locked folder and into one
+def _undo(who, was, now):
+    """Undo in History, for the last move from one place to the other. What it answers."""
+    n = _rows("SELECT max(id) AS id FROM moves WHERE from_path = %s AND to_path = %s", was, now)[0]["id"]
+    r = who.post(f"/api/moves/{n}/undo")
+    return r.status_code, r.json().get("detail") or r.json()["path"]
+
+
+def _moves_before_the_lock(cl):
+    """Files that went into Docs/Vault, out of it, and to another name or to the Trash and back in it, all before it's
+    locked. Where each was, and where it is."""
+    ids = {name: _file(name, name.encode()) for name in ("In/tax.txt", "In/bill.txt", "Docs/Vault/letter.txt", "Docs/Vault/old.txt", "Docs/Vault/back.txt", "Docs/Vault/gone.txt")}
+    os.makedirs(_full("Bills")), os.symlink("../Docs/Vault", _full("In/Short"))
+    for name, to in (("In/tax.txt", "Docs/Vault"), ("In/bill.txt", "In/Short"), ("Docs/Vault/letter.txt", "Bills")):
+        assert cl.post("/api/fs/move", json={"item_ids": [ids[name]], "to": to}).json() == {"moved": 1, "errors": []}
+    assert cl.post("/api/fs/rename", json={"item_id": ids["Docs/Vault/old.txt"], "name": "new.txt"}).status_code == 200
+    assert cl.post("/api/fs/trash", json={"item_ids": [ids["Docs/Vault/back.txt"], ids["Docs/Vault/gone.txt"]]}).json()["trashed"] == 2
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/Docs/Vault/back.txt"]}).status_code == 200
+    return [("In/tax.txt", "Docs/Vault/tax.txt"), ("In/bill.txt", "In/Short/bill.txt"), ("Docs/Vault/letter.txt", "Bills/letter.txt"),
+            ("Docs/Vault/old.txt", "Docs/Vault/new.txt"), ("_to_delete/Docs/Vault/back.txt", "Docs/Vault/back.txt")]
+
+
+def test_undo_takes_nothing_out_of_a_folder_locked_since_and_puts_nothing_into_it(cl):
+    """OneNAS moves nothing in a locked folder. But a file that it had taken there before that was locked came out again with
+    Undo in History, without the password, and the next scan listed it for everybody. Another one went in that way."""
+    moves = _moves_before_the_lock(cl)
+    _lock(cl, "Docs/Vault")
+    was = _tree()
+    assert {_undo(cl, *m) for m in moves} == {(409, "That's in a locked folder")} and _tree() == was
+    # nor with the password, as in Browse: it opens the folder to look into it
+    assert cl.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
+    assert {_undo(cl, *m) for m in moves} == {(409, "That's in a locked folder")} and _tree() == was
+    # what's there now, or isn't any more, isn't told either
+    _write("Docs/Vault/letter.txt"), os.unlink(_full("Docs/Vault/tax.txt")), os.unlink(_full("Docs/Vault/back.txt"))
+    assert {_undo(cl, *moves[n]) for n in (0, 2, 4)} == {(409, "That's in a locked folder")}
+    os.unlink(_full("Docs/Vault/letter.txt"))
+    _scan()
+    assert _listed() == ["Bills/letter.txt"]
+    # one that was deleted goes back to where it was, as it does from the Trash page
+    assert _undo(cl, "Docs/Vault/gone.txt", "_to_delete/Docs/Vault/gone.txt") == (200, "Docs/Vault/gone.txt")
+    assert _listed() == ["Bills/letter.txt"] and os.path.isfile(_full("Docs/Vault/gone.txt"))
+    # and it's all as before once the folder isn't locked any more
+    assert cl.post("/api/locked/remove", json={"path": "Docs/Vault", "password": TEST_PASSWORD}).json() == {"folders": []}
+    assert [_undo(cl, *moves[n]) for n in (1, 2, 3)] == [(200, moves[n][0]) for n in (1, 2, 3)]
+
+
+def test_undo_of_many_leaves_out_those_in_a_locked_folder_and_says_why(cl):
+    """A bulk rename, a rename of Ask's, and what was filed from Review: the rest goes back."""
+    from onenas import db
+    ids = [_file(name) for name in ("In/a.txt", "Docs/Vault/b.txt", "Docs/Vault/filed.txt", "In/filed too.txt")]
+    os.makedirs(_full("Bills"))
+    batch = cl.post("/api/rename/apply", json={"ids": ids[:2], "pattern": "n {n}"}).json()["batch"]
+    with db.connect() as c:
+        for i in ids[2:]:
+            now = c.execute("SELECT path FROM items WHERE id = %s", (i,)).fetchone()["path"]
+            c.execute("INSERT INTO suggestions (item_id, from_path, to_path, status) VALUES (%s, %s, %s, 'pending')", (i, now, "Bills/" + os.path.basename(now)))
+    filed, too = (r["id"] for r in _rows("SELECT id FROM suggestions ORDER BY id"))
+    assert len(cl.post("/api/suggestions/bulk", json={"action": "approve", "ids": [filed, too]}).json()["done"]) == 2
+    _lock(cl, "Docs/Vault")
+    r = cl.post(f"/api/moves/batch/{batch}/undo").json()
+    assert r["done"] == 1 and [s["reason"] for s in r["skipped"]] == ["That's in a locked folder"]
+    r = cl.post(f"/api/suggestions/{filed}/undo")
+    assert (r.status_code, r.json()["detail"]) == (409, "That's in a locked folder")
+    r = cl.post("/api/suggestions/undo", json={"ids": [filed, too]}).json()
+    assert (r["done"], r["moved_back"], r["skipped"], r["why"]) == (1, 1, 1, [{"id": filed, "reason": "That's in a locked folder"}])
+    assert [n for n in _tree() if n.endswith(".txt")] == ["Bills/filed.txt", "Docs/Vault/n 2.txt", "In/a.txt", "In/filed too.txt"]
+    assert [r["status"] for r in _rows("SELECT status FROM suggestions ORDER BY id")] == ["approved", "pending"]
+
+
+@pytest.mark.parametrize("which", [0, 2, 4])
+def test_undo_leaves_a_file_where_it_is_when_the_folder_was_locked_while_it_waited(cl, monkeypatch, which):
+    from onenas import organize
+    (was, now), real, began = _moves_before_the_lock(cl)[which], organize.on_its_way, []
+    tree = _tree()
+
+    def waits(rel, *a, **k):
+        if rel == now and not began:                        # as if it had waited for others, and the lock was meanwhile
+            began.append(1)
+            _lock(cl, "Docs/Vault")
+        return real(rel, *a, **k)
+    monkeypatch.setattr(organize, "on_its_way", waits)
+    assert _undo(cl, was, now) == (409, "That's in a locked folder") and began and _tree() == tree
+
+
+def test_an_original_isnt_put_back_into_a_folder_locked_since(cl):
+    """"Put the original back" on a page that was open before the lock. The searchable copy isn't known any more, so it stayed,
+    and the scan's original went into the locked folder beside it."""
+    _write("_originals/Docs/Vault/scan.jpg", b"the scan")
+    i = _file("Docs/Vault/scan.pdf", b"%PDF-1.7 the copy")
+    conv = _rows("INSERT INTO conversions (item_id, path, original, size) VALUES (%s, 'Docs/Vault/scan.pdf', '_originals/Docs/Vault/scan.jpg', 17) RETURNING id", i)[0]["id"]
+    _lock(cl, "Docs/Vault")
+    was, r = _tree(), cl.post(f"/api/conversions/{conv}/restore")
+    assert (r.status_code, r.json().get("detail")) == (409, "That's in a locked folder") and _tree() == was

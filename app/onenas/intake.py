@@ -212,6 +212,8 @@ def restore(conn, conv_id):
     if now != first or re.fullmatch(re.escape(first) + r" \(\d+\)", stem):
         stem = now          # the copy was given another name, or the number is from _originals: there was one of its name there
     back = posixpath.join(posixpath.dirname(at), stem + ext)
+    if locked.is_locked(conn, back):            # since then: the copy isn't known any more, and would stay in there beside it
+        raise organize.MoveError("That's in a locked folder")
     if locked.is_locked(conn, back, storage.offline(conn)):
         raise organize.MoveError("The drive it's on isn't connected right now")
     there = _stat(at) if it else None

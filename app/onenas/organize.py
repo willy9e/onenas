@@ -1454,12 +1454,13 @@ def undo(conn, move_id):
     if not m or m["undone_at"]:
         raise MoveError("move not found or already undone")
     src, dst = m["to_path"], m["from_path"]
+    _not_locked(conn, m)
     if os.path.exists(_full(dst)):
         raise MoveError("something already exists at the original location")
     whole = _whole_folder(conn, m)
     if _trashed(dst) and not whole:             # it was put back from the Trash: it goes there again as anything does
         went = conn.execute("SELECT item_id FROM moves WHERE to_path=%s AND id<%s ORDER BY id DESC LIMIT 1", (dst, move_id)).fetchone()
-        return trash(conn, src, went and went["item_id"], ref=move_id)
+        return trash(conn, src, went and went["item_id"], ref=move_id, check=lambda: _not_locked(conn, m))
     _undoable(conn, m, whole)
     try:
         final = move(conn, src, dst, "undo", unique=False, ref=move_id, check=lambda: _undoable(conn, m, whole))        # still, if it had to wait
@@ -1475,14 +1476,25 @@ def undo(conn, move_id):
     return final
 
 
+def _not_locked(conn, m) -> None:
+    """OneNAS moves nothing in a locked folder. So Undo takes nothing out of one, also when the move `m` took it there before
+    that was locked, and puts nothing into one. Only what's in the Trash goes back to where it was, as from the Trash page.
+    Asked before anything else: any other answer says something about what's in there."""
+    from . import files, locked
+    shut = [] if _trashed(m["to_path"]) else locked.folders(conn)
+    if shut and any(locked.is_locked(conn, at, shut) for rel in (m["to_path"], m["from_path"]) for at in (rel, files._leads(rel, shut))):
+        raise MoveError("That's in a locked folder")
+
+
 def _undoable(conn, m, whole: bool) -> None:
-    """Is it still what the move `m` took there, and may it go back? A folder like from Browse: not out of a locked one, nor one
-    that Browse and the Trash wouldn't take along: everybody's private folders, an account's own, one with a locked folder
-    inside. Nor onto a drive that isn't there right now: what's put into the empty folder it leaves on the NAS is out of
-    sight as soon as the drive is back."""
+    """Is it still what the move `m` took there, and may it go back? Not out of a locked folder or into one (_not_locked). A
+    folder like from Browse: not one that Browse and the Trash wouldn't take along: everybody's private folders, an account's
+    own, one with a locked folder inside. Nor onto a drive that isn't there right now: what's put into the empty folder it
+    leaves on the NAS is out of sight as soon as the drive is back."""
     from fastapi import HTTPException
     from . import files, locked, storage
     src, dst = m["to_path"], m["from_path"]
+    _not_locked(conn, m)
     # Undo takes out of the Trash what this move took there, not what came to its place since from another folder. That
     # one goes back where it was itself, and may be somebody's whom this account sees nothing of
     if _trashed(src) and files._was_in(conn, src) != safe_rel(dst, exact=True):
@@ -1491,8 +1503,6 @@ def _undoable(conn, m, whole: bool) -> None:
         raise Gone(f"source no longer exists: {src}")
     if not whole:
         return
-    if locked.is_locked(conn, src):
-        raise MoveError("That's in a locked folder")
     if locked.is_locked(conn, dst, storage.offline(conn)):
         raise MoveError("The drive it was on isn't connected right now")
     try:
@@ -1608,13 +1618,14 @@ def trash_place(conn, rel):
     return posixpath.join(place, posixpath.basename(rel))
 
 
-def trash(conn, rel, item_id=None, look=None, stays=None, ref=None):
+def trash(conn, rel, item_id=None, look=None, stays=None, ref=None, check=None):
     """Move a file into the Trash, with a row in moves that says where it was. Undoable from History; never deletes.
     What's known about it waits there with it, and its row leaves the index: the scanner skips _to_delete, so it
     would drop out at the next scan. `look`, when given, is called with its new place before anything is recorded: a
     MoveError from it says why the file can't stay there, and it goes straight back. `stays` is the file that this one
-    goes for, a copy of it: should that turn out to be gone too when this was cut short, this one comes back."""
-    return move(conn, rel, lambda: trash_place(conn, rel), "trash", look=look, item_id=item_id, target=stays, ref=ref)
+    goes for, a copy of it: should that turn out to be gone too when this was cut short, this one comes back. `check` and
+    `ref` are move's."""
+    return move(conn, rel, lambda: trash_place(conn, rel), "trash", check=check, look=look, item_id=item_id, target=stays, ref=ref)
 
 
 def quarantine(conn, item_id, look=None, stays=None):
