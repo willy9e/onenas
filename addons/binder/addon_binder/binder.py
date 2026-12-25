@@ -12,18 +12,23 @@ and titles already on the NAS.
 
 "Save to the NAS" writes the binder as Emergency binder/Emergency binder.html with copies of the
 linked documents under Emergency binder/Documents, replacing the last copy, so the folder can be
-shared with someone you trust with a share link (Browse → the folder → Share)."""
+shared with someone you trust with a share link (Browse → the folder → Share). Only the copies it
+wrote itself are replaced: what somebody else put into that folder is left as it is."""
+import contextlib
 import html
+import json
 import os
 import re
 import shutil
+import stat
+import tempfile
 from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from onenas import activity, config, db
+from onenas import activity, config, db, locked, organize
 from onenas.addon_kit import number, text
 
 router = APIRouter()
@@ -187,6 +192,100 @@ def printable():
         return HTMLResponse(render(gather(c)))
 
 
+# ---------------------------------------------------------------- the copies in Emergency binder/Documents
+# Nothing in that folder is deleted. The binder keeps a list of the copies it wrote (the state "binder_copies": each
+# one's name, the number of its document, and the copy's size and date), and only a file that is still as it was
+# written is its own: to be replaced by a fresh copy, or sent to the Trash once its document is out of the binder.
+def _same(a: str, b: str) -> bool:
+    """Are these two plain files the same, byte for byte?"""
+    try:
+        if os.path.islink(a) or not os.path.isfile(a) or os.path.getsize(a) != os.path.getsize(b):
+            return False
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            while True:
+                block = fa.read(1024 * 1024)
+                if block != fb.read(1024 * 1024):
+                    return False
+                if not block:
+                    return True
+    except OSError:
+        return False
+
+
+def _its_own(full: str, wrote: list[Any]) -> bool:
+    """Is the file there still the copy the binder wrote, by its size and date? One that was changed since, or put
+    in its place, is somebody's own."""
+    try:
+        st = os.lstat(full)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == wrote[1] and abs(st.st_mtime - wrote[2]) < 2     # some drives keep dates to two seconds
+
+
+def _wrote(c, copies: str, root: str) -> dict[str, list[Any]]:
+    """The copies the binder wrote into Documents: name → [its document's number, the copy's size, its date]."""
+    raw = db.get_state(c, "binder_copies")
+    if raw is not None:
+        try:
+            was = json.loads(raw)
+        except ValueError:
+            was = {}
+        return {n: w for n, w in was.items() if isinstance(w, list) and len(w) == 3 and all(isinstance(x, (int, float)) for x in w)} if isinstance(was, dict) else {}
+    # No list yet: what's there is from saves before one was kept, when every save emptied the folder first. Of that,
+    # the binder's own for sure is a file named as it names its copies that is, byte for byte, a document of that name
+    # on the NAS.
+    out: dict[str, list[Any]] = {}
+    heads = [_safe(label) + " - " for _, label, _ in SECTIONS]
+    with os.scandir(copies) as there:
+        names = [e.name for e in there if e.is_file(follow_symlinks=False)]
+    for n in names:
+        rest = next((n[len(h):] for h in heads if n.startswith(h)), "")
+        if not rest or rest != rest.encode("utf-8", "ignore").decode():        # a name the database can't be asked about
+            continue
+        full = os.path.join(copies, n)
+        st = os.lstat(full)
+        for it in c.execute("SELECT id, path FROM items WHERE name = %s AND size = %s ORDER BY id LIMIT 20", (rest, st.st_size)).fetchall():
+            if _same(full, os.path.join(root, it["path"])):
+                out[n] = [it["id"], st.st_size, st.st_mtime]
+                break
+    return out
+
+
+def _copy(src: str, copies: str, name: str, item: int, mine: dict[str, list[Any]], used: set[str]) -> str:
+    """Write a fresh copy of a document into Documents; the name it has there. It takes the place of the copy the
+    binder wrote of this document last time, or of a file that is the same byte for byte. Any other file of that name
+    is somebody's own and keeps it: the copy goes beside it with a number, as an upload does."""
+    stem, ext = os.path.splitext(name)
+    numbered = re.compile(re.escape(stem) + r" \(\d+\)" + re.escape(ext))
+    fd, tmp = tempfile.mkstemp(dir=copies, prefix=".onenas-binder-")
+    os.close(fd)
+    try:
+        shutil.copy2(src, tmp)
+        for n in [name, *(n for n, w in mine.items() if w[0] == item and numbered.fullmatch(n))]:
+            full, w = os.path.join(copies, n), mine.get(n)
+            if n not in used and (w and w[0] == item and _its_own(full, w) or _same(full, src)):
+                os.replace(tmp, full)
+                break
+        else:
+            full = organize.place(tmp, os.path.join(copies, name))
+    except BaseException:
+        with contextlib.suppress(OSError):      # under its hidden name nobody would see it there, or clear it
+            os.unlink(tmp)
+        raise
+    st = os.lstat(full)
+    mine[os.path.basename(full)] = [item, st.st_size, st.st_mtime]
+    return os.path.basename(full)
+
+
+def _to_trash(c, rel: str) -> None:
+    """Into the Trash, as a file deleted in Browse goes: it can be put back from there, and History has the move."""
+    it = c.execute("SELECT id FROM items WHERE path = %s", (rel,)).fetchone()
+    if it:
+        organize.quarantine(c, it["id"])
+    else:
+        organize.set_aside(c, rel)
+
+
 @router.post("/api/binder/save")
 def save(request: Request):
     """Write the binder into the Emergency binder folder, with copies of its documents."""
@@ -196,23 +295,52 @@ def save(request: Request):
         d = gather(c)
         docs: dict[int, str] = {}
         copies = os.path.join(top, "Documents")
-        if os.path.isdir(copies):
-            shutil.rmtree(copies)
         os.makedirs(copies, exist_ok=True)
-        for s in d["sections"]:
-            for r in s["entries"]:
-                if not r["item_id"] or not r["path"] or r["item_id"] in docs:
+        mine = _wrote(c, copies, root)
+        used: set[str] = set()                  # the copies this save wrote, or keeps
+        gone = 0
+        try:
+            for s in d["sections"]:
+                for r in s["entries"]:
+                    if not r["item_id"] or r["item_id"] in docs:
+                        continue
+                    src = os.path.realpath(os.path.join(root, r["path"])) if r["path"] else ""
+                    if src.startswith(root + os.sep) and os.path.isfile(src):
+                        name = _copy(src, copies, f"{_safe(s['label'])} - {_safe(r['file_name'] or os.path.basename(src))}", r["item_id"], mine, used)
+                    else:
+                        # The document isn't there right now (its drive is unplugged, or it was moved or deleted since):
+                        # the copy from last time stays, and is still the one the page opens
+                        name = next((n for n, w in mine.items() if w[0] == r["item_id"] and n not in used and _its_own(os.path.join(copies, n), w)), "")
+                    if name:
+                        used.add(name)
+                        docs[r["item_id"]] = f"Documents/{name}"
+            shut = locked.is_locked(c, f"{FOLDER}/Documents")           # nothing is moved out of a locked folder
+            for n, w in list(mine.items()):
+                rel = f"{FOLDER}/Documents/{n}"
+                if n in used:
                     continue
-                src = os.path.realpath(os.path.join(root, r["path"]))
-                if not src.startswith(root + os.sep) or not os.path.isfile(src):
+                if not _its_own(os.path.join(root, rel), w):            # it's gone, or somebody's own by now
+                    del mine[n]
                     continue
-                name = f"{_safe(s['label'])} - {_safe(r['file_name'] or os.path.basename(src))}"
-                shutil.copy2(src, os.path.join(copies, name))
-                docs[r["item_id"]] = f"Documents/{name}"
+                # Its document was taken out of the binder, or has another name now: the copy leaves the folder that
+                # gets shared, for the Trash. Only while the document itself is on the NAS, though: when it isn't,
+                # this copy may be the last there is of it, and stays where it is.
+                at = c.execute("SELECT path FROM items WHERE id = %s", (w[0],)).fetchone()
+                if shut or not at or at["path"] == rel or organize._trashed(at["path"]) or not os.path.isfile(os.path.join(root, at["path"])):
+                    continue
+                try:
+                    _to_trash(c, rel)
+                except (organize.MoveError, OSError):                  # the next save tries again
+                    continue
+                del mine[n]
+                gone += 1
+        finally:
+            db.set_state(c, "binder_copies", json.dumps(mine))          # also when a copy couldn't be written: the ones before it were
         tmp = os.path.join(top, f".{FOLDER}.html.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(render(d, docs))
         os.replace(tmp, os.path.join(top, f"{FOLDER}.html"))
         db.set_state(c, "scan_requested", "1")
-    activity.log("settings", f"Saved the emergency binder with {len(docs)} documents into {FOLDER}/", request)
+    activity.log("settings", f"Saved the emergency binder with {len(docs)} documents into {FOLDER}/"
+                 + (f". {gone} cop{'y' if gone == 1 else 'ies'} of documents that aren't in it any more went to the Trash" if gone else ""), request)
     return {"ok": True, "folder": FOLDER, "documents": len(docs)}
