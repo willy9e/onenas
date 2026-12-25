@@ -945,6 +945,12 @@ def _did_file(conn, m: dict[str, Any]) -> None:
     if _trashed(m["to_path"]):                  # with the folder it was filed into, before this could be recorded (_others): what's known about it is kept there
         conn.execute("DELETE FROM items WHERE id = %s", (m["item_id"],))
     else:
+        # One that's only just back from the Trash may have been moved by the row that a scan had made for it. What's known about it
+        # goes along, whether that still waits to be put back into the index or has taken the place of that row a moment ago
+        m["back"] = follow(conn, m["from_path"], m["to_path"])
+        if not m["told"] and not conn.execute("SELECT 1 FROM items WHERE id = %s", (m["item_id"],)).fetchone():
+            if it := conn.execute("SELECT id FROM items WHERE path = %s", (m["from_path"],)).fetchone():
+                m["item_id"] = it["id"]
         _item_at(conn, m["item_id"], m["to_path"])
     if m["suggestion_id"] is not None:
         conn.execute("UPDATE suggestions SET status='approved', to_path=%s, error=NULL, decided_at=now() WHERE id=%s", (m["to_path"], m["suggestion_id"]))
@@ -1051,10 +1057,10 @@ def _did_undo(conn, m: dict[str, Any]) -> None:
     elif _trashed(old):
         if m["part"]:
             _keep_split(conn, m)
-    elif it := conn.execute("SELECT id FROM items WHERE path = %s", (old,)).fetchone():
-        _item_at(conn, it["id"], new)
     else:
-        follow(conn, old, new)                  # it's only just back from the Trash, and not in the index again yet
+        m["back"] = follow(conn, old, new)      # as in _did_file
+        if it := conn.execute("SELECT id FROM items WHERE path = %s", (old,)).fetchone():
+            _item_at(conn, it["id"], new)
     _undone(conn, m)
 
 

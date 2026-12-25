@@ -247,6 +247,38 @@ def test_a_folder_goes_elsewhere_while_a_file_of_it_has_to_wait(nas, other, monk
     _all_there(nas, act, {a: (*holds[a], f"{NOW[act]}/a.jpg"), x: (*holds[x], f"{NOW[act]}/x.jpg" if way == "into it" else f"{DISK}/x.jpg")})
 
 
+@pytest.mark.parametrize("when", ["still waits", "is put back in the middle"])
+@pytest.mark.parametrize("act", ["rename", "move", "undo"])
+def test_a_file_thats_only_just_back_takes_along_what_waits_for_it(nas, monkeypatch, act, when):
+    """What's known about a folder of thousands is back in the index a minute after the folder is. A scan that had read it before it went to the
+    Trash has its files on the list by then, as new ones, and somebody goes on with one of those: it's the one that all of that is about."""
+    from onenas import files, organize
+    x = _known("C/Box/x.jpg")
+    os.makedirs(_full("C/To"))
+    if act == "undo":
+        assert nas.post("/api/fs/move", json={"item_ids": [x], "to": "C/To"}).json()["moved"] == 1
+        done, was = _move_id(), "C/To/x.jpg"
+    else:
+        done, was = 0, "C/Box/x.jpg"
+    known = _about(x)
+    _trash(nas, folders=[os.path.dirname(was)])
+    real, go = organize.put_back, organize._go
+    with monkeypatch.context() as m:
+        m.setattr(organize, "put_back", lambda *a, **k: 0)
+        assert nas.post("/api/trash/restore", json={"paths": ["_to_delete/" + os.path.dirname(was)]}).json()["restored"] == 1
+        [new] = _rows("INSERT INTO items (path, name, ext, size, mtime) VALUES (%s, 'x.jpg', '.jpg', 1, now()) RETURNING id", was)
+        if when == "is put back in the middle":
+            m.setattr(organize, "_go", lambda c, *a: (real(c), go(c, *a))[1])
+        r = nas.post(*{"rename": ("/api/fs/rename", ), "move": ("/api/fs/move", ), "undo": (f"/api/moves/{done}/undo", )}[act],
+                     json={"rename": {"item_id": new["id"], "name": "z.jpg"}, "move": {"item_ids": [new["id"]], "to": "C/To"}, "undo": {}}[act])
+        assert r.status_code == 200, r.text
+    files._finish()
+    _scan()
+    now = {"rename": "C/Box/z.jpg", "move": "C/To/x.jpg", "undo": "C/Box/x.jpg"}[act]
+    assert _at(now) == x and _about(x) == known and _kept() == [] and _places()[0][b"what C/Box/x.jpg holds"] == [now]
+    assert act == "undo" or _rows("SELECT item_id FROM moves ORDER BY id DESC LIMIT 1") == [{"item_id": x if when != "still waits" else new["id"]}]
+
+
 # ---------------------------------------------------------------- what isn't there right now
 @pytest.mark.parametrize("many", [True, False], ids=["a big library", "a small one"])
 @pytest.mark.parametrize("kind", ["filed", "folder_renamed", "folder_trashed", "folder_put_back"])
