@@ -17,22 +17,26 @@ function standing() {
   return `<div id="offfst">${lines.length ? `<div class="card note small ${st?.state === "failed" ? "bad" : ""}" style="margin-bottom:12px">${lines.map(l => `<div>${l}</div>`).join("")}</div>` : ""}</div>`;
 }
 
+/** What to put back, once the storage has said which nights it has */
+const backHTML = () => {
+  const nights = S.offNights;
+  return nights ? `<div class="card" style="padding:12px;margin-top:12px"><div class="grid2"><div class="field"><label>Folder</label><select id="offfFolder">${(S.offf?.folders ?? []).map(f => `<option>${esc(f)}</option>`).join("")}</select></div>
+      <div class="field"><label>As it was</label><select id="offfNight"><option value="current">Last night (the latest copy)</option>${nights.map(n => `<option value="${n}">Changed or deleted on ${fmtDate(n + "T12:00:00")}</option>`).join("")}</select></div></div>
+      <p class="small muted">It's copied into <code>_restored</code> on the NAS; nothing of yours is overwritten. Take what you need from there.</p><button class="primary sm" data-act="offfRestore">Put it back</button></div>` : "";
+};
+
 export function offFilesHTML() {
-  const o = S.offf, nights = S.offNights;
+  const o = S.offf;
   if (o && !o.destination_ready) return `<p class="small muted">Set up <b>Off-site copy</b> above first (where copies go, and a passphrase). Then choose folders here to send there too.</p>`;
-  return `<div id="offfbox"><p class="small muted">Send the folders you choose there too, every night, encrypted with the same passphrase. File and folder names are encrypted as well. Changed and deleted files are kept as they were for the days you set, so one you changed by mistake, or ransomware got to, can be put back.</p>
+  return `<p class="small muted">Send the folders you choose there too, every night, encrypted with the same passphrase. File and folder names are encrypted as well. Changed and deleted files are kept as they were for the days you set, so one you changed by mistake, or ransomware got to, can be put back.</p>
     ${standing()}
     <div class="field"><label>Folders to copy (one per line)</label><textarea data-k="files_offsite" data-list="lines" rows="4" placeholder="Documents&#10;Photos/Family">${esc((V("files_offsite") || []).join("\n"))}</textarea>
       ${o?.missing.length ? `<div class="small warnt">Not on the NAS: ${o.missing.map(esc).join(", ")}</div>` : ""}</div>
     <div class="field"><label>Keep earlier versions and deleted files for (days)</label><input type="number" min="1" max="3650" data-k="files_offsite_days" data-num="1" value="${V("files_offsite_days") ?? 30}" style="max-width:140px"></div>
     <p class="small muted">The first copy sends everything and can take a long time; after that only what changed goes, at night. Storage companies charge for what's stored: check your plan.</p>
     <div class="row wrap"><button class="primary sm" data-act="wzSave">Save</button>${o?.configured ? `<button class="sm" data-act="offfRun">Copy now</button><button class="sm" data-act="offfNights">Put a folder back…</button>` : ""}</div>
-    ${nights ? `<div class="card" style="padding:12px;margin-top:12px"><div class="grid2"><div class="field"><label>Folder</label><select id="offfFolder">${(o?.folders ?? []).map(f => `<option>${esc(f)}</option>`).join("")}</select></div>
-      <div class="field"><label>As it was</label><select id="offfNight"><option value="current">Last night (the latest copy)</option>${nights.map(n => `<option value="${n}">Changed or deleted on ${fmtDate(n + "T12:00:00")}</option>`).join("")}</select></div></div>
-      <p class="small muted">It's copied into <code>_restored</code> on the NAS; nothing of yours is overwritten. Take what you need from there.</p><button class="primary sm" data-act="offfRestore">Put it back</button></div>` : ""}</div>`;
+    <div id="offfback">${backHTML()}</div>`;
 }
-
-const redraw = () => { const b = document.getElementById("offfbox"); if (b) b.outerHTML = offFilesHTML(); };
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** Asks how it goes for as long as something is on its way there or back (the newest backup, your folders) and the page is open; `pressed`:
@@ -52,7 +56,13 @@ export function followOffsite(pressed = false) {
 
 export const actions = {
   offfRun: () => guard(async () => { await api("/api/offsite/files/run", { method: "POST" }).finally(() => followOffsite(true)); toast("Copying in the background. It's on this page when it's done.", 4000); }),
-  offfNights: () => guard(async () => { S.offNights = (await api<{ nights: string[] }>("/api/offsite/files/versions")).nights; redraw(); }),
+  // The storage may take minutes to answer: the button says so meanwhile, and something may be typed above it
+  offfNights: el => guard(async () => {
+    const label = el.textContent; el.disabled = true; el.textContent = "Asking the storage…";
+    try { S.offNights = (await api<{ nights: string[] }>("/api/offsite/files/versions")).nights; }
+    finally { el.disabled = false; el.textContent = label; }
+    const b = $maybe("#offfback"); if (b) b.innerHTML = backHTML();
+  }),
   offfRestore: () => guard(async () => {
     const folder = (document.getElementById("offfFolder") as HTMLSelectElement).value, night = (document.getElementById("offfNight") as HTMLSelectElement).value;
     const r = await api<{ to: string }>("/api/offsite/files/restore", { method: "POST", body: { folder, night } });

@@ -442,3 +442,16 @@ def test_what_a_card_frees_is_what_the_nas_says(cl):
             c.execute("UPDATE items SET phash = 12345, sharp = %s, px = 12000000 WHERE id = %s", (size or 1, iid))
     g, = cl.get("/api/similar").json()["groups"]
     assert g["bytes_saved"] == sum(p["size"] or 0 for p in g["photos"] if p["id"] != g["best"]) == 500
+
+
+# ---------------------------------------------------------------- Settings, Backups: putting a folder back from off-site
+def test_put_a_folder_back_says_that_the_storage_is_being_asked():
+    """The storage may take ten minutes to say which nights it has. The page showed nothing of that, so the button seemed to do
+    nothing; and when the answer came, what had been typed above it meanwhile was gone."""
+    js = _page("offfiles.ts")
+    act = _between(js, "  offfNights: ", "\n  offfRestore: ")
+    assert "el.disabled = true; el.textContent = \"Asking the storage…\";" in act, "nothing says that the storage is being asked"
+    assert act.index("el.disabled = true") < act.index("/api/offsite/files/versions") < act.index("finally { el.disabled = false; el.textContent = label; }")
+    # only the card to choose from is drawn then
+    assert '$maybe("#offfback")' in act and "innerHTML = backHTML()" in act and '<div id="offfback">${backHTML()}</div>' in js
+    assert "offfFolder" in _between(js, "const backHTML = ", "\n};\n") and "outerHTML = offFilesHTML()" not in js
