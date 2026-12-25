@@ -7,7 +7,7 @@ import os
 import posixpath
 import re
 
-from . import config
+from . import config, doctypes
 
 KINDS = ("pdf", "document", "spreadsheet", "presentation", "image", "email")
 JUNK = re.compile(
@@ -37,7 +37,7 @@ def tidy_name(item: dict) -> str | None:
     when = str(d)[:7] if d else ""            # a date or "2026-03-01" text: its year and month
     who = _clean(item.get("correspondent") or "", 40)
     what = _clean((item.get("doc_type") or "").replace("_", " "), 30).lower()
-    if what in ("other", "letter", ""):
+    if what in doctypes.VAGUE:
         what = ""
     title = _clean(item.get("title") or "", 60)
     parts = [p for p in (when, who, what) if p]
@@ -56,7 +56,7 @@ def tidy_name(item: dict) -> str | None:
 def wanted(item: dict) -> bool:
     return (config.TIDY_NAMES and item.get("kind") in KINDS and is_junk(item["name"])
             and not config.in_library(item["path"])
-            and not (item.get("kind") == "image" and not item.get("doc_type")))   # photos keep their camera names
+            and not (item.get("kind") == "image" and item.get("doc_type") in (None, "", "photo", "screenshot")))   # photos keep their camera names
 
 
 def propose(conn, item: dict) -> int | None:

@@ -250,7 +250,7 @@ def find_receipts(vid: int):
         docs = mentioning(c, terms(v), limit=200, extra=" AND amount IS NOT NULL")
     out = []
     for d in docs:
-        if d["id"] in used or (d["doc_type"] or "") not in ("receipt", "invoice", "bill", ""):
+        if d["id"] in used or (d["doc_type"] or "") not in ("receipt", "invoice", "bill", "vehicle", ""):
             continue
         out.append({"item_id": d["id"], "done_on": d["doc_date"] or d["mtime"].date(), "what": d["title"] or d["name"],
                     "cost": float(d["amount"]), "shop": d["correspondent"] or "", "path": d["path"]})

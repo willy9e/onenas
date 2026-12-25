@@ -503,6 +503,7 @@ export interface Stats {
   due_30: number;
   due_counts: Record<string, number>;
   missing_details: number;
+  uncategorized: number;
 }
 
 export interface MailImport {

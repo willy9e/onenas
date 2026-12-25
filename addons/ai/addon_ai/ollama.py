@@ -8,7 +8,7 @@ import re
 
 import requests
 
-from onenas import config, reading
+from onenas import config, doctypes, reading
 
 log = logging.getLogger("onenas.ai")
 
@@ -95,7 +95,11 @@ def build_prompt(item, folders):
     # The folders come first: they're the same for every file and most of the text, and a model that has just
     # read them for the last file goes on from there. What to answer stays last, where it's followed best
     # (all of it first got 50 of 54 of tests/ai's details right; this way 52, and 53 with nothing reused).
-    return f"""Existing folders on the NAS:
+    # The document types are the same for every file too, so they come with the folders.
+    return f"""Document types, and what belongs in each:
+{doctypes.guide()}
+
+Existing folders on the NAS:
 {folder_list}
 
 Classify this file.
@@ -112,7 +116,8 @@ Text excerpt:
 Return JSON with these keys:
 - "summary": 1-2 sentences describing what the file is.
 - "title": a short human title, e.g. "Electric bill - March 2026" or "Lease - 123 Main St".
-- "doc_type": one of {json.dumps(config.DOC_TYPES)}.
+- "doc_type": the one document type from the list at the start that fits best, exactly as written there.
+  It's what the document is about, not its file format. Choose the most specific one that fits.
 - "correspondent": who the document is from (company or person), or "" if unclear.
 - "amount": the main total/amount due as a number (no currency sign), or null.
 - "doc_date": the document's own date as YYYY-MM-DD, or null.
@@ -181,9 +186,6 @@ def parse_result(raw):
     category = out.get("category")
     if category not in config.CATEGORIES:
         category = "Other" if "Other" in config.CATEGORIES else None
-    doc_type: str | None = str(out.get("doc_type") or "").lower().strip()
-    if doc_type not in config.DOC_TYPES:
-        doc_type = "other" if doc_type else None
     try:
         confidence = max(0.0, min(1.0, float(out.get("confidence", 0))))
     except (TypeError, ValueError):
@@ -191,7 +193,7 @@ def parse_result(raw):
     return {
         "summary": (out.get("summary") or "").strip()[:1000] or None,
         "title": (str(out.get("title") or "")).strip()[:160] or None,
-        "doc_type": doc_type,
+        "doc_type": doctypes.named(out.get("doc_type")),
         "correspondent": (str(out.get("correspondent") or "")).strip()[:100] or None,
         "amount": reading.as_amount(out.get("amount")),
         "doc_date": reading.as_date(out.get("doc_date")),

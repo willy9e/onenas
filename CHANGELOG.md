@@ -8,6 +8,16 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ### Added
 - Install OneNAS by pasting one YAML file into your NAS's Docker app (UGREEN, Synology, Portainer…), without
   SSH: `onenas-install.yml`, explained in the README under Install.
+- 45 more document types, so far fewer files end up under "other": business filings, court papers, wills, deeds,
+  permits, loans, pay stubs, quotes, vital records, vehicle papers, travel, school, research, shipping, photos and
+  more. Search and a file's details list them under headings. The AI is told what belongs in each, and when it
+  can't say, OneNAS's own rules get a turn. "other" now reads "Uncategorized", as it never was about the file format.
+- Status → Key details can sort the files without a document type again. Nothing is sorted again until you press
+  it, and files you've edited keep what you gave them.
+
+### Changed
+- Files read from now on: pay stubs are "payroll" and brokerage and retirement statements "investment" (both were
+  "statement"); birth certificates are "vital record" and car titles "vehicle" (both were "id").
 
 ### Fixed
 - `install.sh` no longer ends with an error, after installing fine, on systems whose `hostname` can't list

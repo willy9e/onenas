@@ -40,13 +40,21 @@ TYPES: list[tuple[str, re.Pattern[str], int]] = [(t, re.compile(p, re.I | re.M),
     ("bill", r"(?:amount|balance|total) due|payment due|due date|pay(?:able|ment)? by|please pay|autopay|late (?:fee|payment)|past due", 3),
     ("bill", r"\bkwh\b|therms|gallons used|service address|meter read|previous balance|billing period|renewal notice|bill date|current charges|service from", 3),
     ("statement", r"closing date|minimum payment|(?:account|billing|earnings|member|credit card|monthly) statement|statement (?:period|date|of account)", 4),
-    ("statement", r"gross pay|net pay|pay period", 4),
-    ("statement", r"(?:quarterly|annual|retirement|investment|brokerage)(?: \w+){0,2} statement", 4),
+    ("payroll", r"gross pay|net pay|pay period", 4),
+    ("investment", r"(?:retirement|investment|brokerage)(?: \w+){0,2} statement|\b401\(?k\)? plan\b", 6),
+    ("statement", r"(?:quarterly|annual)(?: \w+){0,2} statement", 4),
+    ("business filing", r"articles of (?:organization|incorporation|amendment|dissolution)|certificate of (?:formation|incorporation|good standing)|employer identification number", 6),
+    ("business record", r"operating agreement of|\bbylaws of\b|minutes of the (?:\w+ ){0,3}meeting", 6),
+    ("estate", r"last will and testament|(?:durable |medical )?power of attorney|revocable (?:living )?trust|advance (?:health ?care )?directive", 6),
+    ("property", r"(?:warranty|quitclaim|grant) deed|closing disclosure", 6),
+    ("vital record", r"certificate of (?:live )?birth|birth certificate|certificate of (?:marriage|death)|(?:marriage|death) certificate", 6),
+    ("vehicle", r"certificate of title", 6),
+    ("shipping", r"packing slip|bill of lading|ups ground|usps (?:priority|ground)|\b1Z[0-9A-Z]{16}\b", 5),
     ("warranty", r"warranty (?:certificate|registration|card)|extended warranty|protection plan", 4),
     ("warranty", r"limited warranty", 2),
     ("manual", r"(?:owner'?s|user'?s?|instruction|installation|service|operating) (?:manual|guide|instructions)|quick start|troubleshooting|error codes?", 5),
     ("contract", r"\bthis agreement\b|in witness whereof|\bthe parties\b|statement of work|purchase agreement", 4),
-    ("id", r"\bpassport\b[\s\S]{0,80}(?:\bno\b|number|nationality|surname)|birth certificate|driver'?s? licen[cs]e (?:no|number|class)|certificate of title", 6),
+    ("id", r"\bpassport\b[\s\S]{0,80}(?:\bno\b|number|nationality|surname)|driver'?s? licen[cs]e (?:no|number|class)", 6),
     ("letter", r"^\s*dear\s+\S+", 4),
     ("letter", r"^\s*(?:sincerely|yours truly|best regards|kind regards),?|^\s*re:\s", 2),
     ("report", r"\b(?:annual|inspection|appraisal|quarterly|progress|final) report\b|executive summary|summary of findings", 4),
@@ -56,7 +64,9 @@ TYPES: list[tuple[str, re.Pattern[str], int]] = [(t, re.compile(p, re.I | re.M),
     ("resume", r"\bresume\b|\bcv\b", 2),
 )]
 CATEGORY = {"tax": "Taxes & Finance", "bank": "Taxes & Finance", "insurance": "Insurance", "medical": "Medical", "receipt": "Receipts", "manual": "Manuals", "warranty": "Manuals",
-            "lease": "Legal & Contracts", "contract": "Legal & Contracts", "bill": "Home", "invoice": "Taxes & Finance", "statement": "Taxes & Finance", "resume": "Work"}
+            "lease": "Legal & Contracts", "contract": "Legal & Contracts", "bill": "Home", "invoice": "Taxes & Finance", "statement": "Taxes & Finance", "resume": "Work",
+            "payroll": "Work", "investment": "Taxes & Finance", "business filing": "Legal & Contracts", "business record": "Legal & Contracts", "estate": "Legal & Contracts",
+            "property": "Legal & Contracts", "vehicle": "Vehicles"}
 WORDS = [(c, re.compile(p, re.I)) for c, p in (
     ("Vehicles", r"\bvehicle|registration renewal|\bvin\b|oil change|odometer|license plate|\bdmv\b|auto (?:policy|repair)"),
     ("School", r"\bschool\b|\bstudent\b|transcript|tuition|principal\b|\bteacher\b"),
@@ -70,7 +80,8 @@ TOTALS = [re.compile(p + _GAP + MONEY, re.I) for p in (
     r"(?:total|annual|monthly|renewal)(?: \w+){0,2} premium(?: is)?", r"(?:assessment|fee|dues|cost|price)[^.\n$]{0,30}? is")]
 TOTAL = re.compile(r"(?<!sub)(?<!sub[ -])\btotal(?: (?:amount|cost|price|fees?|charges))?" + _GAP + MONEY, re.I)
 RENT = re.compile(r"(?:monthly )?rent(?: amount)?" + _GAP + MONEY, re.I)
-NO_AMOUNT = {"bank", "tax", "manual", "lease", "contract", "warranty", "id", "report", "medical", "resume"}
+NO_AMOUNT = {"bank", "tax", "manual", "lease", "contract", "warranty", "id", "report", "medical", "resume",
+             "investment", "business filing", "business record", "estate", "property", "vital record", "vehicle", "shipping"}
 
 _ON = r"[\s:.\-–]*(?:is |on |of |by |before )?"
 _WHEN = [re.compile(p + _ON + DATE, re.I) for p in (
@@ -169,7 +180,7 @@ def doc_date(text: str, typ: str | None) -> date | None:
     soon = date.today() + timedelta(days=366)
     if typ == "bank" and (d := _all(_THROUGH, text, 2)):
         return d[0]
-    if typ in ("bank", "statement") and not re.search(r"(?:statement|closing|pay) date", text, re.I) and (d := _all(_RANGE, text[:700], 2)):
+    if typ in ("bank", "statement", "investment", "payroll") and not re.search(r"(?:statement|closing|pay) date", text, re.I) and (d := _all(_RANGE, text[:700], 2)):
         return d[0]                               # "July 1 - September 30": the day it goes up to
     for rx in _WHEN:
         if d := [x for x in _all(rx, text) if x <= soon]:
@@ -194,7 +205,9 @@ def due(text: str, typ: str | None, made: date | None) -> date | None:
 
 
 SAY = {"bill": "Bill", "invoice": "Invoice", "receipt": "Receipt", "statement": "Statement", "bank": "Bank statement", "tax": "Tax document", "lease": "Lease", "insurance": "Insurance document",
-       "medical": "Medical document", "contract": "Contract", "warranty": "Warranty", "manual": "Manual", "letter": "Letter", "id": "Identity document", "report": "Report", "resume": "Resume", "other": "Document"}
+       "medical": "Medical document", "contract": "Contract", "warranty": "Warranty", "manual": "Manual", "letter": "Letter", "id": "Identity document", "report": "Report", "resume": "Resume", "other": "Document",
+       "payroll": "Pay stub", "investment": "Investment statement", "business filing": "Business filing", "business record": "Business record", "estate": "Estate document",
+       "property": "Property document", "vital record": "Vital record", "vehicle": "Vehicle title", "shipping": "Shipping document"}
 
 
 def read(item: dict[str, Any], known: list[str] | None = None) -> dict[str, Any]:
@@ -223,9 +236,9 @@ def read(item: dict[str, Any], known: list[str] | None = None) -> dict[str, Any]
     made = doc_date(text, typ)
     ends = due(text, typ, made)
     amt = amount(text, typ)
-    if made and ends and (ends < made or typ in ("bill", "invoice", "statement", "receipt", "other") and (ends - made).days > 400):
+    if made and ends and (ends < made or typ in ("bill", "invoice", "statement", "receipt", "payroll", "other") and (ends - made).days > 400):
         ends = None                               # "next vaccine due 2029" isn't when to pay
-    what = "Pay stub" if typ == "statement" and re.search(r"net pay", text, re.I) else SAY[typ]
+    what = SAY[typ]
     year = str(made.year) if made else (m.group(1) if typ == "tax" and (m := re.search(r"\b(20[0-3]\d)\b", text[:400])) else "")
     out.update(doc_type=typ, correspondent=who, amount=amt, doc_date=made.isoformat() if made else None, expires=ends.isoformat() if ends else None,
                title=f"Resume - {who}" if typ == "resume" and who else (f"{who}: {what[0].lower() + what[1:]}" if who else what) + (f", {made:%B %Y}" if made else f" {year}" if year else ""),
