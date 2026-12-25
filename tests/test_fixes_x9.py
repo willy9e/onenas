@@ -495,7 +495,15 @@ def test_the_trash_is_called_the_trash(cl, tmp_path, monkeypatch):
     assert cl.post("/api/duplicates/resolve", json={"keep_id": keep, "remove_ids": [extra]}).json() == {"moved": ["_to_delete/Downloads/deed (1).pdf"], "failed": []}
     assert cl.get("/api/activity").json()["rows"][0]["detail"] == "Moved duplicate copies to the Trash"
     pages = os.path.join(ROOT, "app", "web", "src")
-    assert [n for n in sorted(os.listdir(pages)) if n.endswith(".ts") and "_to_delete" in _src(n)] == []
+    assert [n for n in sorted(os.listdir(pages)) if n.endswith(".ts") and "_to_delete" in _src(n)] == ["trash.ts"]
+    # where a file came from or went to is a path on the disk: the two pages that list those say it as the Trash's own page does
+    assert cl.get("/api/moves").json()[0]["to_path"] == "_to_delete/Downloads/deed (1).pdf"
+    assert 'export const pathText = (p: string) => p.replace(/^_to_delete(?=\\/|$)/, "Trash");' in _src("trash.ts")
+    assert "for (const m of rows) { m.from_path = pathText(m.from_path); m.to_path = pathText(m.to_path); }" in _part(_src("status.ts"), "export async function viewHistory() {", "\n}\n")
+    page = _part(_src("changes.ts"), "export async function viewChanges(", "\n}\n")
+    for shown in ("folder", "x.folder", "e.path", "e.to_path"):
+        assert f"esc(pathText({shown}))" in page, shown
+    assert 'data-v="${esc(x.folder === "(top level)" ? "" : x.folder)}"' in page      # what is asked for is the folder's real name
     assert "The searchable copy goes to the Trash." in _src("preview.ts")
 
 

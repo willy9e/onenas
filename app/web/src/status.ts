@@ -8,10 +8,12 @@ import { parseHash, renderNav, renderSideFoot } from "./router";
 import { viewSettingsGroup } from "./settings";
 import { S, onPage, view } from "./state";
 import { hiddenPart, pref } from "./prefs";
+import { pathText } from "./trash";
 
 export async function viewHistory() {
   const here = onPage("history"), rows = await api<Move[]>(`/api/moves?days=${pref("history.days")}`);
   if (!here()) return;
+  for (const m of rows) { m.from_path = pathText(m.from_path); m.to_path = pathText(m.to_path); }
   // a bulk rename shows as one row that can be undone at once
   const seen = new Set<string>(), list: (Move & { group?: Move[]; open?: number })[] = [];
   const cut = rows.length >= MOST ? rows[rows.length - 1].batch : null;       // this one may go on where the list ends

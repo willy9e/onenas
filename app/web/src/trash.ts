@@ -20,6 +20,9 @@ export async function viewTrash() {
       <button class="sm" data-act="trRestore" data-i="${i}">Put back</button></label>`).join("")}</div>` : `<div class="empty">The Trash is empty.</div>`}`;
 }
 
+/** A path as a person reads it: the Trash's folder is called _to_delete on the disk */
+export const pathText = (p: string) => p.replace(/^_to_delete(?=\/|$)/, "Trash");
+
 export const trPaths = () => [...S.trashSel].map(i => S.trash[i].path);
 
 export function trButtons() { const n = S.trashSel.size; $$<HTMLButtonElement>('[data-act="trRestoreSel"],[data-act="trDelSel"]').forEach((b) => { b.disabled = !n; b.textContent = b.dataset.act === "trRestoreSel" ? (n ? `Put back ${n}` : "Put back") : (n ? `Delete ${n} for good` : "Delete for good"); }); }
