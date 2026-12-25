@@ -8,10 +8,10 @@ import { pathText } from "./trash";
 const KINDS: [string, string][] = [["", "Everything"], ["added", "Added"], ["changed", "Changed"], ["deleted", "Gone"], ["moved", "Moved"]];
 const WORD: Record<string, string> = { added: "added", changed: "changed", deleted: "gone", moved: "moved" };
 
-/** Off-site copies and clean-ups are on hold: why, and the way on */
+/** Off-site copies and clean-ups are on hold: why, and the way on. (By "main", the main folder came up empty: nobody's computer did that.) */
 export const holdHTML = (h: Changes["hold"]) => !h ? "" : `<div class="card note bad" style="margin-bottom:12px"><b>${icon("shield")} Off-site copies and clean-ups are on hold.</b> ${esc(h.text)}
-    ${h.by === "move" ? `<div style="margin-top:8px"><a class="btn sm" href="#/settings/move">Finish the move</a></div>` : `<div class="small" style="margin:6px 0">So good copies aren't replaced by damaged ones. If these changes were yours, carry on. If not, turn off the computer that made them first.</div>
-      <div class="row wrap"><button class="primary sm" data-act="chFine">These changes were mine: carry on</button><a class="btn sm" href="#/changes?days=1">See what changed</a></div>`}</div>`;
+    ${h.by === "move" ? `<div style="margin-top:8px"><a class="btn sm" href="#/settings/move">Finish the move</a></div>` : `<div class="small" style="margin:6px 0">${h.by === "main" ? "So good copies aren't cleared out for an empty folder." : "So good copies aren't replaced by damaged ones. If these changes were yours, carry on. If not, turn off the computer that made them first."}</div>
+      <div class="row wrap"><button class="primary sm" data-act="chFine">${h.by === "main" ? "I took them out" : "These changes were mine"}: carry on</button><a class="btn sm" href="#/changes?days=1">See what changed</a></div>`}</div>`;
 
 export async function viewChanges(params: Params) {
   const days = Number(params.days) || 7, kind = params.kind || "", folder = params.folder || "";
