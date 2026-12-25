@@ -58,19 +58,21 @@ def download() -> None:
             dest = d / name
             if not (dest.is_file() and dest.stat().st_size == size):
                 h, tmp = hashlib.sha256(), dest.with_suffix(".part")
-                with requests.get(BASE + path, stream=True, timeout=(15, 120)) as r:
-                    r.raise_for_status()
-                    with open(tmp, "wb") as f:
-                        for chunk in r.iter_content(1 << 18):
-                            f.write(chunk)
-                            h.update(chunk)
-                            _get["done"] = before + f.tell()
-                            if f.tell() > size:
-                                break
-                if h.hexdigest() != want:
-                    tmp.unlink(missing_ok=True)
-                    raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
-                os.replace(tmp, dest)
+                try:
+                    with requests.get(BASE + path, stream=True, timeout=(15, 120)) as r:
+                        r.raise_for_status()
+                        with open(tmp, "wb") as f:
+                            for chunk in r.iter_content(1 << 18):
+                                f.write(chunk)
+                                h.update(chunk)
+                                _get["done"] = before + f.tell()
+                                if f.tell() > size:
+                                    break
+                    if h.hexdigest() != want:
+                        raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
+                    os.replace(tmp, dest)
+                finally:
+                    tmp.unlink(missing_ok=True)      # cut off or not right: the next try begins anew
             before += size
             _get["done"] = before
         _get["error"] = None             # it's here now, whoever fetched it: what went wrong before that is over

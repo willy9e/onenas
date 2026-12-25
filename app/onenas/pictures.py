@@ -62,19 +62,23 @@ def _fetch(name: str, size: int, want: str, progress: dict[str, Any], before: in
     dest = d / name
     if not (dest.is_file() and dest.stat().st_size == size):
         h, tmp = hashlib.sha256(), dest.with_suffix(".part")
-        with requests.get(BASE + name, stream=True, timeout=(15, 120)) as r:
-            r.raise_for_status()
-            with open(tmp, "wb") as f:
-                for chunk in r.iter_content(1 << 18):
-                    f.write(chunk)
-                    h.update(chunk)
-                    progress["done"] = before + f.tell()
-                    if f.tell() > size:
-                        break
-        if h.hexdigest() != want:
-            tmp.unlink(missing_ok=True)
-            raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
-        os.replace(tmp, dest)
+        try:
+            with requests.get(BASE + name, stream=True, timeout=(15, 120)) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(1 << 18):
+                        if progress.get("stop"):
+                            raise RuntimeError("it was turned off meanwhile")
+                        f.write(chunk)
+                        h.update(chunk)
+                        progress["done"] = before + f.tell()
+                        if f.tell() > size:
+                            break
+            if h.hexdigest() != want:
+                raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)         # cut off or not right: the next try begins anew, and this can be 350 MB
     progress["done"] = before + size
 
 
@@ -406,27 +410,46 @@ def _chip_there() -> bool:
 _chip_get: dict[str, Any] = {"running": False, "done": 0, "error": None, "at": 0.0}
 
 
+def _chip_file(name: str) -> str:
+    try:
+        with open(os.path.join(STATE_DIR, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def _chip_asked() -> bool:
     """Whether the chip is wanted, as the pages can tell (only the worker is built with PHOTO_CHIP)."""
-    def read(name: str) -> str:
-        try:
-            with open(os.path.join(STATE_DIR, name)) as f:
-                return f.read().strip()
-        except OSError:
-            return ""
-    asked, status = read("chip-request"), read("chip-status")
+    asked, status = _chip_file("chip-request"), _chip_file("chip-status")
     if asked:
         return asked == "openvino"
-    return status in ("openvino", "building") or (chip_wanted() and status != "off")
+    if status == "building":              # with the chip or without it: which of the two is known once it's done
+        return False
+    return status == "openvino" or (chip_wanted() and status != "off")
+
+
+def _drop_chip_model() -> None:
+    """The chip is off: its model goes, 350 MB that nothing else uses, and what's left of a download that a restart cut off."""
+    model = folder() / CHIP_MODEL[0]
+    for f in (model, model.with_suffix(".part")):
+        try:
+            f.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def chip_model() -> None:
     """Download the chip's model when the chip is wanted and it isn't here (asked for from Settings, and
-    looked at again every few minutes by the pages: an update can bring the need for it)."""
+    looked at again every minute by the pages: an update can bring the need for it). Once the chip is off, one
+    that's here all the same goes: up to 0.23.14 it was downloaded again while the chip was being turned off."""
     with _starting:
-        if _chip_get["running"] or time.time() - _chip_get["at"] < 300 or not _chip_asked() or not ready() or chip_ready():
+        if _chip_get["running"]:
+            return
+        if _chip_file("chip-status") == "off" and not _chip_file("chip-request"):
+            return _drop_chip_model()
+        if time.time() - _chip_get["at"] < 300 or not _chip_asked() or not ready() or chip_ready():
             return                        # (a download that failed is tried again after five minutes)
-        _chip_get.update(running=True, done=0, error=None, at=time.time())
+        _chip_get.update(running=True, done=0, error=None, at=time.time(), stop=False)
 
     def go():
         try:
@@ -434,6 +457,9 @@ def chip_model() -> None:
             with db.connect() as c:
                 db.set_state(c, "chip_test", None)        # so the worker measures it now, whatever it found before
         except Exception as e:
+            if _chip_get["stop"]:                         # turned off: nothing went wrong, and turned on again it begins at once
+                _chip_get["at"] = 0.0
+                return
             log.warning("the graphics chip's model: %s", e)
             _chip_get["error"] = f"Couldn't download the chip's model: {e}"[:300]
         finally:
@@ -489,10 +515,9 @@ def chip_ask(body: dict = Body(...)):
     if on:
         chip_model()                      # downloaded while the worker is rebuilt
     else:
-        try:
-            (folder() / CHIP_MODEL[0]).unlink(missing_ok=True)      # 350 MB that nothing else uses
-        except OSError:
-            pass
+        with _starting:                   # not between chip_model's look at what's asked for and its start
+            _chip_get["stop"] = True      # a download that's under way ends, and leaves nothing
+        _drop_chip_model()
     return {"ok": True}
 
 

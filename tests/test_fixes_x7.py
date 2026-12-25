@@ -1,7 +1,10 @@
 """Fixes to Ask, to changes made by asking, and to the addresses and options they go by: where files may be moved
 to in words, what an account is told of, how a request is read, and what's said when something isn't there."""
+import hashlib
 import json
 import os
+import threading
+import time
 
 import pytest
 
@@ -750,3 +753,157 @@ def test_a_businesss_folder_is_the_one_that_was_meant(more):
     # the page sent each line without the spaces at its ends
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "addons", "business", "web", "business.ts"), encoding="utf-8") as f:
         assert 'value.split("\\n").filter(x => x.trim())' in f.read()
+
+
+# ---------------------------------------------------------------- the models OneNAS downloads for itself
+class Line:
+    """The internet, as far as downloading a model goes. Sends `body` in ten pieces, and does what `then` has for one of
+    them just before it's sent (10: when all of them are)."""
+    def __init__(self, monkeypatch, body, then):
+        import requests
+        self.body, self.then, self.sent = body, then, 0
+        monkeypatch.setattr(requests, "get", lambda url, **kw: self)
+
+    def raise_for_status(self):
+        pass
+
+    def iter_content(self, n):
+        size = len(self.body) // 10
+        for i in range(11):
+            if i in self.then:
+                self.then[i]()
+            if i < 10:
+                self.sent += 1
+                yield self.body[i * size:(i + 1) * size]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+WHOLE = b"the model " * 900
+
+
+def _drop():
+    import requests
+    raise requests.ConnectionError("the line dropped")
+
+
+@pytest.fixture()
+def chip(cl, tmp_path, monkeypatch):
+    """A NAS with an Intel chip, photo search's own model, and an updater that answers. Its state folder."""
+    from onenas import pictures, updates
+    st, models = tmp_path / "state", tmp_path / "models"
+    st.mkdir()
+    models.mkdir()
+    monkeypatch.setattr(pictures, "STATE_DIR", str(st))
+    monkeypatch.setattr(pictures, "folder", lambda: models)
+    monkeypatch.setattr(pictures, "ready", lambda: True)
+    monkeypatch.setattr(pictures, "_chip_there", lambda: True)
+    monkeypatch.setattr(pictures, "CHIP_MODEL", ("vision_model.onnx", len(WHOLE), hashlib.sha256(WHOLE).hexdigest()))
+    monkeypatch.setattr(pictures, "_chip_get", {"running": False, "done": 0, "error": None, "at": 0.0})
+    monkeypatch.setattr(updates, "info", lambda conn: {"updater_online": True, "status": {"state": "done"}, "system": {"state": "idle"}})
+    return st
+
+
+def _settled():
+    from onenas import pictures
+    for _ in range(300):
+        if not pictures._chip_get["running"]:
+            return sorted(os.listdir(pictures.folder()))
+        time.sleep(0.01)
+    raise AssertionError("still downloading")
+
+
+def _updater(st, *statuses):
+    """The updater takes what was asked for and builds the worker, with the pages' look every minute after each step: what's here then."""
+    from onenas import pictures
+    seen = []
+    (st / "chip-request").unlink()
+    for status in statuses:
+        (st / "chip-status").write_text(status)
+        pictures.chip_model()
+        seen.append(_settled())
+    return seen
+
+
+@pytest.mark.parametrize("when", [2, 10], ids=["halfway", "as it's done"])
+def test_the_chip_turned_off_during_its_download_leaves_no_model(cl, chip, monkeypatch, when):
+    """The download went on and put the model back, 350 MB that nothing uses."""
+    from onenas import pictures
+    line = Line(monkeypatch, WHOLE, {when: lambda: _ok(cl.post("/api/pictures/chip", json={"on": False}))})
+    _ok(cl.post("/api/pictures/chip", json={"on": True}))
+    here = _settled()
+    assert line.sent == (3 if when == 2 else 10) and pictures._chip_get["error"] is None        # not downloaded to the end for nothing
+    if when == 2:
+        assert here == []
+    assert _updater(chip, "building", "off")[-1] == [] and line.sent == (3 if when == 2 else 10)
+    # turned on again it's fetched at once, whole
+    pictures._chip_get["at"] -= 301 if when == 10 else 0
+    Line(monkeypatch, WHOLE, {})
+    _ok(cl.post("/api/pictures/chip", json={"on": True}))
+    assert _settled() == ["vision_model.onnx"] and _updater(chip, "building", "openvino") == [["vision_model.onnx"]] * 2
+
+
+def test_turning_the_chip_off_doesnt_download_its_model_again(cl, chip, monkeypatch):
+    """While the worker was rebuilt without the chip, the look every minute for a model that's missing fetched it once more."""
+    from onenas import pictures
+    line = Line(monkeypatch, WHOLE, {})
+    _ok(cl.post("/api/pictures/chip", json={"on": True}))
+    assert _settled() == ["vision_model.onnx"] and line.sent == 10 and _updater(chip, "openvino") == [["vision_model.onnx"]]
+    pictures._chip_get["at"] = 0.0                                  # it was fetched long ago
+    _ok(cl.post("/api/pictures/chip", json={"on": False}))
+    pictures.chip_model()
+    assert _settled() == [] and _updater(chip, "building", "off", "failed") == [[], [], []] and line.sent == 10
+    # one that came back this way before, or that a restart cut off, goes as well
+    for name in ("vision_model.onnx", "vision_model.part"):
+        (pictures.folder() / name).write_bytes(WHOLE)
+    (pictures.folder() / "vision_model_quantized.onnx").write_bytes(b"photo search's own")
+    (chip / "chip-status").write_text("off")
+    pictures.chip_model()
+    assert _settled() == ["vision_model_quantized.onnx"]
+
+
+def test_a_chip_model_that_didnt_come_is_fetched_once_the_chip_is_built(cl, chip, monkeypatch):
+    from onenas import pictures
+    Line(monkeypatch, WHOLE, {4: _drop})
+    _ok(cl.post("/api/pictures/chip", json={"on": True}))
+    assert _settled() == [] and "the line dropped" in pictures._chip_get["error"]
+    line = Line(monkeypatch, WHOLE, {})
+    pictures._chip_get["at"] = 0.0                                  # five minutes on
+    assert _updater(chip, "building", "openvino") == [[], ["vision_model.onnx"]] and line.sent == 10
+
+
+@pytest.mark.parametrize("which", ["photo search", "search by meaning"])
+def test_a_download_thats_cut_off_leaves_nothing_behind(monkeypatch, tmp_path, which):
+    """The part that had come stayed, up to 137 MB, until somebody tried again."""
+    from onenas import meaning, pictures
+    want = hashlib.sha256(WHOLE).hexdigest()
+    monkeypatch.setattr(pictures, "folder", lambda: tmp_path)
+    monkeypatch.setattr(pictures, "MODELS", {"vision": ("one.onnx", len(WHOLE), want), "text": ("two.onnx", len(WHOLE), want)})
+    monkeypatch.setenv("MEANING_MODEL", str(tmp_path))
+    monkeypatch.setattr(meaning, "FILES", {"model": ("one", "one.onnx", len(WHOLE), want), "words": ("two", "two.onnx", len(WHOLE), want)})
+    download = {"photo search": pictures.download, "search by meaning": meaning.download}[which]
+    here = lambda: sorted(p.name for p in tmp_path.iterdir())
+    Line(monkeypatch, WHOLE, {4: _drop})
+    with pytest.raises(OSError, match="the line dropped"):
+        download()
+    assert here() == []
+    turns = threading.Semaphore(1)                                  # the first file comes, the second doesn't: what's here stays
+
+    def second():
+        if not turns.acquire(blocking=False):
+            _drop()
+    Line(monkeypatch, WHOLE, {4: second})
+    with pytest.raises(OSError, match="the line dropped"):
+        download()
+    assert here() == ["one.onnx"]
+    Line(monkeypatch, b"another one" * 900, {})
+    with pytest.raises(RuntimeError, match="checksum"):
+        download()
+    assert here() == ["one.onnx"]
+    Line(monkeypatch, WHOLE, {})
+    download()
+    assert here() == ["one.onnx", "two.onnx"] and (tmp_path / "two.onnx").read_bytes() == WHOLE
