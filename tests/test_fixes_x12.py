@@ -17,9 +17,9 @@ import time
 import pytest
 
 from conftest import ROOT, client, reset_db
-from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture, like the last three below)
+from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture)
 from test_fixes_s6b import _until
-from test_fixes_v3 import T7, _choose, _indexed, _mounted, _on_the_list, drive, nas, updater  # noqa: F401
+from test_fixes_v3 import T7, _add, _choose, _copy, _indexed, _mounted, _on_the_list, _program, drive, nas, rclone, updater  # noqa: F401  (the last four too)
 from test_intake import _mail
 from test_round20 import NAS, _pdf, _put, _texts
 from test_round21 import _form
@@ -764,3 +764,57 @@ def test_a_wrong_link_with_an_odd_letter_in_it_is_refused_like_any_other(path, t
     assert plain.status_code in (403, 404)
     odd = cl.get(path.format("w%C3%B6rong"))
     assert (odd.status_code, odd.json()) == (plain.status_code, plain.json())
+
+
+# ---------------------------------------------------------------- cloud drives that can't be copied
+def _last(cl):
+    """What the page says of each cloud drive's last copy."""
+    d = cl.get("/api/connections").json()
+    assert d["cloud_running"] is False
+    return {x["name"]: x["status"] and (x["status"]["ok"], x["status"]["error"]) for x in d["cloud"]}
+
+
+def test_a_copy_without_rclone_says_so_for_each_drive(nas, tmp_path, monkeypatch):
+    """The copy ended at the first of them, with a line in the log: the page went on showing the copies from before."""
+    _add(nas, "Photos", "p")
+    _add(nas, "Work", "w")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    _copy()
+    said = _last(nas)
+    assert list(said) == ["Photos", "Work"] and all(ok is False and why.startswith("rclone isn't in this OneNAS yet") for ok, why in said.values()), said
+
+
+def test_a_cloud_drive_whose_folder_cant_be_made_doesnt_stop_the_others(nas, rclone):
+    from onenas import config
+    _add(nas, "Photos", "p")
+    _add(nas, "Work", "w")
+    os.makedirs(os.path.join(config.DATA_ROOT, "Cloud"))
+    with open(os.path.join(config.DATA_ROOT, "Cloud", "Photos"), "w") as f:
+        f.write("a file with that name")
+    _copy()
+    assert rclone.asked == [("copy", "Work", "w")]
+    said = _last(nas)
+    assert said["Work"] == (True, None) and said["Photos"][0] is False and "Cloud/Photos" in said["Photos"][1], said
+
+
+# what rclone says, from its own source: the first without internet, the second when the sign-in has run out
+NO_NET = '''Failed to create file system for "r_Photos:": couldn't fetch token: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com on 127.0.0.11:53: no such host'''
+RUN_OUT = '''Failed to create file system for "r_Photos:": couldn't fetch token: invalid_grant: maybe token expired? - refresh with "rclone config reconnect r_Photos:"'''
+
+
+@pytest.mark.parametrize("says, advice, never", [
+    (NO_NET, "internet", "Remove it"), ("", "internet", "Remove it"), (None, "Install the newest version", "Remove it"), (RUN_OUT, "Remove it and connect it again", "internet")],
+    ids=["no internet", "no answer", "no rclone", "run out"])
+def test_the_system_check_tells_why_a_cloud_drive_doesnt_answer(nas, tmp_path, monkeypatch, says, advice, never):
+    """It said to remove the drive and connect it again whatever was the matter: with the internet gone that can't even be done."""
+    from onenas import cloud
+    _add(nas, "Photos", "p")
+    here, real = os.environ["PATH"], cloud._rclone
+    monkeypatch.setattr(cloud, "_rclone", lambda args, conf, timeout: real(args, conf, 1))
+    if says is None:
+        monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    else:
+        _program(tmp_path / "bin", "rclone", f"echo 'x' >&2\ncat >&2 <<'E'\n{says}\nE\nexit 1\n" if says else "exec sleep 30\n")
+        monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{here}")
+    r = nas.post("/api/selfcheck/cloud").json()
+    assert r["state"] == "fail" and advice in r["fix"] and never not in r["fix"], r

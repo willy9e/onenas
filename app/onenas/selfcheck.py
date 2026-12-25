@@ -337,14 +337,18 @@ def cloud_drives() -> Result:
         rs = cloud.remotes(c)
         if not rs:
             return off("No cloud drives connected.", "", "#/settings/cloud")
-        bad = []
+        bad, fix = [], []
         for r in rs:
             try:
                 cloud.test(c, r["name"])
+            except cloud.NoRclone as e:
+                return fail(str(e), "Install the newest version in Settings → Updates.", "#/settings/updates")
             except Exception as e:
                 bad.append(f"{r['name']}: {str(e)[:120]}")
+                fix.append("Check that the NAS reaches the internet, then try again." if isinstance(e, cloud.Unreachable) else
+                           "Its sign-in may have expired. Remove it and connect it again; files already copied stay.")
     if bad:
-        return fail("; ".join(bad), "Its sign-in may have expired. Remove it and connect it again; files already copied stay.", "#/settings/cloud")
+        return fail("; ".join(bad), " ".join(dict.fromkeys(fix)), "#/settings/cloud")
     return ok(f"{len(rs)} cloud drive{'s' if len(rs) != 1 else ''} connected.")
 
 

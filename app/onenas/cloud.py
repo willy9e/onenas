@@ -36,6 +36,18 @@ class CloudError(Exception):
     pass
 
 
+class NoRclone(CloudError):
+    """The program that talks to the clouds isn't in this OneNAS."""
+
+
+class Unreachable(CloudError):
+    """The cloud wasn't reached: it says nothing about the drive's sign-in."""
+
+
+# How rclone (a Go program) says that it didn't get as far as the cloud
+OFFLINE = re.compile(r"\bdial (tcp|udp)\b|no such host|server misbehaving|i/o timeout|TLS handshake timeout|network is unreachable|connection reset|deadline exceeded")
+
+
 def remotes(conn):
     row = conn.execute("SELECT value FROM settings WHERE key='cloud_remotes'").fetchone()
     return list(row["value"]) if row and isinstance(row["value"], list) else []
@@ -167,7 +179,10 @@ def _keep_refreshed(conn, path, r):
 
 
 def _rclone(args, conf, timeout):
-    return subprocess.run(["rclone", "--config", conf, *args], capture_output=True, text=True, timeout=timeout)
+    try:
+        return subprocess.run(["rclone", "--config", conf, *args], capture_output=True, text=True, timeout=timeout)
+    except OSError:
+        raise NoRclone("rclone isn't in this OneNAS yet. Update OneNAS, then test again.")
 
 
 def test(conn, name):
@@ -179,19 +194,22 @@ def test(conn, name):
         write_conf([r], conf)
         try:
             res = _rclone(["lsjson", "--max-depth", "1", f"{_rid(name)}:{r['folder']}"], conf, 60)
-        except OSError:
-            raise CloudError("rclone isn't in this OneNAS yet. Update OneNAS, then test again.")
         except subprocess.TimeoutExpired:
-            raise CloudError("No answer within a minute. The NAS may not be reaching the internet, or the cloud service is slow: try again.")
+            raise Unreachable("No answer within a minute. The NAS may not be reaching the internet, or the cloud service is slow: try again.")
         finally:
             _keep_refreshed(conn, conf, r)
     if res.returncode:
-        raise CloudError((res.stderr.strip().splitlines() or ["rclone failed"])[-1][-240:])
+        said = (res.stderr.strip().splitlines() or ["rclone failed"])[-1]
+        raise (Unreachable if OFFLINE.search(said) else CloudError)(said[-240:])
     try:
         n = len(json.loads(res.stdout or "[]"))
     except ValueError:
         n = 0
     return f"Connected: {n} item{'s' if n != 1 else ''} in {('/' + r['folder']) if r['folder'] else 'the top folder'}"
+
+
+def _failed(why):
+    return {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "copied": 0, "error": why}
 
 
 def sync_all(conn):
@@ -210,9 +228,9 @@ def sync_all(conn):
                 conf = os.path.join(td, "rclone.conf")
                 write_conf([r], conf)
                 dest = os.path.join(config.DATA_ROOT, r["dest"])
-                os.makedirs(dest, exist_ok=True)
                 t0 = time.time()
                 try:
+                    os.makedirs(dest, exist_ok=True)
                     res = _rclone(["copy", f"{_rid(r['name'])}:{r['folder']}", dest, "--transfers", "4", "--checkers", "8",
                                    "--stats-one-line", "--stats", "0", "-v", "--drive-acknowledge-abuse"], conf, 6 * 3600)
                     out = res.stderr
@@ -221,7 +239,11 @@ def sync_all(conn):
                           "seconds": round(time.time() - t0),
                           "error": None if res.returncode == 0 else (out.strip().splitlines() or ["rclone failed"])[-1][-240:]}
                 except subprocess.TimeoutExpired:
-                    st = {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "copied": 0, "error": "took longer than 6 hours"}
+                    st = _failed("took longer than 6 hours")
+                except NoRclone as e:
+                    st = _failed(str(e))
+                except OSError as e:                  # one drive's folder says nothing about the next one's
+                    st = _failed(f"the folder {r['dest']} couldn't be made on the NAS ({e.strerror})")
                 _keep_refreshed(conn, conf, r)
             if any(x["name"] == name and x.get("id") == r.get("id") for x in remotes(conn)):    # still there, and not another one of that name
                 _note(conn, name, st)
