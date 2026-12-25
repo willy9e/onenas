@@ -1490,6 +1490,75 @@ def test_a_backup_whose_end_couldnt_be_written_down_isnt_running_for_good(tmp_pa
     assert page["state"] == "failed" and "interrupted" in page["message"], page
 
 
+def test_a_backup_and_a_check_can_be_asked_for_while_that_disk_is_full(tmp_path):
+    """The page says that the disk may be full, and to press Back up now: with no room for the time that's written into the
+    request, that ended in "Internal Server Error". The backup service goes by the file being there, and that much there's room for."""
+    import sys
+    from conftest import ROOT
+    st, out = tmp_path / "st", tmp_path / "out"
+    for d in (st, out):
+        d.mkdir()
+    (st / "backup-alive").write_text(str(int(time.time())))
+    (out / "onenas-2026-12-20_0300.dump").write_text("PGDMP")
+    # not a byte goes into a file any more, which is what a full disk comes to
+    r = subprocess.run([sys.executable, "-c", """import resource
+from onenas import backups
+resource.setrlimit(resource.RLIMIT_FSIZE, (0, resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
+print(backups.run_now(), backups.verify_now())"""], env={**os.environ, "STATE_DIR": str(st), "BACKUPS_MOUNT": str(out)}, cwd=os.path.join(ROOT, "app"),
+                       capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == "{'ok': True} {'ok': True}", r.stderr[-400:]
+    assert (st / "backup-request").exists() and (st / "verify-request").exists()
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_restore_whose_end_couldnt_be_written_down_isnt_running_for_good(tmp_path, restarted):
+    """The same for a restore, which is what fills that disk: OneNAS is on it a second time then. Postgres stops over it, and how
+    the restore ended couldn't be written down, nor the note by which what was restored so far is cleared away: the page went on
+    saying that a restore is running, every other one was refused, and the disk stayed full."""
+    import signal
+    env = {**_backup_env(tmp_path, BACKUP_VERIFY_DAYS="0", PGDATABASE="onenas", ALIVE_EVERY="1"), "ONCE": ""}
+    bin_, dbs, st = tmp_path / "bin", tmp_path / "databases", tmp_path / "st"
+    # a folder in the file's way: nothing can be written there, as on a full disk
+    full = " ".join(f'"{st}/{name}"' for name in ("restore-status.json.tmp", "restore-swap"))
+    for name, does in (("createdb", f'for last; do :; done\necho big > "{dbs}/$last"'),
+                       ("dropdb", f'[ ! -f "{st}/down" ] || exit 1\nfor last; do :; done\nrm -f "{dbs}/$last"'),
+                       ("pg_restore", f'mkdir {full}; touch "{st}/down"; echo "could not write to file: No space left on device" >&2; exit 1'),
+                       ("psql", f'cat > /dev/null 2>&1\n[ ! -f "{st}/down" ] || exit 2\necho 0'),
+                       ("sleep", 'exec /bin/sleep $(awk "BEGIN { print $1 / 20 }")')):
+        (bin_ / name).write_text(f"#!/bin/sh\n{does}\n")
+        (bin_ / name).chmod(0o755)
+    for d in (dbs, tmp_path / "out", st):
+        d.mkdir()
+    (dbs / "onenas").write_text("not to be touched")
+    (tmp_path / "out" / "onenas-2026-12-20_0300.dump").write_text("PGDMP")
+    (st / "backup-last-day").write_text(time.strftime("%Y-%m-%d"))           # no backup is due
+    (st / "restore-request").write_text("onenas-2026-12-20_0300.dump")
+    said = lambda: json.loads((st / "restore-status.json").read_text())
+    there = lambda: sorted(f.name for f in dbs.iterdir())
+    service = lambda: subprocess.Popen(["sh", BACKUP], env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p = service()
+    try:
+        _wait(lambda: (st / "down").exists(), "the restore was never begun")
+        time.sleep(1)
+        assert said()["state"] == "running" and there() == ["onenas", "onenas_restoring"]
+        if restarted:                                                        # the NAS too, with the disk as full as before
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            p = service()
+            time.sleep(1)
+            assert said()["state"] == "running" and there() == ["onenas", "onenas_restoring"]
+        for name in ("restore-status.json.tmp", "restore-swap"):             # there's room again, and Postgres is back
+            (st / name).rmdir()
+        (st / "down").unlink()
+        _wait(lambda: said()["state"] == "failed", "how the restore ended was never said")
+        assert said()["message"] == ("The restore was interrupted when the backup service restarted, so nothing was changed. Start it again." if restarted else
+                                     "The backup didn't restore, so nothing was changed: could not write to file: No space left on device"), said()
+        _wait(lambda: there() == ["onenas"], "what was restored so far is still there")
+    finally:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+
+
 def test_a_backup_that_really_is_running_is_still_that(tmp_path, monkeypatch):
     """A long one isn't shown as failed, and no second one is asked for beside it."""
     import signal

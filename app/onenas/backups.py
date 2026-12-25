@@ -94,6 +94,19 @@ def get_backups():
     return info()
 
 
+def _ask(name):
+    """Leave the backup service a request (backup.sh). It goes by the file being there, and that much can be done on a full disk
+    too; the time in it is only for somebody who looks."""
+    path = os.path.join(STATE_DIR, name)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        with open(path, "w") as f:
+            f.write(datetime.now(timezone.utc).isoformat())
+    except OSError as e:
+        if not os.path.exists(path):
+            raise HTTPException(500, f"OneNAS couldn't ask the backup service, as it can't write to the disk it keeps its state on ({e.strerror or e}).") from None
+
+
 @router.post("/api/backups/verify")
 def verify_now():
     """Ask the backup container to restore the newest backup into a scratch database and read it back."""
@@ -102,9 +115,7 @@ def verify_now():
         raise HTTPException(409, "The backup service isn't running on the NAS. Run install.sh on the NAS once to add it.")
     if not st["files"]:
         raise HTTPException(409, "There's no backup to check yet.")
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(os.path.join(STATE_DIR, "verify-request"), "w") as f:
-        f.write(datetime.now(timezone.utc).isoformat())
+    _ask("verify-request")
     return {"ok": True}
 
 
@@ -115,7 +126,5 @@ def run_now():
         raise HTTPException(409, "The backup service isn't running on the NAS. Run install.sh on the NAS once to add it.")
     if st["status"] and st["status"].get("state") == "running":
         raise HTTPException(409, "A backup is already running.")
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(os.path.join(STATE_DIR, "backup-request"), "w") as f:
-        f.write(datetime.now(timezone.utc).isoformat())
+    _ask("backup-request")
     return {"ok": True}

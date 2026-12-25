@@ -33,8 +33,8 @@ plain() ( export LC_ALL=C; printf '%s' "$1" | tr -d '"\\' | tr '[:cntrl:]' ' ' |
 
 # One of those files, written whole and then put in place. When that can't be done (the disk with OneNAS's state on it
 # is full), what was to be said is kept and tried again at each turn of the loop at the end: the page would go on
-# showing the last thing that could be written, for a backup "running" and for a check the one before it.
-unsaid_backup=; unsaid_check=
+# showing the last thing that could be written, for a backup and a restore "running" and for a check the one before it.
+unsaid_backup=; unsaid_check=; unsaid_restore=
 say() {  # say FILE LINE
   printf '%s\n' "$2" > "$ST/$1.tmp" && put "$1"
 }
@@ -142,9 +142,10 @@ clear_scratch() {
 }
 
 rstatus() {  # rstatus STATE MESSAGE [ITEMS]
-  printf '{"state":"%s","message":"%s","items":%s,"at":"%s"}\n' "$1" \
-    "$(plain "$2")" "${3:-0}" "$(date -u +%FT%TZ)" \
-    > "$ST/restore-status.json.tmp" && put restore-status.json
+  unsaid_restore=$(printf '{"state":"%s","message":"%s","items":%s,"at":"%s"}' "$1" \
+    "$(plain "$2")" "${3:-0}" "$(date -u +%FT%TZ)")
+  say restore-status.json "$unsaid_restore" && unsaid_restore=
+  [ -z "$unsaid_restore" ]
 }
 
 # A backup comes with the counters of its own day, so files added after a restore got numbers that other
@@ -184,6 +185,11 @@ note() {
   if echo "$*" > "$ST/restore-swap"; then sync "$ST/restore-swap" "$ST" 2>/dev/null || true
   else rm -f "$ST/restore-swap"; return 1; fi
 }
+
+# The same for what's left to be put right, or cleared away, once the database answers again. With no room for the note it's
+# kept in mind: it can be what was restored so far that takes the room up, and nothing else would ever clear that away.
+unnoted=
+later() { note - "$1" || unnoted=$1; }  # later restore|undo
 
 # Put database $1 in OneNAS's place and keep the one that was there as $before. Everyone's disconnected for a
 # second; OneNAS connects again by itself. All the names change at once or not at all, so whatever goes wrong
@@ -241,7 +247,7 @@ SQL
     esac
   fi
   # What had been kept until this restore. Postgres may go away just now, too: then it's tried once more when that's back.
-  if dropdb --if-exists --force "$older" 2>/dev/null || [ "$1" = - ]; then rm -f "$ST/restore-swap"; else note - "$2"; fi
+  if dropdb --if-exists --force "$older" 2>/dev/null || [ "$1" = - ]; then rm -f "$ST/restore-swap"; else later "$2"; fi
 }
 
 # What has been restored so far can't be used: say why, and clear it away
@@ -249,7 +255,7 @@ give_up() {  # give_up MESSAGE
   dropdb --if-exists --force "$new" 2>/dev/null; cleared=$?
   rstatus failed "$1"
   # Postgres itself may have gone away in the middle of it (out of memory): then the loop below clears it when that's back
-  [ $cleared = 0 ] || note - restore
+  [ $cleared = 0 ] || later restore
   return 1
 }
 
@@ -315,7 +321,7 @@ cut_short() {
   fi
   # An older version of this script that couldn't go back had given what was kept the name of a restore that's under
   # way. It gets its own name back, or the next restore would throw it away.
-  grep -q '"state":"failed","message":"Couldn.t go back: ' "$ST/restore-status.json" 2>/dev/null && [ -n "${PGDATABASE:-}" ] && note - undo
+  grep -q '"state":"failed","message":"Couldn.t go back: ' "$ST/restore-status.json" 2>/dev/null && [ -n "${PGDATABASE:-}" ] && later undo
   [ ! -f "$ST/restore-swap" ] && [ ! -f "$ST/restore-request" ] && left_running restore-status.json || return 0
   # Up to the moment the two change places a restore only works next to what's here, and from then on there's a
   # note, by which settle says how it ended. An older version of this script made none. Whether they did change
@@ -327,7 +333,7 @@ cut_short() {
     *'"message":"Changing places"'*) rstatus failed "The restore was interrupted when the backup service restarted, just as the two changed places. If OneNAS asks here whether your files are on this NAS, the backup is in place. If not, start it again." ;;
     *) rstatus failed "The restore was interrupted when the backup service restarted, so nothing was changed. Start it again." ;;
   esac
-  [ -z "${PGDATABASE:-}" ] || note - "$how"      # what's left of it is put right or cleared away once the database answers
+  [ -z "${PGDATABASE:-}" ] || later "$how"      # what's left of it is put right or cleared away once the database answers
 }
 
 verify_due() {  # true when the last check is VERIFY_DAYS or more ago
@@ -358,16 +364,18 @@ if [ -z "$ONCE" ]; then
 fi
 while true; do
   alive
-  # Stopped in the middle of a restore: that's put right before anything else is begun. Until the database
-  # answers nothing else would work either.
-  if [ -f "$ST/restore-swap" ]; then
-    read -r coming how n < "$ST/restore-swap"
-    settle "${coming:-0}" "${how:-restore}" "${n:-0}" || [ -n "$ONCE" ] || { sleep 5; continue; }
-  fi
-  clear_scratch
   # (why it couldn't be written is in this service's log from the first time)
   [ -z "$unsaid_backup" ] || { say backup-status.json "$unsaid_backup" && unsaid_backup=; } 2>/dev/null
   [ -z "$unsaid_check" ] || { say backup-verify.json "$unsaid_check" && unsaid_check=; } 2>/dev/null
+  [ -z "$unsaid_restore" ] || { say restore-status.json "$unsaid_restore" && unsaid_restore=; } 2>/dev/null
+  # Stopped in the middle of a restore: that's put right before anything else is begun. Until the database
+  # answers nothing else would work either.
+  if [ -f "$ST/restore-swap" ] || [ -n "$unnoted" ]; then
+    coming=-; how=$unnoted; n=0
+    [ ! -f "$ST/restore-swap" ] || read -r coming how n < "$ST/restore-swap"
+    if settle "${coming:-0}" "${how:-restore}" "${n:-0}"; then unnoted=; elif [ -z "$ONCE" ]; then sleep 5; continue; fi
+  fi
+  clear_scratch
   if [ -f "$ST/backup-request" ]; then
     rm -f "$ST/backup-request"
     run_backup
