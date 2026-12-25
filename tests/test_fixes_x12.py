@@ -1107,10 +1107,11 @@ def test_the_system_check_says_the_same_of_a_saved_one(monkeypatch, key):
     assert r["state"] == "fail" and "a character in it that can't be in a key" in r["said"], r
 
 
+@pytest.mark.parametrize("dots", ["…", "\\u2026"])                              # the second as some programs write it
 @pytest.mark.parametrize("typ", ["onedrive", "drive"])
-def test_a_cloud_drives_token_that_was_cut_short_is_said_in_plain_words(nas, typ):
+def test_a_cloud_drives_token_that_was_cut_short_is_said_in_plain_words(nas, typ, dots):
     """OneDrive is asked with it right away, an Internal Server Error; the others were added, and every copy failed."""
-    r = nas.post("/api/cloud", json={"name": "One", "type": typ, "token": '{"access_token": "EwB4A…", "refresh_token": "r"}'})
+    r = nas.post("/api/cloud", json={"name": "One", "type": typ, "token": f'{{"access_token": "EwB4A{dots}", "refresh_token": "r"}}'})
     assert r.status_code == 400 and "a character in it that can't be in a token" in r.json()["detail"], r.text
     assert nas.get("/api/connections").json()["cloud"] == []
 
@@ -1124,6 +1125,31 @@ def test_a_bad_token_for_one_place_doesnt_keep_an_alert_from_the_others(nas, mon
     HOOKS.clear()
     nas.put("/api/settings", json={"ntfy_url": "http://127.0.0.1:8777/ntfy/alerts"})
     assert nas.post("/api/notify/test").json()["ok"] is True and len(HOOKS) == 1
+
+
+@pytest.mark.parametrize("bad", [{"notify_url": "http://192.168.1..5/alerts"}, {"notify_url": "http://127.0.0.1:9/alerts", "onenas_url": "http://nas\u200b.local"}],
+                         ids=["two dots", "OneNAS's own address"])
+def test_nor_does_a_mistake_in_an_address(nas, monkeypatch, bad):
+    """Two dots in a row ended the round as well. So did something invisible in the address that OneNAS is opened at: it goes
+    along with an alert as its link, in a header like the token."""
+    _put_back(monkeypatch, "NOTIFY_PROVIDER", "NOTIFY_URL", "NOTIFY_TOKEN", "NTFY_URL", "ONENAS_URL")
+    HOOKS.clear()
+    nas.put("/api/settings", json={"notify_provider": "ntfy", "notify_token": "", "ntfy_url": "http://127.0.0.1:8777/ntfy/alerts", **bad})
+    assert nas.post("/api/notify/test").json()["ok"] is True and len(HOOKS) == 1
+
+
+@pytest.mark.parametrize("url", ["http://192.168.1..5:2283", "http://192.168.1.5:228e", "http://[192.168.1.5:2283"])
+def test_a_mistake_in_an_address_is_said_in_plain_words(nas, monkeypatch, url):
+    """The same tests were an Internal Server Error over an address that can't be one."""
+    from onenas import config, targets
+    for r in (nas.post("/api/setup/test", json={"service": "immich", "url": url, "token": "abc"}), nas.post("/api/transcribe/test", json={"url": url})):
+        assert r.status_code == 200 and r.json()["ok"] is False and "a mistake in that address" in r.json()["message"], r.text
+    monkeypatch.setattr(targets, "check", lambda *a: None)                    # the transcripts themselves have no such check
+    assert "couldn't reach the speech-to-text server" in nas.post("/api/transcribe/test", json={"url": url}).json()["message"]
+    monkeypatch.setattr(config, "IMMICH_URL", url)                            # one that's saved doesn't keep the right one from being tested
+    monkeypatch.setattr(config, "IMMICH_API_KEY", "abc")
+    r = nas.post("/api/setup/test", json={"service": "immich", "url": "http://192.168.1.5:2283"})
+    assert r.status_code == 200 and r.json() == {"ok": False, "message": "Enter the API key to test this address"}
 
 
 def test_a_bad_github_token_is_said_in_plain_words(nas, monkeypatch):

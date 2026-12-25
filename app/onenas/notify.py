@@ -86,7 +86,7 @@ def _send_one(ch, title, body, url, event, priority):
             h = {"Title": title.encode("utf-8"), "Tags": {"backup": "warning", "disk": "warning", "space": "warning"}.get(event, "file_folder"),
                  "Priority": priority}
             if url:
-                h["Click"] = url
+                h["Click"] = url.encode("utf-8")
             if b:
                 if not b.isascii():                  # it goes in a header, which takes plain letters only
                     raise NotifyError("The access token has a character in it that can't be in a token. Copy it again, all of it")
@@ -113,7 +113,7 @@ def _send_one(ch, title, body, url, event, priority):
             return
         else:
             raise NotifyError("unknown channel")
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:     # ValueError: two dots in a row in the address, which requests doesn't look for
         raise NotifyError(f"Couldn't reach the notification service ({type(e).__name__})")
     if r.status_code >= 400:
         raise NotifyError(f"The notification service said no ({r.status_code}): {r.text[:160]}")

@@ -58,10 +58,10 @@ def transcribe_file(path, url=None, model=None, key=None, max_min=None, wait_min
         except requests.ReadTimeout:
             raise TranscribeError(f"the speech-to-text server hasn't answered within {'a minute' if wait_min == 1 else f'{wait_min} minutes'}. "
                                   "It may still be loading its model: try again in a while")
-        except requests.RequestException as e:
-            raise TranscribeError(f"couldn't reach the speech-to-text server ({type(e).__name__})")
         except UnicodeError:                                   # the key goes in a header, which takes plain letters only
             raise TranscribeError("the key has a character in it that can't be in a key. Copy it again, all of it")
+        except (requests.RequestException, ValueError) as e:   # ValueError: two dots in a row in the address
+            raise TranscribeError(f"couldn't reach the speech-to-text server ({type(e).__name__})")
     if resp.status_code >= 400:
         raise TranscribeError(f"speech-to-text server said {resp.status_code}: {resp.text[:160]}")
     try:

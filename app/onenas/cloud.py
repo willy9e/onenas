@@ -85,7 +85,7 @@ def parse_token(text):
         raise CloudError("That token isn't valid JSON. Copy everything between ---> and <--- from rclone.")
     if not tok.get("access_token"):
         raise CloudError("That doesn't look like an rclone token (no access_token in it)")
-    if not m.group(0).isascii():                     # it goes in a header, which takes plain letters only
+    if not json.dumps(tok, ensure_ascii=False).isascii():      # it goes in a header, which takes plain letters only
         raise CloudError("That token has a character in it that can't be in a token. Copy it again, all of it.")
     return tok
 
