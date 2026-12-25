@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
 from onenas import accounts, activity, config, db, sensitive
+from onenas.addon_kit import money
 
 router = APIRouter()
 TEXT = ("name", "category", "room", "brand", "model", "serial", "notes")
@@ -48,10 +49,7 @@ def _clean(body, new):
             except ValueError:
                 raise HTTPException(400, f"{k.replace('_', ' ')} isn't a date")
     if "price" in body:
-        try:
-            out["price"] = round(float(str(body["price"]).replace("$", "").replace(",", "")), 2) if body["price"] not in (None, "") else None
-        except ValueError:
-            raise HTTPException(400, "price isn't a number")
+        out["price"] = money(body["price"], "price")
     if "files" in body:
         f = body["files"]
         if not isinstance(f, list) or len(f) > 50 or not all(isinstance(i, int) for i in f):

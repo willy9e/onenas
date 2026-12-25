@@ -621,6 +621,10 @@ def folder_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = 
     shut = locked.folders(conn)
     if (moved := sorted({_at(went, f) or f for f in shut})) != sorted(shut):
         db.set_state(conn, "locked_folders", json.dumps(moved))
+        # What add-ons made of the files in there stays the owner's alone: it goes by where those were (addon_kit.seen_sql)
+        for r in conn.execute("SELECT item_id, path FROM gone_files").fetchall():
+            if locked.is_locked(conn, r["path"], shut) and (is_now := _at(went, r["path"])):
+                conn.execute("UPDATE gone_files SET path = %s WHERE item_id = %s", (is_now, r["item_id"]))
     with contextlib.suppress(ValueError):       # Review's saved views, as routes/review.py reads them
         views = json.loads(db.get_state(conn, "review_views") or "[]")
         src = lambda v: str(v.get("src") or "") if isinstance(v, dict) else ""
@@ -653,7 +657,7 @@ def _past_follows(conn, old: str, new: str) -> None:
                      WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(linked->'suggestions') s WHERE s->>'from_path' LIKE %(like)s OR s->>'to_path' LIKE %(like)s)""", was)
     follow = (new, len(old) + 1, _esc(old) + "/%")
     for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path"),
-                       ("conversions", "path")):
+                       ("conversions", "path"), ("gone_files", "path")):
         conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", follow)
 
 

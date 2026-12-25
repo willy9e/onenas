@@ -10,7 +10,7 @@ from fastapi import APIRouter, Query, Request
 from . import db
 
 router = APIRouter()
-KINDS = ("signin", "signin_failed", "signout", "security", "download", "move", "delete", "settings", "system")
+KINDS = ("signin", "signin_failed", "signout", "security", "download", "edit", "move", "delete", "settings", "system")
 KEEP_DAYS = 365
 IN_LOCKED = "Something in a locked folder (open the folder to see what)"
 _recent: dict[tuple, float] = {}                       # (kind, detail, ip) -> time, so a song played twice isn't two rows

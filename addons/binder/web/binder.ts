@@ -59,6 +59,6 @@ export const actions = {
   bdDel: el => guard(async () => { if (!confirm("Delete this entry?")) return; const here = sameAddress(); await api(`/api/binder/${el.dataset.id}`, { method: "DELETE" }); if (here()) viewBinder(); }),
   bdUseDoc: el => guard(async () => { const name = el.dataset.name ?? "Document"; const sec = /insur|policy/i.test(name) ? "insurance" : /will|trust|directive|attorney/i.test(name) ? "wishes" : "places";
     const here = sameAddress(); await api("/api/binder", { method: "POST", body: { section: sec, title: name, item_id: Number(el.dataset.id) } }); toast("Added"); if (here()) viewBinder(); }),
-  bdSave: () => guard(async () => { const here = sameAddress(), r = await api<{ documents: number }>("/api/binder/save", { method: "POST" });
-    toast(`Saved into the Emergency binder folder, with ${r.documents} document${r.documents === 1 ? "" : "s"}`, 4000); if (here()) viewBinder(); }),
+  bdSave: () => guard(async () => { const here = sameAddress(), r = await api<{ documents: number; changed_page?: string }>("/api/binder/save", { method: "POST" });
+    toast(`Saved into the Emergency binder folder, with ${r.documents} document${r.documents === 1 ? "" : "s"}${r.changed_page ? `. Somebody had changed the page there: that one ${r.changed_page}` : ""}`, r.changed_page ? 9000 : 4000); if (here()) viewBinder(); }),
 } satisfies Actions;

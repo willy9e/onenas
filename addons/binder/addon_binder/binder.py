@@ -13,7 +13,8 @@ and titles already on the NAS.
 "Save to the NAS" writes the binder as Emergency binder/Emergency binder.html with copies of the
 linked documents under Emergency binder/Documents, replacing the last copy, so the folder can be
 shared with someone you trust with a share link (Browse → the folder → Share). Only the copies it
-wrote itself are replaced: what somebody else put into that folder is left as it is."""
+wrote itself are replaced: what somebody else put into that folder is left as it is. A page that
+somebody has written something into is kept before the new one takes its place."""
 import contextlib
 import html
 import json
@@ -25,11 +26,12 @@ import tempfile
 import threading
 from datetime import date
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from onenas import activity, config, db, locked, organize
+from onenas import activity, config, db, locked, organize, versions
 from onenas.addon_kit import number, text
 
 router = APIRouter()
@@ -145,7 +147,16 @@ def remove(eid: int):
 
 
 def _safe(s: str) -> str:
-    return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "-", str(s)).strip(" .")[:120] or "document"
+    """A name for a copy: 120 characters of it at most, and no more than a disk takes. A long one is cut before its
+    ending: by that a computer knows what opens the file."""
+    s = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "-", str(s)).strip(" .")
+    whole, ext = os.path.splitext(s)
+    if len(ext) > 12 or " " in ext:             # a point somewhere in the name, and no ending
+        whole, ext = s, ""
+    stem = whole
+    while len(stem + ext) > 120 or len((stem + ext).encode("utf-8", "surrogatepass")) > 200:
+        stem = stem[:-1]
+    return (stem if stem == whole else stem.rstrip(" .")) + ext or "document"
 
 
 def render(d: dict[str, Any], docs: dict[int, str] | None = None) -> str:
@@ -165,7 +176,7 @@ def render(d: dict[str, Any], docs: dict[int, str] | None = None) -> str:
             doc = ""
             if r["item_id"]:
                 name = r["file_title"] or r["file_name"] or "the document"
-                doc = f"<div class=m>Document: <a href=\"{e(docs[r['item_id']])}\">{e(name)}</a></div>" if docs and r["item_id"] in docs \
+                doc = f"<div class=m>Document: <a href=\"{e(_link(docs[r['item_id']]))}\">{e(name)}</a></div>" if docs and r["item_id"] in docs \
                     else f"<div class=m>Document on the NAS: {e(r['path'] or name)}</div>"
             out.append(f"<div class=e><b>{e(r['title'])}</b><div class=b>{e(r['body'])}</div>{doc}</div>")
     if d["family"]:
@@ -245,7 +256,9 @@ def _wrote(c, copies: str, root: str, linked: dict[int, str | None]) -> dict[str
     then = 0.0
     if all(p and os.path.isfile(os.path.join(root, p)) for p in linked.values()):
         with contextlib.suppress(OSError, ValueError), open(os.path.join(os.path.dirname(copies), f"{FOLDER}.html"), encoding="utf-8") as f:
-            named, then = {html.unescape(x) for x in re.findall(r'href="Documents/([^"]+)"', f.read())}, os.fstat(f.fileno()).st_mtime
+            links = [html.unescape(x) for x in re.findall(r'href="Documents/([^"]+)"', f.read())]
+            # An earlier one wrote the names into the links as they are (_link)
+            named, then = {*links, *(unquote(x) for x in links)}, os.fstat(f.fileno()).st_mtime
     with os.scandir(copies) as there:
         names = [e.name for e in there if e.is_file(follow_symlinks=False)]
     for n in names:
@@ -262,6 +275,21 @@ def _wrote(c, copies: str, root: str, linked: dict[int, str | None]) -> dict[str
             if n in named and max(st.st_mtime, st.st_ctime) <= then:
                 out[n] = [0, st.st_size, st.st_mtime]
     return out
+
+
+def _link(rel: str) -> str:
+    """A path for a link in the page. "#" and "%" mean something else in one: a document with such a name was in the folder,
+    and its link opened nothing."""
+    return re.sub("[%#?]", lambda m: f"%{ord(m[0]):02X}", rel)
+
+
+def _wrote_page(c) -> list[Any] | None:
+    """The page as the last save wrote it, as _its_own takes it. None when that isn't noted."""
+    try:
+        was = json.loads(db.get_state(c, "binder_page") or "null")
+    except ValueError:
+        return None
+    return was if isinstance(was, list) and len(was) == 3 and all(isinstance(x, (int, float)) for x in was) else None
 
 
 def _copy(src: str, copies: str, name: str, item: int, mine: dict[str, list[Any]], used: set[str]) -> str:
@@ -324,6 +352,22 @@ def _clear(c, root: str, mine: dict[str, list[Any]], names: list[str], stay: lis
     return went
 
 
+def _keep_page(c, rel: str) -> str:
+    """The page isn't as the last save left it: somebody wrote something into it. It's kept before the new one takes its
+    place, as an earlier version that its details list, or else in the Trash (one that no scan has seen yet has no
+    details). What became of it, for the activity log."""
+    it = c.execute("SELECT id, path, ext, hash, size, mtime FROM items WHERE path = %s", (rel,)).fetchone()
+    with contextlib.suppress(OSError):
+        if it and versions._keep_now(c, it):
+            return "is kept as an earlier version of it"
+    with contextlib.suppress(organize.MoveError, OSError):
+        if not locked.is_locked(c, rel):        # nothing is moved out of a locked folder
+            _to_trash(c, rel)
+            return "went to the Trash"
+    page = os.path.join(config.DATA_ROOT, rel)
+    return f"is beside it, as {os.path.basename(organize.place(page, page))}"
+
+
 # A second click on "Save to the NAS" is a second save. It waits: together they'd write each copy twice.
 _one_save = threading.Lock()
 
@@ -377,8 +421,16 @@ def _save(request: Request) -> dict[str, Any]:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(render(d, docs))
         organize.match_owner(tmp, page if os.path.exists(page) else top)        # it stays whose it was
+        # The page as the last save wrote it is only replaced. (Which that was isn't known of one from before this was
+        # noted. It's kept, once, and nothing said of it.)
+        wrote, kept = _wrote_page(c), ""
+        if os.path.lexists(page) and not (wrote and _its_own(page, wrote)):
+            kept = _keep_page(c, f"{FOLDER}/{FOLDER}.html")
         os.replace(tmp, page)
+        st = os.lstat(page)
+        db.set_state(c, "binder_page", json.dumps([0, st.st_size, st.st_mtime]))
         db.set_state(c, "scan_requested", "1")
     activity.log("settings", f"Saved the emergency binder with {len(docs)} document{'s' if len(docs) != 1 else ''} into {FOLDER}/"
-                 + (f". {gone} earlier cop{'y' if gone == 1 else 'ies'} went to the Trash" if gone else ""), request)
-    return {"ok": True, "folder": FOLDER, "documents": len(docs)}
+                 + (f". {gone} earlier cop{'y' if gone == 1 else 'ies'} went to the Trash" if gone else "")
+                 + (f". Somebody had changed the page since the last save: that one {kept}" if kept and wrote else ""), request)
+    return {"ok": True, "folder": FOLDER, "documents": len(docs), **({"changed_page": kept} if kept and wrote else {})}

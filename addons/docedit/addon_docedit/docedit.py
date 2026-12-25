@@ -335,7 +335,10 @@ def convert(item_id: int):
         raise HTTPException(502, f"The editor couldn't convert it: {e}")
     if out.get("error") or not out.get("fileUrl"):
         raise HTTPException(502, f"The editor couldn't convert it (error {out.get('error')})")
-    data = _fetch_edited(out["fileUrl"])
+    try:
+        data = _fetch_edited(out["fileUrl"])
+    except requests.RequestException as e:
+        raise HTTPException(502, f"The editor couldn't convert it: {e}")
     folder = os.path.dirname(os.path.join(config.DATA_ROOT, it["path"]))
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".onenas-edit-")
     try:

@@ -781,6 +781,41 @@ CREATE INDEX IF NOT EXISTS trash_kept_prefix_idx ON trash_kept (path text_patter
 CREATE INDEX IF NOT EXISTS trash_kept_out_idx ON trash_kept (path) WHERE NOT starts_with(path, '_to_delete/');
 CREATE INDEX IF NOT EXISTS trash_kept_item_idx ON trash_kept (item_id);
 
+-- Where a file was that's gone (in the Trash, deleted, or in a folder that's locked now), for what add-ons made of it: a
+-- trip's booking, a recipe. That still points to it by its number, and is for those who could see the file (addon_kit.seen_sql).
+-- An add-on's schema says so of its table, whose item_id it is: SELECT keep_where_from('recipes');
+CREATE TABLE IF NOT EXISTS gone_files (
+    item_id   BIGINT PRIMARY KEY,
+    path      TEXT NOT NULL,                      -- its place before it went, not the one in the Trash
+    sensitive BOOLEAN NOT NULL DEFAULT false
+);
+CREATE OR REPLACE FUNCTION items_gone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF to_regclass(TG_ARGV[0]) IS NOT NULL THEN     -- the add-on may have been removed, with its tables
+    EXECUTE format('INSERT INTO gone_files (item_id, path, sensitive)
+                      SELECT g.id, g.path, coalesce(g.sensitive, false) FROM gone g WHERE g.id IN (SELECT item_id FROM %I) AND NOT starts_with(g.path, ''_to_delete/'')
+                      ON CONFLICT (item_id) DO UPDATE SET path = EXCLUDED.path, sensitive = EXCLUDED.sensitive', TG_ARGV[0]);
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE OR REPLACE FUNCTION keep_where_from(tab TEXT) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'items'::regclass AND tgname = tab || '_gone_trg') THEN
+    RETURN;
+  END IF;
+  EXECUTE format('CREATE OR REPLACE TRIGGER %I AFTER DELETE ON items REFERENCING OLD TABLE AS gone
+                    FOR EACH STATEMENT EXECUTE FUNCTION items_gone(%L)', tab || '_gone_trg', tab);
+  -- What went before that is known of what's in the Trash, or was put there by OneNAS
+  EXECUTE format('INSERT INTO gone_files (item_id, path, sensitive)
+                    SELECT DISTINCT ON (r.item_id) r.item_id, w.path, w.sensitive
+                    FROM %I r JOIN (SELECT item_id, item->>''path'' AS path, coalesce((item->>''sensitive'')::boolean, false) AS sensitive, 1 AS n, at FROM trash_kept
+                                    UNION ALL SELECT item_id, from_path, false, 2, moved_at FROM moves WHERE starts_with(to_path, ''_to_delete/'')) w
+                              ON w.item_id = r.item_id
+                    WHERE w.path IS NOT NULL AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id = r.item_id)
+                    ORDER BY r.item_id, w.n, w.at DESC
+                    ON CONFLICT (item_id) DO NOTHING', tab);
+END $$;
+
 -- 0.23.18: who put a file in an album (empty: the album's owner), so it leaves when they may no longer see it
 ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;
 

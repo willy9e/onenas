@@ -20,6 +20,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from onenas import accounts, activity, config, db, formats
+from onenas.addon_kit import typed_number
 from . import properties
 
 log = logging.getLogger("onenas.bank")
@@ -37,14 +38,11 @@ KIND = {k: kind for k, _, kind, _ in properties.SCHED_E}
 
 # ---------------------------------------------------------------- reading exports
 def _amount(v) -> Decimal | None:
-    s = str(v or "").strip().replace("$", "").replace(",", "").replace(" ", "")
+    s = str(v or "").strip()
     neg = s.startswith("(") and s.endswith(")")
-    s = s.strip("()")
-    if not s:
-        return None
     try:
-        d = Decimal(s)
-    except InvalidOperation:
+        d = Decimal(typed_number(s.strip("()")))
+    except (ValueError, InvalidOperation):
         return None
     return -d if neg else d
 

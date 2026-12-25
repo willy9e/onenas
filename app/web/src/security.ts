@@ -12,9 +12,9 @@ import { S, onPage, sameAddress, view } from "./state";
 import { saveDrivesIfChanged } from "./storage";
 
 export const ACT_KINDS: [kinds: string, label: string][] = [["", "Everything"], ["signin,signin_failed,signout", "Sign-ins"], ["signin_failed", "Failed sign-ins"], ["security", "Security changes"],
-  ["download", "Files opened"], ["move", "Moves"], ["delete", "Deletions"], ["settings", "Settings"], ["system", "Updates & backups"]];
+  ["download", "Files opened"], ["edit", "Edits"], ["move", "Moves"], ["delete", "Deletions"], ["settings", "Settings"], ["system", "Updates & backups"]];
 
-export const ACT_LABEL: Record<string, string> = { signin: "Signed in", signin_failed: "Failed sign-in", signout: "Signed out", security: "Security", download: "Opened", move: "Moved", delete: "Deleted", settings: "Settings", system: "System" };
+export const ACT_LABEL: Record<string, string> = { signin: "Signed in", signin_failed: "Failed sign-in", signout: "Signed out", security: "Security", download: "Opened", edit: "Edited", move: "Moved", delete: "Deleted", settings: "Settings", system: "System" };
 
 export const actURL = () => `/api/activity?kind=${encodeURIComponent(S.act.kind)}&q=${encodeURIComponent(S.act.q)}&limit=100&offset=${S.act.offset}`;
 

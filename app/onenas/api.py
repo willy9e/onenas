@@ -317,9 +317,10 @@ class Guard:
                     h.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
                 for k, v in SECURITY_HEADERS.items():
                     h.setdefault(k, v)
-                if path.startswith("/api/") and h.get("content-type", "").startswith("application/json"):
+                if path.startswith("/api/") and (kind := h.get("content-type", "")) and not kind.startswith(("image/", "video/", "audio/")):
                     # An answer is for now. The page somebody goes Back to takes the ones the browser still has, without
                     # asking: "nobody is signed in" from before they signed in, or a list of whoever was before them.
+                    # So is what's made when it's asked for: a year's papers for the taxes, a list for the insurance.
                     h.setdefault("Cache-Control", "no-store")
                 if user is not None and "no-store" not in h.get("cache-control", ""):
                     # A small picture, say, that the browser may keep for days, or a file, which it asks about each time

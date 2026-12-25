@@ -7,7 +7,7 @@
   "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
   "files": {
     "addon_travel/__init__.py": "6d16346ed00aa3ef8c286754979895aafb72d32a29c801ca48ca962c169c1a9a",
-    "addon_travel/schema.sql": "c99834fb393d40e1306f23bb520b0faf7682c299efe4e6b287c1ea732efb1ca8",
+    "addon_travel/schema.sql": "7836cd4885b324f4e439d289c3dc9357e84d45358c0d050bbd416c1d8cd643f3",
     "addon_travel/travel.py": "b874be9489597f011f3471af208138a81a4df8a7e149172685b99ee68f05d7cb",
     "web.js": "108b4cea083820e04f5700dea74b7ec95f5f1a18e1fda42c3bd518b9e99ff6cb"
   }

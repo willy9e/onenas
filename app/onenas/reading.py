@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import accounts, addons, automations, config, db, facts, locked, meaning, organize, rules, scanner, shipping, tasks, tidy
+from .addon_kit import typed_number
 
 log = logging.getLogger("onenas.reading")
 DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
@@ -64,7 +65,7 @@ def as_amount(v):
     if v in (None, ""):
         return None
     try:
-        a = float(str(v).replace("$", "").replace(",", "").strip())
+        a = float(typed_number(v))
         return round(a, 2) if abs(a) < 1e11 else None
     except ValueError:
         return None

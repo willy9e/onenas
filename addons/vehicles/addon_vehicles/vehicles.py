@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from onenas import accounts, activity, db
-from onenas.addon_kit import day, mentioning, money, number, text, words
+from onenas.addon_kit import day, mentioning, money, number, text, without_unseen, words
 
 router = APIRouter()
 FIELDS = ("name", "year", "make", "model", "vin", "plate", "mileage", "mileage_on", "reg_expires", "insurance_expires",
@@ -213,9 +213,9 @@ def edit_service(sid: int, body: dict = Body(...)):
         if had:
             _receipt(c, s, had["item_id"])
         r = c.execute(f"UPDATE vehicle_service SET {', '.join(f'{k} = %s' for k in s)} WHERE id = %s RETURNING *", (*s.values(), sid)).fetchone() if s else None
-    if not r:
-        raise HTTPException(404, "No such service")
-    return r
+        if not r:
+            raise HTTPException(404, "No such service")
+        return without_unseen(c, [r])[0]
 
 
 @router.delete("/api/vehicle-service/{sid}")
