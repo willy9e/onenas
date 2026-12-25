@@ -756,3 +756,16 @@ DO $$ BEGIN
     INSERT INTO state (key, value) VALUES ('migrated_live_sensitive', '1');
   END IF;
 END $$;
+
+-- What OneNAS knows about the files in the Trash, kept until they're put back or deleted for good (organize.keep)
+CREATE TABLE IF NOT EXISTS trash_kept (
+    path     TEXT PRIMARY KEY,                    -- its place in the Trash, or where it's back until its row is in items again
+    came     TEXT,                                -- the place it had before that one, if it had one: files._stopped looks there
+    item_id  BIGINT NOT NULL,                     -- the number it had, and gets back
+    item     JSONB NOT NULL,                      -- its row of items
+    linked   JSONB NOT NULL DEFAULT '{}',         -- the rows that went with it, by their table: {"faces": [...], "album_items": [...]}
+    at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS trash_kept_prefix_idx ON trash_kept (path text_pattern_ops);
+CREATE INDEX IF NOT EXISTS trash_kept_out_idx ON trash_kept (path) WHERE NOT starts_with(path, '_to_delete/');
+CREATE INDEX IF NOT EXISTS trash_kept_item_idx ON trash_kept (item_id);

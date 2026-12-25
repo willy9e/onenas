@@ -8,6 +8,7 @@
 Settings, accounts, security, updates, backups, connections and the activity log stay the owner's.
 What each account may call is an allowlist: anything not listed is refused, so a new route is
 closed to other accounts until it is added here."""
+import contextlib
 import contextvars
 import functools
 import logging
@@ -20,7 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import activity, auth, config, db
+from . import activity, auth, config, db, organize
 
 router = APIRouter()
 log = logging.getLogger("onenas.accounts")
@@ -319,6 +320,16 @@ def _home_renamed(conn, old: str, new: str) -> None:
     """A home folder has another name now: what's written down of the files that were in it follows, as the index
     does. By these paths an account is shown what it put in the Trash, moved, or has waiting in Review. Left as they
     were, it would lose sight of all that, and who gets the old name next would see it."""
+    # What's kept about those in the Trash says where they were, too: that's how it's forgotten when a folder is locked
+    # (locked.forget). It goes first: what's put back at this very moment is among the others by the time those follow
+    conn.execute("UPDATE trash_kept SET item = jsonb_set(item, '{path}', to_jsonb(%s || substr(item->>'path', %s))) WHERE item->>'path' LIKE %s",
+                 (new, len(old) + 1, _esc(old) + "/%"))
+    # What was suggested for one comes back to Review with it
+    was = {"new": new, "cut": len(old) + 1, "like": _esc(old) + "/%"}
+    to = ", ".join(f"'{col}', CASE WHEN s->>'{col}' LIKE %(like)s THEN %(new)s || substr(s->>'{col}', %(cut)s) ELSE s->>'{col}' END" for col in ("from_path", "to_path"))
+    conn.execute(f"""UPDATE trash_kept SET linked = jsonb_set(linked, '{{suggestions}}', (
+                         SELECT jsonb_agg(s || jsonb_build_object({to}) ORDER BY n) FROM jsonb_array_elements(linked->'suggestions') WITH ORDINALITY AS e(s, n)))
+                     WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(linked->'suggestions') s WHERE s->>'from_path' LIKE %(like)s OR s->>'to_path' LIKE %(like)s)""", was)
     for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path"),
                        ("upload_links", "folder")):
         conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", (new, len(old) + 1, _esc(old) + "/%"))
@@ -420,8 +431,16 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
     v = _clean(body, False, had["folders"] if had else ())
     if not v:
         raise HTTPException(400, "nothing to change")
-    with db.connect() as c:
+    with db.connect() as c, contextlib.ExitStack() as turn:
         old = c.execute("SELECT name, role, folders FROM users WHERE id = %s", (uid,)).fetchone()
+        if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):
+            # Its home folder will have another name: in its turn, and before anything is changed. What's being put back
+            # from the Trash at this very moment would go into the one of the old name, which is nobody's then.
+            was, now = (f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"]))
+            try:
+                turn.enter_context(organize.on_its_way(was, now, folder=True))
+            except organize.MoveError as e:
+                raise HTTPException(409, str(e)) from None
         if old and "name" in v and v["name"] != old["name"]:      # the form sends the name with every change: only a new one is looked at
             _home_free(c, v["name"], uid)
         sets = ", ".join(f"{k} = %s" for k in v)
@@ -450,10 +469,17 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
                 # the new name already may be this very folder, where only the spelling of the name is new)
                 if os.path.isdir(a) and (not os.path.exists(b) or _one_folder(a, b)) and not any(_one_folder(a, o) for o in others):
                     os.rename(a, b)
+                    # What's known about files only just back from the Trash goes along, as in files._move_folder_rows
+                    back = organize.follow(c, *(f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"])))
                     c.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now() WHERE path LIKE %s",     # seen_at: or a scan under way forgets them
                               (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
                                _esc(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + "/%"))
                     _home_renamed(c, *(f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"])))
+                    if back:
+                        # And is put back there now: nothing else would look before the next hour. Only once the index
+                        # has the new name, though: a row that a scan made for such a file is still on its way there
+                        from . import files
+                        files._finish_soon()
             except OSError as e:
                 log.warning("couldn't rename the home folder: %s", e)
             ensure_home(v["name"])
