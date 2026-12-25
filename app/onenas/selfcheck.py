@@ -246,6 +246,8 @@ def immich() -> Result:
         if r.status_code in (401, 403):
             return fail("Immich answered, but refused the API key.", "Make a new one in Immich: Account Settings → API Keys.", "#/settings/immich")
         r.raise_for_status()
+    except (UnicodeError, requests.exceptions.InvalidHeader):
+        return fail("The API key has a character in it that can't be in a key.", "Copy it again, all of it.", "#/settings/immich")
     except (targets.BadTarget, requests.RequestException):
         return fail(f"No answer from Immich at {_host(config.IMMICH_URL)}.", "Check that Immich is running, and its address.", "#/settings/immich")
     return ok("Connected, and the key works.")

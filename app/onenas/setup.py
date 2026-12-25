@@ -403,8 +403,11 @@ def test(body: dict = Body(...)):
             key = body.get("token") or (config.IMMICH_API_KEY if targets.same(url, config.IMMICH_URL) else None)
             if not key:
                 return {"ok": False, "message": "Enter the API key to test this address"}
-            r = requests.post(f"{url}/api/search/metadata", json={"page": 1, "size": 1},
-                              headers={"x-api-key": key}, timeout=6, allow_redirects=False)
+            try:
+                r = requests.post(f"{url}/api/search/metadata", json={"page": 1, "size": 1},
+                                  headers={"x-api-key": key}, timeout=6, allow_redirects=False)
+            except (UnicodeError, requests.exceptions.InvalidHeader):       # a header takes plain letters only
+                return {"ok": False, "message": "The API key has a character in it that can't be in a key. Copy it again, all of it"}
             if r.status_code in (401, 403):
                 return {"ok": False, "message": "Immich answered, but the API key was refused"}
             r.raise_for_status()

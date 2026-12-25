@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from conftest import ROOT, client, reset_db
+from conftest import HOOKS, ROOT, client, reset_db
 from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture)
 from test_fixes_s6b import _until
 from test_fixes_v3 import T7, _add, _choose, _copy, _indexed, _mounted, _on_the_list, _program, _state, drive, nas, rclone, updater  # noqa: F401  (the last four too)
@@ -602,10 +602,18 @@ class _Mailbox(socketserver.StreamRequestHandler):
             say(f"{tag} {'OK' if ok else 'NO'} that's it")
 
 
+def _put_back(monkeypatch, *names):
+    """Settings the test is going to save: they stay in this process, so they're set as they were when it's over."""
+    from onenas import config
+    for name in names:
+        monkeypatch.setattr(config, name, getattr(config, name))
+
+
 @pytest.fixture()
 def mailbox(monkeypatch):
     """jörg@example.com's, with a bill in the folder Belege/Büro."""
     from onenas import mail
+    _put_back(monkeypatch, "INBOX_FOLDER", "MAIL_ENABLED", "MAIL_HOST", "MAIL_USER", "MAIL_PASSWORD", "MAIL_FOLDER", "MAIL_AFTER", "MAIL_MOVE_TO")
     srv = _served(_Mailbox, user="jörg@example.com", password="Käse & Brot", offers="AUTH=PLAIN",
                   folders={"Belege/B&APw-ro": [_mail("strom@example.com", "Rechnung", [("Rechnung.pdf", b"%PDF-1.4 x", "application/pdf")]).as_bytes()]})
     plain = mail.imaplib.IMAP4
@@ -850,3 +858,49 @@ def test_the_system_check_tells_why_a_cloud_drive_doesnt_answer(nas, tmp_path, m
         monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{here}")
     r = nas.post("/api/selfcheck/cloud").json()
     assert r["state"] == "fail" and advice in r["fix"] and never not in r["fix"], r
+
+
+ODD_KEYS = ["abc…", "a\u200bbc", " abc"]                               # cut short with dots, an invisible one that was copied along, a space before it
+
+
+@pytest.mark.parametrize("key", ODD_KEYS)
+def test_a_key_that_cant_be_one_is_said_in_plain_words(nas, key):
+    """It goes in a header, which takes plain letters only: an Internal Server Error."""
+    r = nas.post("/api/setup/test", json={"service": "immich", "url": "http://127.0.0.1:9", "token": key})
+    assert r.status_code == 200 and r.json()["ok"] is False and "a character in it that can't be in a key" in r.json()["message"], r.text
+
+
+@pytest.mark.parametrize("key", ODD_KEYS)
+def test_the_system_check_says_the_same_of_a_saved_one(monkeypatch, key):
+    from onenas import config, selfcheck
+    monkeypatch.setattr(config, "IMMICH_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(config, "IMMICH_API_KEY", key)
+    r = selfcheck.immich()
+    assert r["state"] == "fail" and "a character in it that can't be in a key" in r["said"], r
+
+
+@pytest.mark.parametrize("typ", ["onedrive", "drive"])
+def test_a_cloud_drives_token_that_was_cut_short_is_said_in_plain_words(nas, typ):
+    """OneDrive is asked with it right away, an Internal Server Error; the others were added, and every copy failed."""
+    r = nas.post("/api/cloud", json={"name": "One", "type": typ, "token": '{"access_token": "EwB4A…", "refresh_token": "r"}'})
+    assert r.status_code == 400 and "a character in it that can't be in a token" in r.json()["detail"], r.text
+    assert nas.get("/api/connections").json()["cloud"] == []
+
+
+def test_a_bad_token_for_one_place_doesnt_keep_an_alert_from_the_others(nas, monkeypatch):
+    """The round ended there: the places after it got nothing, and the test was an Internal Server Error."""
+    _put_back(monkeypatch, "NOTIFY_PROVIDER", "NOTIFY_URL", "NOTIFY_TOKEN", "NTFY_URL")
+    nas.put("/api/settings", json={"notify_provider": "ntfy", "notify_url": "http://127.0.0.1:9/alerts", "notify_token": "tk_abc…"})
+    r = nas.post("/api/notify/test").json()
+    assert r["ok"] is False and "a character in it that can't be in a token" in r["message"], r
+    HOOKS.clear()
+    nas.put("/api/settings", json={"ntfy_url": "http://127.0.0.1:8777/ntfy/alerts"})
+    assert nas.post("/api/notify/test").json()["ok"] is True and len(HOOKS) == 1
+
+
+def test_a_bad_github_token_is_said_in_plain_words(nas, monkeypatch):
+    _put_back(monkeypatch, "GITHUB_TOKEN")
+    nas.put("/api/settings", json={"github_token": "ghp_abc…"})
+    d = nas.post("/api/updates/check").json()
+    assert d["check"]["ok"] is False and "a character in it that can't be in a token" in d["check"]["message"], d
+    assert nas.get("/api/updates").json()["error"] == d["check"]["message"]

@@ -88,6 +88,8 @@ def _send_one(ch, title, body, url, event, priority):
             if url:
                 h["Click"] = url
             if b:
+                if not b.isascii():                  # it goes in a header, which takes plain letters only
+                    raise NotifyError("The access token has a character in it that can't be in a token. Copy it again, all of it")
                 h["Authorization"] = f"Bearer {b}"
             r = requests.post(a, data=body.encode("utf-8"), headers=h, timeout=15)
         elif kind == "pushover":

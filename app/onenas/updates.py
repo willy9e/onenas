@@ -87,6 +87,10 @@ def check(conn):
     except requests.RequestException as e:
         db.set_state(conn, "update_error", f"Couldn't reach GitHub ({type(e).__name__})")
         return {"ok": False, "message": "Couldn't reach GitHub."}
+    except UnicodeError:                                      # the token goes in a header, which takes plain letters only
+        msg = "The GitHub token has a character in it that can't be in a token. Copy it again, all of it."
+        db.set_state(conn, "update_error", msg)
+        return {"ok": False, "message": msg}
     m = re.search(r'__version__\s*=\s*"([^"]+)"', v.text)
     latest = "v" + m.group(1) if m and ver(m.group(1)) else ""
     if latest and ver(latest) > ver(__version__):
