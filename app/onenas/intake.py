@@ -170,6 +170,8 @@ def convert_item(conn, item):
     try:
         new_rel, _ = make_searchable(conn, item["path"])
     except Exception as e:              # whatever it is (see process_inbox)
+        if str(e) == organize.BUSY:     # its folder began to go elsewhere as it was read: it stays on the list
+            return False
         # seen_at, as below: the scan may have been away from its folder for a moment
         conn.execute("UPDATE items SET ocr_state='failed', ocr_error=%s, seen_at=now(), pdf_lock=CASE WHEN %s THEN coalesce(pdf_lock, 'ask') ELSE pdf_lock END WHERE id=%s",
                      (str(e)[:300], isinstance(e, LockedPdf), item["id"]))
@@ -255,7 +257,8 @@ def process_inbox(conn, limit=5):
     if not inbox:
         return 0
     organize.make_dirs(_full(inbox))
-    files = settled_files(conn, inbox)
+    moving = organize.noted(conn)       # one whose folder is just going elsewhere has its turn after that
+    files = [rel for rel in settled_files(conn, inbox) if not moving(rel)]
     done = 0
     for rel in files[:limit]:
         ext = os.path.splitext(rel)[1].lower()
@@ -273,6 +276,8 @@ def process_inbox(conn, limit=5):
                 # Whatever it is: a picture too large to be opened isn't an OSError. Left out of here it would end the round
                 # with this file not remembered, and so the next one, and mail and the rest of the inbox would never have their turn
                 log.warning("inbox: couldn't make %s searchable: %s", rel, e)
+                if str(e) == organize.BUSY:
+                    continue
                 result, was = f"ocr failed: {e}"[:200], tried       # not the next scan, which can have its name by now
         _remember(conn, rel, result, was)
         done += 1
@@ -317,8 +322,8 @@ def auto_file(conn):
 
 def process_queue(conn, limit=2):
     """PDFs you asked to make searchable from the web UI."""
-    rows = conn.execute("SELECT id, path FROM items WHERE ocr_state='queued' "
-                        "ORDER BY id LIMIT %s", (limit,)).fetchall()
+    moving = organize.noted(conn)       # as in process_inbox
+    rows = [r for r in conn.execute("SELECT id, path FROM items WHERE ocr_state='queued' ORDER BY id").fetchall() if not moving(r["path"])][:limit]
     for it in rows:
         if not os.path.isfile(_full(it["path"])):
             conn.execute("UPDATE items SET ocr_state='failed', ocr_error='file not found' WHERE id=%s", (it["id"],))

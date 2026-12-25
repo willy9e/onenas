@@ -1,6 +1,7 @@
 """A move that meets something else (organize.py): another move, a database connection that's gone, a drive or the whole main folder
 that isn't there, a power cut, a program that writes into a file while it's copied. Each file is there once, the index says where, and
 what was known about it is with it."""
+import contextlib
 import errno
 import json
 import os
@@ -221,6 +222,59 @@ def test_what_files_by_itself_has_its_turn_again(nas, monkeypatch, why):
             one.join(60)
     assert by_itself() == (1, 1)
     assert (_at(f"{to}/duke.jpg"), _at(f"{to}/f.jpg")) == (d, f) and _rows("SELECT tags FROM items WHERE id = %s", d) == [{"tags": ["bill"]}]
+
+
+@contextlib.contextmanager
+def _on_its_way(src, to):
+    """The folder is just going there, for somebody else, and stays where it was in the end."""
+    from onenas import db, organize
+    came, on = threading.Event(), threading.Event()
+
+    def goes():
+        with db.connect() as c, organize._noted(c, "folder", src, to) as m:
+            came.set()
+            on.wait(60)
+            organize._call_off(c, m)
+    t = threading.Thread(target=goes)
+    t.start()
+    try:
+        assert came.wait(30)
+        yield
+    finally:
+        on.set()
+        t.join(60)
+
+
+@pytest.mark.parametrize("when", ["before its turn", "as it's read"])
+@pytest.mark.parametrize("how", ["asked for", "in the inbox"])
+def test_a_scan_in_a_folder_thats_on_its_way_is_made_searchable_later(nas, monkeypatch, how, when):
+    """It takes longer than half a minute, to another drive. The scan was one that couldn't be made searchable, then, and stayed one."""
+    from onenas import config, db, intake, organize
+    x = _known("C/Box/scan.jpg")
+    if how == "asked for":
+        _run("UPDATE items SET ocr_state = 'queued' WHERE id = %s", x)
+    monkeypatch.setattr(config, "OCR_INBOX", True)
+    monkeypatch.setattr(intake, "inbox_rel", lambda: "C/Box")
+    monkeypatch.setattr(intake, "SETTLE_SECONDS", -1)
+    monkeypatch.setattr(organize, "TURN", 0)
+    does, read, real, going = (intake.process_queue if how == "asked for" else intake.process_inbox), [], intake._ocrmypdf, []
+
+    def reads(*a, **k):
+        if when == "as it's read" and not read:
+            going.append(_on_its_way("C/Box", "C/Case"))
+            going[0].__enter__()
+        read.append(a)
+        real(*a, **k)
+    monkeypatch.setattr(intake, "_ocrmypdf", reads)
+    with db.connect() as c:
+        with _on_its_way("C/Box", "C/Case") if when == "before its turn" else contextlib.nullcontext():
+            does(c)
+            assert len(read) == (when == "as it's read") and _at("C/Box/scan.jpg") == x and does(c) == 0 and len(read) < 2
+        if going:
+            going[0].__exit__(None, None, None)
+        assert _rows("SELECT ocr_state FROM items WHERE id = %s", x) == [{"ocr_state": "queued" if how == "asked for" else None}]
+        assert does(c) == 1
+    assert _at("C/Box/scan.pdf") == x and os.path.isfile(_full("_originals/C/Box/scan.jpg")) and _rows("SELECT * FROM moving") == []
 
 
 @pytest.mark.parametrize("way", ["into it", "out of it"])
