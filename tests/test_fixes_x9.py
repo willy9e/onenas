@@ -404,3 +404,16 @@ def test_passkeys_are_said_to_be_missing_only_where_they_are(cl):
     assert line.index("${S.pk?.usable === false ? `") < line.index("Passkeys need")
     assert '["password", "reset", "twofa", "passkeys", "sessions", "activity"]' in web      # one page, which asks for both before it is drawn
     assert 'if (parts.includes("passkeys")) loads.push(api<PasskeyState>("/api/passkeys")' in web
+
+
+# ---------------------------------------------------------------- Scan's options
+def test_a_scan_has_the_look_the_options_say_now(cl):
+    """The look was taken from Scan's options when a scan is started, which is as soon as the one before is saved, or the
+    page is opened. Changed after that, it only counted for the scan after the next."""
+    assert cl.put("/api/prefs", json={"scan.color": "bw"}).json()["prefs"]["scan.color"] == "bw"
+    scan = _src("scan.ts")
+    start = next(x for x in scan.splitlines() if x.startswith("export const scanState"))
+    assert start.endswith("S.scan ??= { pages: [], cur: -1, color: false };")
+    assert 'const look = (sc: ScanState) => sc.look ?? pref("scan.color");' in scan           # one chosen by hand stays, until the scan is saved
+    assert '${look(sc) === v ? "selected" : ""}' in scan and '("#scanColor")?.value ?? look(sc),' in scan
+    assert 'if (el.id === "scanColor" && S.scan) S.scan.look = el.value;' in _src("events.ts")
