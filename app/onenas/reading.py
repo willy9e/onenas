@@ -130,7 +130,7 @@ def near(conn, item: dict[str, Any], vec: list[float], who: str | None, typ: str
     votes: dict[str, float] = {}
     n: dict[str, int] = {}
     total = 0.0
-    mine, private = accounts.home_in(item["path"]), accounts.has_accounts(conn)
+    mine, private = accounts.home_in(item["path"]), accounts.has_homes(conn)
     for r in rows:
         if _unfiled(r["path"]) or r["s"] < 0.72 or (private and accounts.home_in(r["path"]) != mine):     # it couldn't go there (organize.allowed)
             continue
@@ -293,7 +293,7 @@ def _places(conn, folders) -> Callable[[dict[str, Any]], list[str]]:
     isn't named any more. The folders of a home are looked up once."""
     shut = locked.folders(conn)
     folders = [f for f in folders if not locked.is_locked(conn, f, shut)]
-    if not accounts.has_accounts(conn):
+    if not accounts.has_homes(conn):
         return lambda item: folders             # Users is a folder like the others
     known: dict[str | None, list[str]] = {}
 

@@ -604,6 +604,11 @@ def has_accounts(conn):
     return bool(conn.execute("SELECT 1 FROM users WHERE NOT disabled LIMIT 1").fetchone())
 
 
+def has_homes(conn) -> bool:
+    """Whether what's in Users are people's private folders. An account that's turned off for a while keeps its own."""
+    return bool(conn.execute("SELECT 1 FROM users LIMIT 1").fetchone())
+
+
 def _unshare_homes(conn) -> None:
     """End what accounts shared of the folder all private folders are in before that was refused (check_whole):
     a link to it, or sharing it with another account, opened everybody's. What the owner shared stays."""

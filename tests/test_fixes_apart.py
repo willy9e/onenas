@@ -526,3 +526,25 @@ def test_the_list_of_rules_names_no_private_folder_that_one_goes_by(cl):
     def told(who):
         return [(r["field"], r["pattern"]) for r in who.get("/api/rules").json()]
     assert told(cl) == by and told(_signin("Ann")) == [by[0], *by[2:]] and told(_signin("Bob")) == by[2:]
+
+
+# ---------------------------------------------------------------- what stays apart
+def test_nothing_is_filed_out_of_the_private_folder_of_an_account_thats_turned_off(cl):
+    """Filing never takes a file out of somebody's private folder. With every account turned off for a while, Users counted
+    as a folder like the others, and what was private lay where all could see it when they were turned on again."""
+    from onenas import db, organize, reading
+    ann = _account(cl, "Ann")
+    for rel in ("Users/Ann/In/power.pdf", "Apart/In/power.pdf"):
+        _file(rel, text_content="A power bill")
+    rid = cl.post("/api/rules", json={"name": "r", "field": "name", "pattern": "power", "target_folder": "Apart/Bills"}).json()["id"]
+    assert cl.put(f"/api/accounts/{ann}", json={"disabled": True}).status_code == 200
+    assert cl.post(f"/api/rules/{rid}/apply").json()["suggested"] == 1
+    assert [s["from_path"] for s in cl.get("/api/suggestions").json()] == ["Apart/In/power.pdf"]
+    with db.connect() as c:
+        told = reading._places(c, ["Apart/Bills", "Users", "Users/Ann/In"])
+        assert told({"path": "Apart/In/power.pdf"}) == ["Apart/Bills"] and told({"path": "Users/Ann/In/power.pdf"}) == ["Users/Ann", "Users/Ann/In"]
+        assert organize.allowed(c, "Users/Ann/In/power.pdf", "Users/Ann/Bills/power.pdf")
+    # with no account at all it is a folder like the others
+    assert cl.delete(f"/api/accounts/{ann}").status_code == 200
+    with db.connect() as c:
+        assert organize.allowed(c, "Users/Ann/In/power.pdf", "Apart/Bills/power.pdf")

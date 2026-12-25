@@ -121,7 +121,7 @@ def allowed(conn, was, to, by_rule=False, itself=False):
     a, b = accounts.home_in(was), accounts.home_in(to)
     if a == b and posixpath.dirname(to) != config.HOMES_FOLDER or a is None and by_rule:
         return True
-    return not accounts.has_accounts(conn)      # without accounts, Users is a folder like the others
+    return not accounts.has_homes(conn)         # without accounts, Users is a folder like the others
 
 
 def propose(conn, item, result):

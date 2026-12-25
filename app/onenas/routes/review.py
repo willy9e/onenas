@@ -224,7 +224,7 @@ def _rule_from(c, sid, folder):
 def _stays(c, target: str) -> tuple[str, list]:
     """SQL that leaves out the files a rule for `target` may not take along: one that's in somebody's private folder by
     now stays in there (organize.allowed)."""
-    if not accounts.has_accounts(c):
+    if not accounts.has_homes(c):
         return "", []
     like = lambda f: accounts._esc(f) + "/%"
     return " AND (path NOT LIKE %s OR path LIKE %s)", [like(config.HOMES_FOLDER) + "/%", like(accounts.home_in(target + "/x") or "")]
