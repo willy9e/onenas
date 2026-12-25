@@ -608,8 +608,9 @@ def test_what_an_older_version_indexed_in_a_recycle_bin_goes_without_an_alarm(cl
     old = ["Shared/.recycle/ann/Private/letter.txt", "Shared/.recycle/ann/Private/scan.txt", "Media/.Recycle.Bin/Media/a.txt", "Media/.Recycle.Bin/Media/b.txt"]
     for rel in (*old, "Shared/kept.txt"):
         _write(rel)
-    with monkeypatch.context() as m:                    # the version before: it didn't know these names
+    with monkeypatch.context() as m:                    # the version before: it didn't know these names, nor left hidden folders out
         m.setattr(scanner, "SYSTEM_DIRS", scanner.SYSTEM_DIRS - set(BINS))
+        m.setattr(config, "APP_FILES", False)
         assert _scan() == 5 and sorted(_known()) == sorted([*old, "Shared/kept.txt"])
         _write("Shared/.recycle/ann/Private/newer.txt")
         assert _scan() == 6                             # and What changed heard of one of them

@@ -6,7 +6,7 @@ import { homeCard } from "@core/home";
 import { money } from "@core/items";
 import { pref, setPrefs } from "@core/prefs";
 import { go } from "@core/router";
-import { view } from "@core/state";
+import { onPage, sameAddress, view } from "@core/state";
 
 let D: Shipping | null = null;
 let show: "" | "sent" | "received" = "";
@@ -15,7 +15,9 @@ const who = (a?: Address) => a ? esc(a.name || a.company || a.street || "") + (p
 const track = (url: string, carrier: string, direct: boolean) => `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${direct ? `Opens ${esc(carrier)}'s tracking page` : "Opens 17TRACK, which follows this carrier's packages"}">${icon("truck")} Track</a>`;
 
 export async function viewShipping(params: Params) {
-  const d = D = await api<Shipping>(`/api/shipping?year=${Number(params.year) || 0}`);
+  const here = onPage("shipping"), d = await api<Shipping>(`/api/shipping?year=${Number(params.year) || 0}`);
+  if (!here()) return;
+  D = d;
   const unsure = d.packages.filter(p => p.label && !p.direction).length;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Shipping</h2>
       <select data-act="shipYear" aria-label="Year">${d.years.map(y => `<option ${y === d.year ? "selected" : ""}>${y}</option>`).join("")}</select>
@@ -60,13 +62,15 @@ function rowHTML(p: Package) {
 }
 
 const find = () => guard(async () => {
-  const r = await api<{ choices: Choice[] }>("/api/shipping/find?number=" + encodeURIComponent($<HTMLInputElement>("#shipnum").value.trim()));
-  $("#shipwho").innerHTML = r.choices.length ? `<div class="small muted" style="margin:10px 0 6px">${r.choices.length > 1 ? "These carriers use numbers like it. Whose is it?" : "Found:"}</div>${r.choices.map(c => `<div class="row" style="margin:6px 0"><b class="grow">${esc(c.carrier_name)}</b>${track(c.url, c.carrier_name, c.direct)}<button class="sm" data-act="shipAdd" data-n="${esc(c.number)}" data-c="${esc(c.carrier)}">${icon("plus")} Keep it here</button></div>`).join("")}`
+  const box = $("#shipwho"), r = await api<{ choices: Choice[] }>("/api/shipping/find?number=" + encodeURIComponent($<HTMLInputElement>("#shipnum").value.trim()));
+  if (!box.isConnected) return;                                    // another page was opened meanwhile
+  box.innerHTML = r.choices.length ? `<div class="small muted" style="margin:10px 0 6px">${r.choices.length > 1 ? "These carriers use numbers like it. Whose is it?" : "Found:"}</div>${r.choices.map(c => `<div class="row" style="margin:6px 0"><b class="grow">${esc(c.carrier_name)}</b>${track(c.url, c.carrier_name, c.direct)}<button class="sm" data-act="shipAdd" data-n="${esc(c.number)}" data-c="${esc(c.carrier)}">${icon("plus")} Keep it here</button></div>`).join("")}`
     : `<p class="small muted">No carrier OneNAS knows has numbers like this. Check it for a missing digit.</p>`;
 });
 
 const reload = () => viewShipping({ year: String(D?.year ?? "") });
-const put = (el: HTMLElement, body: Record<string, unknown>) => guard(async () => { await api("/api/shipping/" + encodeURIComponent(el.dataset.key ?? ""), { method: "PUT", body }); await reload(); });
+// Drawn again only when its page is still the open one once the NAS has answered
+const put = (el: HTMLElement, body: Record<string, unknown>) => guard(async () => { const here = sameAddress(); await api("/api/shipping/" + encodeURIComponent(el.dataset.key ?? ""), { method: "PUT", body }); if (here()) reload(); });
 
 export const change = {
   shipYear: (el: HTMLInputElement) => go("shipping", { year: el.value }),
@@ -78,9 +82,9 @@ export const actions = {
   shipWay: el => put(el, { way: el.dataset.v }),
   shipNote: el => { const n = prompt("Note:", D?.packages.find(p => p.key === el.dataset.key)?.note ?? ""); return n === null ? undefined : put(el, { note: n }); },
   shipHide: el => confirm("Remove this from the list? The document stays where it is.") ? put(el, { hidden: true }) : undefined,
-  shipAdd: el => guard(async () => { await api("/api/shipping", { method: "POST", body: { number: el.dataset.n, carrier: el.dataset.c } }); toast("Kept"); await reload(); }),
+  shipAdd: el => guard(async () => { const here = sameAddress(); await api("/api/shipping", { method: "POST", body: { number: el.dataset.n, carrier: el.dataset.c } }); toast("Kept"); if (here()) reload(); }),
   shipCopy: el => guard(async () => { await navigator.clipboard.writeText(el.dataset.v ?? ""); toast("Address copied"); }),
-  shipMine: el => guard(async () => { await setPrefs({ "me.addresses": [...new Set([...pref("me.addresses"), el.dataset.v ?? ""])] }); toast("Added to your addresses"); await reload(); }),
+  shipMine: el => guard(async () => { const here = sameAddress(); await setPrefs({ "me.addresses": [...new Set([...pref("me.addresses"), el.dataset.v ?? ""])] }); toast("Added to your addresses"); if (here()) reload(); }),
 } satisfies Actions;
 
 export async function shippingHome(): Promise<string> {

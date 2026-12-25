@@ -33,8 +33,8 @@ def _src(name):
         return f.read()
 
 
-def test_there_are_fourteen_addons_with_pages():
-    assert len(IDS) == 14 and all(os.path.isfile(os.path.join(ADDONS, x, "web.js")) for x in IDS)
+def test_there_are_fifteen_addons_with_pages():
+    assert len(IDS) == 15 and all(os.path.isfile(os.path.join(ADDONS, x, "web.js")) for x in IDS)
 
 
 # ---------------------------------------------------------------- today's date in a date box
