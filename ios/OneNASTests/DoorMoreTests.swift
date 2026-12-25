@@ -394,6 +394,10 @@ final class DoorMoreTests: XCTestCase {
         XCTAssertTrue(front.tmdb)
         XCTAssertEqual(front.library.waiting, 3)
         XCTAssertFalse(front.library.counts.isEmpty)
+        XCTAssertNil(front.trouble)
+        // Why posters don't come, for the owner: a key that themoviedb.org refuses was only in the NAS's log
+        let refused: LibraryFront = try decode("{\(shelves), \"tmdb\": true, \"tmdb_said\": \"themoviedb.org didn't accept the key\"}")
+        XCTAssertEqual(refused.trouble, "themoviedb.org didn't accept the key")
         let older: LibraryFront = try decode("{\(shelves)}")
         XCTAssertFalse(older.tmdb)
         XCTAssertEqual(LibraryView.waiting(1), "1 more file is being sorted. They show up here as they're done.")

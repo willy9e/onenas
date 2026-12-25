@@ -6,12 +6,16 @@ import Foundation
 struct LibraryFront: Decodable, Sendable {
     var library: Library
     var tmdb: Bool
+    /// Why themoviedb.org gave nothing at the last try. Only the owner is told, by a newer NAS.
+    var trouble: String?
 
-    private enum CodingKeys: String, CodingKey { case tmdb }
+    private enum CodingKeys: String, CodingKey { case tmdb, tmdbSaid }
 
     init(from decoder: Decoder) throws {
         library = try Library(from: decoder)
-        tmdb = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(Bool.self, forKey: .tmdb) ?? false
+        let more = try decoder.container(keyedBy: CodingKeys.self)
+        tmdb = try more.decodeIfPresent(Bool.self, forKey: .tmdb) ?? false
+        trouble = try? more.decodeIfPresent(String.self, forKey: .tmdbSaid)
     }
 }
 

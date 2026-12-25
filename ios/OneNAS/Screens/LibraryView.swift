@@ -74,6 +74,8 @@ struct LibraryView: View {
     private struct Front {
         var library: Library
         var showsTMDB: Bool
+        /// Why no posters come, in the NAS's words.
+        var trouble: String?
         var albums: [Album]
     }
 
@@ -177,6 +179,7 @@ struct LibraryView: View {
         }
         if lib.counts.isEmpty, albums.isEmpty { nothingYet }
         if lib.waiting > 0 { note(Self.waiting(lib.waiting)) }
+        if let trouble = front.trouble, !trouble.isEmpty { note(trouble) }
         if front.showsTMDB, !lib.counts.isEmpty {
             // TMDB's own words, which it asks to have wherever its pictures are shown
             note("Some posters and descriptions come from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.")
@@ -294,7 +297,7 @@ struct LibraryView: View {
             await session.load($front, round: $round) { c in
                 async let library = c.libraryFront()
                 async let albums = try? hasMusic ? c.recentAlbums(limit: 12) : []
-                return try await Front(library: library.library, showsTMDB: library.tmdb, albums: albums ?? [])
+                return try await Front(library: library.library, showsTMDB: library.tmdb, trouble: library.trouble, albums: albums ?? [])
             }
         } else {
             await session.load($found, round: $round) { c in
