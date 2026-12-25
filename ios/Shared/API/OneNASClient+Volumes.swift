@@ -157,9 +157,13 @@ enum CloudDrives {
         var error: String?
         /// Its time was up before it was through: the next copy goes on with the rest. A newer NAS says it.
         var more: Bool?
+        /// The files of which only a part has come so far, when there's more.
+        var part: [String]?
+        /// OneNAS was restarted in the middle of it: the copy begins again by itself.
+        var cut: Bool?
 
-        init(ok: Bool, at: String? = nil, copied: Int = 0, error: String? = nil, more: Bool? = nil) {
-            (self.ok, self.at, self.copied, self.error, self.more) = (ok, at, copied, error, more)
+        init(ok: Bool, at: String? = nil, copied: Int = 0, error: String? = nil, more: Bool? = nil, part: [String]? = nil, cut: Bool? = nil) {
+            (self.ok, self.at, self.copied, self.error, self.more, self.part, self.cut) = (ok, at, copied, error, more, part, cut)
         }
 
         init(from decoder: Decoder) throws {
@@ -169,10 +173,12 @@ enum CloudDrives {
             at = try c.decodeIfPresent(String.self, forKey: .at)
             copied = try c.decodeIfPresent(Int.self, forKey: .copied) ?? 0
             more = try c.decodeIfPresent(Bool.self, forKey: .more)
+            part = try c.decodeIfPresent([String].self, forKey: .part)
+            cut = try c.decodeIfPresent(Bool.self, forKey: .cut)
         }
 
         private enum Keys: String, CodingKey {
-            case ok, at, copied, error, more
+            case ok, at, copied, error, more, part, cut
         }
     }
 

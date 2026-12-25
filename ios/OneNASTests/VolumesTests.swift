@@ -952,9 +952,31 @@ final class VolumesTests: XCTestCase {
         said = CloudDrivesView.status(part, now: nine)
         XCTAssertEqual(said.words, "Last copy 2 min ago: \(9000.formatted()) new or changed files. That isn't all of it yet: the next copy goes on with the rest")
         XCTAssertFalse(said.failed)
+        // It was ended in the middle of a file: the next copy puts that right
+        let cut: CloudDrives.Status = try OneNASClient.decode(Data(#"{"ok": true, "at": "2026-12-24T08:58:00+00:00", "copied": 3, "more": true, "part": ["film.mkv", "a.zip"]}"#.utf8))
+        said = CloudDrivesView.status(cut, now: nine)
+        XCTAssertTrue(said.words.hasSuffix("the next copy goes on with the rest. Only a part of film.mkv, a.zip is here until then"), said.words)
+        // And by a restart: nothing went wrong, and it begins again by itself
+        let restarted: CloudDrives.Status = try OneNASClient.decode(Data(#"{"ok": false, "at": "2026-12-24T08:58:00+00:00", "copied": 0, "error": "OneNAS was restarted in the middle of it", "cut": true}"#.utf8))
+        said = CloudDrivesView.status(restarted, now: nine)
+        XCTAssertTrue(said.words.hasPrefix("The last copy was cut short when OneNAS was restarted, and begins again by itself."), said.words)
+        XCTAssertFalse(said.failed)
         // The NAS didn't say when: not "never", for it did copy
         said = CloudDrivesView.status(CloudDrives.Status(ok: true, copied: 4), now: nine)
         XCTAssertEqual(said.words, "Last copy: 4 new or changed files")
+    }
+
+    /// The question before Remove says what becomes of a file that's on its way, where the NAS puts it away.
+    func testWhatStaysOfADriveThatsRemoved() throws {
+        func nas(_ version: String) throws -> ServerConfig {
+            try OneNASClient.decode(Data(#"{"version": "\#(version)", "me": {"name": "Sam", "role": "owner", "owner": true}, "immich": false, "inbox": "", "categories": [], "thumb_exts": []}"#.utf8))
+        }
+        let plain = "Files already copied stay on the NAS."
+        XCTAssertEqual(CloudDrivesView.staying(copying: false, on: try nas("0.23.20")), plain)
+        XCTAssertEqual(CloudDrivesView.staying(copying: true, on: try nas("0.23.19")), plain, "an older one leaves it where it is")
+        XCTAssertEqual(CloudDrivesView.staying(copying: true, on: nil), plain)
+        let told = CloudDrivesView.staying(copying: true, on: try nas("0.23.20"))
+        XCTAssertTrue(told.hasPrefix(plain) && told.contains("goes to the Trash as far as it has come"), told)
     }
 
     func testWhatATestSays() {

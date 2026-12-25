@@ -128,13 +128,25 @@ struct CloudDrivesView: View {
         return dest.isEmpty ? from : "\(from) → \(dest)"
     }
 
+    /// What becomes of a drive's files when it's removed. Up to 0.23.19 a file that was on its way stayed there cut off, under
+    /// its own name, and nothing said so: a newer OneNAS puts it in the Trash and writes down which it was.
+    nonisolated static func staying(copying: Bool, on nas: ServerConfig?) -> String {
+        "Files already copied stay on the NAS." + (copying && nas?.isAtLeast("0.23.20") == true
+            ? " A copy is running now: a file that's on its way goes to the Trash as far as it has come, and Activity, under Security, says which. Look there before you delete anything in the cloud." : "")
+    }
+
     /// How a drive's last copy went, in the web app's words, and whether it went wrong.
     nonisolated static func status(_ status: CloudDrives.Status?, now: Date = .now) -> (words: String, failed: Bool) {
         guard let status else { return ("Not copied yet", false) }
+        if status.cut == true {
+            return ("The last copy was cut short when OneNAS was restarted, and begins again by itself. Until that one is through, a file that was on its way can be here only in part", false)
+        }
         guard status.ok else { return ("Last copy failed: \(status.error ?? "")", true) }
         let files = Upkeep.count(status.copied, "new or changed file", "new or changed files")
         // The NAS always says when. Without that, "never" as on the web would be wrong: it did copy
-        let rest = status.more == true ? ". That isn't all of it yet: the next copy goes on with the rest" : ""
+        let part = status.part ?? []
+        let rest = (status.more == true ? ". That isn't all of it yet: the next copy goes on with the rest" : "")
+            + (part.isEmpty ? "" : ". Only a part of \(part.joined(separator: ", ")) is here until then")
         guard let at = Upkeep.moment(status.at) else { return ("Last copy: \(files)\(rest)", false) }
         return ("Last copy \(Upkeep.ago(at, now: now)): \(files)\(rest)", false)
     }
@@ -169,7 +181,7 @@ struct CloudDrivesView: View {
             .accessibilityLabel("Test \(drive.name)")
             .accessibilityIdentifier("cloudTest")
             if let result = tested[drive.name] { outcome(Self.words(for: result), ok: result.ok) }
-            AskingButton("Remove", question: "Stop copying \(drive.name)?", detail: "Files already copied stay on the NAS.",
+            AskingButton("Remove", question: "Stop copying \(drive.name)?", detail: Self.staying(copying: isCopying, on: session.config),
                          yes: "Stop copying", role: .destructive) { remove(drive) }
                 .disabled(busy)
                 .accessibilityLabel("Remove \(drive.name)")
