@@ -304,6 +304,9 @@ def put_settings(request: Request, body: dict = Body(...)):
                 _save(c, key, value)
         _reload(c)
         activity.log("settings", "Changed " + ", ".join(sorted(body))[:300], request, conn=c)
+    if "homes_folder" in body:
+        from . import accounts
+        accounts.ensure_homes()           # everybody's is there right away, and what accounts share of that folder ends
     return get_settings()
 
 

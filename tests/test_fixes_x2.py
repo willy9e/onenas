@@ -677,6 +677,23 @@ def test_private_folders_that_come_into_a_shared_folder_are_private_there(cl):
     assert "Ended 2 shares of the folder everybody's private folders are in" in [r["detail"] for r in _rows("SELECT detail FROM activity")]
 
 
+def test_another_folder_for_the_private_ones_is_private_at_once(cl):
+    """The same when the owner picks a folder for them in Settings that's in one which an account shares. And it had nobody's folder
+    in it until OneNAS started the next time."""
+    kid, _, _ = _account(cl, "Kid", "viewer", folders=["Kids"]), _account(cl, "Ed"), _account(cl, "Ann")
+    _file("Family/plan.txt")
+    ed, kids = _signin("Ed"), _signin("Kid")
+    assert ed.post("/api/shared/folders", json={"path": "Family", "users": [kid]}).status_code == 200
+    share = _links(ed, "Family")[0]
+    assert _finds(kids) == ["Family/plan.txt"] and _shows(share, "plan")
+    r = cl.put("/api/settings", json={"homes_folder": "Family/Private"})
+    assert r.status_code == 200 and r.json()["values"]["homes_folder"] == "Family/Private"
+    made = [n for n in ("Ann", "Ed", "Kid") if os.path.isdir(_full(f"Family/Private/{n}"))]
+    diary = _file("Family/Private/Ann/diary.txt")
+    assert kids.get(f"/api/items/{diary}").status_code == 404 and _finds(kids) == [] and not _shows(share, "plan")
+    assert _signin("Ann").get(f"/api/items/{diary}").status_code == 200 and made == ["Ann", "Ed", "Kid"]
+
+
 # ---------------------------------------------------------------- what an account is told of folders that aren't there for it
 def test_a_saved_search_names_no_folder_that_isnt_there_for_the_account(cl):
     """Saved searches are the household's, and every account got the whole list, with the one that looks in Ann's private folder
