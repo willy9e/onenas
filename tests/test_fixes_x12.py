@@ -904,3 +904,26 @@ def test_a_bad_github_token_is_said_in_plain_words(nas, monkeypatch):
     d = nas.post("/api/updates/check").json()
     assert d["check"]["ok"] is False and "a character in it that can't be in a token" in d["check"]["message"], d
     assert nas.get("/api/updates").json()["error"] == d["check"]["message"]
+
+
+def test_a_speech_server_that_never_answers_is_said_after_a_minute(nas, monkeypatch):
+    """The test had the transcripts' own limit, an hour, and kept you waiting as long."""
+    from onenas import media_text
+    arrived, over = threading.Event(), threading.Event()
+
+    class Silent(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(1000)
+            arrived.set()
+            over.wait(20)
+    srv = _served(Silent)
+    waited, post = [], media_text.requests.post
+    monkeypatch.setattr(media_text.requests, "post", lambda *a, timeout, **k: waited.append(timeout) or post(*a, timeout=0.5, **k))
+    try:
+        r = nas.post("/api/transcribe/test", json={"url": f"http://127.0.0.1:{srv.server_address[1]}/v1"})
+    finally:
+        over.set()
+        srv.shutdown()
+        srv.server_close()
+    assert arrived.is_set() and waited == [60]
+    assert r.json()["ok"] is False and "hasn't answered within a minute" in r.json()["message"], r.text

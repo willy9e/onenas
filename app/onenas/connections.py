@@ -187,7 +187,7 @@ def transcribe_test(body: dict = Body(default={})):
         try:
             subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-y", clip], timeout=30)
             t0 = time.time()
-            media_text.transcribe_file(clip, url=url, model=body.get("model") or None, key=key)
+            media_text.transcribe_file(clip, url=url, model=body.get("model") or None, key=key, wait_min=1)
         except media_text.TranscribeError as e:
             return {"ok": False, "message": str(e)}
         except OSError:

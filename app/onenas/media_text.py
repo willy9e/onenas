@@ -38,8 +38,8 @@ def _endpoint(base=None):
     return base + ("/audio/transcriptions" if base.endswith("/v1") else "/v1/audio/transcriptions")
 
 
-def transcribe_file(path, url=None, model=None, key=None, max_min=None):
-    """Transcript text for an audio/video file. Raises TranscribeError."""
+def transcribe_file(path, url=None, model=None, key=None, max_min=None, wait_min=60):
+    """Transcript text for an audio/video file. Raises TranscribeError, also when no answer comes for wait_min minutes."""
     max_s = int((max_min or config.TRANSCRIBE_MAX_MIN) * 60)
     with tempfile.TemporaryDirectory() as td:
         audio = os.path.join(td, "a.mp3")
@@ -52,9 +52,12 @@ def transcribe_file(path, url=None, model=None, key=None, max_min=None):
         headers = {"Authorization": f"Bearer {k}"} if k else {}
         try:
             with open(audio, "rb") as f:
-                resp = requests.post(_endpoint(url), headers=headers, timeout=3600,
+                resp = requests.post(_endpoint(url), headers=headers, timeout=wait_min * 60,
                                      files={"file": ("audio.mp3", f, "audio/mpeg")},
                                      data={"model": model or config.TRANSCRIBE_MODEL, "response_format": "json"})
+        except requests.ReadTimeout:
+            raise TranscribeError(f"the speech-to-text server hasn't answered within {'a minute' if wait_min == 1 else f'{wait_min} minutes'}. "
+                                  "It may still be loading its model: try again in a while")
         except requests.RequestException as e:
             raise TranscribeError(f"couldn't reach the speech-to-text server ({type(e).__name__})")
         except UnicodeError:                                   # the key goes in a header, which takes plain letters only
