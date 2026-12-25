@@ -80,7 +80,7 @@ DEF_VOL=$(df -P "$NAS_ROOT" 2>/dev/null | awk 'NR==2{print $6}')
 [ -n "$DEF_VOL" ] || DEF_VOL=/
 VOLUME_ROOT="${VOLUME_ROOT:-$(envget VOLUME_ROOT "$ENVF" | grep . || echo "$DEF_VOL")}"
 TZ_DEF=$(envget TZ "$ENVF")
-[ -n "$TZ_DEF" ] || TZ_DEF=$( (cat /etc/timezone 2>/dev/null || readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||') | head -1)
+[ -n "$TZ_DEF" ] || TZ_DEF=$( (cat /etc/timezone 2>/dev/null || readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||') | head -1) || true      # a system without either is UTC
 TZ="${TZ:-${TZ_DEF:-UTC}}"
 
 # ---------------------------------------------------------------- code
