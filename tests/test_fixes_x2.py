@@ -697,6 +697,35 @@ def test_another_folder_for_the_private_ones_is_private_at_once(cl):
     assert _signin("Ann").get(f"/api/items/{diary}").status_code == 200 and made == ["Ann", "Ed", "Kid"]
 
 
+def test_without_accounts_users_is_a_folder_like_the_others(cl):
+    """On a NAS with nobody else on it, Users can be from an old computer. What went into a folder in there lost its links, and
+    phones and rules made the old one again. Renamed to Old laptop, Users was the folder for the private ones: the first account
+    got its own in there, and saw nothing of what else is in it."""
+    from onenas import config
+    _file("Users/Dad/letter.txt"), _file("Family/Trips/boat.txt")
+    links, key, waits = _links(cl, "Family/Trips"), _key(cl, "Family/Trips/Phone"), _waiting(_file("Scans/ticket.pdf"), "Family/Trips/Tickets/ticket.pdf")
+    assert cl.post("/api/rules", json={"name": "Tickets", "pattern": "ticket", "target_folder": "Family/Trips/Tickets"}).status_code == 200
+    assert cl.post("/api/fs/move", json={"folders": ["Family/Trips"], "to": "Users/Dad"}).json()["moved"] == 1
+    now = "Users/Dad/Trips"
+    assert _opens(*links) == [True] * 3 and _sends(key, "day.txt").status_code == 200 and os.listdir(_full(f"{now}/Phone")) == ["day.txt"]
+    assert [r["target_folder"] for r in cl.get("/api/rules").json()] == [f"{now}/Tickets"]
+    assert cl.post(f"/api/suggestions/{waits}/approve").json() == {"to_path": f"{now}/Tickets/ticket.pdf"} and not os.path.exists(_full("Family/Trips"))
+    assert cl.post("/api/fs/rename", json={"path": "Users", "name": "Old laptop"}).status_code == 200 and config.HOMES_FOLDER == "Users"
+    _account(cl, "Ann")
+    assert os.listdir(_full("Old laptop")) == ["Dad"] and os.listdir(_full("Users")) == ["Ann"]
+    assert "Old laptop/Dad/letter.txt" in _finds(_signin("Ann")) and _shows(links[0], "boat.txt")
+
+
+def test_the_folder_for_the_private_ones_is_in_one_that_gets_another_name(cl):
+    """Chosen in Settings before there's any account: with the first one, the folder it was in was there again."""
+    from onenas import config
+    assert cl.put("/api/settings", json={"homes_folder": "Family/Private"}).status_code == 200
+    _file("Family/plan.txt")
+    assert cl.post("/api/fs/rename", json={"path": "Family", "name": "Home"}).status_code == 200
+    _account(cl, "Ann")
+    assert config.HOMES_FOLDER == "Home/Private" and os.listdir(_full("")) == ["Home"] and os.listdir(_full("Home/Private")) == ["Ann"]
+
+
 # ---------------------------------------------------------------- what an account is told of folders that aren't there for it
 def test_a_saved_search_names_no_folder_that_isnt_there_for_the_account(cl):
     """Saved searches are the household's, and every account got the whole list, with the one that looks in Ann's private folder

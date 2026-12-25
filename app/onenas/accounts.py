@@ -474,11 +474,11 @@ def _makers(conn) -> dict[str, dict[str, Any]]:
     return {**{r["name"]: r for r in users}, **{f"user:{r['id']}": r for r in users}, "": OWNER, "owner": OWNER}
 
 
-def _goes_along(u: dict[str, Any] | None, was: str, now: str) -> bool:
+def _goes_along(u: dict[str, Any] | None, was: str, now: str, private: bool) -> bool:
     """Whether what an account made of a folder or a file goes along with it to its new place. Into a private folder only what's
     its own account's: whoever puts something in there means it to be private, and isn't told who has a link to it. Else not
-    where the account may not go itself, if it could before."""
-    home = home_in(now + "/")
+    where the account may not go itself, if it could before. `private`: what's in Users is somebody's own (has_homes)."""
+    home = home_in(now + "/") if private else None
     if u and home and home != home_in(was + "/"):
         return home_of(u) == home
     return bool(u) and (in_scope(now, u) or not in_scope(was, u))
@@ -490,13 +490,14 @@ def shares_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = 
     and so does what still points to the new place: it's of something that was there before."""
     there = [new for old, new in went.items() if fresh and not organize._same_file(old, new)]
     makers, live, ended = _makers(conn), "revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())", 0
+    private = has_homes(conn)
     for table, col, by, stands in (("shares", "path", "created_by", live), ("upload_links", "folder", "created_by", live), ("folder_shares", "path", "from_who", "true")):
         goes: dict[int, str] = {}
         ends: list[int] = []
         rows = conn.execute(f"SELECT *, {col} AS was, {by} AS by, {stands} AS stands FROM {table} ORDER BY id").fetchall()
         for r in rows:
             now = _at(went, r["was"])
-            if now and (whole or _goes_along(makers.get(r["by"]), r["was"], now)):
+            if now and (whole or _goes_along(makers.get(r["by"]), r["was"], now, private)):
                 goes[r["id"]] = now
             elif r["stands"] and (now or any(r["was"] == p or r["was"].startswith(p + "/") for p in there)):
                 ends.append(r["id"])
@@ -546,7 +547,10 @@ def folder_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = 
         if kept_to != r["folders"]:
             conn.execute("UPDATE users SET folders = %s WHERE id = %s", (kept_to, r["id"]))
     saved = lambda f: f"/{f}/" if f != f.strip() else f         # as settings are read, a name between slashes keeps the spaces at its ends
-    if homes := _at(went, config.HOMES_FOLDER):     # the one with all private folders in it: they're private under its new name, too
+    homes, private = _at(went, config.HOMES_FOLDER), has_homes(conn)
+    if homes and not private and config.HOMES_FOLDER in went and _alike(homes) != _alike(config.HOMES_FOLDER):
+        homes = None                            # without accounts, Users is a folder like the others: the first one's isn't made in there
+    if homes:                                   # the one with all private folders in it: they're private under its new name, too
         # One of several can have the name now that another one had: they go by way of places that no file has (movein.folder)
         aside = {old: f"\x01{n}" for n, old in enumerate(went)} if len(went) > 1 else {}
         for old, new in [*aside.items(), *((aside.get(old, old), new) for old, new in went.items())]:
@@ -564,7 +568,7 @@ def folder_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = 
 
     def along(path: str, by: str = "owner", typed: bool = False) -> str:
         now = _at(went, path, typed)
-        return now if now and (whole or _goes_along(makers.get(by), path, now)) else path
+        return now if now and (whole or _goes_along(makers.get(by), path, now, private)) else path
 
     for r in conn.execute("SELECT id, who, folder FROM device_keys").fetchall():
         u, now = makers.get(r["who"]), along(r["folder"], r["who"])
@@ -580,7 +584,7 @@ def folder_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = 
                              WHERE s.status = 'pending' AND (s.from_path LIKE ANY(%s) OR s.to_path LIKE ANY(%s))""", (ins, ins)).fetchall():
         was = r["from_path"], r["to_path"]
         goes = [_at(went, p) or p for p in was]
-        if goes[0] in (was[0], r["now"]) and [home_in(p) for p in goes] == [home_in(p) for p in was]:
+        if goes[0] in (was[0], r["now"]) and (not private or [home_in(p) for p in goes] == [home_in(p) for p in was]):
             wait.append((r["id"], *goes))
     if wait:                                    # all in one go: after a first look at a NAS there can be tens of thousands
         conn.execute("UPDATE suggestions s SET from_path = f.a, to_path = f.b FROM unnest(%s::bigint[], %s::text[], %s::text[]) AS f(id, a, b) WHERE s.id = f.id",
