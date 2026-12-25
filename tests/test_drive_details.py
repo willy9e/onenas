@@ -61,6 +61,28 @@ def test_drive_report(drives):
     assert cl.get("/api/drives/nope").status_code == 404 and cl.get("/api/drives/bad..key").status_code in (400, 404)
 
 
+def test_usb_drives_are_told_apart(drives, monkeypatch):
+    cl, st = drives
+    from onenas import health, storage
+    monkeypatch.setattr(storage, "STATE_DIR", str(st))
+    # no list of the NAS's devices yet: nothing is claimed about a drive that could be either
+    assert [d["usb"] for d in cl.get("/api/drives").json()["drives"]] == [None, False]
+    usb = {**HDD, "device": {"name": "/dev/sdb", "type": "sat", "protocol": "ATA"}, "model_name": "WDC WD40NMZW", "serial_number": "WD-WX1"}
+    (st / "smart" / "3.json").write_text(json.dumps(usb))
+    (st / "storage").mkdir()
+    # the names moved since the drives were read: the serial number decides; one without a serial goes by its name
+    (st / "storage" / "lsblk.json").write_text(json.dumps({"blockdevices": [
+        {"name": "sda", "kname": "sda", "type": "disk", "tran": "usb", "serial": "WD-WX1"},
+        {"name": "sdb", "kname": "sdb", "type": "disk", "tran": "sata", "serial": "Z5ABC167T"},
+        {"name": "sdc", "kname": "sdc", "type": "disk", "tran": "usb", "serial": None},
+        {"name": "nvme0n1", "kname": "nvme0n1", "type": "disk", "tran": "nvme", "serial": "AD1103"}]}))
+    assert {d["key"]: d["usb"] for d in cl.get("/api/drives").json()["drives"]} == {"Z5ABC167T": False, "AD1103": False, "WD-WX1": True}
+    assert health.by_usb({"device": {"name": "/dev/sdc", "type": "sat"}, "serial_number": "OTHER"}, health._usb()) is True
+    assert health.by_usb({"device": {"name": "/dev/sdx", "type": "sntasmedia"}}, {}) is True
+    where = lambda k: {f["label"]: f["value"] for f in cl.get(f"/api/drives/{k}").json()["facts"]}["Where"]
+    assert where("WD-WX1") == "Connected by USB" and where("Z5ABC167T") == "Inside the NAS"
+
+
 def test_history_and_self_test(drives):
     cl, st = drives
     from onenas import db, health

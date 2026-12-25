@@ -5,6 +5,10 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Changed
+- The Drives list on Status shows the drives inside the NAS and the ones connected by USB apart, and a drive's
+  own page says which it is.
+
 ## 0.23.15 - 2026-12-24
 
 ### Changed
