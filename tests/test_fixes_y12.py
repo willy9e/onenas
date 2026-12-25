@@ -2,6 +2,7 @@
 a folder locked while a scan runs, a picture saved over, the recycle bins of other NASes, a locked drive's other
 road, and a folder of one's own that has one of OneNAS's names."""
 import errno
+import json
 import os
 import shutil
 import time
@@ -563,3 +564,127 @@ def test_faces_named_by_hand_stay_while_the_picture_cant_be_looked_at(cl, monkey
     with db.connect() as c:
         assert faces.next_batch(c, n=50) == 1
     assert [(f["id"], f["who"], f["manual"]) for f in _faces_of("p.jpg")] == [(face["id"], "Anna", True)]
+
+
+# ---------------------------------------------------------------- a folder locked while a scan runs
+def _vault(n=1):
+    for i in range(n):
+        _file(f"Vault/plans{i}.txt", b"the plans")
+    _file("Vault/Deep/more.txt", b"more of them")
+    _file("Docs/a.txt")
+    _scan()
+
+
+def _nothing_of_the_vault(cl, lock, forgot):
+    assert lock.status_code == 200 and lock.json()["forgot"] == forgot, lock.text
+    assert sorted(_known()) == ["Docs/a.txt"], "what was locked away is in the index again"
+    assert cl.get("/api/search", params={"q": "plans"}).json()["results"] == [] and _gone() == []
+    assert _scan() == 1 and sorted(_known()) == ["Docs/a.txt"] and _gone() == []
+
+
+def test_a_folder_locked_while_a_scan_runs_stays_out_of_the_index(cl, monkeypatch):
+    """A scan read the list of locked folders once, when it began. Locking forgot the folder's files, and the scan,
+    which had met them already, wrote them back: other accounts found them by name until the next scan."""
+    from onenas import scanner
+    _vault()
+    real, said = scanner.walk, {}
+
+    def walk(*a, **k):
+        yield from real(*a, **k)
+        said["lock"] = cl.post("/api/locked", json={"path": "Vault"})      # the walk has met everything, and nothing is written down yet
+    monkeypatch.setattr(scanner, "walk", walk)
+    _scan()
+    monkeypatch.setattr(scanner, "walk", real)
+    _nothing_of_the_vault(cl, said["lock"], 2)
+
+
+def test_a_folder_locked_in_the_moment_its_files_are_written_stays_out_too(cl, monkeypatch):
+    """Between the look at the locked folders and the writing: the lock forgot what was there, and this came after."""
+    from onenas import scanner
+    _vault()
+    for rel in ("Vault/plans0.txt", "Vault/new.txt"):               # one that changed and one that's new, so there's something to write
+        _write(rel, b"other plans")
+    real, said = scanner._write, {}
+
+    def write(cur, start, batch):
+        if not said:
+            said["lock"] = cl.post("/api/locked", json={"path": "Vault"})
+        real(cur, start, batch)
+    monkeypatch.setattr(scanner, "_write", write)
+    _scan()
+    monkeypatch.setattr(scanner, "_write", real)
+    _nothing_of_the_vault(cl, said["lock"], 2)
+
+
+def test_a_folder_locked_between_two_lots_of_a_scan_stays_out(cl, monkeypatch):
+    """A big scan writes what it meets a lot at a time. What it wrote of the folder before the lock is forgotten by
+    the lock; what it meets of it afterwards isn't written, and the walk doesn't go on into it."""
+    from onenas import scanner
+    _vault(5)
+    for i in range(5):
+        _write(f"Vault/Later/{i}/new.txt")                          # new files, deep in it
+    monkeypatch.setattr(scanner, "BATCH", 2)
+    real, said, met = scanner.walk, {}, []
+
+    def walk(*a, **k):
+        for full, st in real(*a, **k):
+            met.append(full)
+            yield full, st
+            if len(met) == 3:                                       # one lot is written, the next is on its way
+                said["lock"] = cl.post("/api/locked", json={"path": "Vault"})
+    monkeypatch.setattr(scanner, "walk", walk)
+    _scan()
+    monkeypatch.setattr(scanner, "walk", real)
+    assert said["lock"].status_code == 200 and len(met) >= 3 and sorted(_known()) == ["Docs/a.txt"]
+    assert cl.get("/api/search", params={"q": "plans"}).json()["results"] == [] and _gone() == []
+    assert _scan() == 1 and sorted(_known()) == ["Docs/a.txt"]
+
+
+def test_a_lock_thats_still_at_work_when_the_scan_ends_is_no_news_of_deleted_files(cl, monkeypatch):
+    """Locking a folder of a hundred thousand photos takes a while: their thumbnails go first. The scan leaves the folder
+    out from the moment it's locked, and what it didn't meet for that isn't deleted: What changed would name every file,
+    and so many at once are the alarm for ransomware."""
+    from onenas import changes, config, db, scanner
+    _vault(5)
+    real = scanner.walk
+
+    def walk(*a, **k):
+        yield from real(*a, **k)
+        with db.connect() as c:                                     # it's on the list, and that's as far as the lock has got
+            db.set_state(c, "locked_folders", json.dumps(["Vault"]))
+    monkeypatch.setattr(scanner, "walk", walk)
+    monkeypatch.setattr(config, "MASS_CHANGE", 3)
+    _scan()
+    assert sorted(_known()) == ["Docs/a.txt"] and _gone() == []
+    with db.connect() as c:
+        assert changes.watch(c) is None
+
+
+def test_a_file_on_its_way_into_a_folder_thats_locked_meanwhile_isnt_listed(cl, monkeypatch):
+    """A film can take an hour to arrive. Its folder may be locked by then, and the lock has forgotten what was there
+    before it came."""
+    from onenas import db, locked, organize
+    _vault()
+    real = organize.place
+
+    def place(tmp, dest):
+        with db.connect() as c:
+            if not locked.folders(c):
+                db.set_state(c, "locked_folders", json.dumps(["Vault"]))
+                locked.forget(c, "Vault")
+        return real(tmp, dest)
+    monkeypatch.setattr(organize, "place", place)
+    r = cl.post("/api/fs/upload", params={"path": "Vault/Deep", "name": "film.mkv"}, content=b"a film")
+    assert r.status_code == 200 and r.json() == {"path": "Vault/Deep/film.mkv", "bytes": 6, "id": None}, r.text
+    assert os.path.exists(_full("Vault/Deep/film.mkv"))             # it's where it was sent
+    assert sorted(_known()) == ["Docs/a.txt"] and _rows("SELECT path FROM file_events") == []
+
+
+def test_the_locked_folders_are_asked_for_with_each_lot_not_with_each_file(cl, monkeypatch):
+    """A scan of 200,000 files mustn't ask the database 200,000 times."""
+    from onenas import locked
+    for i in range(40):
+        _write(f"Docs/f{i:02}.txt")
+    asked, real = [], locked.folders
+    monkeypatch.setattr(locked, "folders", lambda conn: asked.append(1) or real(conn))
+    assert _scan() == 40 and len(asked) <= 6, len(asked)

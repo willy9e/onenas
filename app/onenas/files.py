@@ -217,10 +217,11 @@ def _rescan(conn):
 def _scans_keep(conn, rel: str) -> bool:
     """Whether scans keep a file at this path in the index. One they leave out by its name (.DS_Store, ._x)
     or by a folder above it (one called docker or @eaDir, the folders left out in Settings) mustn't be put
-    there by hand either: the next scan would drop it again, and its id would be no file's."""
+    there by hand either: the next scan would drop it again, and its id would be no file's. Nor one whose folder
+    was locked while it was on its way here: a film can take an hour."""
     from . import storage
     parts = rel.split("/")
-    if any(scanner.excluded(p) for p in parts) or any(rel.startswith(f + "/") for f in config.EXCLUDE_FOLDERS):
+    if any(scanner.excluded(p) for p in parts) or any(rel.startswith(f + "/") for f in config.EXCLUDE_FOLDERS) or locked.is_locked(conn, rel):
         return False
     vols = {d["name"] for d in storage.configured(conn)}
     return not any(scanner.system_here("/".join(parts[:n]), p, vols) for n, p in enumerate(parts[:-1]))

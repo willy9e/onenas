@@ -203,6 +203,9 @@ ON CONFLICT (path) DO NOTHING
 """
 
 
+BATCH = 2000                # a scan writes down what it met this many files at a time
+
+
 def _write(cur, start, batch) -> None:
     paths = [b[0] for b in batch]
     sizes, mtimes = [b[3] for b in batch], [b[4] for b in batch]
@@ -322,10 +325,27 @@ def scan(conn, sub=None):
         unread: dict[str, str] = {}
         inside = 0                  # files met in the main folder itself, not on a volume added beside it
 
-        def put() -> None:          # a volume can be taken off the list meanwhile: its files just left the index, and stay out
+        shut: set[str] = set()      # folders locked since this began
+
+        def lately() -> set[str]:
+            """The folders locked since this was last asked. The walk leaves them out from here on."""
+            new = set(locked.folders(conn)) - skip
+            skip.update(new)
+            shut.update(new)
+            return new
+
+        def put() -> None:
+            """Write down what the walk met since the last time. Meanwhile a volume can have been taken off the list, or a
+            folder locked: their files just left the index, and stay out. Asked for each lot, not for each file, and for
+            locked folders once more when the lot is written: a lock that came in that very moment has forgotten what was
+            there before it, not what this added."""
             off = set(vols) - {d["name"] for d in storage.configured(conn)}
-            _write(cur, start, [b for b in batch if b[0].split(os.sep)[0] not in off])
+            lately()
+            _write(cur, start, [b for b in batch if b[0].split(os.sep)[0] not in off
+                                and not (shut and locked.is_locked(None, b[0].replace(os.sep, "/"), shut))])
             batch.clear()
+            for f in lately():
+                locked.forget(conn, f)
         for full, st in walk(top, skip, vols, twice, unread):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
@@ -334,7 +354,7 @@ def scan(conn, sub=None):
             batch.append((rel, name, ext, st.st_size, mtime))
             count += 1
             inside += rel.split(os.sep)[0] not in vols
-            if len(batch) >= 2000:
+            if len(batch) >= BATCH:
                 put()
         if batch:
             put()
@@ -342,6 +362,8 @@ def scan(conn, sub=None):
         forget_twice(conn, twice, bool(sub))
         for name in storage.removed(conn):          # and what got in all the same goes, without counting as deleted
             storage.forget(conn, name)
+        for f in locked.folders(conn):              # so does what's still here of a locked folder: forgetting a big one takes the lock a while
+            locked.forget(conn, f)
         # Anything not seen this pass is gone from disk. Unless it was touched since the pass began: a file
         # renamed or moved in Browse, filed from Review or added by an upload after the walk had passed its
         # folder is at a path the walk never met. Forgetting it would lose its tags, albums, people and earlier
