@@ -71,6 +71,7 @@ apps() {
 newest() {   # the digest each image's tag points to now, at its registry
   : > "$ST/apps/remote.tmp"
   for ref in $(docker ps -a --format '{{.Image}}' | sort -u); do
+    [ ! -f "$ST/apps-request.json" ] || app_request                  # a registry that doesn't answer makes this take minutes
     case "$ref" in sha256:*|*onenas*) continue ;; esac               # built here, not pulled
     d=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' 2>/dev/null) || continue
     [ -n "$d" ] && jq -nc --arg r "$ref" --argjson d "$d" '{ref:$r, digest:$d}' >> "$ST/apps/remote.tmp"
@@ -295,6 +296,10 @@ if left_running update-status.json; then
   status failed "The update was interrupted: the NAS or the updater restarted in the middle of it. Start it again."
 fi
 if left_running system-refresh.json; then sysstatus failed "It stopped partway. OneNAS kept what it had; try it again."; fi
+if [ "$(cat "$ST/chip-status" 2>/dev/null)" = building ]; then
+  log "building the worker for the graphics chip was interrupted"; chipenv ""; echo failed > "$ST/chip-status"
+fi
+rm -f "$ST/addons-pulling"                            # an add-on's server is asked for again when OneNAS itself starts
 # A restart, or a look at an app's log, that was asked for just before it stopped is only still wanted when it wasn't away
 # for long: days later an app would restart out of the blue. Both files hold the time it was asked for.
 for f in apps-request.json restart-request; do

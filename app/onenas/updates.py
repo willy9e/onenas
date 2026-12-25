@@ -178,7 +178,11 @@ def busy() -> str:
         status = None
     if isinstance(status, dict) and status.get("state") in ("queued", "running"):
         return "an update of OneNAS"
-    return "the refresh of the system tools" if system_info()["state"] in ("queued", "running") else ""
+    if system_info()["state"] in ("queued", "running"):
+        return "the refresh of the system tools"
+    if (_read("chip-status") or "").strip() == "building":
+        return "building the worker for the graphics chip"
+    return "downloading an add-on's server" if (_read("addons-pulling") or "").strip() else ""
 
 
 @router.post("/api/updates/system")
@@ -214,6 +218,8 @@ def restart():
             raise HTTPException(409, "The updater isn't running, so OneNAS can't restart itself from here. On the NAS, in OneNAS's folder: docker compose restart web worker intake")
         if (st["status"] or {}).get("state") in ("queued", "running") or st["system"]["state"] in ("queued", "running"):
             raise HTTPException(409, "An update or a refresh is running: it restarts OneNAS itself when it's done.")
+        if job := busy():
+            raise HTTPException(409, f"The updater is busy with {job}. Try again when it's done.")
         activity.log("system", "Restarted OneNAS from Settings", conn=c)
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, "restart-request"), "w") as f:

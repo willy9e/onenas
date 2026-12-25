@@ -144,8 +144,8 @@ def _ask(action: str, name: str) -> None:
     if action == "restart" and not app["can_restart"]:
         raise HTTPException(400, "The updater can't restart itself")
     # One request at a time. The updater takes this one file once in each turn of its loop: about every
-    # five seconds when it has nothing else to do, minutes apart when it has (the daily look for newer
-    # images, an add-on's server). A request written before the last one was taken took its place, and the first
+    # five seconds when it has nothing else to do, longer apart when it has (an app that takes its time to
+    # stop, a registry that doesn't answer). A request written before the last one was taken took its place, and the first
     # was never carried out, though the page had said "Restarting…". So this one waits for the last to
     # be taken, and says so when that takes too long.
     req = os.path.join(STATE_DIR, "apps-request.json")

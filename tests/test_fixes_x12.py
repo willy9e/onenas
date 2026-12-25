@@ -480,6 +480,25 @@ def test_an_update_cut_short_says_so_and_can_be_started_again(box, nas, monkeypa
     assert box.status() == was
 
 
+def test_so_does_a_build_for_the_graphics_chip_and_an_add_ons_download(box, nas, monkeypatch):
+    """"Rebuilding the worker" stayed for good as well, without the button to try it again."""
+    from onenas import addon_services, pictures
+    monkeypatch.setattr(pictures, "STATE_DIR", str(box.st))
+    monkeypatch.setenv("STATE_DIR", str(box.st))
+    (box.app / ".env").write_text("ONENAS_PORT=8484\nPHOTO_CHIP=openvino\n")
+    box.leave("chip-status", "building\n")
+    box.leave("addons-pulling", "docedit\n")
+    assert nas.get("/api/pictures/chip").json()["building"] is True and addon_services.status("docedit")["pulling"] is True
+    box.turn()
+    now = nas.get("/api/pictures/chip").json()
+    assert (now["building"], now["failed"], now["on"]) == (False, True, False) and "interrupted" in box.log()
+    assert (box.app / ".env").read_text() == "ONENAS_PORT=8484\n" and addon_services.status("docedit")["pulling"] is False
+    # one that ended is left as it is
+    box.leave("chip-status", "openvino\n")
+    box.turn()
+    assert nas.get("/api/pictures/chip").json()["on"] is True
+
+
 def test_while_onenas_is_updated_no_app_is_restarted(apps_dir, monkeypatch):
     """It would be, once the update is through: many minutes after somebody pressed Restart."""
     from onenas import updates
@@ -498,6 +517,34 @@ def test_while_onenas_is_updated_no_app_is_restarted(apps_dir, monkeypatch):
     assert not (tmp / "apps-request.json").exists() and c.get("/api/apps").json()["online"] is True
     (tmp / "system-refresh.json").write_text(json.dumps({"state": "done", "message": "x"}))
     assert ask("restart").status_code == 200
+
+
+@pytest.mark.parametrize("name, what", [("chip-status", "building"), ("addons-pulling", "docedit")])
+def test_nor_while_the_updater_builds_or_downloads_something(apps_dir, monkeypatch, name, what):
+    from onenas import updates
+    c, tmp = apps_dir
+    monkeypatch.setattr(updates, "STATE_DIR", str(tmp))
+    (tmp / name).write_text(what + "\n")
+    ask = ("/api/apps/tailscale/restart", "/api/apps/tailscale/logs", "/api/updates/restart")
+    for path in ask:
+        r = c.post(path)
+        assert r.status_code == 409 and r.json()["detail"].startswith("The updater is busy with "), r.text
+    assert not (tmp / "apps-request.json").exists() and not (tmp / "restart-request").exists()
+    (tmp / name).unlink()
+    assert c.post(ask[0]).status_code == 200 and c.post(ask[2]).status_code == 200
+
+
+def test_the_daily_look_for_newer_images_doesnt_hold_up_a_restart(box):
+    """It can take minutes when a registry doesn't answer."""
+    now = json.dumps({"action": "restart", "name": "sonarr", "at": time.time()})
+    box.docker(f"""case "$*" in
+  "ps -a --format "*Image*) printf 'a:1\\nb:1\\nc:1\\n' ;;
+  "ps -a --format "*Names*) echo sonarr ;;
+  "buildx imagetools inspect a:1 "*) echo '{now}' > "$ST/apps-request.json" ;;
+esac""")
+    box.turn()
+    did = [x for x in box.asked() if x.startswith(("buildx", "restart"))]
+    assert [x.split()[-1 if x.startswith("restart") else 3] for x in did] == ["a:1", "sonarr", "b:1", "c:1"]
 
 
 def test_a_restart_asked_for_long_ago_isnt_carried_out(box):

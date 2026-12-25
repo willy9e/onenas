@@ -464,8 +464,8 @@ def why_not() -> str | None:
 
 def _updater() -> bool:
     """Whether the updater, which starts OneNAS again with the list, is there. It says it's alive every half minute,
-    but not while it builds or downloads something, which can take a slow NAS half an hour: only a longer silence
-    means that it has stopped."""
+    but an older one didn't while it built or downloaded something, which can take a slow NAS half an hour: only a
+    longer silence means that it has stopped."""
     try:
         return time.time() - os.path.getmtime(os.path.join(STATE_DIR, "updater-alive")) < 3600
     except OSError:
