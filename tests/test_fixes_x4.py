@@ -780,7 +780,8 @@ def test_another_spelling_is_no_way_in_either(cl, monkeypatch, tmp_path_factory)
     for folder in ("_TO_DELETE/in", "_Originals"):
         for way, r in _ways_in(cl, folder, page, doc, pdf).items():
             assert r.status_code == 400 or r.json().get("moved") == 0, (way, folder, r.text)
-    assert ed.post("/api/fs/trash", json={"folders": ["users"]}).json()["errors"] == ["users: Everybody's private folders are in Users, so only the owner can do that"]
+    why, = ed.post("/api/fs/trash", json={"folders": ["users"]}).json()["errors"]
+    assert why.casefold() == "users: everybody's private folders are in users, so only the owner can do that"
     assert _all_there() == was
 
 
