@@ -256,3 +256,32 @@ def test_a_folder_of_ones_own_with_an_old_takeout_deep_inside_isnt_googles_eithe
     st = _run(c, ["Y2/Backups"])
     assert st["state"] == "done" and _tree("Photos", "Imports") == [], (st, _tree("Photos", "Imports"))
     assert st["message"] == "Imported 0 files; 2 were already on the NAS (2 of them only in the folder you picked: keep that)"
+
+
+# ---------------------------------------------------------------- pictures in somebody's iCloud Drive
+def test_a_picture_in_icloud_drive_stays_as_it_was_organized(imp):
+    """They were taken out of their folders and put into Photos/Imported/iCloud by year and month, like the photos of
+    iCloud Photos: a scanned receipt apart from the papers it lay with, and two of one name from two folders side
+    by side, as "receipt.jpg" and "receipt (2).jpg"."""
+    c, part = imp, "iCloud Photos Part 1 of 1"
+    files = {"iCloud Drive/House/Boiler/receipt.jpg": _jpeg(), "iCloud Drive/House/Boiler/manual.txt": "m", "iCloud Drive/House/Roof/receipt.jpg": _jpeg((1, 2, 3)),
+             "iCloud Drive/House/Roof/clip.mov": b"a video", "iCloud Drive/Scans/IMG_7.JPG": _jpeg((4, 5, 6)),     # called like a photo in Apple's list
+             "Photos/IMG_7.JPG": _jpeg((7, 8, 9)), "Photos/IMG_7.MOV": b"its clip",
+             "Photos/Photo Details.csv": 'imgName,originalCreationDate\nIMG_7.JPG,"Saturday March 2,2024 9:15 AM GMT"\n'}
+    st = _run(c, [_pack(f"{part}.zip", {f"{part}/{k}": v for k, v in files.items()})])
+    assert st["state"] == "done" and not st["errors"], st
+    got = _tree("Photos", "Imports")
+    assert got == ["Imports/iCloud Drive/House/Boiler/manual.txt", "Imports/iCloud Drive/House/Boiler/receipt.jpg", "Imports/iCloud Drive/House/Roof/clip.mov",
+                   "Imports/iCloud Drive/House/Roof/receipt.jpg", "Imports/iCloud Drive/Scans/IMG_7.JPG", "Imports/iCloud/Photos/Photo Details.csv",
+                   "Photos/Imported/iCloud/2024/03/IMG_7.JPG", "Photos/Imported/iCloud/2024/03/IMG_7.MOV"], f"they went to {got}"      # iCloud Photos' own still go by date
+    # Apple's list is of the photos: the picture in Drive isn't given the date of the photo it's called like
+    assert st["dated"] == 2 and abs(os.path.getmtime(os.path.join(NAS, "Imports/iCloud Drive/Scans/IMG_7.JPG")) - time.time()) < 3600, st
+    # the same from the folder itself, as a computer that keeps up with iCloud has it
+    shutil.rmtree(os.path.join(NAS, "Imports"))
+    st = _run(c, [_unpack("iCloud Drive", {"House/Boiler/receipt.jpg": _jpeg(), "House/Roof/receipt.jpg": _jpeg((1, 2, 3))})])
+    assert st["state"] == "done" and _tree("Imports") == ["Imports/iCloud Drive/House/Boiler/receipt.jpg", "Imports/iCloud Drive/House/Roof/receipt.jpg"], (st, _tree("Imports"))
+
+
+def test_googles_drive_keeps_its_pictures_in_place_as_before(imp):
+    st = _run(imp, [_pack("takeout-20261201T000000Z-001.zip", {"Takeout/Drive/House/Boiler/receipt.jpg": _jpeg()})])
+    assert st["state"] == "done" and _tree("Photos", "Imports") == ["Imports/Google Drive/House/Boiler/receipt.jpg"], st

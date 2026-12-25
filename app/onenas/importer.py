@@ -202,6 +202,13 @@ def _own(path: str, kind: str, dates: dict[str, float] | None = None) -> bool:
     return kind == "google" and bool(OWN.match(p)) or bool(dates and _photo_of(path) in dates and not DRIVE.search(posixpath.dirname(p)))
 
 
+def _drive(path: str) -> list[str] | None:
+    """For a file in somebody's iCloud Drive: its path in there, in parts. None for any other file of Apple's export."""
+    parts = path.replace("\\", "/").lstrip("/").split("/")
+    i = next((k for k, x in enumerate(parts) if x.lower() in ICLOUD_DRIVE), None)
+    return None if i is None else parts[i + 1:]
+
+
 def target(path: str, kind: str, when: float | None) -> str | None:
     """Where a file in the export goes on the NAS, or None to leave it out (the export's own records)."""
     p = path.replace("\\", "/").lstrip("/")
@@ -210,6 +217,11 @@ def target(path: str, kind: str, when: float | None) -> str | None:
     name = posixpath.basename(p)
     ext = os.path.splitext(name)[1].lower()
     src = {"google": "Google", "icloud": "iCloud"}.get(kind, "Import")
+    # What's in somebody's iCloud Drive stays as it was organized there, as the page says, pictures and videos too. Those
+    # went by their dates like the photos of iCloud Photos: a scanned receipt came apart from the papers it lay with.
+    theirs = _drive(p) if kind == "icloud" else None
+    if theirs is not None:
+        return "/".join(["Imports", "iCloud Drive", *theirs])
     if ext in MEDIA and (kind != "google" or "/google photos/" in f"/{p.lower()}" or "/google fotos/" in f"/{p.lower()}"):
         d = datetime.fromtimestamp(when) if when else None
         sub = f"{d:%Y}/{d:%m}" if d else "Undated"
@@ -224,10 +236,6 @@ def target(path: str, kind: str, when: float | None) -> str | None:
                  "calendar": "Google Calendar"}.get(product.lower(), f"Google {product}" if not product.lower().startswith("google") else product)
         return "/".join(["Imports", label, *rest])
     if kind == "icloud":
-        low = [x.lower() for x in parts]
-        i = next((k for k, x in enumerate(low) if x in ICLOUD_DRIVE), None)
-        if i is not None:
-            return "/".join(["Imports", "iCloud Drive", *parts[i + 1:]])
         return "/".join(["Imports", "iCloud", *parts[1:]]) if len(parts) > 1 else f"Imports/iCloud/{name}"
     return "/".join(["Imports", *parts])
 
@@ -353,9 +361,10 @@ def _dates(entries: list[Entry], kind: str) -> dict[str, float]:
 def _recorded(path: str, kind: str, dates: dict[str, float], others: dict[str, float]) -> float | None:
     """When a photo was taken: from the records in its own archive (dates), or in the other parts of the
     export (others). Those of iCloud's other parts aren't used yet: they have only names, which on an
-    iPhone come round again, so the date in the photo goes before them."""
+    iPhone come round again, so the date in the photo goes before them. And Apple's list is of the photos
+    in iCloud Photos: it says nothing about a picture of such a name in somebody's iCloud Drive."""
     if kind == "icloud":
-        return _photo_date(dates, posixpath.basename(path))
+        return _photo_date(dates, posixpath.basename(path)) if _drive(path) is None else None
     return _photo_date(dates, path) or _photo_date(others, path)
 
 
@@ -618,7 +627,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         elsewhere = h in have and (not large or _on_nas(conn, tmp, h, unpacked, big.get(h, [])))
                         if media and not when and (not elsewhere or stem in live):
                             inside = None if stem in live and ext in VIDEO else _inside(tmp, ext)
-                            when = inside or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" else None)
+                            when = inside or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" and undated else None)
                             if undated:
                                 dest_rel = _place(e.path, kind, when or e.when)
                         if stem in live and _half(plain, STILL):
