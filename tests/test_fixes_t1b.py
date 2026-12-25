@@ -1,5 +1,6 @@
 """Where what OneNAS keeps about the files in the Trash (test_fixes_t1.py) meets the newer rules for what may go
 there, and for where a thing goes when it comes back: each test here needs both."""
+import json
 import os
 import stat
 import time
@@ -112,6 +113,25 @@ def test_everybodys_private_folders_dont_go_to_the_trash_after_a_wait_either(cl,
     assert said == {"trashed": 0, "errors": ["T1/People: Everybody's private folders are in Users, so only the owner can do that"]}
     assert os.path.isfile(_full("Users/Ann/Diary/may.txt")) and os.path.isfile(_full("T1/Stuff/x.txt"))
     assert not os.path.exists(_full("_to_delete"))
+
+
+def test_what_became_a_drive_while_it_waited_for_its_turn_doesnt_go_to_the_trash(cl, monkeypatch):
+    """And what a folder is, and who may delete it, is asked once more after the wait (files.to_trash), for what the
+    owner changed in Settings meanwhile: a folder that is a drive of its own by then stays where it is."""
+    from onenas import db, organize
+    _write("Stick/x.txt")
+    turn = organize.on_its_way
+
+    @contextmanager
+    def later(rel, to=None, folder=False):                  # as if it had waited for its turn
+        with db.connect() as c:
+            db.set_state(c, "drives", json.dumps([{"path": "/mnt/usb", "name": "Stick"}]))
+        with turn(rel, to, folder) as place:
+            yield place
+    monkeypatch.setattr(organize, "on_its_way", later)
+    said = cl.post("/api/fs/trash", json={"folders": ["Stick"]}).json()
+    assert said == {"trashed": 0, "errors": ["Stick: That's a drive of its own. The owner can change or remove it in Settings → Drives & folders"]}
+    assert os.path.isfile(_full("Stick/x.txt")) and not os.path.exists(_full("_to_delete"))
 
 
 def test_what_people_do_while_a_big_folder_is_put_aside_counts_too(cl, monkeypatch):

@@ -374,6 +374,8 @@ def to_trash(request: Request, body: dict = Body(...)):
                 with organize.on_its_way(rel, lambda: organize.trash_place(c, rel), folder=True) as into:
                     if not os.path.isdir(full):             # not any more, if this had to wait for somebody else
                         continue
+                    _whole(rel)                             # and once more: it may have become a drive of its own meanwhile,
+                    _not_drive(c, rel)                      # or one that's put away
                     dst = os.path.join(_root(), into)
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
                     with organize.into_trash(c, rel, into):
