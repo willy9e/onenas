@@ -138,6 +138,20 @@ def test_a_copy_edited_since_the_last_scan_stays(cl, road):
     assert _aside(cl, road, KEEP, GOES) == (1, "") and _trashed() == [GOES] and _there(KEEP, GOES) == [KEEP]
 
 
+@pytest.mark.parametrize("road", ROADS)
+def test_nothing_goes_for_a_copy_that_was_edited_since(cl, road):
+    _real_file(KEEP, PHOTO), _real_file(GOES, PHOTO)
+    before = os.stat(_full(KEEP))
+    # the other way round: the one that would stay is another picture by now, and the "extra copy" the last one as it was
+    for edited, later in ((PHOTO + b", retouched for an hour", 0), (PHOTO[::-1], 60)):
+        with open(_full(KEEP), "wb") as f:
+            f.write(edited)
+        os.utime(_full(KEEP), (before.st_atime, before.st_mtime + later))
+        n, said = _aside(cl, road, KEEP, GOES)
+        assert _there(KEEP, GOES) == [KEEP, GOES] and _read(GOES) == PHOTO and _trashed() == []
+        assert n == 0 and "isn't on the disk as OneNAS last saw it" in said
+
+
 def test_the_clean_up_leaves_a_file_that_was_used_again_since_it_was_listed(cl):
     # an installer nobody has touched in 90 days, one of a kind. It's put on the list for its age...
     old = _real_file("T2/Downloads/setup.exe", b"MZ an old installer", days_old=200)
@@ -253,6 +267,12 @@ def test_both_sections_of_the_clean_up_ticked_leave_the_best_photo(cl):
     assert r["trashed"] == 2 and r["errors"] == [] and _there(*ids) == [RETAKE]
 
 
+def test_of_photos_that_were_all_ticked_the_best_one_stays(cl):
+    ids = _retaken(sharp=3)                                 # that's the retake, though the first shot was there first
+    r = _clear(cl, *ids.values())
+    assert r["trashed"] == 2 and _there(*ids) == [RETAKE] and [e.split(": ")[0] for e in r["errors"]] == [RETAKE]
+
+
 def test_an_extra_copy_goes_only_for_one_with_the_same_bytes(cl):
     ids = _retaken(sharp=3)
     # the copy that was to stay is deleted over the share. The retake is a better photo, but it's another one:
@@ -366,6 +386,15 @@ def test_of_copies_that_were_all_ticked_the_one_that_stays_is_a_good_one(cl):
     r = _clear(cl, *ids)
     assert r["trashed"] == 1 and _there(*rels) == rels[:2]
     assert [e.split(": ")[0] for e in r["errors"]] == rels[:2] and "bit-rot check" in r["errors"][0]
+
+
+def test_an_extra_copy_stays_when_the_other_is_found_damaged_after_it_was_listed(cl):
+    ids = _retaken(sharp=3)
+    assert _listed(cl) == {"duplicates": [BACKUP], "similar": [SHOT]}
+    _rot(SHOT)                                              # while the page is open
+    # it's the only good one of that shot now. The retake is a better photo, but it's another one
+    r = _clear(cl, ids[BACKUP])
+    assert r["trashed"] == 0 and _there(*ids) == [BACKUP, SHOT, RETAKE] and "bit-rot check" in r["errors"][0]
 
 
 # ---------------------------------------------------------------- big files, whose checksum is of three places in them
@@ -726,6 +755,21 @@ def test_an_old_installer_goes_whatever_the_one_like_it_is(cl, small_is_big, mon
     assert _there(LIKE_IT) or like_it == "gone since"
 
 
+@pytest.mark.parametrize("like_it", ("gone since", "edited since", "big, and different in the middle"))
+def test_an_old_file_thats_an_extra_copy_too_goes_only_for_a_good_one(cl, small_is_big, like_it):
+    copy = _real_file(LIKE_IT, CARD, days_old=200)
+    _real_file(OLD, LATER if like_it.startswith("big") else CARD)
+    # it's listed twice, for its age and as a copy, and nothing tells which of the two it was ticked for: the careful one counts
+    assert _listed(cl) == {"installers": [LIKE_IT], "duplicates": [LIKE_IT]}
+    if like_it == "gone since":
+        os.unlink(_full(OLD))
+    elif like_it == "edited since":
+        with open(_full(OLD), "ab") as f:
+            f.write(b"another one")
+    r = _clear(cl, copy)
+    assert r["trashed"] == 0 and _there(LIKE_IT) and _trashed() == [] and len(r["errors"]) == 1 and "the one that would stay" in r["errors"][0]
+
+
 def test_leftover_files_go_as_asked_though_most_are_the_same(cl, monkeypatch):
     from onenas.routes import duplicates
     # a Mac leaves one in every folder it looks into: each is a leftover file, and all but one are extra copies as well
@@ -788,6 +832,29 @@ def test_a_file_put_right_and_then_settled_isnt_taken_for_the_damaged_one(cl, da
     n, said = _aside(cl, "duplicates", backup, KEEP)
     assert _there(KEEP) and _read(KEEP) == PHOTO, "the only good one went to the Trash as a copy of the damaged one"
     assert n == 0 and "not a copy" in said and listed == [] and _row(KEEP)["hash"] == right
+
+
+@pytest.mark.parametrize("how", ("accept", "restore"))
+def test_the_lists_notice_at_once_that_a_file_was_settled(cl, monkeypatch, how):
+    from onenas import db, memo, versions
+    memo.forget()
+    monkeypatch.setenv("ONENAS_MEMO", "1")                  # as it runs for real: the lists are kept until a file's row changes
+    one, two = "T2/Papers/deed.pdf", "T2/Papers/copy/deed.pdf"
+    _real_file(one, PHOTO), _real_file(two, PHOTO)
+    before = os.stat(_full(one))
+    with db.connect() as c:
+        assert versions.save_current(c, _row(one))          # an earlier version, for "Put back the good copy"
+    problem = _rot(one)
+    assert _listed(cl) == {}
+    if how == "accept":                                     # put right by hand: it holds what its row says, and that's no change
+        with open(_full(one), "wb") as f:
+            f.write(PHOTO)
+        os.utime(_full(one), ns=(before.st_atime_ns, before.st_mtime_ns))
+    else:                                                   # the page is looked at just when the file is back and the rest isn't done
+        real = versions.restore_version
+        monkeypatch.setattr(versions, "restore_version", lambda *a: [real(*a), _listed(cl)][0])
+    assert cl.post(f"/api/integrity/{problem}/{how}").json()["ok"] and _read(one) == PHOTO
+    assert _listed(cl) == {"duplicates": [two]}
 
 
 def test_a_photo_thats_settled_doesnt_count_by_what_it_used_to_look_like(cl):
