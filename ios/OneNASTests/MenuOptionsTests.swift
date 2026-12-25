@@ -242,6 +242,10 @@ final class MenuOptionsTests: XCTestCase {
         var locked: [String: PrefValue] = [:]
         var refuses: Set<String> = []
         var isThere = true
+        /// A newer NAS: it takes pages to be locked off or let go of one by one, beside what's locked by then.
+        var takesTurns = false
+        /// The pages another device locks off in the very moment that a change of this one's comes in.
+        var meanwhile: [String] = []
         /// What each change held, in the order they came.
         var changes: [[String: [String: PrefValue]]] = []
     }
@@ -272,8 +276,17 @@ final class MenuOptionsTests: XCTestCase {
             case ("GET", "/api/config"):
                 return (200, #"{"version": "0.23.4", "me": {"name": "Sam", "role": "owner", "owner": true}, "immich": false, "inbox": "Inbox", "categories": [], "thumb_exts": [], "ui": {"photos.group": "day"}}"#)
             case ("PUT", "/api/accounts/7/prefs"):
-                let sent = (try? JSONDecoder().decode([String: [String: PrefValue]].self, from: sentData())) ?? [:]
-                Self.desk.value.changes.append(sent)
+                struct Turn: Decodable { var lock_pages: [String]?, unlock_pages: [String]? }
+                let data = sentData(), sent = (try? JSONDecoder().decode([String: [String: PrefValue]].self, from: data)) ?? [:]
+                if !sent.isEmpty { Self.desk.value.changes.append(sent) }
+                if Self.desk.value.takesTurns {
+                    let turn = try? JSONDecoder().decode(Turn.self, from: data)
+                    let there = (Self.desk.value.locked["menu.hidden"]?.words ?? []) + Self.desk.value.meanwhile
+                    let left = there.filter { turn?.unlock_pages?.contains($0) != true }
+                    let all = left + (turn?.lock_pages ?? []).filter { !left.contains($0) }
+                    Self.desk.value.meanwhile = []
+                    Self.desk.value.locked["menu.hidden"] = all.isEmpty ? nil : .list(all.map { .text($0) })
+                }
                 if let bad = (sent["prefs"] ?? [:]).keys.sorted().first(where: Self.desk.value.refuses.contains) { return (400, #"{"detail": "\#(bad): something else"}"#) }
                 Self.desk.value.prefs.merge(sent["prefs"] ?? [:]) { $1 }
                 // As the NAS does it: all that's fixed is what came, less what's empty
@@ -366,6 +379,22 @@ final class MenuOptionsTests: XCTestCase {
         ann.sensitive = ""
         await until("it's let go of") { Told.desk.value.locked["photos.sensitive"] == nil }
         XCTAssertEqual(Told.desk.value.locked, ["menu.hidden": .list([.text("music")])])
+        XCTAssertNil(session.optionTrouble)
+    }
+
+    /// The whole list, sent back a moment after it was read, took off again what another device had
+    /// locked off in between. A newer NAS is told of the one page.
+    func testAPageLockedOffElsewhereInTheSameMomentStaysLocked() async throws {
+        let (ann, session) = try await ann()
+        Told.desk.value.takesTurns = true
+        Told.desk.value.meanwhile = ["trash"]
+        ann.lock("music", true)
+        await until("both are on the NAS") { Set(Told.desk.value.locked["menu.hidden"]?.words ?? []) == ["trash", "music"] }
+        await until("and here") { Set(ann.lockedOff) == ["trash", "music"] }
+        Told.desk.value.meanwhile = ["map"]
+        ann.lock("music", false)
+        await until("only that one is let go of") { Set(Told.desk.value.locked["menu.hidden"]?.words ?? []) == ["trash", "map"] }
+        XCTAssertEqual(Told.desk.value.changes, [], "No list was sent whole")
         XCTAssertNil(session.optionTrouble)
     }
 

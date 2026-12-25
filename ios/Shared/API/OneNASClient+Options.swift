@@ -40,6 +40,15 @@ extension OneNASClient {
         try await change("/api/accounts/\(account)/prefs", ["prefs": options])
     }
 
+    /// Locks pages off for another account, or lets go of them (with a no), and leaves the others as
+    /// they are by then. Nil from an older NAS: it takes no notice, and wants the whole list (`fix`).
+    func lock(pages: [String: Bool], for account: Int) async throws -> OptionsReply? {
+        let on = pages.filter(\.value).keys.sorted(), off = pages.filter { !$0.value }.keys.sorted()
+        let reply: OptionsReply = try await call("/api/accounts/\(account)/prefs", method: "PUT", json: ["lock_pages": on, "unlock_pages": off])
+        let now = Set(reply.locked?["menu.hidden"]?.words ?? [])
+        return now.isSuperset(of: on) && now.isDisjoint(with: off) ? reply : nil
+    }
+
     /// Fixes options for another account, which then can't change them: `menu.hidden` and
     /// `photos.sensitive` are the two the NAS lets the owner fix. All that stays fixed is to be named: an older
     /// NAS lets go of what isn't.

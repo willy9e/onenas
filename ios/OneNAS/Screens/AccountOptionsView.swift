@@ -122,11 +122,18 @@ final class AccountOptions: OptionsKeeper {
                     self.take(reply)
                 }
                 if locks != Locks() {
-                    // An older NAS lets go of what it isn't sent, so all that's fixed goes along, as it is now
-                    let now = try await client.options(of: self.account.id).locked ?? [:]
-                    let reply = try await client.fix(options: locks.made(to: now), for: self.account.id)
+                    var left = locks, reply: OptionsReply?
+                    if !locks.pages.isEmpty {
+                        reply = try await client.lock(pages: locks.pages, for: self.account.id)
+                        if reply != nil { left.pages = [:] }
+                    }
+                    if left != Locks() {
+                        // An older NAS lets go of what it isn't sent, so all that's fixed goes along, as it is now
+                        let now = try await client.options(of: self.account.id).locked ?? [:]
+                        reply = try await client.fix(options: left.made(to: now), for: self.account.id)
+                    }
                     if self.unsentLocks == locks { self.unsentLocks = Locks() }
-                    self.take(reply)
+                    if let reply { self.take(reply) }
                 }
                 isThere = true
             }
