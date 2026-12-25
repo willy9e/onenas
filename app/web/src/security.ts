@@ -175,7 +175,7 @@ export function linksHTML(list: Share[], compact: boolean) {
 export function shareDialog(target: ShareTarget) {
   const bg = document.createElement("div"); bg.className = "modal-bg";
   bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Share ${esc(target.label)}</h3>
-    <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. You can turn it off any time in Settings → People &amp; sharing.</p>
+    <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. ${accounts_owner() ? "You" : "The owner"} can turn it off any time in Settings → People &amp; sharing.</p>
     <div class="grid2"><div class="field"><label>Link works for</label><select id="shDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option>${accounts_owner() ? `<option value="">No end date</option>` : ""}</select></div>
       <div class="field"><label>They can</label><select id="shDl"><option value="1">View and download</option><option value="0">View only</option></select></div></div>
     <div class="field"><label>Note for them (optional)</label><input id="shNote" maxlength="200" placeholder="Receipts for the driveway job"></div>
@@ -316,7 +316,7 @@ export const actions = {
     const t = need(S.shTarget, "The share"), d = $<HTMLInputElement>("#shDays").value;
     const r = await api<Share>("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $<HTMLInputElement>("#shDl").value === "1", note: $<HTMLInputElement>("#shNote").value } });
     $("#shOut").innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
-      <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${fmtDateTime(r.expires_at)}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network: set OneNAS's public address in Settings → Connections if you have one." : ""}</div></div>`;
+      <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${fmtDateTime(r.expires_at)}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network" + (accounts_owner() ? ": set OneNAS's public address in Settings → Connections if you have one." : ". For others the owner has to give OneNAS a public address.") : ""}</div></div>`;
     $maybe('[data-act="shMake"]')?.remove();
     if (r.url && navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {});
   }),

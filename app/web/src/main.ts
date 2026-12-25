@@ -102,7 +102,7 @@ export const actions = {
   },
   watchSaved: async (el, e) => { e.stopPropagation(); const s = S.saved.find(x => x.id === Number(el.dataset.id)); if (!s) return;
     await guard(async () => { await api(`/api/saved/${s.id}/watch`, { method: "PUT", body: { on: !s.watch } }); await loadSaved();
-      toast(!s.watch ? `You'll get an alert when something new matches “${s.name}”${(S.cfg && S.cfg.alerts === false) ? ". Turn on Alerts in Settings → Connections to get it" : ""}` : "Alerts off for this search", 3600); }); },
+      toast(!s.watch ? `You'll get an alert when something new matches “${s.name}”${(S.cfg && S.cfg.alerts === false) ? meRole() === "owner" ? ". Turn on Alerts in Settings → Connections to get it" : ". Alerts are off: the owner has to turn them on first" : ""}` : "Alerts off for this search", 3600); }); },
   delSaved: async (el, e) => { e.stopPropagation(); if (!confirm("Delete this saved search?")) return; await guard(() => api("/api/saved/" + el.dataset.id, { method: "DELETE" })); loadSaved(); },
   ruleApply: el => guard(async () => {
     const r = await api<{ matched: number; updated: number; suggested: number }>(`/api/rules/${el.dataset.id}/apply`, { method: "POST" });

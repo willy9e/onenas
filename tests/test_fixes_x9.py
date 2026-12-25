@@ -417,3 +417,29 @@ def test_a_scan_has_the_look_the_options_say_now(cl):
     assert 'const look = (sc: ScanState) => sc.look ?? pref("scan.color");' in scan           # one chosen by hand stays, until the scan is saved
     assert '${look(sc) === v ? "selected" : ""}' in scan and '("#scanColor")?.value ?? look(sc),' in scan
     assert 'if (el.id === "scanColor" && S.scan) S.scan.look = el.value;' in _src("events.ts")
+
+
+# ---------------------------------------------------------------- "in Settings", said to whom
+def test_only_the_owner_is_sent_to_settings(cl):
+    """The Trash and Duplicates told an editor to "change it in Settings → Rules", which only the owner can open. So did
+    Photos and People, the first-time tip on Coming up, a saved search's alerts, and the boxes that make a link."""
+    who = _people(cl)
+    for name in ("Vera", "Ed", "Lim"):
+        assert who[name].get("/api/settings").status_code == 403
+    assert who["Ed"].get("/api/trash").status_code == who["Ed"].get("/api/duplicates").status_code == 200          # the pages are theirs all the same
+    # Settings itself, and the pages that are only in the owner's menu
+    owners = {"analytics.ts", "apps.ts", "changes.ts", "connections.ts", "menu-settings.ts", "movein.ts", "offfiles.ts", "palette.ts", "safety.ts",
+              "settings.ts", "settings-search.ts", "status.ts", "storage.ts", "updates.ts"}
+    asks = re.compile(r'meRole\(\) === "owner"|accounts_owner\(\)|\.owner\b|ownerHelp: |OWNER_TIPS|The owner')
+    said = []
+    for name in sorted(os.listdir(os.path.join(ROOT, "app", "web", "src"))):
+        if not name.endswith(".ts") or name in owners:
+            continue
+        for n, line in enumerate(_src(name).splitlines(), 1):
+            if line.strip().startswith(("//", "/*", "*")):
+                continue
+            said += [f"{name}:{n}" for m in re.finditer("Settings → ", line) if not asks.search(line[:m.start()])]
+    assert said == []
+    # a damaged file's "See Status" is a link for whoever can open Status, and a tip is about what the account can do
+    assert """${mayOpen("status") ? ' <a href="#/status">See Status</a>.' : ""}""" in _src("safety.ts")
+    assert '!canManage() && ["ask", "browse", "people"].includes(route)' in _src("tips.ts")

@@ -66,7 +66,8 @@ export function applyUi() {
 
 // ---------------------------------------------------------------- the fields of each section
 export type Opt = [value: string, label: string];
-export interface Field { k: PrefKey; label: string; help?: string; opts?: Opt[]; list?: "lines" | "check"; choices?: () => Opt[]; unit?: string; owner?: boolean }
+/** One option as a form field. ownerHelp: what only the owner can do about it, said after help */
+export interface Field { k: PrefKey; label: string; help?: string; ownerHelp?: string; opts?: Opt[]; list?: "lines" | "check"; choices?: () => Opt[]; unit?: string; owner?: boolean }
 const yes = (on: string, off: string): Opt[] => [["true", on], ["false", off]];
 
 const KIND_OPTS = (): Opt[] => Object.entries(KIND_LABEL).filter(([k]) => k !== "other");
@@ -126,7 +127,8 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
   ]],
   ["photos", "Photos & videos", [
     { k: "photos.sensitive", label: "Photos with nudity or sexual content", opts: [["show", "Show them"], ["blur", "Blur them until tapped"], ["hide", "Hide them everywhere"]],
-      help: "Found by the AI (it can miss some or flag others); mark any photo yourself from its details. Turn the checking off in Settings → General → AI." },
+      help: "Found by the AI (it can miss some or flag others); any photo can be marked by hand from its details.",
+      ownerHelp: "Turn the checking off in Settings → General → AI." },
     { k: "photos.source", label: "Show photos from", opts: [["both", "Immich, or the NAS's folders without it"], ["immich", "Immich"], ["nas", "The NAS's own folders"]] },
     { k: "photos.group", label: "Group by", opts: [["day", "Day"], ["month", "Month"], ["year", "Year"]] },
     { k: "photos.tile", label: "Tile size", unit: "pixels" },
@@ -227,7 +229,8 @@ export function fieldHTML(f: Field) {
   } else {
     input = `<input id="${id}" data-pref="${f.k}" value="${esc(v)}" ${dis}>`;
   }
-  return `<div class="field"><label for="${id}">${esc(f.label)}${lock ? ' <span class="chip lock">set by the owner</span>' : ""}</label>${input}${f.help ? `<div class="small muted" style="margin-top:4px">${esc(f.help)}</div>` : ""}</div>`;
+  const help = [f.help, !S.cfg.me || S.cfg.me.owner ? f.ownerHelp : ""].filter(Boolean).join(" ");
+  return `<div class="field"><label for="${id}">${esc(f.label)}${lock ? ' <span class="chip lock">set by the owner</span>' : ""}</label>${input}${help ? `<div class="small muted" style="margin-top:4px">${esc(help)}</div>` : ""}</div>`;
 }
 
 /** The options a section's box shows to whoever is looking (a few are the owner's alone). "Back to the defaults" resets these, no others. */

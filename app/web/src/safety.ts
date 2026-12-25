@@ -4,6 +4,7 @@ import { $, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, toast
 import { ago } from "./analytics";
 import { canManage } from "./browse";
 import { openPreview } from "./preview";
+import { mayOpen } from "./router";
 import { V, yesNo } from "./settings";
 
 /** Status: how far the bit-rot check has got, and any file it found changed by itself */
@@ -29,7 +30,7 @@ export const versionsHTML = (it: Item) => (it.versions ?? 0) > 1
   ? `<h3>Earlier versions <span class="muted small">${(it.versions ?? 1) - 1}</span></h3><div id="pvver"><button class="sm" data-act="verShow" data-id="${it.id}">Show them</button></div>` : "";
 
 export const damagedHTML = (it: Item) => it.damaged
-  ? `<div class="note small err">${icon("shield")} The bit-rot check found this file changed without being saved, a sign of damage. <a href="#/status">See Status</a>.</div>` : "";
+  ? `<div class="note small err">${icon("shield")} The bit-rot check found this file changed without being saved, a sign of damage.${mayOpen("status") ? ' <a href="#/status">See Status</a>.' : ""}</div>` : "";
 
 /** Settings → Backups: the bit-rot check and versions */
 export function safetyHTML(vs: VersionsSummary | null) {

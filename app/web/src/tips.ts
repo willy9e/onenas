@@ -1,6 +1,7 @@
 // One line the first time a page is opened, about what's easy to miss there. Shown for that visit,
 // then never again (tips.seen, per account). Settings → Appearance turns them off or starts them over.
 import type { Actions } from "./types";
+import { canManage } from "./browse";
 import { $, api, esc, guard, icon, toast } from "./dom";
 import { pref, setPrefs } from "./prefs";
 import { meRole } from "./router";
@@ -23,8 +24,10 @@ const TIPS: Record<string, string> = {
   scan: "Take several photos and they become one PDF you can search.",
   status: "“Check everything” tries each part of OneNAS for real and says how to fix what doesn't work.",
   offline: "Files you keep offline open on this device without a connection.",
-  deadlines: "Due dates come from your documents. Subscribe from your phone's calendar in Settings → Connections.",
+  deadlines: "Due dates come from your documents.",
 };
+/** What only the owner can do there, said after the tip */
+const OWNER_TIPS: Record<string, string> = { deadlines: "Subscribe from your phone's calendar in Settings → Connections." };
 let now = "";
 
 export function showTip(route: string) {
@@ -33,7 +36,8 @@ export function showTip(route: string) {
   el.hidden = true; now = route;
   const t = TIPS[route], seen = pref("tips.seen");
   if (!t || !pref("ui.tips") || seen.includes(route) || (route === "photos" && meRole() === "limited")) return;
-  el.innerHTML = `${icon("bulb")}<span class="grow">${esc(t)}</span><button class="iconbtn" data-act="tipClose" aria-label="Got it">${icon("x")}</button>`;
+  if (!canManage() && ["ask", "browse", "people"].includes(route)) return;          // these are about changing things, which this account can't
+  el.innerHTML = `${icon("bulb")}<span class="grow">${esc(t)}${meRole() === "owner" && OWNER_TIPS[route] ? ` ${esc(OWNER_TIPS[route])}` : ""}</span><button class="iconbtn" data-act="tipClose" aria-label="Got it">${icon("x")}</button>`;
   el.hidden = false;
   const list = [...seen, route];
   if (S.cfg.ui) S.cfg.ui["tips.seen"] = list;
