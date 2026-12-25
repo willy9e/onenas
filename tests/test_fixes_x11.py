@@ -1,6 +1,7 @@
 """Names: those the AI suggests, those people type, and those that are looked up with a pattern. And what Browse is
 answered when there was nothing to do. Each test here failed before its fix."""
 import os
+from urllib.parse import urlparse
 
 import pytest
 
@@ -162,6 +163,16 @@ def test_an_inbox_typed_the_way_of_windows_is_the_same_inbox_everywhere(cl, monk
     monkeypatch.setattr(config, "NOTIFY_EVENTS", ["review"])
     with db.connect() as c:
         assert "1 file in Papers/In." in (notify.digest(c) or ("", ""))[1]
+
+
+def test_home_assistant_is_told_how_many_files_are_in_the_inbox(cl, monkeypatch):
+    """It was always told 0: the name was looked for with a bracket on either side."""
+    from onenas import config
+    monkeypatch.setattr(config, "INBOX_FOLDER", "My_Scans")
+    for rel in ("My_Scans/bill.pdf", "My_Scans/New/water.pdf", "My Scans/gas.pdf"):
+        _file(rel)
+    address = urlparse(cl.get("/api/connections").json()["ha_url"]).path
+    assert cl.get(address).json()["inbox"] == 2
 
 
 def test_another_road_to_a_folder_is_told_by_all_of_its_name(cl, monkeypatch):

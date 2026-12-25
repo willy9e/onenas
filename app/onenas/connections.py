@@ -91,7 +91,7 @@ def summary(c):
         "files": one("SELECT count(*) AS n FROM items")["n"],
         "review": one("SELECT count(*) AS n FROM suggestions WHERE status='pending'")["n"],
         "inbox": one("SELECT count(*) AS n FROM items WHERE path LIKE %s",
-                     (inbox.replace("%", r"\%").replace("_", r"\_") + "/%",))["n"] if inbox else 0,
+                     inbox.replace("%", r"\%").replace("_", r"\_") + "/%")["n"] if inbox else 0,
         "due_7_days": one("SELECT count(*) AS n FROM items WHERE expires BETWEEN current_date AND current_date + 7")["n"],
         "due_30_days": one("SELECT count(*) AS n FROM items WHERE expires BETWEEN current_date AND current_date + 30")["n"],
         "next_due": nxt["t"] if nxt else None, "next_due_date": nxt["expires"].isoformat() if nxt else None,
