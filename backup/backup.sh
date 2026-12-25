@@ -170,7 +170,6 @@ SQL
     # backup would be in place and nothing would say so.
     if [ "$2" = undo ]; then rstatus swapped "Back to how it was before the restore"
     else rstatus swapped "Restored" "${3:-0}"; rm -rf "$ST/restore"; fi
-    dropdb --if-exists --force "$older" 2>/dev/null
   else
     why=$(tail -c 200 "$ST/restore.log" 2>/dev/null); why=${why:-it was interrupted. Start it again.}
     [ "$2" = undo ] || dropdb --if-exists --force "$new" 2>/dev/null
@@ -180,7 +179,8 @@ SQL
       *) rstatus failed "Couldn't put it in place, so nothing was changed: $why" ;;
     esac
   fi
-  rm -f "$ST/restore-swap"
+  # What had been kept until this restore. Postgres may go away just now, too: then it's tried once more when that's back.
+  if dropdb --if-exists --force "$older" 2>/dev/null || [ "$1" = - ]; then rm -f "$ST/restore-swap"; else note - "$2"; fi
 }
 
 # What has been restored so far can't be used: say why, and clear it away

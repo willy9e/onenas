@@ -289,24 +289,50 @@ def test_what_an_older_version_couldnt_go_back_to_is_still_there(nas):
     assert nas.script("undo")[0]["state"] == "swapped" and _both(nas) == ("abcd", "abc")
 
 
-def test_what_was_restored_until_the_database_went_away_is_cleared_when_its_back(nas, tmp_path):
-    """Postgres ran out of memory in the middle of a restore: it couldn't be asked to remove the half of it either, and
-    that stayed, up to the size of all that OneNAS knows."""
-    nas.add("d")
+@contextlib.contextmanager
+def _gone(nas, tmp_path, *tools):
+    """These of the database's tools don't reach it for a while: it has just run out of memory, and comes back by itself."""
     bin_ = tmp_path / "gone"
     bin_.mkdir()
-    for tool in ("pg_restore", "dropdb"):
+    for tool in tools:
         (bin_ / tool).write_text(f"#!/bin/sh\necho '{tool}: error: server closed the connection unexpectedly' >&2\nexit 1\n")
         (bin_ / tool).chmod(0o755)
     usual = nas.env["PATH"]
     nas.env["PATH"] = f"{bin_}:{usual}"
-    said, _ = nas.script(nas.dump)
-    nas.env["PATH"] = usual
+    try:
+        yield
+    finally:
+        nas.env["PATH"] = usual
+
+
+def test_what_was_restored_until_the_database_went_away_is_cleared_when_its_back(nas, tmp_path):
+    """Postgres ran out of memory in the middle of a restore: it couldn't be asked to remove the half of it either, and
+    that stayed, up to the size of all that OneNAS knows."""
+    nas.add("d")
+    with _gone(nas, tmp_path, "pg_restore", "dropdb"):
+        said, _ = nas.script(nas.dump)
     assert said["state"] == "failed" and "didn't restore, so nothing was changed: pg_restore: error: server closed" in said["message"], said
     half = lambda: nas.sql(f"SELECT count(*) FROM pg_database WHERE datname = '{nas.names[2]}'", "postgres")
     assert half() == "1"
     assert nas.script()[0] == said and half() == "0" and _both(nas) == ("abcd", "")           # its next turn, and what was said stands
     assert not (nas.st / "restore-swap").exists()
+
+
+def test_what_had_been_kept_until_a_restore_is_cleared_when_the_database_is_back(nas, tmp_path):
+    """And when it went away just after the two had changed places, what the restore before had kept stayed, beside what
+    this one keeps."""
+    nas.add("d")
+    assert nas.script(nas.dump)[0]["state"] == "swapped"
+    nas.add("e")
+    with _gone(nas, tmp_path, "dropdb"):
+        said, _ = nas.script(nas.dump)
+    assert said["state"] == "swapped" and _both(nas) == ("abc", "abce"), said
+    assert _rows(nas, f"{nas.db}_older") == "abcd"
+    try:
+        assert nas.script()[0] == said and _rows(nas, f"{nas.db}_older") == "" and _both(nas) == ("abc", "abce")
+        assert not (nas.st / "restore-swap").exists()
+    finally:
+        nas.sql(f'DROP DATABASE IF EXISTS "{nas.db}_older" WITH (FORCE)', "postgres")
 
 
 def test_a_restore_asked_for_long_ago_isnt_carried_out_when_the_service_comes_back(nas):
