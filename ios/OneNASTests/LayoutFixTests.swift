@@ -39,6 +39,13 @@ final class LayoutFixTests: XCTestCase {
         XCTAssertEqual(FilesExtra.files(1204), "\(1204.formatted()) files")
     }
 
+    /// Buttons over a photo keep off the top edge only where iOS has nothing there itself.
+    func testButtonsOverAPhotoKeepOffTheTopEdge() {
+        XCTAssertEqual(ReadableRoom.gap(under: 59), 0)
+        XCTAssertEqual(ReadableRoom.gap(under: 20), 0)
+        XCTAssertEqual(ReadableRoom.gap(under: 0), 14)
+    }
+
     /// A strip in a column that stands in the middle runs on through the room beside the column.
     func testAStripRunsOutToThePagesEdges() {
         XCTAssertEqual(ReadableRoom.bleed(in: 390, most: 720, edge: 16), 16)

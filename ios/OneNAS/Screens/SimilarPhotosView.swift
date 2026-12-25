@@ -413,7 +413,7 @@ private struct SimilarViewer: View {
             Color.black.ignoresSafeArea()
             picture.ignoresSafeArea()
         }
-        .overlay(alignment: .top) { if chrome { bar } }
+        .overlay(alignment: .top) { if chrome { bar.offTheTopEdge() } }
         .overlay(alignment: .bottom) { if chrome { foot } }
         // On black whatever the app's look, so what's drawn over it is the dark kind
         .environment(\.colorScheme, .dark)

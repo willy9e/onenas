@@ -15,6 +15,20 @@ extension View {
     /// width that reads comfortably, in the middle. The list itself still scrolls from edge to edge.
     /// `margin` is what they have at the sides otherwise; nil is a list's usual.
     func readableWidth(_ most: CGFloat = 720, margin: CGFloat? = nil) -> some View { modifier(ReadableWidth(most: most, margin: margin)) }
+
+    /// For a bar over a picture that fills the screen: a little off the screen's top edge where iOS has
+    /// nothing there to be kept clear of, as on an iPhone on its side or one with its bars down the side.
+    func offTheTopEdge() -> some View { modifier(OffTheTopEdge()) }
+}
+
+private struct OffTheTopEdge: ViewModifier {
+    @State private var gap: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.top, gap)
+            .onGeometryChange(for: CGFloat.self) { ReadableRoom.gap(under: $0.safeAreaInsets.top) } action: { gap = $0 }
+    }
 }
 
 private struct ReadableWidth: ViewModifier {
@@ -54,6 +68,9 @@ enum ReadableRoom {
     nonisolated static func bleed(in width: CGFloat, most: CGFloat, edge: CGFloat) -> CGFloat {
         edge + max(0, (width - most) / 2)
     }
+
+    /// How far a bar keeps from the safe area's top, when that much of the screen is kept clear already.
+    nonisolated static func gap(under inset: CGFloat) -> CGFloat { max(0, 14 - inset) }
 }
 
 private struct Themed: ViewModifier {

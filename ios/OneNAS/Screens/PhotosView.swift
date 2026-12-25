@@ -849,7 +849,6 @@ private struct BackToTimeline: View {
 struct PhotoViewer: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var shots: [Shot]
     var start: String
@@ -964,8 +963,7 @@ struct PhotoViewer: View {
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal)
-                // On its side, an iPhone's screen has nothing at the top to keep clear of
-                .padding(.top, vertical == .compact ? 14 : 0)
+                .offTheTopEdge()
             }
         }
         .overlay(alignment: .bottom) {
