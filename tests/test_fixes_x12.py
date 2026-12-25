@@ -221,6 +221,21 @@ def test_a_dead_volume_thats_just_been_taken_off_can_go_back_on(nas, updater, dr
     drive.mounted = False
     assert _choose(nas, (T7, "T7")).status_code == 200 and _on_the_list(nas) == [(T7, "T7")]
 
+def test_the_volume_the_main_folder_is_a_part_of_can_go_back_on_too(tmp_path, monkeypatch):
+    """Unticked by mistake, the volume that the main folder is a part of couldn't go back on under its name until OneNAS had
+    started again. os.path.ismount goes by the filesystem's number, which is the same for both, so its folder with your
+    files in it looked like a folder of somebody's. The container's own list of mounts tells them apart."""
+    from onenas import config, storage
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    full = str(tmp_path / "Pool")
+    os.makedirs(full)
+    with open(os.path.join(full, "a.txt"), "w") as f:
+        f.write("x")
+    monkeypatch.setattr(storage, "_mount_on", lambda at: None)
+    assert storage._still_its_folder("Pool") is False           # a folder like any other, with something of somebody's in it
+    monkeypatch.setattr(storage, "_mount_on", lambda at: {"mp": at, "root": "/"} if at == full else None)
+    assert storage._still_its_folder("Pool") is True
+
 
 def test_another_volume_can_have_the_name_of_one_thats_just_been_taken_off(nas, updater, drive, monkeypatch):
     updater()

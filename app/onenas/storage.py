@@ -431,7 +431,7 @@ def _still_its_folder(name: str) -> bool:
     With something of somebody's in it, it's a folder like any other, and a volume would hide that."""
     full = os.path.join(config.DATA_ROOT, name)
     try:
-        return os.path.ismount(full) or not os.listdir(full)
+        return _is_mounted(full) or not os.listdir(full)
     except OSError:
         return True                        # pulled out: until OneNAS has restarted, its mount gives nothing but errors
 
