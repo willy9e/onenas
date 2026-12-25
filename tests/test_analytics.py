@@ -91,3 +91,114 @@ def test_falls_back_to_indexed_folder_without_volume(monkeypatch):
     r = analytics.scan_volume(c)
     assert r["whole_volume"] is False and r["disk"]["total"] > 0
     c.close()
+
+
+def test_recycle_page_lists_largest_and_oldest_for_the_owner(monkeypatch):
+    shutil.rmtree(V, ignore_errors=True)
+    home = f"{V}/@home/alex"
+    _file(f"{home}/Docs/lease.pdf", 1000)
+    _file(f"{home}/#recycle/Films/big.mkv", 3 * MB, age_days=5)
+    _file(f"{home}/#recycle/Docs/old.txt", 5000, age_days=4000)
+    _file(f"{home}/#recycle/Private/passport.pdf", 2 * MB, age_days=5000)      # from a folder that's locked
+    _file(f"{home}/#recycle/desktop.ini", 100, age_days=6000)                  # counted, not listed
+    for i in range(20):
+        _file(f"{V}/Shared/#recycle/n{i:02}.bin", 10_000 * (i + 1), age_days=100 + i)
+    os.makedirs(f"{V}/Empty/#recycle")
+
+    reset_db()
+    from onenas import accounts, analytics, config, db
+    monkeypatch.setattr(config, "DATA_ROOT", home)
+    monkeypatch.setattr(analytics, "VOLUME", V)
+    monkeypatch.setattr(analytics, "VOLUME_HOST", "/volume1")
+    cl = client()
+    assert cl.get("/api/analytics/recycle").json() == {"bin": None, "running": False}
+
+    def tree():
+        return sorted((p, f, os.stat(os.path.join(p, f)).st_mtime) for p, _, fs in os.walk(V) for f in fs)
+    before = tree()
+    with db.connect() as c:
+        db.set_state(c, "locked_folders", '["Private"]')
+        total = analytics.scan_volume(c)["recycle"]
+        assert "passport" not in db.get_state(c, "analytics_recycle")          # not even stored
+    assert tree() == before                                                    # looking changes nothing
+
+    b = cl.get("/api/analytics/recycle").json()["bin"]
+    assert b["root"] == "/volume1" and b["count"] == 2 and b["files"] == 24 and b["bytes"] == total
+    mine, shared = b["folders"]                                                # largest first; the empty one left out
+    assert mine["path"] == "/volume1/@home/alex/#recycle" and mine["files"] == 4 and mine["bytes"] > 5 * MB
+    assert [f["path"] for f in mine["largest"]] == ["Films/big.mkv", "Docs/old.txt"]
+    assert [f["path"] for f in mine["oldest"]] == ["Docs/old.txt", "Films/big.mkv"]
+    assert [f["path"] for f in shared["largest"]] == [f"n{i:02}.bin" for i in range(19, 4, -1)]
+    assert [f["path"] for f in shared["oldest"]] == [f"n{i:02}.bin" for i in range(19, 4, -1)]
+    assert sum(x["bytes"] for x in b["folders"]) == total
+
+    with db.connect() as c:                                                    # locked after it was measured
+        db.set_state(c, "locked_folders", '["Films"]')
+    assert [f["path"] for f in cl.get("/api/analytics/recycle").json()["bin"]["folders"][0]["largest"]] == ["Docs/old.txt"]
+
+    assert "folders" in cl.get("/api/analytics").json()["volume"] and "big.mkv" not in cl.get("/api/analytics").text
+    monkeypatch.setattr(accounts, "is_owner", lambda: False)
+    assert cl.get("/api/analytics/recycle").status_code == 403
+
+
+def test_recycle_names_that_are_not_text_and_locked_drives():
+    from onenas import analytics
+    k = analytics.BinFiles("/v/#recycle")
+    k.add(os.fsdecode(b"/v/#recycle/caf\xe9.txt"), 5, 100.0)
+    assert k.lists()["largest"][0]["path"].encode() == "caf\ufffd.txt".encode()
+    hide = analytics.from_locked
+    assert hide("/volume2/Shared/#recycle", "IDs/a.pdf", ["Volume2/Shared/IDs"])         # a drive's name isn't its path on the NAS
+    assert hide("/volume1/@home/#recycle", "alex/Docs/IDs/a.pdf", ["Docs/IDs"])
+    assert not hide("/volume1/@home/alex/#recycle", "Docs/IDs2/a.pdf", ["Docs/IDs"])
+
+
+def test_recycle_folders_can_be_looked_through_and_opened_but_nothing_else(monkeypatch):
+    shutil.rmtree(V, ignore_errors=True)
+    data = f"{V}/data"                                      # what the web container has: the main folder, and a drive inside it
+    _file(f"{data}/secret.txt", 50)
+    _file(f"{data}/#recycle/Docs/note.txt", 700)
+    _file(f"{data}/#recycle/Docs/page.html", 900)
+    _file(f"{data}/#recycle/Private/passport.pdf", 800)
+    _file(f"{data}/Big/#recycle/film.mkv", 5000)
+    os.symlink(f"{data}/secret.txt", f"{data}/#recycle/link.txt")
+    os.symlink(data, f"{data}/#recycle/out")
+    host = "/volume1"
+
+    reset_db()
+    import json
+    from onenas import accounts, config, db
+    monkeypatch.setattr(config, "DATA_ROOT", data)
+    monkeypatch.setenv("NAS_ROOT", f"{host}/homes/alex")
+    cl = client()
+    main, big, far = f"{host}/homes/alex/#recycle", f"{host}/Films/#recycle", f"{host}/Elsewhere/#recycle"
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": f"{host}/Films", "name": "Big"}]))
+        db.set_state(c, "locked_folders", '["Private"]')
+        db.set_state(c, "analytics_recycle", json.dumps({"at": "2026-12-25T00:00:00+00:00", "root": host, "truncated": False, "bytes": 3, "files": 3, "count": 3,
+            "folders": [{"path": p, "bytes": 1, "files": 1, "largest": [], "oldest": []} for p in (main, big, far)]}))
+    assert [f["opens"] for f in cl.get("/api/analytics/recycle").json()["bin"]["folders"]] == [True, True, False]
+
+    ls = lambda f, p="": cl.get("/api/recycle/list", params={"folder": f, "path": p})
+    get = lambda f, p, **k: cl.get("/api/recycle/file", params={"folder": f, "path": p, **k})
+    top = ls(main).json()
+    assert [f["name"] for f in top["folders"]] == ["Docs"] and top["files"] == []          # no links, nothing from a locked folder
+    assert [(f["path"], f["bytes"]) for f in ls(main, "Docs").json()["files"]] == [("Docs/page.html", 900), ("Docs/note.txt", 700)]
+    r = get(main, "Docs/note.txt")
+    assert r.status_code == 200 and len(r.content) == 700 and r.headers["content-disposition"].startswith("inline")
+    assert r.headers["cache-control"] == "private, no-store" and r.headers["x-content-type-options"] == "nosniff"
+    assert get(main, "Docs/page.html").headers["content-disposition"].startswith("attachment")   # a web page could run as OneNAS
+    assert get(main, "Docs/note.txt", download=True).headers["content-disposition"].startswith("attachment")
+    assert len(get(big, "film.mkv").content) == 5000
+
+    for f, p in ((main, "../secret.txt"), (main, "Docs/../../secret.txt"), (main, "/etc/hosts"), (main, "link.txt"), (main, "out/secret.txt"), (main, "Docs//note.txt"),
+                 (main, "a\0b"), (main, "Private/passport.pdf"), (main, "gone.txt"), (main, "Docs"), (far, "x"), (f"{host}/homes/alex", "secret.txt"), ("", "secret.txt")):
+        assert get(f, p).status_code == 404, (f, p)
+    for p in ("..", "out", "Private", "Docs/note.txt"):
+        assert ls(main, p).status_code == 404, p
+    assert cl.post("/api/recycle/file", params={"folder": main, "path": "Docs/note.txt"}).status_code in (404, 405)
+    assert cl.delete("/api/recycle/file", params={"folder": main, "path": "Docs/note.txt"}).status_code in (404, 405)
+
+    monkeypatch.setattr(accounts, "is_owner", lambda: False)
+    assert ls(main).status_code == 403 and get(main, "Docs/note.txt").status_code == 403
+    assert not accounts.allowed({"role": "editor", "folders": []}, "GET", "/api/recycle/list")
+    assert not accounts.allowed({"role": "viewer", "folders": []}, "GET", "/api/recycle/file")

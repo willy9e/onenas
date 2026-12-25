@@ -93,7 +93,7 @@ export async function viewAnalytics() {
   const tiles = [
     ["Indexed files", Number(t.files).toLocaleString(), fmtBytes(t.bytes)],
     ["Duplicates", fmtBytes(c.duplicates.bytes), `${Number(c.duplicates.files).toLocaleString()} extra copies`, "#/dupes"],
-    ["Recycle bin", v ? fmtBytes(v.recycle) : "–", "deleted, not yet emptied"],
+    ["Recycle bin", v ? fmtBytes(v.recycle) : "–", v && v.recycle ? "See what's in it" : "deleted, not yet emptied", v && v.recycle ? "#/recycle" : ""],
     ["Backups", v ? String(v.backups.length) : "–", v && v.backups.length ? fmtBytes(v.backups.reduce((s: number, b) => s + b.bytes, 0)) : "none found"],
   ].map(([k, val, sub, href]) => `<div class="card stat"><div class="muted">${k}</div><div class="v">${val}</div><div class="muted small">${href ? `<a href="${href}">${sub}</a>` : sub}</div></div>`).join("");
 
@@ -104,7 +104,7 @@ export async function viewAnalytics() {
 
   const cleanup: [bytes: number, title: string, sub: string, href: string, cta: string][] = ([
     [c.duplicates.bytes, "Duplicate files", `${Number(c.duplicates.files).toLocaleString()} extra copies of files you already have`, "#/dupes", "Review duplicates"],
-    [v ? v.recycle : 0, "Recycle bin", "Files deleted over the network but still taking space", "", ""],
+    [v ? v.recycle : 0, "Recycle bin", "Files deleted over the network but still taking space", "#/recycle", "See what's in it"],
     [c.installers.bytes, "Installers and disk images", `${Number(c.installers.files).toLocaleString()} .dmg, .exe, .iso and similar files`, "#/search?ext=" + encodeURIComponent(".dmg,.pkg,.exe,.msi,.iso"), "Show them"],
     [c.big_videos.bytes, "Large videos (over 1 GB)", `${Number(c.big_videos.files).toLocaleString()} videos`, "#/search?kind=video&sort=size", "Show them"],
     [c.old.bytes, "Not changed in 5+ years", `${Number(c.old.files).toLocaleString()} files: good candidates for an archive drive`, "", ""],

@@ -26,6 +26,7 @@ from . import (
     capture,
     changes,
     cleanup,
+    recycle,
     clients,
     compact,
     config,
@@ -108,6 +109,7 @@ app.include_router(ask_actions.router)
 app.include_router(deadlines.router)
 app.include_router(changes.router)
 app.include_router(cleanup.router)
+app.include_router(recycle.router)
 app.include_router(updates.router)
 app.include_router(backups.router)
 app.include_router(connections.router)

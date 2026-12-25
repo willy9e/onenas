@@ -1172,6 +1172,54 @@ export interface Analytics {
   forecast: Forecast;
 }
 
+export interface BinFile {
+  path: string;
+  bytes: number;
+  changed: number;
+}
+
+export interface BinFolder {
+  path: string;
+  bytes: number;
+  files: number;
+  largest: BinFile[];
+  oldest: BinFile[];
+  opens: boolean;
+}
+
+export interface RecycleBin {
+  at: string;
+  root: string;
+  truncated: boolean;
+  bytes: number;
+  files: number;
+  count: number;
+  folders: BinFolder[];
+}
+
+export interface BinEntry {
+  name: string;
+  path: string;
+  bytes: number;
+  changed: number;
+  opens: boolean;
+}
+
+/** One folder inside a recycle folder. */
+export interface BinListing {
+  folder: string;
+  path: string;
+  folders: BinEntry[];
+  files: BinEntry[];
+  more: number;
+}
+
+/** The NAS's own recycle folders (the Recycle bin page). */
+export interface RecyclePage {
+  bin: RecycleBin | null;
+  running: boolean;
+}
+
 export interface Playlist {
   id: number;
   name: string;
