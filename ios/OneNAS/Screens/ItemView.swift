@@ -298,7 +298,7 @@ struct ItemView: View {
                 change(Said("Queued: the AI will read this file next.")) { try await $0.readWithAI(item: it.id) }
             }
         }
-        if owner, asked, it.ext?.lowercased() == ".pdf", extras.conversion == nil, !["done", "skipped", "queued"].contains(extras.ocrState ?? "") {
+        if owner, asked, it.ext?.lowercased() == ".pdf", extras.pdfLock == nil, extras.conversion == nil, !["done", "skipped", "queued"].contains(extras.ocrState ?? "") {
             Button("Make searchable", systemImage: "doc.text.magnifyingglass") {
                 change(Said("Queued: it'll be a searchable PDF in a minute or two.")) { try await $0.makeSearchable(item: it.id) }
             }
@@ -638,7 +638,7 @@ struct ItemView: View {
                 if extras.ocrState == "queued" {
                     SoftNote(icon: "text.viewfinder") { Text("Making this a searchable PDF… (a minute or two)") }
                 }
-                if extras.ocrState == "failed" {
+                if extras.ocrState == "failed", extras.pdfLock == nil {
                     SoftNote(icon: "text.viewfinder", warn: true) { Text("Couldn't make it searchable: \(extras.ocrError ?? "")") }
                 }
                 if let original = extras.original, !original.isEmpty {

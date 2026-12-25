@@ -46,7 +46,7 @@ enum MenuItem: Identifiable, Hashable, Sendable {
     /// All that an account can have in its Menu, those the owner locked off as well.
     static func all(for config: ServerConfig?, added: [WebPages.Entry]) -> [MenuItem] {
         Page.allCases.filter { $0 != .menu && $0 != .settings && $0.isThere(on: config) && $0.isOpen(to: config?.me) }.map(MenuItem.page)
-            + added.filter { $0.isOpen(to: config?.me) }.map(MenuItem.addon)
+            + added.filter { $0.isOpen(to: config?.me, on: config) }.map(MenuItem.addon)
     }
 }
 
@@ -292,7 +292,7 @@ enum WebMenu {
         for case .page(let page) in MenuItem.all(for: config, added: []) where !MenuPlan.onlyHere.contains(page.menuName) {
             titles[page.menuName] = title(of: page)
         }
-        for entry in added where entry.isOpen(to: me) { titles[entry.route] = entry.title }
+        for entry in added where entry.isOpen(to: me, on: config) { titles[entry.route] = entry.title }
         return MenuPlan.usual(added: added.map(\.route)).compactMap { name in titles[name].map { Options.Choice(name, $0) } }
     }
 

@@ -7,6 +7,7 @@ import SwiftUI
 /// How files come in by themselves, as the web app's Inbox card has it: the inbox folder, email, and
 /// scans that are made into PDFs that can be searched.
 struct StatusInboxCard: View {
+    @Environment(Session.self) private var session
     var intake: Insight.Intake
     /// What the page says while email is being checked, and once the PDFs are queued: it stands where
     /// the button was.
@@ -16,6 +17,7 @@ struct StatusInboxCard: View {
     var isAsking: (mail: Bool, scans: Bool)
     var checkMail: () -> Void
     var checkScans: () -> Void
+    @State private var showsUnmade = false
 
     var body: some View {
         TitledCard(title: "Inbox", warn: intake.isTroubled) {
@@ -84,7 +86,11 @@ struct StatusInboxCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Upkeep.Fact(label: "Searchable PDFs", value: "\((intake.ocr["done"] ?? 0).formatted()) made")
             if let queued = intake.ocr["queued"], queued > 0 { Insight.Note("\(queued.formatted()) in line.") }
-            if let failed = intake.ocr["failed"], failed > 0 { warning("\(failed.formatted()) failed.") }
+            if let those = intake.unmade {
+                if !those.isEmpty { unmade(those) }
+            } else if let failed = intake.ocr["failed"], failed > 0 {
+                warning("\(failed.formatted()) failed.")
+            }
             if let scanWords {
                 Insight.Note(scanWords)
             } else if intake.pdfUnchecked > 0 {
@@ -101,6 +107,51 @@ struct StatusInboxCard: View {
 
     private func warning(_ words: String) -> some View {
         Text(words).font(.footnote).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The PDFs that couldn't be made searchable: how many and why, then which ones.
+    @ViewBuilder private func unmade(_ those: [Insight.Intake.Unmade]) -> some View {
+        let (locked, broken) = Self.unmade(those)
+        if let locked { Insight.Note(locked) }
+        if let broken { warning(broken) }
+        DisclosureGroup(isExpanded: $showsUnmade) {
+            VStack(alignment: .leading, spacing: 0) {
+                if locked != nil {
+                    Insight.Note("OneNAS can't open one with a password to add searchable text. The files themselves are fine."
+                                 + (session.canEdit ? " Open one to type its password, or to skip it." : ""))
+                        .padding(.vertical, 8)
+                }
+                ForEach(those) { one in
+                    PageLink { AskFileView(id: one.id) } label: {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(one.name).font(.footnote).foregroundStyle(Theme.ink)
+                                if let reason = one.reason { Text(reason).font(.caption).foregroundStyle(one.lock == nil ? Theme.warn : Theme.muted) }
+                            }
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Chevron()
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .combine)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text(those.count == 1 ? "Which one, and why" : "Which ones, and why").font(.subheadline).foregroundStyle(Theme.ink)
+        }
+        .tint(Theme.shared.accent)
+        .accessibilityIdentifier("statusUnmade")
+    }
+
+    /// "7 need a password.", and "2 couldn't be converted."
+    nonisolated static func unmade(_ those: [Insight.Intake.Unmade]) -> (locked: String?, broken: String?) {
+        let locked = those.count { $0.lock != nil }, broken = those.count - locked
+        return (locked > 0 ? "\(locked.formatted()) \(locked == 1 ? "needs" : "need") a password." : nil,
+                broken > 0 ? "\(broken.formatted()) couldn't be converted." : nil)
     }
 
     /// "3 files waiting · auto-filing on"

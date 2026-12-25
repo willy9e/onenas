@@ -188,6 +188,36 @@ final class InsightMoreTests: XCTestCase {
         XCTAssertThrowsError(try decode(#"{"detail": "Not found"}"#) as Insight.Intake)
     }
 
+    /// Most of the PDFs that couldn't be made searchable only need a password, and one that was read with it since
+    /// isn't among them any more. The NAS's own count goes on having them all.
+    func testTheInboxCardSaysWhichPDFsCouldNotBeMadeSearchable() throws {
+        func intake(_ more: String) throws -> Insight.Intake {
+            try decode(#"{"online": true, "inbox": "Inbox", "in_inbox": 0, "auto_file": false, "mail_enabled": false, "ocr": {"done": 4, "failed": 7}\#(more)}"#)
+        }
+        let some = try intake(#"""
+        , "ocr_failed": [{"id": 5, "name": "a.pdf", "path": "Bank/a.pdf", "lock": "ask", "why": "it's locked"}, {"id": 6, "name": "b.pdf", "path": "b.pdf", "lock": "skip", "why": ""},
+                         {"id": 7, "name": "c.pdf", "path": "c.pdf", "lock": null, "why": "a page is broken"}, {"id": 8, "name": "d.pdf", "path": "d.pdf", "lock": null, "why": ""}]
+        """#)
+        let those = try XCTUnwrap(some.unmade)
+        XCTAssertEqual(those.map(\.id), [5, 6, 7, 8])
+        XCTAssertEqual(those.map(\.reason), [nil, "You skipped its password", "Couldn't be converted: a page is broken", "Couldn't be converted: no reason given"])
+        XCTAssertEqual(StatusInboxCard.unmade(those).locked, "2 need a password.")
+        XCTAssertEqual(StatusInboxCard.unmade(those).broken, "2 couldn't be converted.")
+        XCTAssertEqual(StatusInboxCard.unmade([those[0]]).locked, "1 needs a password.")
+        XCTAssertNil(StatusInboxCard.unmade([those[0]]).broken)
+        XCTAssertEqual(try intake(#", "ocr_failed": []"#).unmade, [])
+        XCTAssertNil(try intake("").unmade, "an older NAS says only how many")
+    }
+
+    func testDrivesOnACableAreToldApart() {
+        func drive(_ name: String, usb: Bool?) -> Drive { Drive(name: name, key: name, type: "HDD", status: "ok", notes: [], usb: usb) }
+        func parts(_ drives: [Drive]) -> [String] { Drive.parts(drives).map { "\($0.title ?? "-"): \($0.drives.map(\.name).joined(separator: ","))" } }
+        XCTAssertEqual(parts([drive("a", usb: false), drive("b", usb: true), drive("c", usb: false)]), ["Inside the NAS: a,c", "Connected by USB: b"])
+        XCTAssertEqual(parts([drive("a", usb: nil), drive("b", usb: true)]), ["Other drives: a", "Connected by USB: b"])
+        XCTAssertEqual(parts([drive("b", usb: true)]), ["Connected by USB: b"])
+        XCTAssertEqual(parts([drive("a", usb: false), drive("c", usb: nil)]), ["-: a,c"])
+    }
+
     func testPoolsThatNeedALookComeFirst() throws {
         let storage: Insight.Storage = try decode(#"""
         {"available": true, "disks": [], "volumes": [], "main": "/data", "pools": [{"name": "md1", "state": "healthy"}, {"name": "md2", "state": "degraded"}, {"name": "md3", "state": "checking"}]}

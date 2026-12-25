@@ -31,6 +31,21 @@ final class MenuOptionsTests: XCTestCase {
         ])
     }
 
+    /// The web app lets the other accounts in to an add-on's page from the release after 0.23.19 on.
+    func testWhoGetsAnAddonsPages() throws {
+        func pages(_ version: String, _ me: String) throws -> [String] {
+            let nas: ServerConfig = try OneNASClient.decode(Data(#"{"version": "\#(version)", "me": {"name": "Ann", \#(me)}, "immich": false, "inbox": "", "categories": [], "thumb_exts": [], "addons": [{"id": "recipes", "name": "Recipes"}, {"id": "ai", "name": "AI"}]}"#.utf8))
+            return items(nas).filter(\.isAddon).map(\.name)
+        }
+        let editor = #""role": "editor", "owner": false"#
+        XCTAssertEqual(try pages("0.23.19", editor), [])
+        let mine = try pages("0.23.20", editor)
+        XCTAssertTrue(mine.contains("recipes"))
+        XCTAssertFalse(mine.contains("ai"), "the AI's page is the owner's")
+        XCTAssertEqual(try pages("0.23.20", #""role": "editor", "owner": false, "folders": ["Bills"]"#), [], "kept to folders")
+        XCTAssertTrue(try pages("0.23.19", Self.owner).contains("ai"))
+    }
+
     /// Those that were placed first, then the rest as they usually come. A page that only this app has
     /// stays behind its neighbor, wherever that went.
     func testTheOrderIsTheAccounts() throws {
@@ -171,8 +186,9 @@ final class MenuOptionsTests: XCTestCase {
                                                "deadlines", "ai", "properties", "bank", "review", "dupes", "similar", "rules", "automations", "history", "trash",
                                                "analytics", "status", "tasks", "apps", "addons"])
         let viewer = ["home", "search", "ask", "browse", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines"]
-        XCTAssertEqual(try there(#""role": "viewer", "owner": false"#), viewer)
-        XCTAssertEqual(Set(try there(#""role": "editor", "owner": false"#)), Set(viewer + ["scan", "review", "dupes", "similar", "history", "trash"]))
+        // The rentals' Properties are for them too, its Bank isn't
+        XCTAssertEqual(try there(#""role": "viewer", "owner": false"#), viewer + ["properties"])
+        XCTAssertEqual(Set(try there(#""role": "editor", "owner": false"#)), Set(viewer + ["properties", "scan", "review", "dupes", "similar", "history", "trash"]))
         XCTAssertEqual(try there(#""role": "editor", "owner": false, "folders": ["Kids"]"#), ["search", "browse", "albums", "shared", "offline", "library"])
         // Videos are in with the photos, Ask needs its add-on, and Music can be taken out
         let less = try there(Self.owner, #", "addons": [], "media_tabs": "together", "music_menu": false"#)

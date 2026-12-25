@@ -29,18 +29,17 @@ enum WebPages {
 
         /// Whether to offer this page to an account. An account kept to folders gets no add-on's
         /// pages, as in the web app's menu.
-        func isOpen(to me: Me?) -> Bool {
+        func isOpen(to me: Me?, on nas: ServerConfig?) -> Bool {
             guard let me, !me.owner else { return true }
-            return WebPages.othersGetIn && !me.isLimited && roles.contains(me.role)
+            return WebPages.letsOthersIn(nas) && !me.isLimited && roles.contains(me.role)
         }
     }
 
     /// The web app puts some add-ons' pages in an editor's and a viewer's menu too, and the NAS
-    /// would answer them there. But its router then turns every account except the owner's away
-    /// from them (render() in app/web/src/router.ts looks in ROLE_NAV and not in addonRoles), and
-    /// shows Home instead. Until that's put right a door to one leads nowhere, so there is none:
-    /// this turns true with it, and `roles` says who gets what.
-    static let othersGetIn = false
+    /// answers them there. But up to 0.23.19 its router turned every account except the owner's away
+    /// from them (render() in app/web/src/router.ts looked in ROLE_NAV and not in addonRoles), and
+    /// showed Home instead: a door to one led nowhere, so there is none. `roles` says who gets what.
+    static func letsOthersIn(_ nas: ServerConfig?) -> Bool { nas?.isAtLeast("0.23.20") == true }
 
     /// The add-ons OneNAS has, by ID. The NAS says only which are on; what each puts in the menu is
     /// in its own code (addons/<id>/web/index.ts), and its line in addons/<id>/addon.json.

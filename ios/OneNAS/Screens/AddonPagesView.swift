@@ -37,7 +37,7 @@ struct AddonPagesView: View {
         let me = session.config?.me
         return all.compactMap { addon in
             var mine = addon
-            mine.entries = addon.entries.filter { $0.isOpen(to: me) }
+            mine.entries = addon.entries.filter { $0.isOpen(to: me, on: session.config) }
             return mine.entries.isEmpty && !isOwner ? nil : mine
         }
     }

@@ -320,41 +320,47 @@ struct StatusView: View {
         }
     }
 
+    /// As on the web, each opens the drive's own page.
+    private func driveRow(_ drive: Drive) -> some View {
+        PageLink { DriveView(drive: drive) } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Upkeep.StandingMark(standing: Self.standing(drive: drive.status))
+                VStack(alignment: .leading, spacing: 3) {
+                    Upkeep.NameAndChips {
+                        Text(drive.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                    } chips: {
+                        let health = Self.health(drive.status)
+                        if let tone = health.tone { ToneChip(text: health.words, tone: tone) } else { Chip(text: health.words) }
+                    }
+                    quiet(Self.facts(drive))
+                    if !drive.notes.isEmpty {
+                        Text(drive.notes.joined(separator: " · ")).font(.footnote)
+                            .foregroundStyle(drive.status == "fail" ? Theme.warn : Theme.muted)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .wordsColumn()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Chevron().padding(.top, 3)
+            }
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+        }
+        .buttonStyle(.plain)
+    }
+
     private func drives(_ d: DriveHealth) -> some View {
         let ailing = d.drives.contains { $0.status == "warn" || $0.status == "fail" }
         return TitledCard(title: "Drives", note: d.drives.isEmpty ? nil : Upkeep.count(d.drives.count, "drive", "drives"), warn: ailing) {
             if d.drives.isEmpty {
                 CardEmpty(icon: "internaldrive", text: d.note?.isEmpty == false ? d.note ?? "" : "No drive reports yet.")
             } else {
-                Upkeep.Lines {
-                    ForEach(d.drives) { drive in
-                        // As on the web, each opens the drive's own page
-                        PageLink { DriveView(drive: drive) } label: {
-                            HStack(alignment: .top, spacing: 10) {
-                                Upkeep.StandingMark(standing: Self.standing(drive: drive.status))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Upkeep.NameAndChips {
-                                        Text(drive.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                                    } chips: {
-                                        let health = Self.health(drive.status)
-                                        if let tone = health.tone { ToneChip(text: health.words, tone: tone) } else { Chip(text: health.words) }
-                                    }
-                                    quiet(Self.facts(drive))
-                                    if !drive.notes.isEmpty {
-                                        Text(drive.notes.joined(separator: " · ")).font(.footnote)
-                                            .foregroundStyle(drive.status == "fail" ? Theme.warn : Theme.muted)
-                                    }
-                                }
-                                .multilineTextAlignment(.leading)
-                                .wordsColumn()
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                Chevron().padding(.top, 3)
-                            }
-                            .contentShape(Rectangle())
-                            .accessibilityElement(children: .combine)
-                        }
-                        .buttonStyle(.plain)
+                ForEach(Array(Drive.parts(d.drives).enumerated()), id: \.offset) { _, part in
+                    if let title = part.title {
+                        Text("\(title) (\(part.drives.count.formatted()))").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted)
+                            .accessibilityAddTraits(.isHeader)
                     }
+                    Upkeep.Lines { ForEach(part.drives) { driveRow($0) } }
                 }
                 if let note = d.note, !note.isEmpty { quiet(note) }
             }

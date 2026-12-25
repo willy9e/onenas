@@ -57,15 +57,32 @@ extension Insight {
         var mailFiles: Int
         /// PDFs by how far they've got: "queued", "done", "failed"…
         var ocr: [String: Int]
+        /// Those that couldn't be made searchable, the first two hundred. Nil from a NAS before 0.23.18, which says
+        /// only how many.
+        var unmade: [Unmade]?
         /// PDFs nobody has looked at yet, to see whether they're scans.
         var pdfUnchecked: Int
+
+        struct Unmade: Decodable, Sendable, Hashable, Identifiable {
+            var id: Int
+            var name: String
+            /// Set for one that opens only with a password: "ask", or "skip" when somebody passed it over.
+            var lock: String?
+            var why: String?
+
+            /// What there is to say of it by itself. That it needs a password is said for all of them.
+            var reason: String? {
+                if let lock { return lock == "ask" ? nil : "You skipped its password" }
+                return "Couldn't be converted: \(why.flatMap { $0.isEmpty ? nil : $0 } ?? "no reason given")"
+            }
+        }
 
         /// Something needs looking after. The NAS goes on saying why the last check of the mailbox failed when
         /// email is off by now.
         var isTroubled: Bool { !online || (mailEnabled && mailError != nil) }
 
         private enum Keys: String, CodingKey {
-            case online, inbox, inInbox, autoFile, mailEnabled, mailLast, mailError, mailEmails, mailFiles, ocr, pdfUnchecked
+            case online, inbox, inInbox, autoFile, mailEnabled, mailLast, mailError, mailEmails, mailFiles, ocr, ocrFailed, pdfUnchecked
         }
 
         init(from decoder: Decoder) throws {
@@ -81,6 +98,7 @@ extension Insight {
             mailEnabled = isOn(.mailEnabled)
             mailLast = words(.mailLast)
             mailError = words(.mailError)
+            unmade = try? c.decode([Unmade].self, forKey: .ocrFailed)
             mailEmails = number(.mailEmails)
             mailFiles = number(.mailFiles)
             ocr = (try? c.decode([String: Int].self, forKey: .ocr)) ?? [:]
