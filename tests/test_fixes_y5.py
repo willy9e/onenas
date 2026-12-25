@@ -359,7 +359,7 @@ def test_a_save_of_the_binder_that_fails_leaves_the_folder_in_order(bd, monkeypa
     with monkeypatch.context() as m, pytest.raises(OSError):
         m.setattr(shutil, "copy2", full_disk)
         bd.post("/api/binder/save")
-    assert _tree(COPIES) == ["Where things are - deed.pdf", "Wishes - will.pdf"] and os.listdir(_full(COPIES)) == _tree(COPIES)
+    assert _tree(COPIES) == ["Where things are - deed.pdf", "Wishes - will.pdf"] and sorted(os.listdir(_full(COPIES))) == _tree(COPIES)
     assert _read(f"{COPIES}/Wishes - will.pdf") == b"%PDF the will" and _read(f"{COPIES}/Where things are - deed.pdf") == b"%PDF the deed, with the new lot"
     # the copy that was written before it failed is still known as the binder's own
     _write("Papers/deed.pdf", b"%PDF the deed, with both lots", LONG_AGO + 2 * 86400)
