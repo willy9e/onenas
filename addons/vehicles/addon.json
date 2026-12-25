@@ -9,6 +9,6 @@
     "addon_vehicles/__init__.py": "9dad49573c9eaa81a74ccff07f5e488790403db628bf86deb8b2f9e38ff2ddbc",
     "addon_vehicles/schema.sql": "50056a79dd7f01b6829b9929d3b47b54497f9045d0bd724d92fc8096646dd828",
     "addon_vehicles/vehicles.py": "a8a56605ecf7e1fe369d3148e08642f31e58b76ab656854ed3079aa92eaa25c8",
-    "web.js": "7886b9ed1ec21d67800b3a7b8ab32b42a8430990e3d741ddf148f770d02ace90"
+    "web.js": "d869eac61b6e30f80f983d8577f5902d313786772f8cbf2a708e03d4eecdad19"
   }
 }

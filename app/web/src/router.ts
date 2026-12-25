@@ -33,7 +33,7 @@ import { closeFacets, viewSearch } from "./search";
 import { viewMe } from "./security";
 import { viewSettings } from "./settings";
 import { viewSimilar } from "./similar";
-import { S, onPage, opening, view } from "./state";
+import { S, onPage, opening } from "./state";
 import { PAGE_SECTION, onPrefsChange, optsButton, pref } from "./prefs";
 import { viewHistory, viewStatus } from "./status";
 import { viewTrash } from "./trash";
@@ -254,7 +254,6 @@ export function renderSaved() {
     : `<div class="muted small" style="padding:0 10px">${canManage() ? "Save a search to pin it here." : "None yet."}</div>`;
 }
 
-let drawn: ChildNode | null = null;      // what the page on the screen begins with, as it was drawn
 export async function render() {
   const { route, rest, params } = parseHash();
   // Only Settings changes another account's options (the owner's "Options for…"). Anywhere else a change is one's own.
@@ -265,17 +264,15 @@ export async function render() {
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
   if (!["me", "search"].includes(route) && !mayOpen(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
-  const own = addonPages(), at = location.hash;
-  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...own, me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, tasks: viewTasks, automations: viewAutomations, library: viewLibrary, pdf: viewPdf, form: viewForm, check: viewCheck, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
+  const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...addonPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, tasks: viewTasks, automations: viewAutomations, library: viewLibrary, pdf: viewPdf, form: viewForm, check: viewCheck, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
   const name = pages[route] ? route : "search", fn = pages[name];
   opening(name);
   const here = onPage(name);
   onPrefsChange(() => guard(() => fn(params, rest)));
   await guard(() => fn(params, rest));
-  // Left while it loaded. OneNAS's own pages ask that themselves (onPage) and draw nothing then; an add-on's doesn't, so
-  // the page that's open now is drawn again when it has been drawn over.
-  if (!here()) { if (own[name] && at !== location.hash && view().firstChild !== drawn) render(); return; }
+  // Left while it loaded: each page asks that itself (onPage), an add-on's too, and has drawn nothing. The page that's open now
+  // isn't drawn again for it either: somebody may be typing there.
+  if (!here()) return;
   addOptsButton(route);
-  drawn = view().firstChild;
   if (Number(params.open)) guard(() => openPreview(Number(params.open)));        // an alert's link to one file
 }

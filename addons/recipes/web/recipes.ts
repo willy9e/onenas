@@ -80,6 +80,7 @@ export const actions = {
     const here = sameAddress(), r = await api<Recipe>(el.dataset.id ? `/api/recipes/${el.dataset.id}` : "/api/recipes", { method: el.dataset.id ? "PUT" : "POST", body });
     toast("Saved"); if (here()) go("recipes", {}, String(r.id));
   }),
-  rcDel: el => guard(async () => { if (!confirm("Remove this recipe? The file stays where it is.")) return; const here = sameAddress(); await api(`/api/recipes/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("recipes"); }),
+  // back at the list before the NAS has answered: only its line goes there, and what's being typed stays
+  rcDel: el => guard(async () => { if (!confirm("Remove this recipe? The file stays where it is.")) return; const here = sameAddress(); await api(`/api/recipes/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("recipes"); else $maybe(`a.it[href="#/recipes/${el.dataset.id}"]`)?.remove(); }),
   rcScan: el => guard(async () => { el.disabled = true; el.textContent = "Looking…"; const here = sameAddress(), r = await api<{ looked_at: number }>("/api/recipes/scan", { method: "POST" }); toast(`Looked through ${r.looked_at.toLocaleString()} files`); if (here()) go("recipes"); }),
 } satisfies Actions;

@@ -160,6 +160,16 @@ def test_an_addons_page_left_while_it_loads_isnt_drawn_over_the_next_one():
         assert sorted(re.findall(r'\bonPage\("(\w+)"\)', "\n".join(_pages(xid).values()))) == sorted(re.findall(r'\(0,[\w$]+\.onPage\)\("(\w+)"\)', _built(xid))), xid
 
 
+def test_the_open_page_isnt_drawn_again_for_an_addons_page_left_before():
+    """Before the add-ons' pages asked whether they're still the open one, the app drew the open page again when one of them
+    had come late. It went by whether that page still began with what it was drawn with, and a page that has drawn itself again
+    since, as an add-on's does after a Save, doesn't. (In a browser: Travel was left while it loaded, an entry saved on a
+    vehicle's page and the next one half typed. The trips came in, and the form was gone, and the words in the search box.)"""
+    render = _part(_src("router.ts"), "export async function render() {", "\n}")
+    _in_turn(render, "await guard(() => fn(params, rest));", "if (!here()) return;", "addOptsButton(route);")
+    assert render.count("render()") == 1 and "firstChild" not in _src("router.ts")
+
+
 def test_what_an_addons_button_brings_late_isnt_put_over_the_page_opened_since():
     """On an add-on's page (Vehicles, Business, Family & pets, Travel and the others), a Save that the NAS answered after
     another page was opened drew the add-on's page over that one, or led off it: to the list after a Delete, to the new
@@ -194,6 +204,38 @@ def test_what_an_addons_button_brings_late_isnt_put_over_the_page_opened_since()
     for xid in IDS:
         assert len(re.findall(r"\bsameAddress\(\)", "\n".join(_pages(xid).values()))) == len(re.findall(r"\(0,[\w$]+\.sameAddress\)\(\)", _built(xid))), xid
     assert len(re.findall(r"\(0,[\w$]+\.sameAddress\)\(\)", "".join(_built(x) for x in IDS))) >= 50
+
+
+def test_whats_deleted_goes_from_an_addons_list_thats_open_by_then():
+    """After Delete on a vehicle's page nothing happens until the NAS has answered, which takes a while when its disk was
+    asleep, so one goes back to the list, and the vehicle is still on it. It stayed there once it was deleted. Before, the
+    list was drawn again, and with it went what was being typed into its Add form. Only the card goes now."""
+    for xid, file, act, route, card in (("vehicles", "vehicles", "vhDel", "vehicles", "card propcard"), ("family", "family", "fmDel", "family", "card propcard"),
+                                        ("travel", "travel", "trDel", "trips", "card propcard"), ("recipes", "recipes", "rcDel", "recipes", "it"),
+                                        ("rentals", "properties", "propDel", "properties", "card propcard")):
+        text = _page(xid, file)
+        sel = {"it": "a.it"}.get(card, ".propgrid ")
+        goes = f'$maybe(`{sel}[href="#/{route}/${{el.dataset.id}}"]`)?.remove();'
+        _in_turn(_part(text, f"  {act}: ", "}),"), "const here = sameAddress(); await api(", '{ method: "DELETE" });', f'if (here()) go("{route}"); else {goes}')
+        # the card it looks for is the one the list draws, and a page that isn't the list has none
+        assert text.count(f'<a class="{card}" href="#/{route}/${{') == 1 and (card == "it" or '<div class="propgrid">${' in text), xid
+        assert re.search(rf'\)\("{route}"\):\(0,[\w$]+\.\$maybe\)\(`{re.escape(sel)}\[href="#/{route}/\$\{{[\w$]+\.dataset\.id\}}"\]`\)\?\.remove\(\)', _built(xid)), f"{xid}/web.js"
+
+
+def test_a_form_is_saved_by_its_own_addon():
+    """A vehicle's form went by a property's class as well, and Rentals takes every form of that class for one of its own. With
+    both added, Save on a vehicle also added a property of that name, or gave the property of that number the vehicle's name
+    and took its address and folders away. And whichever was answered first led on: to the property, instead of the vehicle."""
+    takes = {}
+    for xid in IDS:
+        for name, text in _pages(xid).items():
+            takes.update({cls: (xid, name) for cls in re.findall(r'\.closest<HTMLFormElement>\("\.(\w+)"\)', text)})
+            assert text.count('addEventListener("submit"') == len(re.findall(r"\.closest<HTMLFormElement>\(", text)), (xid, name)
+    assert takes == {"vhedit": ("vehicles", "vehicles"), "propedit": ("rentals", "properties")}
+    for cls, own in takes.items():
+        forms = [(xid, name) for xid in IDS for name, text in _pages(xid).items() for c in re.findall(r'<form class="([^"]*)"', text) if cls in c.split()]
+        assert forms == [own], cls
+        assert [xid for xid in IDS for c in re.findall(r'<form class="([^"]*)"', _built(xid)) if cls in c.split()] == [own[0]], cls
 
 
 def test_what_an_addon_finds_late_isnt_listed_on_another_page():

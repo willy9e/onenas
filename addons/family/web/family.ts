@@ -71,7 +71,8 @@ export const actions = {
     const here = sameAddress(), p = await api<Person>(el.dataset.id ? `/api/family/${el.dataset.id}` : "/api/family", { method: el.dataset.id ? "PUT" : "POST", body });
     toast("Saved"); if (here()) go("family", {}, String(p.id));
   }),
-  fmDel: el => guard(async () => { if (!confirm("Remove this person and their records? The documents stay where they are.")) return; const here = sameAddress(); await api(`/api/family/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("family"); }),
+  // back at the list before the NAS has answered: only their card goes there, and what's being typed stays
+  fmDel: el => guard(async () => { if (!confirm("Remove this person and their records? The documents stay where they are.")) return; const here = sameAddress(); await api(`/api/family/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("family"); else $maybe(`.propgrid [href="#/family/${el.dataset.id}"]`)?.remove(); }),
   fmPrint: () => window.print(),
   fmFind: el => guard(async () => {
     if (!F.page) return; const id = F.page.person.id; el.disabled = true; const sug = await api<Suggestion[]>(`/api/family/${id}/find`); el.disabled = false;

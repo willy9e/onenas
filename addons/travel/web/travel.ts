@@ -75,7 +75,8 @@ export const actions = {
     const here = sameAddress(), t = await api<Trip>(el.dataset.id ? `/api/trips/${el.dataset.id}` : "/api/trips", { method: el.dataset.id ? "PUT" : "POST", body });
     toast("Saved"); if (here()) go("trips", {}, String(t.id));
   }),
-  trDel: el => guard(async () => { if (!confirm("Delete this trip? Its documents stay where they are.")) return; const here = sameAddress(); await api(`/api/trips/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("trips"); }),
+  // back at the list before the NAS has answered: only its card goes there, and what's being typed stays
+  trDel: el => guard(async () => { if (!confirm("Delete this trip? Its documents stay where they are.")) return; const here = sameAddress(); await api(`/api/trips/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("trips"); else $maybe(`.propgrid [href="#/trips/${el.dataset.id}"]`)?.remove(); }),
   trFind: el => guard(async () => {
     if (!T.page) return; const id = T.page.trip.id; el.disabled = true; const found = await api<Found[]>(`/api/trips/${id}/find`); el.disabled = false;
     // listed only on the page of the trip they were found for: Add goes by the page that's open

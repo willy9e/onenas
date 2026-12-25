@@ -39,7 +39,7 @@
       "icon": "people",
       "summary": "Vaccines, school papers, IDs and medical documents for each person, and each pet's vet records, with a one-page summary.",
       "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance, and one for each pet with vaccines, vet visits, medicines, microchip and insurance. OneNAS suggests documents that mention them. IDs and passports that end, and vaccines due again, show in Coming up, and each has a printable one-page summary for a new doctor, a school, a trip or a pet sitter.",
-      "sha256": "7ee84d0dc65f571741c0f866c67d3ad55b92e1048ac2a9e7fc544b6b82ba5043"
+      "sha256": "b200a58f327267fb95b1d648f9e2e1ea17d5955d4b82e8412754b404d5f68a90"
     },
     {
       "id": "household",
@@ -55,7 +55,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "f5691ed80420246e8b992af5132b2f6c5448c9d67dad7626777328b4b98af5a0"
+      "sha256": "c9f98b90bb4e5cd63501aa2dba3c594313510ddaf2a727c846299e1c907116fc"
     },
     {
       "id": "remote",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "27b0679c31afa96a27286c95210560b595b03481e10228b78e8545ea6af944e0"
+      "sha256": "bb6fea6c648febbae64bd4855acf8fc4c4422c9cbd1b7df1593c1c826edd8efb"
     },
     {
       "id": "resumes",
@@ -103,7 +103,7 @@
       "icon": "plane",
       "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
       "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
-      "sha256": "073f09c94146a60f1d403858dfe624b0ad1137fbf3133f4fe6af57857e782ab5"
+      "sha256": "0cc3b22d5bc3dce566a44b552f1fbe0ee49a1d17c03714b2f288f4390877a8e9"
     },
     {
       "id": "vehicles",
@@ -111,7 +111,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "91248cf75085ad69cee1bb3e700e19b943eabcc7aedf39b8b54e409a95e2608c"
+      "sha256": "faf093d1ae442b4143031e862a225857b3dc6da7c88aa975188c252228f9af0a"
     }
   ]
 }

@@ -29,7 +29,7 @@ export async function viewVehicles(params: Params, rest?: string) {
 
 function formHTML(v: Partial<Vehicle> = {}) {
   const f = (k: keyof Vehicle, label: string, type = "text", ph = "") => `<div class="field"><label>${label}</label><input name="${k}" type="${type}" value="${esc(String(v[k] ?? ""))}" placeholder="${ph}"></div>`;
-  return `<form class="card propedit vhedit" data-id="${v.id || ""}" style="padding:16px;margin-bottom:14px"><h3 style="margin-top:0">${v.id ? "Edit vehicle" : "Add a vehicle"}</h3>
+  return `<form class="card vhedit" data-id="${v.id || ""}" style="padding:16px;margin-bottom:14px"><h3 style="margin-top:0">${v.id ? "Edit vehicle" : "Add a vehicle"}</h3>
     <div class="grid2">${f("name", "Name", "text", "Family SUV")}${f("year", "Year", "number", "2022")}${f("make", "Make", "text", "Toyota")}${f("model", "Model", "text", "RAV4")}
       ${f("plate", "Plate")}${f("vin", "VIN")}${f("mileage", "Mileage now", "number")}${f("keywords", "Other words its papers use (comma separated)")}
       ${f("reg_expires", "Registration ends", "date")}${f("insurance_expires", "Insurance ends", "date")}${f("inspection_expires", "Inspection due", "date")}</div>
@@ -79,7 +79,8 @@ export const actions = {
   vhNew: () => { $("#vhform").innerHTML = formHTML(); $("#vhform input").focus(); },
   vhEdit: () => { if (V.page) $("#vhform").innerHTML = formHTML({ ...V.page.vehicle, keywords: V.page.vehicle.keywords.join(", ") as unknown as string[] }); },
   vhCancel: () => { $("#vhform").innerHTML = ""; },
-  vhDel: el => guard(async () => { if (!confirm("Delete this vehicle and its log? Its documents stay where they are.")) return; const here = sameAddress(); await api(`/api/vehicles/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("vehicles"); }),
+  // back at the list before the NAS has answered: only its card goes there, and what's being typed stays
+  vhDel: el => guard(async () => { if (!confirm("Delete this vehicle and its log? Its documents stay where they are.")) return; const here = sameAddress(); await api(`/api/vehicles/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("vehicles"); else $maybe(`.propgrid [href="#/vehicles/${el.dataset.id}"]`)?.remove(); }),
   vhSvcNew: () => { $("#vhsvcform").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>Date</label><input id="svDay" type="date" value="${localDay()}"></div><div class="field"><label>What was done</label><input id="svWhat" placeholder="Oil change"></div>
       <div class="field"><label>Miles</label><input id="svMiles" type="number"></div><div class="field"><label>Cost</label><input id="svCost" inputmode="decimal"></div><div class="field"><label>Where</label><input id="svShop"></div></div>
       <div class="row"><button class="primary sm" data-act="vhSvcSave">Save</button><button class="sm" data-act="vhSvcCancel">Cancel</button></div>`; },

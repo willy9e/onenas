@@ -158,7 +158,9 @@ export const actions = {
   propCancel: () => { $("#propform").innerHTML = ""; },
   propDel: el => guard(async () => {
     if (!confirm("Delete this property? Its documents stay exactly where they are.")) return;
-    const here = sameAddress(); await api(`/api/properties/${el.dataset.id}`, { method: "DELETE" }); toast("Deleted"); if (here()) go("properties");
+    const here = sameAddress(); await api(`/api/properties/${el.dataset.id}`, { method: "DELETE" }); toast("Deleted");
+    // back at the list before the NAS has answered: only its card goes there, and what's being typed stays
+    if (here()) go("properties"); else $maybe(`.propgrid [href="#/properties/${el.dataset.id}"]`)?.remove();
   }),
 } satisfies Actions;
 
