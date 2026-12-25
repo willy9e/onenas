@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.18 - 2026-12-25
+
 ### Security
 - Accounts are properly kept apart. An account that may file things could rename, tag, undo, restore from the
   Trash or approve moves of files in someone else's private folder, and Review's groups, History, the Trash,
