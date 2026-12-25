@@ -64,6 +64,8 @@ struct LibraryView: View {
     @State private var list: Loaded<LibList> = .waiting
     @State private var round = Round()
     @State private var said: Said?
+    /// What's gone on with from "Carry on".
+    @State private var desk = GoingDesk()
     /// Bigger type gets wider covers: under a narrow one a name is cut to a few letters.
     @ScaledMetric(relativeTo: .caption) private var coverWidth: CGFloat = 104
     @ScaledMetric(relativeTo: .subheadline) private var albumWidth: CGFloat = 120
@@ -132,6 +134,7 @@ struct LibraryView: View {
                 }
             }
         }
+        .opensGoing(desk)
         .said($said)
         .onChange(of: tab) { (list, genre, picked) = (.waiting, "", nil) }
         // What an earlier search found isn't shown for a moment under the next one's words
@@ -159,7 +162,7 @@ struct LibraryView: View {
         let lib = front.library
         let albums = hasMusic ? front.albums : []
         if !lib.going.isEmpty {
-            TitledCard(title: "Carry on") { GoingShelf(going: lib.going, changed: load) }
+            TitledCard(title: "Carry on") { GoingShelf(going: lib.going, desk: desk, changed: load) }
         }
         ForEach(LibraryTab.shelves) { shelf in
             let new = lib.recent[shelf.rawValue] ?? []

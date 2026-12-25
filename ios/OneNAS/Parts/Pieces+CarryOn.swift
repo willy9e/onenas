@@ -3,13 +3,67 @@ import SwiftUI
 // "Carry on", in the Library and on Home: what was left part-way, and going on with it from there
 // (libGo and libForget in app/web/src/library.ts).
 
+/// What was tapped on the shelf and opens over the whole page. The page keeps it and puts it up (see
+/// `opensGoing`): hung on the shelf, inside what scrolls or under a search field, SwiftUI makes a film or
+/// a book on a tab's first page anew when a folding iPhone is opened, and the place in it is gone.
+@MainActor @Observable
+final class GoingDesk {
+    /// A film or an episode, with where to begin and what comes after it: the player is handed all of
+    /// it as one, since what it would read from the shelf's own state is stale the first time.
+    struct Film: Identifiable {
+        var file: LibFile
+        var queue: [Watching.Entry]
+
+        var id: Int { file.id }
+    }
+
+    struct Book: Identifiable {
+        var file: LibFile
+        var title: String
+
+        var id: Int { file.id }
+    }
+
+    var film: Film?
+    var book: Book?
+    /// Where a book was left, and whether the NAS has heard of it.
+    @ObservationIgnored var left: (LibFile, Bookmark.Place, Bool) -> Void = { _, _, _ in }
+    /// What was open has closed.
+    @ObservationIgnored var closed: () -> Void = {}
+}
+
+extension View {
+    /// Puts up what a `GoingShelf` on this page goes on with. Outside the page's own search field.
+    func opensGoing(_ desk: GoingDesk) -> some View { modifier(OpensGoing(desk: desk)) }
+}
+
+private struct OpensGoing: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Bindable var desk: GoingDesk
+
+    func body(content: Content) -> some View {
+        content
+            .fullScreenCover(item: $desk.film, onDismiss: { desk.closed() }) { film in
+                VideoScreen(what: .file(film.file.item), startAt: film.file.start, remembers: true, queue: film.queue)
+            }
+            .fullScreenCover(item: $desk.book, onDismiss: { desk.closed() }) { book in
+                if book.file.type == "epub" {
+                    EpubReader(file: book.file, title: book.title, appIsDark: scheme == .dark) { desk.left(book.file, $0, $1) }
+                } else {
+                    PageReader(file: book.file) { desk.left(book.file, $0, $1) }
+                }
+            }
+    }
+}
+
 /// What was left part-way: a row each while there are one or two, a strip of covers once there are
 /// more. The picture goes on with it at once, and the name opens its page, as on the web.
 struct GoingShelf: View {
     @Environment(Session.self) private var session
-    @Environment(\.colorScheme) private var scheme
     /// As the page that holds the shelf had it.
     var going: [LibGoing]
+    /// The page's, which opens what's tapped here.
+    var desk: GoingDesk
     /// Loads that page again once something here was watched or read. Without it the shelf only asks
     /// for its own part anew.
     var changed: (() async -> Void)?
@@ -17,8 +71,6 @@ struct GoingShelf: View {
     @State private var fresh: [LibGoing]?
     /// The one that was tapped, while the NAS says where it was left.
     @State private var asking: Int?
-    @State private var film: Film?
-    @State private var book: Book?
     /// A book that isn't read here: it opens as the file it is.
     @State private var file: Item?
     /// Places the NAS hasn't heard of: a book closed without it. Opened again, it opens there.
@@ -27,25 +79,9 @@ struct GoingShelf: View {
     @State private var behind = false
     @State private var problem: String?
 
-    /// A film or an episode, with where to begin and what comes after it: the player is handed all of
-    /// it as one, since what it would read from the shelf's own state is stale the first time.
-    private struct Film: Identifiable {
-        var file: LibFile
-        var queue: [Watching.Entry]
-
-        var id: Int { file.id }
-    }
-
-    private struct Book: Identifiable {
-        var file: LibFile
-        var title: String
-
-        var id: Int { file.id }
-    }
-
     var body: some View {
         let going = fresh ?? going
-        // One view whatever is in it, for what opens over it to hold on to while the shelf changes
+        // One view whatever is in it, for what's asked and said here to hold on to while the shelf changes
         VStack(alignment: .leading, spacing: 12) {
             if going.isEmpty {
                 CardEmpty(icon: "checkmark", text: "You're not in the middle of anything now.")
@@ -61,16 +97,6 @@ struct GoingShelf: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .fullScreenCover(item: $film, onDismiss: closed) { film in
-            VideoScreen(what: .file(film.file.item), startAt: film.file.start, remembers: true, queue: film.queue)
-        }
-        .fullScreenCover(item: $book, onDismiss: closed) { book in
-            if book.file.type == "epub" {
-                EpubReader(file: book.file, title: book.title, appIsDark: scheme == .dark) { left(book.file, at: $0, kept: $1) }
-            } else {
-                PageReader(file: book.file) { left(book.file, at: $0, kept: $1) }
-            }
-        }
         .opens($file) { Route.item($0) }
         .problem($problem)
         .onChange(of: self.going) { fresh = nil }
@@ -110,16 +136,18 @@ struct GoingShelf: View {
 
     private func open(_ file: LibFile, of title: LibOne) {
         guard let client = session.client else { return }
+        desk.left = { left($0, at: $1, kept: $2) }
+        desk.closed = closed
         switch LibraryView.tab(for: title.kind) {
         case "movies", "shows":
-            film = Film(file: file, queue: Watching.queue(title, playing: file.id))
+            desk.film = GoingDesk.Film(file: file, queue: Watching.queue(title, playing: file.id))
         case "audiobooks":
             MusicPlayer.shared.carryOn(with: file, of: title, from: client)
         default:
             var file = file
             if let place = unheard[file.id] { (file.position, file.place) = (place.share, place.words) }
             if LibraryOneView.reads(file, limited: session.config?.me.isLimited == true) {
-                book = Book(file: file, title: title.title?.nilIfEmpty ?? file.title)
+                desk.book = GoingDesk.Book(file: file, title: title.title?.nilIfEmpty ?? file.title)
             } else {
                 self.file = file.item
             }

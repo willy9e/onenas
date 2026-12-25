@@ -38,6 +38,8 @@ struct SearchView: View {
     /// How often the results were pulled down.
     @State private var pulls = 0
     @State private var picks = SearchPicks()
+    /// The photos over the files, and the one that's looked at large.
+    @State private var photos = FoundDesk()
     @State private var filtering: Filtering?
     /// Filters picked before there was a search: it opens once their sheet is gone.
     @State private var wanted: FullSearch?
@@ -93,6 +95,20 @@ struct SearchView: View {
 
     var body: some View {
         states
+            // The Search tab keeps its field showing: iOS would tuck it under the title until the page
+            // is pulled down, and a search page with nowhere to type reads as broken. So does the list of
+            // one person's photos, which is opened to search among them, and a saved search, whose words
+            // are in it. Any other list opened by name has its files to show first, so its field stays a
+            // pull away.
+            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: keepsField ? .always : .automatic),
+                        prompt: (query ?? start)?.isAboutPeople == true ? "Search among these" : "Files, words, senders")
+            // iOS puts the bar away for as long as there's a search in the field. What was found has its
+            // menu there, and selecting files its way out.
+            .searchPresentationToolbarBehavior(.avoidHidingContent)
+            .searchFocused($typing)
+            // All that opens over the page is outside the field: inside it, a sheet that's up would be made
+            // anew when a folding iPhone is opened, without what was picked and typed in it
+            .looksAtFound(photos)
             .said($said)
             .modifier(SearchPicking(picks: picks, files: results.value?.results ?? [], said: $said, problem: $problem) { await reread() })
             .background(Theme.bg.ignoresSafeArea())
@@ -115,17 +131,6 @@ struct SearchView: View {
             }
             .sheet(item: $saving) { AlbumSheets(sheet: $0) { album, _ in made = album } }
             .opens($made) { $0 }
-            // The Search tab keeps its field showing: iOS would tuck it under the title until the page
-            // is pulled down, and a search page with nowhere to type reads as broken. So does the list of
-            // one person's photos, which is opened to search among them, and a saved search, whose words
-            // are in it. Any other list opened by name has its files to show first, so its field stays a
-            // pull away.
-            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: keepsField ? .always : .automatic),
-                        prompt: (query ?? start)?.isAboutPeople == true ? "Search among these" : "Files, words, senders")
-            // iOS puts the bar away for as long as there's a search in the field. What was found has its
-            // menu there, and selecting files its way out.
-            .searchPresentationToolbarBehavior(.avoidHidingContent)
-            .searchFocused($typing)
             .autocorrectionDisabled()
             // Other words on this page look among what it's narrowed to, as on the web's search page
             .onSubmit(of: .search) { search(for: text, among: query ?? last) }
@@ -546,7 +551,7 @@ struct SearchView: View {
         }
         VStack(alignment: .leading, spacing: 0) {
             if !finds.isEmpty {
-                PhotoStrips(words: search.text, finds: finds, pulls: pulls, bleed: bleed)
+                PhotoStrips(words: search.text, finds: finds, pulls: pulls, bleed: bleed, desk: photos)
                     .id(search.text)
                     .disabled(picks.isOn)
                     .opacity(picks.isOn ? 0.45 : 1)

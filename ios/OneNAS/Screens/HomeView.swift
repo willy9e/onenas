@@ -23,6 +23,8 @@ struct HomeView: View {
     /// Goes up when the add-ons, the hold and the locked PDFs are to be asked about again.
     @State private var asks = 0
     @State private var said: Said?
+    /// What's gone on with from "Carry on".
+    @State private var desk = GoingDesk()
     @State private var problem: String?
 
     struct Home {
@@ -116,6 +118,7 @@ struct HomeView: View {
             }
         }
         .addSheets($adding, folder: nil)
+        .opensGoing(desk)
         .said($said)
         .problem($problem)
         .task(id: dueDays) { await load() }
@@ -274,7 +277,7 @@ struct HomeView: View {
     }
 
     private func goingCard(_ going: [LibGoing]) -> some View {
-        TitledCard(title: "Carry on", to: Page.library.route) { GoingShelf(going: going) }
+        TitledCard(title: "Carry on", to: Page.library.route) { GoingShelf(going: going, desk: desk) }
     }
 
     /// The newest dozen. The NAS sends none that this account hides: this is for one that has only

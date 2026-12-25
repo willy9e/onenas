@@ -286,6 +286,9 @@ struct PhotosView: View {
             // asking waiting on a page that never came.
             if wantsMore { Task { await more() } }
         }
+        // Inside all that opens over the page: around it, a sheet that's up would be made anew when a
+        // folding iPhone is opened
+        .modifier(PhotoSearchBox(on: canSearch, text: $text, prompt: nas ? "Dog on the beach, red car at night…" : "Beach, birthday, a person's name…"))
         .background(Theme.bg.ignoresSafeArea())
         .coveredWhenPutAway(mode == .blur && !shown.isEmpty)
         .shotDesk(deeds, $picks, of: onPage, heard)
@@ -297,7 +300,6 @@ struct PhotosView: View {
                 ToolbarItem(placement: .topBarTrailing) { options }
             }
         }
-        .modifier(PhotoSearchBox(on: canSearch, text: $text, prompt: nas ? "Dog on the beach, red car at night…" : "Beach, birthday, a person's name…"))
         .onSubmit(of: .search) {
             picks.stop()
             Task { await search() }

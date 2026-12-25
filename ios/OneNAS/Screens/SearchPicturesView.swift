@@ -35,6 +35,29 @@ struct FoundPhotos: Sendable {
     var note: String?
 }
 
+/// The photos over a search's files and the one that's looked at large, kept by the page: hung on a strip,
+/// inside what scrolls, SwiftUI makes the open photo anew when a folding iPhone is opened, and it's back
+/// at the one that was tapped.
+@MainActor @Observable
+final class FoundDesk {
+    fileprivate var found: [PhotoFind: FoundPhotos] = [:]
+    /// The strip the photo was opened from: that's what swiping moves through.
+    fileprivate var from: PhotoFind?
+    fileprivate var viewing: LookedAt?
+    /// Sensitive ones that were tapped to show.
+    fileprivate var shown: Set<String> = []
+}
+
+extension View {
+    /// Opens what's tapped in the `PhotoStrips` on this page. Outside the page's own search field.
+    func looksAtFound(_ desk: FoundDesk) -> some View {
+        modifier(LooksAtPhotos(shots: Binding(get: { desk.from.flatMap { desk.found[$0]?.shots } ?? [] },
+                                              set: { if let from = desk.from { desk.found[from]?.shots = $0 } }),
+                               viewing: Binding(get: { desk.viewing }, set: { desk.viewing = $0 }),
+                               shown: Binding(get: { desk.shown }, set: { desk.shown = $0 })))
+    }
+}
+
 /// The web's strips over the files a search found: photos in Immich that fit its words, and the
 /// NAS's own that look like them. They're looked for once the files are there and come when they
 /// come. Nothing waits for them, and when there are none, or nobody answers, nothing is said.
@@ -47,7 +70,10 @@ struct PhotoStrips: View {
     var pulls: Int
     /// How far the page's own padding is: the strips run through it.
     var bleed: CGFloat
-    @State private var found: [PhotoFind: FoundPhotos] = [:]
+    /// The page's, which keeps what's found and opens what's tapped.
+    var desk: FoundDesk
+    /// What the desk has is this search's, and not left from one before it.
+    @State private var isMine = false
     /// Which pull each of them was last looked for in, since the page was come to.
     @State private var asked: [PhotoFind: Int] = [:]
 
@@ -63,16 +89,19 @@ struct PhotoStrips: View {
 
     var body: some View {
         let mode = session.config?.sensitiveMode ?? .blur
-        let shows = finds.filter { find in found[find]?.shots.contains { !mode.leavesOut($0.sensitive) } == true }
+        let shows = finds.filter { find in isMine && desk.found[find]?.shots.contains { !mode.leavesOut($0.sensitive) } == true }
         VStack(alignment: .leading, spacing: 14) {
             ForEach(shows, id: \.self) { find in
-                PhotoStrip(find: find, words: words, bleed: bleed, most: Self.most,
-                           shots: Binding(get: { found[find]?.shots ?? [] }, set: { found[find]?.shots = $0 }))
+                PhotoStrip(find: find, words: words, bleed: bleed, most: Self.most, shots: desk.found[find]?.shots ?? [], desk: desk)
             }
             if !shows.isEmpty { SectionHeading("Files") }
         }
         // It brings the room under it along: with no photos there's none, and nothing to be seen of it
         .padding(.bottom, shows.isEmpty ? 0 : 14)
+        .onAppear {
+            guard !isMine else { return }
+            (desk.found, desk.shown, isMine) = ([:], [], true)
+        }
         .task(id: Asking(finds: finds, pulls: pulls, away: session.away)) {
             guard !session.away, let c = session.client else { return }
             // Side by side: one that takes its time doesn't hold up the other
@@ -87,12 +116,12 @@ struct PhotoStrips: View {
 
     private func look(for find: PhotoFind, on c: OneNASClient, _ mode: SensitiveMode) async {
         do {
-            let before = found[find]?.shots
+            let before = desk.found[find]?.shots
             let now = try await find.look(for: words, on: c, most: Self.most, mode: mode)
             // One that was marked here meanwhile would be shown as it was before
-            guard session.client === c, !Task.isCancelled, found[find]?.shots == before else { return }
+            guard session.client === c, !Task.isCancelled, desk.found[find]?.shots == before else { return }
             asked[find] = pulls
-            withAnimation(.easeOut(duration: 0.2)) { found[find] = now }
+            withAnimation(.easeOut(duration: 0.2)) { desk.found[find] = now }
         } catch APIError.notSignedIn {
             session.ended(for: c)
         } catch {}
@@ -106,12 +135,12 @@ private struct PhotoStrip: View {
     var words: String
     var bleed: CGFloat
     var most: Int
-    @Binding var shots: [Shot]
-    @State private var viewing: LookedAt?
-    @State private var shown: Set<String> = []
+    var shots: [Shot]
+    @Bindable var desk: FoundDesk
 
     var body: some View {
         let mode = session.config?.sensitiveMode ?? .blur
+        let viewing = Binding(get: { desk.viewing }, set: { (desk.from, desk.viewing) = (find, $0) })
         VStack(alignment: .leading, spacing: 8) {
             // Immich sends all it found at once. The NAS was asked for no more than fit here.
             if find == .immich ? shots.count > most : shots.count >= most {
@@ -131,11 +160,10 @@ private struct PhotoStrip: View {
             }
             Strip(bleed: bleed) {
                 ForEach(shots.filter { !mode.leavesOut($0.sensitive) }.prefix(most)) { shot in
-                    FoundTile(shot: shot, viewing: $viewing, shown: $shown).frame(width: 96, height: 96)
+                    FoundTile(shot: shot, viewing: viewing, shown: $desk.shown).frame(width: 96, height: 96)
                 }
             }
         }
-        .modifier(LooksAtPhotos(shots: $shots, viewing: $viewing, shown: $shown))
     }
 }
 
