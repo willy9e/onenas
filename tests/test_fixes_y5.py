@@ -567,3 +567,57 @@ def test_the_editor_is_told_when_its_document_couldnt_be_fetched(ed, monkeypatch
     assert _ok(ed.post(link, json=report)) == {"error": 0} and _read("Docs/plan.txt") == b"second draft" and _kept(ed, doc) == [b"first draft"]
     gc.collect()
     assert not docedit._saving                                              # nothing is kept of a document nobody is saving
+
+
+# ---------------------------------------------------------------- Test, on the AI page
+class _Says:
+    """What something at an address answers, for a test to make up. said: what's in it, or None when it isn't JSON."""
+    def __init__(self, said=None, status=200):
+        self.said, self.status_code = said, status
+
+    def raise_for_status(self):
+        import requests
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} Error")
+
+    def json(self):
+        if self.said is None:
+            raise ValueError("not JSON")
+        return self.said
+
+
+NOT_OLLAMA = ("Something answers at http://192.168.1.1, but not as Ollama does. It may be another program's address, or another port: "
+              "Ollama's is 11434 unless it was changed.")
+
+
+def _tested(ai, monkeypatch, answer):
+    """What Test says of an address where this is the answer to "which models have you got?"."""
+    from addon_ai import models
+    monkeypatch.setattr(models.requests, "get", lambda url, **kw: answer() if callable(answer) else answer)
+    return _ok(ai.post("/api/ai/test", json={"url": "192.168.1.1"}))
+
+
+@pytest.mark.parametrize("answer", [_Says({"status": "ok", "device": "router"}), _Says({}), _Says([1, 2]), _Says("ok"), _Says(7), _Says({"models": "none"}), _Says({"models": {}}),
+                                    _Says({"models": [{"model": "x"}]}), _Says({"models": [{"name": "a"}, 5]}), _Says({"models": [{"name": None}]}), _Says(),
+                                    _Says({"models": []}, 404), _Says({"error": "no such page"}, 500), _Says(None, 302), _Says(None, 401)],
+                         ids=["a router's own", "nothing in it", "a list", "a word", "a number", "models in a word", "models by name", "a model without a name", "a model that is a number",
+                              "a name that is none", "a page", "not found", "its own error", "sent on to its sign-in page", "a password asked"])
+def test_what_answers_at_an_address_is_only_taken_for_ollama_when_it_is(ai, monkeypatch, answer):
+    """A router, or another program, at the address typed for the AI was "Connected: 0 models installed", or a server error."""
+    assert _tested(ai, monkeypatch, answer) == {"ok": False, "message": NOT_OLLAMA}
+
+
+def test_an_ollama_is_still_an_ollama(ai, monkeypatch):
+    import requests
+    for said, names in (({"models": []}, []), ({"models": None}, []), ({"models": [{"name": "nomic-embed-text:latest", "size": 5}, {"name": "gemma4:26b", "model": "gemma4:26b"}]},
+                                                                        ["gemma4:26b", "nomic-embed-text:latest"])):
+        assert _tested(ai, monkeypatch, _Says(said)) == {"ok": True, "models": names, "message": f"Connected: {len(names)} models installed"}, said
+
+    def off():
+        raise requests.ConnectionError("nobody there")
+    assert _tested(ai, monkeypatch, off) == {"ok": False, "message": "Couldn't reach http://192.168.1.1: ConnectionError"}
+    # and the stand-in for one, asked for real
+    monkeypatch.undo()
+    from onenas import config
+    real = _ok(ai.post("/api/ai/test", json={"url": config.OLLAMA_URL}))
+    assert real["ok"] and "gemma4:26b" in real["models"] and real["message"] == "Connected: 2 models installed"

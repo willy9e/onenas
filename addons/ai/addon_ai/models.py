@@ -77,12 +77,23 @@ def test(body: dict = Body(...)):
     try:
         targets.check(url)
         r = requests.get(f"{url}/api/tags", timeout=6, allow_redirects=False)
-        r.raise_for_status()
-        models = sorted(m["name"] for m in r.json().get("models", []))
     except targets.BadTarget as e:
         return {"ok": False, "message": str(e)}
     except (requests.RequestException, ValueError) as e:
         return {"ok": False, "message": f"Couldn't reach {url or 'that address'}: {type(e).__name__}"}
+    # Something answered. Ollama's answer is the list of its models, each with its name: with none yet an empty list,
+    # and null is taken for the same. A router's page, or what another program says there, is no AI with nothing installed
+    try:
+        said = r.json() if r.status_code == 200 else None
+    except ValueError:
+        said = None
+    listed = said["models"] if isinstance(said, dict) and "models" in said else ""
+    if listed is None:
+        listed = []
+    if not isinstance(listed, list) or not all(isinstance(m, dict) and isinstance(m.get("name"), str) for m in listed):
+        return {"ok": False, "message": f"Something answers at {url}, but not as Ollama does. It may be another program's address, or another port: "
+                                        "Ollama's is 11434 unless it was changed."}
+    models = sorted(m["name"] for m in listed)
     return {"ok": True, "models": models, "message": f"Connected: {len(models)} models installed"}
 
 
