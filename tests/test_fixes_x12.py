@@ -14,7 +14,7 @@ import pytest
 from conftest import ROOT, reset_db
 from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture, like the last three below)
 from test_fixes_s6b import _until
-from test_fixes_v3 import T7, _choose, _indexed, _mounted, drive, nas, updater  # noqa: F401
+from test_fixes_v3 import T7, _choose, _indexed, _mounted, _on_the_list, drive, nas, updater  # noqa: F401
 from test_updates import _run
 
 SDD = "/mnt/@usb/sdd1"
@@ -93,6 +93,56 @@ def test_the_same_stick_mounted_somewhere_else_keeps_what_onenas_knows(nas, upda
     updater()
     drive.scan()
     assert _indexed()["T7/a.txt"] == ["holiday"] and drive.known() == ["T7/a.txt", "T7/b.txt", "T7/more/c.txt", "keep.txt"]
+
+
+def test_a_volume_thats_just_been_taken_off_can_go_back_on(nas, updater, drive):
+    """Unticked by mistake, and ticked again: until OneNAS had started again, "The main folder already has a folder called T7"."""
+    updater()
+    assert _choose(nas).status_code == 200
+    r = _choose(nas, (T7, "T7"))
+    assert r.status_code == 200, r.text
+    assert _on_the_list(nas) == [(T7, "T7")]
+    updater()
+    assert drive.scan() == 4 and drive.known() == ["T7/a.txt", "T7/b.txt", "T7/more/c.txt", "keep.txt"]
+    # taken off before it was ever mounted, all there is of it is an empty folder: nobody else's
+    _mounted(T7, SDD)
+    assert _choose(nas, (T7, "T7"), (SDD, "Films")).status_code == 200 and _choose(nas, (T7, "T7")).status_code == 200
+    assert _choose(nas, (T7, "T7"), (SDD, "Films")).status_code == 200
+    # a folder that somebody has put something in is a folder like any other: a volume there would hide what's in it
+    assert _choose(nas, (T7, "T7")).status_code == 200
+    with open(os.path.join(os.path.dirname(drive.top), "Films", "mine.txt"), "w") as f:
+        f.write("x")
+    r = _choose(nas, (T7, "T7"), (SDD, "Films"))
+    assert r.status_code == 400 and r.json()["detail"].startswith("The main folder already has a folder called “Films”"), r.text
+
+
+def test_a_dead_volume_thats_just_been_taken_off_can_go_back_on(nas, updater, drive, monkeypatch):
+    """The drive was pulled out: until OneNAS has started again, its mount there gives nothing but errors."""
+    updater()
+    assert _choose(nas).status_code == 200
+    listdir, makedirs = os.listdir, os.makedirs
+
+    def dead(real, error):
+        def call(path, *a, **k):
+            if str(path) == drive.top:
+                raise error
+            return real(path, *a, **k)
+        return call
+    monkeypatch.setattr(os, "listdir", dead(listdir, OSError(5, "Input/output error")))
+    monkeypatch.setattr(os, "makedirs", dead(makedirs, FileExistsError(17, "File exists")))
+    drive.mounted = False
+    assert _choose(nas, (T7, "T7")).status_code == 200 and _on_the_list(nas) == [(T7, "T7")]
+
+
+def test_another_volume_can_have_the_name_of_one_thats_just_been_taken_off(nas, updater, drive, monkeypatch):
+    updater()
+    _mounted(T7, SDD)
+    assert _choose(nas).status_code == 200 and _choose(nas, (SDD, "T7")).status_code == 200
+    drive.scan()                                                        # reads the old one in again: it's what is there until OneNAS has started again
+    updater()
+    _holds(drive, {"new.txt": "x"})
+    drive.scan()
+    assert drive.known() == ["T7/new.txt", "keep.txt"] and {kind for kind, _ in drive.told()} == {"added"} and _alarm(monkeypatch) == (None, None)
 
 
 # ---------------------------------------------------------------- the updater

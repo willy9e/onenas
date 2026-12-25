@@ -410,6 +410,16 @@ def read_in(conn, away: list[str]) -> None:
             db.set_state(conn, "drives_swapped", json.dumps([n for n in swapped(conn) if n in away]))
 
 
+def _still_its_folder(name: str) -> bool:
+    """For the name of a volume that was just taken off: it's still mounted there, or an empty folder is all it left.
+    With something of somebody's in it, it's a folder like any other, and a volume would hide that."""
+    full = os.path.join(config.DATA_ROOT, name)
+    try:
+        return os.path.ismount(full) or not os.listdir(full)
+    except OSError:
+        return True                        # pulled out: until OneNAS has restarted, its mount gives nothing but errors
+
+
 def forget(conn, name: str) -> None:
     """The files of a volume that's off the list leave the index, and not as deletions."""
     db.delete_many(conn, "items", "path = %s OR path LIKE %s", (name, name.replace("%", r"\%").replace("_", r"\_") + "/%"))
@@ -578,7 +588,7 @@ def set_drives(request: Request, body: dict = Body(...)):
         want: list[dict[str, str]] = []
         names: set[str] = set()
         top = set(os.listdir(config.DATA_ROOT)) if os.path.isdir(config.DATA_ROOT) else set()
-        before = {d["name"] for d in configured(c)}
+        before, gone = {d["name"]: d["path"] for d in configured(c)}, set(removed(c))
         for d in asked:
             path, name = str(d.get("path") or ""), str(d.get("name") or "").strip()
             if path not in can and path not in away:
@@ -599,7 +609,7 @@ def set_drives(request: Request, body: dict = Body(...)):
                 raise HTTPException(400, f"“{name}” can't be used as a folder name: letters, numbers, spaces, dots and dashes")
             if name.lower() in names:
                 raise HTTPException(400, f"Two volumes are both called “{name}”")
-            if name in top and name not in before:
+            if name in top and name not in before and not (name in gone and _still_its_folder(name)):
                 raise HTTPException(400, f"The main folder already has a folder called “{name}”. Choose another name")
             names.add(name.lower())
             want.append({"path": path, "name": name})
@@ -609,7 +619,7 @@ def set_drives(request: Request, body: dict = Body(...)):
             except OSError:
                 # A drive that was pulled out can leave a mount there that only gives errors, until OneNAS has
                 # restarted: also when it's plugged in again, or another one is to take its place
-                if d["name"] not in before:
+                if d["name"] not in before and d["name"] not in gone:
                     raise
         # the main folder, where it's inside a volume being added: left out there, so nothing is indexed twice
         twice = {f"{d['name']}/{can[d['path']]['main_inside']}" for d in want if d["path"] in can and can[d["path"]].get("main_inside")}
@@ -617,9 +627,9 @@ def set_drives(request: Request, body: dict = Body(...)):
             from . import setup
             setup._save(c, "exclude_folders", sorted(set(config.EXCLUDE_FOLDERS) | twice))
             setup._reload(c)
-        off = sorted((before | set(removed(c))) - {d["name"] for d in want})
-        was, other = {d["name"]: d["path"] for d in configured(c)}, set(swapped(c))
-        other |= {d["name"] for d in want if was.get(d["name"], d["path"]) != d["path"]}
+        off = sorted((set(before) | gone) - {d["name"] for d in want})
+        # (one that comes back right after it was taken off can be another one too, and the old one is still mounted)
+        other = set(swapped(c)) | {d["name"] for d in want if d["name"] in gone or before.get(d["name"], d["path"]) != d["path"]}
         with c.transaction():              # before its files go, which can take a while: a scan that's under way goes by it
             db.set_state(c, "drives", json.dumps(want))
             db.set_state(c, "drives_removed", json.dumps(off))
