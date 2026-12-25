@@ -8,6 +8,7 @@
 Settings, accounts, security, updates, backups, connections and the activity log stay the owner's.
 What each account may call is an allowlist: anything not listed is refused, so a new route is
 closed to other accounts until it is added here."""
+import contextlib
 import contextvars
 import functools
 import logging
@@ -429,8 +430,16 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
     v = _clean(body, False, had["folders"] if had else ())
     if not v:
         raise HTTPException(400, "nothing to change")
-    with db.connect() as c:
+    with db.connect() as c, contextlib.ExitStack() as turn:
         old = c.execute("SELECT name, role, folders FROM users WHERE id = %s", (uid,)).fetchone()
+        if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):
+            # Its home folder will have another name: in its turn, and before anything is changed. What's being put back
+            # from the Trash at this very moment would go into the one of the old name, which is nobody's then.
+            was, now = (f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"]))
+            try:
+                turn.enter_context(organize.on_its_way(was, now, folder=True))
+            except organize.MoveError as e:
+                raise HTTPException(409, str(e)) from None
         if old and "name" in v and v["name"] != old["name"]:      # the form sends the name with every change: only a new one is looked at
             _home_free(c, v["name"], uid)
         sets = ", ".join(f"{k} = %s" for k in v)

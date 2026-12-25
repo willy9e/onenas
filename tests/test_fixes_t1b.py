@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 
 import pytest
-from test_fixes_t1 import cl, _after_a_wait, _at, _full, _kept, _known, _knows, _renamed, _restore, _rows, _run, _scan, _trash, _write  # noqa: F401 (cl is the fixture)
+from test_fixes_t1 import cl, _after_a_wait, _at, _full, _in_the_middle, _kept, _known, _knows, _renamed, _restore, _rows, _run, _scan, _settled, _trash, _write  # noqa: F401 (cl is the fixture)
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -188,6 +188,39 @@ def test_a_home_folder_renamed_with_a_file_only_just_back_knows_all_its_files(cl
     monkeypatch.setattr(files, "_finish_soon", files._finish)       # as quick as it can be
     assert cl.put(f"/api/accounts/{ann}", json={"name": "Bea"}).status_code == 200
     assert (_at("Users/Bea/a.jpg"), _at("Users/Bea/b.jpg")) == (a, b) and _knows(a) == before and _kept() == []
+
+
+def test_a_home_folder_gets_another_name_in_its_turn(cl, monkeypatch):
+    """An account gets another name while something of its home folder is being put back from the Trash, or right before
+    that. Its folder was renamed at once: what came back then went into a new one of the old name, which was nobody's, or
+    whose who got that name next. Or it stayed in the Trash, as the folder it was to go into had just gone, and what was
+    known about it had gone along with that folder: put back later, it was a file OneNAS had never seen."""
+    from onenas import accounts, files, organize
+    ann = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
+    a, b, c = _known("Users/Ann/Box/a.jpg"), _known("Users/Ann/b.jpg"), _known("Users/Ann/c.jpg")
+    before = {i: _knows(i) for i in (a, b, c)}
+    known = lambda was, now: {i: _knows(i) for i in (a, b, c)} == {i: _renamed(before[i], was, now) for i in (a, b, c)}
+    name = lambda new: cl.put(f"/api/accounts/{ann}", json={"name": new})
+    _trash(cl, b, folders=["Users/Ann/Box"])
+    done = _in_the_middle(monkeypatch, files, "_mv", lambda: name("Bea"))                  # it's on its way back when the name changes
+    _restore(cl, "_to_delete/Users/Ann/Box")
+    done(), _settled()
+    assert sorted(os.listdir(_full("Users"))) == ["Bea"] and sorted(os.listdir(_full("Users/Bea"))) == ["Box", "c.jpg"]
+    assert _at("Users/Bea/Box/a.jpg") == a and _kept() == ["_to_delete/Users/Ann/b.jpg"]
+
+    done = _in_the_middle(monkeypatch, accounts, "_home_renamed", lambda: _restore(cl, "_to_delete/Users/Ann/b.jpg"))      # and the other way round
+    assert name("Cleo").status_code == 200
+    done(), _settled()
+    assert sorted(os.listdir(_full("Users"))) == ["Cleo"] and sorted(os.listdir(_full("Users/Cleo"))) == ["Box", "b.jpg", "c.jpg"]
+    assert [_at(f"Users/Cleo/{f}") for f in ("Box/a.jpg", "b.jpg", "c.jpg")] == [a, b, c] and known("Ann", "Cleo") and _kept() == []
+
+    # nobody waits for hours: a big folder that's copied back from another drive. Then nothing is changed
+    monkeypatch.setattr(organize, "TURN", 0)
+    with organize.on_its_way("_to_delete/Users/Cleo/Big", "Users/Cleo/Big", folder=True):
+        r = name("Dora")
+    assert r.status_code == 409 and "still busy" in r.json()["detail"]
+    assert [u["name"] for u in cl.get("/api/accounts").json()] == ["Cleo"] == os.listdir(_full("Users")) and known("Ann", "Cleo")
+    assert name("Dora").status_code == 200 and os.listdir(_full("Users")) == ["Dora"] and known("Ann", "Dora")
 
 
 def _faces(i):
