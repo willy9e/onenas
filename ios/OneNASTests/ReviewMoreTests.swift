@@ -221,6 +221,29 @@ final class ReviewMoreTests: XCTestCase {
         XCTAssertEqual(ReviewScreen.listed(here, and: places).map(\.id), [1, 2, 70, 80])
         XCTAssertEqual(ReviewScreen.listed(here, and: places).filter(Filing.Underway.Many.folder("Bills").has).map(\.id), [1, 80])
         XCTAssertEqual(ReviewScreen.listed(here, and: [:]), here)
+        // A picture that was given a place isn't one of "all documents"
+        var photo = waiting(90, to: "Photos/beach.jpg"), paper = waiting(91, to: "Bills/x.pdf")
+        (photo.kind, paper.kind) = ("image", "pdf")
+        let both: Filing.Places = [90: .init(row: photo, to: "Trips/beach.jpg"), 91: .init(row: paper, to: "Taxes/x.pdf")]
+        XCTAssertEqual(ReviewScreen.listed([], and: both, of: .init(kind: "document")).map(\.id), [91])
+        XCTAssertEqual(ReviewScreen.listed([], and: both, of: .init(kind: "image")).map(\.id), [90])
+        XCTAssertEqual(ReviewScreen.listed([], and: both).map(\.id), [90, 91])
+        for (kind, type) in [("email", "document"), ("design", "image"), ("video", "video"), ("audio", "other"), ("", "other")] {
+            XCTAssertTrue(Filing.Filter(kind: type).takes(kind: kind), kind)
+            XCTAssertFalse(Filing.Filter(kind: type == "video" ? "image" : "video").takes(kind: kind), kind)
+        }
+        XCTAssertTrue(Filing.Filter(kind: "other").takes(kind: nil))
+    }
+
+    /// One that somebody else decided while the page was open is no reason to ask for the rest by number.
+    @MainActor
+    func testAFileDecidedMeanwhileHoldsNothingUp() async throws {
+        let nas = nas { what in
+            what.hasSuffix("/2/approve") ? (400, #"{"detail": "suggestion not pending"}"#) : (200, #"{"done": [1], "failed": []}"#)
+        }
+        let came = try await Filing.decide(.everything, approve: true, sendingTo: [2: "Taxes/b.pdf"], on: nas)
+        XCTAssertEqual(asked, ["POST /api/suggestions/2/approve", "POST /api/suggestions/bulk"])
+        XCTAssertEqual(came.result.done, [1])
     }
 
     /// The NAS says which was the newest it counted, and gets it back: what has come in since then isn't

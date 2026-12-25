@@ -638,7 +638,7 @@ struct ReviewScreen: View {
         let underway = underway, me = session.config?.me, byNumber = session.config?.countsOthersFiles == true
         var given: [Int: String] = [:], old: [Int: String] = [:]
         if approve {
-            for row in Self.listed(review.value?.rows ?? [], and: places) where which.has(row) {
+            for row in Self.listed(review.value?.rows ?? [], and: places, of: filter) where which.has(row) {
                 let to = folder.map { $0 + "/" + Upkeep.name(path(of: row)) } ?? path(of: row)
                 // A rule that's made here can have a file wait to go where it is: that one isn't for the NAS either
                 if folder != nil || isChanged(row) || to.onDisk == row.fromPath.onDisk { given[row.id] = to }
@@ -680,15 +680,16 @@ struct ReviewScreen: View {
     }
 
     /// What's on the page, and the files that were given another place on a group's own page. Of a long list
-    /// this one has only the first, and those may not be among them.
-    nonisolated static func listed(_ rows: [QueueRow], and places: Filing.Places) -> [QueueRow] {
+    /// this one has only the first, and those may not be among them. Only what the filter lets through, though:
+    /// which type a file is, a question about many doesn't look at.
+    nonisolated static func listed(_ rows: [QueueRow], and places: Filing.Places, of filter: Filing.Filter = .init()) -> [QueueRow] {
         let here = Set(rows.map(\.id))
-        return rows + places.values.map(\.row).filter { !here.contains($0.id) }.sorted { $0.id < $1.id }
+        return rows + places.values.map(\.row).filter { !here.contains($0.id) && filter.takes(kind: $0.kind) }.sorted { $0.id < $1.id }
     }
 
     /// The web's question says they go where OneNAS suggested. Some may have been given another place.
     private func goElsewhere(_ which: Filing.Underway.Many) -> String? {
-        let some = Self.listed(review.value?.rows ?? [], and: places).contains { isChanged($0) && which.has($0) }
+        let some = Self.listed(review.value?.rows ?? [], and: places, of: filter).contains { isChanged($0) && which.has($0) }
         return some ? "Files you gave another place here go there." : nil
     }
 

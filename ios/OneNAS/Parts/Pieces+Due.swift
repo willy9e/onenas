@@ -86,11 +86,11 @@ enum DuePieces {
     }
 
     /// A file opens itself. An add-on's entry opens at its link, as on the web: only ever a page of
-    /// this NAS, since whatever it says goes after the NAS's own address. Where the web app shows an
-    /// add-on's pages to the owner alone, such a row leads nobody else anywhere.
-    static func opens(_ entry: DueEntry, owner: Bool, on nas: ServerConfig? = nil) -> Opens {
+    /// this NAS, since whatever it says goes after the NAS's own address. For somebody whom the web app
+    /// doesn't show that page such a row leads nowhere.
+    static func opens(_ entry: DueEntry, to me: Me?, on nas: ServerConfig?) -> Opens {
         if let file = entry.file { return .file(file) }
-        guard let route = entry.route, owner || WebPages.letsOthersIn(nas) else { return .nowhere }
+        guard let route = entry.route, WebPages.isOpen(route, to: me, on: nas) else { return .nowhere }
         return .page(.web(route: route, title: entry.heading))
     }
 
@@ -212,7 +212,7 @@ extension DuePieces {
         @ViewBuilder var content: (Opens) -> Content
 
         var body: some View {
-            let opens = DuePieces.opens(entry, owner: session.config?.me.owner ?? true, on: session.config)
+            let opens = DuePieces.opens(entry, to: session.config?.me, on: session.config)
             switch opens {
             case .file(let item):
                 NavigationLink(value: Route.item(item)) { content(opens) }.buttonStyle(.plain)

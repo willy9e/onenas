@@ -55,9 +55,14 @@ struct ScanView: View {
                             if let options = Options.section("scan") { OptionsPage(section: options) }
                         }
                 }
-                // Numbered as they're tapped: that's the order of the pages
-                .photosPicker(isPresented: $isPicking, selection: $picked, maxSelectionCount: max(1, ScanDesk.most - desk.pages.count),
-                              selectionBehavior: .ordered, matching: .images, photoLibrary: .shared())
+                // Numbered as they're tapped: that's the order of the pages. iOS writes the numbers in white, so they
+                // need a color that carries it. That tint isn't for the rest of the page.
+                .background {
+                    Color.clear
+                        .photosPicker(isPresented: $isPicking, selection: $picked, maxSelectionCount: max(1, ScanDesk.most - desk.pages.count),
+                                      selectionBehavior: .ordered, matching: .images, photoLibrary: .shared())
+                        .tint(Theme.shared.underWhite)
+                }
                 .onChange(of: picked) { _, photos in
                     guard !photos.isEmpty else { return }
                     picked = []

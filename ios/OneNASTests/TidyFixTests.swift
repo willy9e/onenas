@@ -416,6 +416,7 @@ final class TidyFixTests: XCTestCase {
         XCTAssertNil(trouble)
         XCTAssertEqual(trashed, 1)
         XCTAssertEqual(left, ["“9.jpg”: Read-only file system"])
+        XCTAssertFalse(changes.contains("/api/scan"), "it's as the list says, only stuck")
     }
 
     func testThePhotoToKeepIsLookedAtBeforeAndAfterEachLot() async {

@@ -54,6 +54,21 @@ extension SuggestionGroups {
     }
 }
 
+extension Filing.Filter {
+    /// Whether a file of this kind is of the type that's chosen, by the NAS's own groups (`KIND_GROUPS` in
+    /// routes/review.py).
+    func takes(kind of: String?) -> Bool {
+        guard !kind.isEmpty else { return true }
+        let type = switch of ?? "" {
+        case "pdf", "document", "spreadsheet", "presentation", "finance", "ebook", "email", "calendar", "contact": "document"
+        case "image", "design": "image"
+        case "video": "video"
+        default: "other"
+        }
+        return type == kind
+    }
+}
+
 extension Filing {
     /// Where files go that were given another place by hand, by the number of the suggestion. Each with what the
     /// list said of its file: not every list that is approved from has it.
@@ -295,9 +310,11 @@ extension Filing {
         let action = approve ? "approve" : "reject"
         var rest = BulkResult(done: [], failed: [])
         do {
-            // One that couldn't go to its own place still waits. Asked for all of them, the NAS would
-            // send it where it was suggested after all: so it's asked for the others by number
-            let which = try await all.failed.isEmpty && !byNumber ? which : which.byNumber(on: client)
+            // One that couldn't go to its own place still waits, unless somebody decided it meanwhile. Asked for
+            // all of them, the NAS would send it where it was suggested after all: so it's asked for the others
+            // by number
+            let still = all.failed.contains { $0.error != notWaiting }
+            let which = try await still || byNumber ? which.byNumber(on: client) : which
             switch which {
             case .these(let ids):
                 let left = approve ? ids.filter { paths[$0] == nil } : ids

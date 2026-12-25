@@ -140,12 +140,12 @@ extension OneNASClient {
         try await patiently("/api/similar", ["limit": String(limit)])
     }
     /// Keeps one photo of a group and sends the others to the Trash, 200 at a time as the NAS takes
-    /// them: a long burst has more. Gives back how many went, why others weren't asked for, and what
-    /// ended it early. The NAS passes over one it can't move without saying so.
+    /// them: a long burst has more. Gives back how many went, why others didn't, and what ended it early.
+    /// An older NAS passes over one it can't move without saying so.
     func keepSimilar(_ keep: Int, of group: SimilarSet) async -> (trashed: Int, left: [String], trouble: (any Error)?) {
         let photos = group.photos.map { Tidy.Listed($0) }
         let going = photos.filter { $0.id != keep }, those = photos.filter { $0.id == keep }
-        var trashed = 0, left: [String] = [], trouble: (any Error)?
+        var trashed = 0, left: [String] = [], stuck: [String] = [], trouble: (any Error)?
         do {
             for start in stride(from: 0, to: going.count, by: 200) where trouble == nil {
                 let kept = try await keepers(among: those).get()
@@ -156,7 +156,7 @@ extension OneNASClient {
                 do {
                     let reply: SimilarResult = try await patiently("/api/similar/keep", body: ["keep": .i(kept[0].id), "remove": .ints(ids)])
                     went = reply.trashed
-                    left += (reply.failed ?? []).map { said in "“\(looks.same.first { $0.id == said.id }?.name ?? "One of them")”: \(said.error)" }
+                    stuck += (reply.failed ?? []).map { said in "“\(looks.same.first { $0.id == said.id }?.name ?? "One of them")”: \(said.error)" }
                 } catch {
                     trouble = error
                     went = await whereabouts(of: ids).count
@@ -172,8 +172,9 @@ extension OneNASClient {
             // What went wrong with the move says more than that nothing answered after it
             if trouble == nil || error is Tidy.ListedTwice { trouble = error }
         }
+        // A file that isn't what the list says is for the NAS to look at again. One that can't be moved isn't
         if !left.isEmpty || (trouble as? Tidy.Unfit)?.why.isBehind == true { await lookAgain() }
-        return (trashed, left, trouble)
+        return (trashed, left + stuck, trouble)
     }
 
     // Clean-up

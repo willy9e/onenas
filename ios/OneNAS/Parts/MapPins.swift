@@ -180,6 +180,8 @@ struct PinMap: UIViewRepresentable {
     var asked: Int
     /// How much of the map the page draws over: at its foot, above the tabs, or at its right side.
     var under: PinMap.Under = .init()
+    /// The app's color. Here so the map hears of another one being picked: the pins are drawn by hand.
+    var color: UInt32 = Theme.shared.pick
     @Binding var picked: [MapPin]
 
     struct Under: Equatable {
@@ -270,7 +272,7 @@ extension PinMap {
         }
 
         func update(to page: PinMap) {
-            let before = self.page.picked.first?.id, under = self.page.under
+            let before = self.page.picked.first?.id, under = self.page.under, color = self.page.color
             self.page = page
             guard let map else { return }
             if look != page.look { dress(map) }
@@ -281,6 +283,7 @@ extension PinMap {
                 regroup(map)
             }
             if before != page.picked.first?.id { mark() }
+            if color != page.color { recolor(map) }
             if asked != page.asked {
                 look(at: page.target, animated: asked != nil)
                 asked = page.asked
@@ -456,6 +459,13 @@ extension PinMap {
             let view = map.dequeueReusableAnnotationView(withIdentifier: PinView.name, for: note)
             if let view = view as? PinView { dress(view, for: note) }
             return view
+        }
+
+        /// Another color was picked while the map was open: what's on it already is drawn again.
+        private func recolor(_ map: MKMapView) {
+            for note in notes.values {
+                if let view = map.view(for: note) as? PinView { dress(view, for: note) }
+            }
         }
 
         private func dress(_ view: PinView, for note: PinNote) {

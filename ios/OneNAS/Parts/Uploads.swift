@@ -496,7 +496,12 @@ private struct AddSheets: ViewModifier {
                 case .failure(let e): problem = e.localizedDescription
                 }
             }
-            .photosPicker(isPresented: showing(.photos), selection: $picked, maxSelectionCount: 50, photoLibrary: .shared())
+            // As in Scan: iOS puts a white tick on what's picked
+            .background {
+                Color.clear
+                    .photosPicker(isPresented: showing(.photos), selection: $picked, maxSelectionCount: 50, photoLibrary: .shared())
+                    .tint(Theme.shared.underWhite)
+            }
             .onChange(of: picked) { _, items in
                 guard !items.isEmpty else { return }
                 picked = []

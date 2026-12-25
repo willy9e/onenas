@@ -180,10 +180,21 @@ final class WebPageTests: XCTestCase {
         {"rows":[{"id":12,"name":"passport.pdf","path":"Documents/passport.pdf","expires":"2027-03-01","source":"document","what":"passport","label":"Expires"},
                  {"name":"Boiler","path":"","expires":"2027-04-01","source":"inventory","what":"warranty","label":"Warranty ends","link":"#/inventory/3"}]}
         """#.utf8)).rows
-        guard case .file(let file) = DuePieces.opens(due[0], owner: false) else { return XCTFail("a file opens itself") }
+        func nas(_ version: String) throws -> ServerConfig {
+            try OneNASClient.decode(Data(#"{"version": "\#(version)", "me": {"name": "Ann", "role": "editor", "owner": false}, "immich": false, "inbox": "", "categories": [], "thumb_exts": []}"#.utf8))
+        }
+        let old = try nas("0.23.19"), new = try nas("0.23.20"), owner = Me(name: "Sam", role: "owner", owner: true)
+        guard case .file(let file) = DuePieces.opens(due[0], to: old.me, on: old) else { return XCTFail("a file opens itself") }
         XCTAssertEqual(file.id, 12)
-        guard case .page(let route) = DuePieces.opens(due[1], owner: true) else { return XCTFail("an add-on's entry opens its page") }
+        guard case .page(let route) = DuePieces.opens(due[1], to: owner, on: old) else { return XCTFail("an add-on's entry opens its page") }
         XCTAssertEqual(route, .web(route: "inventory/3", title: "Boiler"))
-        guard case .nowhere = DuePieces.opens(due[1], owner: false) else { return XCTFail("the web app would send this account home") }
+        guard case .nowhere = DuePieces.opens(due[1], to: old.me, on: old) else { return XCTFail("the web app would send this account home") }
+        guard case .page = DuePieces.opens(due[1], to: new.me, on: new) else { return XCTFail("the newer one lets it in") }
+        // Not to every add-on's page: some stay the owner's
+        for (route, open) in [("recipes/12", true), ("upkeep", true), ("upkeep?done=1", true), ("properties/3", true), ("subscriptions", false), ("family/4", false), ("business", false), ("remote", false), ("", false)] {
+            XCTAssertEqual(WebPages.isOpen(route, to: new.me, on: new), open, route)
+            XCTAssertFalse(WebPages.isOpen(route, to: old.me, on: old), route)
+            XCTAssertTrue(WebPages.isOpen(route, to: owner, on: old), route)
+        }
     }
 }

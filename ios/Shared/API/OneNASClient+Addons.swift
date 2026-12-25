@@ -41,6 +41,15 @@ enum WebPages {
     /// showed Home instead: a door to one led nowhere, so there is none. `roles` says who gets what.
     static func letsOthersIn(_ nas: ServerConfig?) -> Bool { nas?.isAtLeast("0.23.20") == true }
 
+    /// Whether an account gets to an add-on's page by a link to it ("recipes/12").
+    static func isOpen(_ route: String, to me: Me?, on nas: ServerConfig?) -> Bool {
+        guard let me, !me.owner else { return true }
+        var page = String(route.prefix { $0 != "/" && $0 != "?" })
+        // The household's upkeep is a page of its own, and in no menu
+        if page == "upkeep" { page = "inventory" }
+        return known.values.contains { $0.entries.contains { $0.route == page && $0.isOpen(to: me, on: nas) } }
+    }
+
     /// The add-ons OneNAS has, by ID. The NAS says only which are on; what each puts in the menu is
     /// in its own code (addons/<id>/web/index.ts), and its line in addons/<id>/addon.json.
     static let known: [String: AddonOn] = {
