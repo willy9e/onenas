@@ -7,7 +7,7 @@
   "description": "Finds the resumes, CVs and cover letters on the NAS and groups them by person, newest first, with the current one marked. Compare two versions to see what changed, and paste a job posting to see which of its keywords your resume covers and which it's missing. Track your applications (company, role, date, status, the resume and cover letter you sent), with follow-ups and interviews in Coming up.",
   "files": {
     "addon_resumes/__init__.py": "37f3eba42d4c58d315f25592725251e73c6e40ac627a6446e44390948b595f10",
-    "addon_resumes/resumes.py": "b9e698f70a8442589fb1adbfa5f07b04c88d716a1b5368ef5a954e9e29cadc33",
+    "addon_resumes/resumes.py": "03eac66d13cb5306529cebe9db3c65ea95d90e810bd75f7252b8943e3106b6c1",
     "addon_resumes/schema.sql": "5cc0f6e422628245aa0ac9ae9aad6b59eb7024ca5fed463ae10a5cfb99100919",
     "web.js": "9e5a94aad8648cc2e8ad1b73426259cfcd78a4f95128d5a38f0cff2222cc85fa"
   }

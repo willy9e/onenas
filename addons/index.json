@@ -79,7 +79,7 @@
       "icon": "briefcase",
       "summary": "Every resume and cover letter on the NAS by person, what changed between versions, a check against a job posting, and your applications.",
       "description": "Finds the resumes, CVs and cover letters on the NAS and groups them by person, newest first, with the current one marked. Compare two versions to see what changed, and paste a job posting to see which of its keywords your resume covers and which it's missing. Track your applications (company, role, date, status, the resume and cover letter you sent), with follow-ups and interviews in Coming up.",
-      "sha256": "6f99960d1eb71d62091d428e4461eea04e5524197cf2c5489bfb355abb673e69"
+      "sha256": "f5f33d99e14ad0d0b5feea563ca542b8d7645cea641485099fb2054b917aaa03"
     },
     {
       "id": "subscriptions",
