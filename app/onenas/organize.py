@@ -14,7 +14,7 @@ from typing import Any, Callable, Iterator
 
 from psycopg import OperationalError
 
-from . import config, memo
+from . import accounts, config, memo
 
 log = logging.getLogger("onenas.organize")
 
@@ -62,7 +62,7 @@ def safe_rel(path, exact=False):
     white space at its ends (nor before a last slash: "Photos /"), and slashes for Windows's backslashes. `exact`
     is for a path that names something already there: a name can end with a space or hold a backslash, and tidied
     it would be its neighbour's."""
-    if not path:
+    if not path or "\0" in path:
         return None
     if not exact:
         path = path.replace("\\", "/").strip(ENDS)
@@ -135,21 +135,21 @@ def refused(conn, to, itself=False):
     return ""
 
 
-def allowed(conn, was, to, named=False, itself=False):
-    """May a file at `was` be suggested the place `to`? Not one that's `refused`, whoever names it. And none in somebody's
-    private folder, nor outside the one the file is in: the others would lose sight of it, or all of them would get to
-    see it. Unless the folder is `named`, by a rule or an automation of the owner's."""
-    from . import accounts
+def allowed(conn, was, to, by_rule=False, itself=False):
+    """May filing take a file from `was` to `to`? Not to a place that's `refused`, whoever names it. Never out of
+    somebody's private folder: a private file stays private until someone moves it. And into one only when a rule or an
+    automation of the owner's names that folder (`by_rule`): otherwise the others would lose sight of the file."""
     if refused(conn, to, itself):
         return False
-    if named or (accounts.home_in(was) == accounts.home_in(to) and posixpath.dirname(to) != config.HOMES_FOLDER):
+    a, b = accounts.home_in(was), accounts.home_in(to)
+    if a == b and posixpath.dirname(to) != config.HOMES_FOLDER or a is None and by_rule:
         return True
-    return not accounts.has_accounts(conn)      # without accounts, Users is a folder like the others
+    return not accounts.has_homes(conn)         # without accounts, Users is a folder like the others
 
 
 def propose(conn, item, result):
     """Add a suggestion to Review. Returns its id, or None. In `result`, a rule or an automation of the owner's says that
-    the folder is theirs (`named`), and an automation that moves the file itself says so too (`itself`): it goes where it
+    the folder is theirs (`by_rule`), and an automation that moves the file itself says so too (`itself`): it goes where it
     was told, also into a locked folder. Never into the Trash or another folder of OneNAS's or the NAS's own (`refused`):
     a file that a rule or an automation put there was emptied with it, or dropped out of every list at the next scan."""
     if result["confidence"] < config.SUGGEST_MIN_CONFIDENCE or config.in_library(item["path"]):
@@ -164,7 +164,7 @@ def propose(conn, item, result):
         "SELECT 1 FROM suggestions WHERE item_id=%s AND to_path=%s AND status='rejected'",
         (item["id"], target),
     ).fetchone()
-    if exists or rejected or not allowed(conn, item["path"], target, result.get("named"), result.get("itself")):
+    if exists or rejected or not allowed(conn, item["path"], target, result.get("by_rule"), result.get("itself")):
         return None
     row = conn.execute(
         "INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) "
@@ -621,14 +621,23 @@ def _whole_folder(conn, m):
 
 
 def _move_folder(conn, src_rel, dst_rel):
-    """A whole folder, moved as Browse does it, and like there not out of a locked one. Nor onto a drive
-    that isn't there right now: what's put into the empty folder it leaves on the NAS is out of sight as
-    soon as the drive is back."""
+    """A whole folder, moved as Browse does it, and like there not out of a locked one, nor one that Browse and
+    the Trash wouldn't take along: everybody's private folders, an account's own, one with a locked folder inside.
+    Nor onto a drive that isn't there right now: what's put into the empty folder it leaves on the NAS is out of
+    sight as soon as the drive is back."""
+    from fastapi import HTTPException
     from . import files, locked, storage
     if locked.is_locked(conn, src_rel):
         raise MoveError("That's in a locked folder")
     if locked.is_locked(conn, dst_rel, storage.offline(conn)):
         raise MoveError("The drive it was on isn't connected right now")
+    try:
+        if _trashed(src_rel):
+            files._was_seen(src_rel)
+        else:
+            files._whole(conn, src_rel)
+    except HTTPException as e:
+        raise MoveError(e.detail) from None
     dst = os.path.join(config.DATA_ROOT, dst_rel)
     make_dirs(os.path.dirname(dst))
     files._mv(os.path.join(config.DATA_ROOT, src_rel), dst)

@@ -37,6 +37,10 @@ log = logging.getLogger("onenas.formats")
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".webm", ".mts", ".m2ts", ".3gp", ".3g2", ".mpg", ".mpeg", ".mpe", ".m1v", ".m2v", ".mpv", ".flv", ".f4v", ".vob", ".ogv", ".ogm", ".mxf", ".asf", ".divx", ".xvid", ".dv", ".rm", ".rmvb", ".qt", ".mod", ".tod", ".wtv", ".insv", ".lrv", ".360", ".hevc", ".h264", ".y4m", ".avchd"}   # all ffmpeg reads; keep in step with schema.sql
 AUDIO_EXT = {".mp3", ".m4a", ".m4b", ".flac", ".wav", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".alac"}
+# Given to ffmpeg and ffprobe before every file: the kinds they may take it for. Not playlists (HLS,
+# DASH, concat) whatever the file is called: one could name someone else's private video, and be drawn or played as it.
+MEDIA_ONLY = ["-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,asf,flv,live_flv,mpeg,mpegts,mpegvideo,m4v,h264,hevc,vc1,ivf,obu,mjpeg,dv,mxf,"
+              "rm,wtv,ogg,nut,nsv,yuv4mpegpipe,mp3,aac,ac3,eac3,dts,dtshd,truehd,mlp,flac,wav,w64,aiff,caf,ape,wv,tta,mpc,mpc8,amr,au,dsf,iff,aa,aax,gif"]
 DESIGN_EXT = {".psd", ".psb", ".ai", ".afdesign", ".afphoto", ".afpub", ".sketch", ".svg"}
 IWORK_EXT = {".pages", ".numbers", ".key"}
 OFFICE_EXT = {".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm"}
@@ -482,7 +486,7 @@ def read_video(full):
     if not shutil.which("ffprobe"):
         return Result(None, meta, category=_cat("Media"))
     try:
-        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", full],
+        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", *MEDIA_ONLY, full],
                            capture_output=True, text=True, timeout=60)
         j = json.loads(r.stdout or "{}")
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -541,7 +545,7 @@ def _hms_s(s):
 def _video_seconds(full, headers=None, timeout=30):
     try:
         r = subprocess.run(["ffprobe", "-v", "quiet", *(["-headers", headers] if headers else []),
-                            "-show_entries", "format=duration", "-of", "csv=p=0", full],
+                            "-show_entries", "format=duration", "-of", "csv=p=0", *MEDIA_ONLY, full],
                            capture_output=True, text=True, timeout=timeout)
         return float(r.stdout.strip() or 0)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -577,7 +581,7 @@ def video_frame(full, size=512, headers=None, timeout=90):
         for ss in dict.fromkeys(round(t, 2) for t in times if dur == 0 or t < dur):
             if os.path.exists(out):
                 os.remove(out)
-            hdr = ["-headers", headers] if headers else []
+            hdr = [*MEDIA_ONLY, *(["-headers", headers] if headers else [])]
             # Jump to the time (fast). A server that can't serve ranges breaks the jump, so for a
             # URL also try reading up to that point instead.
             tries = [[*hdr, "-ss", str(ss), "-i", full], *([[*hdr, "-i", full, "-ss", str(ss)]] if "://" in full else [])]
@@ -761,7 +765,9 @@ def design_preview(full, ext, size=512):
     if ext == ".svg":
         if not shutil.which("rsvg-convert"):
             return None
-        r = subprocess.run(["rsvg-convert", "-w", str(size * 2), "-a", "-b", "white", full], capture_output=True, timeout=30)
+        # Handed over, not opened by name: then the drawing can't pull in pictures from the folders under it
+        with open(full, "rb") as f:
+            r = subprocess.run(["rsvg-convert", "-w", str(size * 2), "-a", "-b", "white"], stdin=f, capture_output=True, timeout=30)
         if r.returncode or not r.stdout:
             return None
         return Image.open(io.BytesIO(r.stdout))

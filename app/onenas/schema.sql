@@ -769,3 +769,6 @@ CREATE TABLE IF NOT EXISTS trash_kept (
 CREATE INDEX IF NOT EXISTS trash_kept_prefix_idx ON trash_kept (path text_pattern_ops);
 CREATE INDEX IF NOT EXISTS trash_kept_out_idx ON trash_kept (path) WHERE NOT starts_with(path, '_to_delete/');
 CREATE INDEX IF NOT EXISTS trash_kept_item_idx ON trash_kept (item_id);
+
+-- 0.23.18: who put a file in an album (empty: the album's owner), so it leaves when they may no longer see it
+ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;

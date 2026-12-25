@@ -185,16 +185,19 @@ def _filters(**kw):
 
 
 def _spellfix(c, q):
-    """When nothing matches the words as typed, the query with typos fixed (or None)."""
+    """When nothing this account may see matches the words as typed, the query with typos fixed (or None). The words it's
+    fixed with are everybody's: one that no file it may see has isn't offered, as that would tell what's in the others'."""
+    seen, sp = build_where({})
+
     def hit(qq):
         # Three separate checks, each able to use its own index. (One "… OR … LIMIT 1" made the
         # planner read the whole table when nothing matched.) The name and details checks count
         # instead of stopping at the first: told it may stop at one, the planner guesses a table
         # scan finds one fast, and reads the whole table when there's none.
-        return c.execute("SELECT EXISTS (SELECT 1 FROM items WHERE tsv @@ websearch_to_tsquery('english', %s)) "
-                         "OR (SELECT count(*) > 0 FROM items WHERE name ILIKE %s) "
-                         "OR (SELECT count(*) > 0 FROM items WHERE meta_tsv @@ websearch_to_tsquery('english', %s)) AS hit",
-                         (qq, _like_within(qq), qq)).fetchone()["hit"]
+        return c.execute(f"SELECT EXISTS (SELECT 1 FROM items WHERE tsv @@ websearch_to_tsquery('english', %s){seen}) "
+                         f"OR (SELECT count(*) > 0 FROM items WHERE name ILIKE %s{seen}) "
+                         f"OR (SELECT count(*) > 0 FROM items WHERE meta_tsv @@ websearch_to_tsquery('english', %s){seen}) AS hit",
+                         (qq, *sp, _like_within(qq), *sp, qq, *sp)).fetchone()["hit"]
     if hit(q):
         return None
     try:

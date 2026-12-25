@@ -31,10 +31,12 @@ _slots = threading.BoundedSemaphore(8)
 
 
 def _live(conn, token: str) -> dict[str, Any] | None:
+    """A link that works, with who made it (maker), for as long as that account may make one. What it reaches is for _reaches."""
     if not isinstance(token, str) or not 20 <= len(token) <= 80:
         return None
-    return conn.execute("""SELECT l.* FROM upload_links l WHERE l.token = %s AND l.revoked_at IS NULL AND l.expires_at > now()
-                           AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name = l.created_by AND u.disabled)""", (token,)).fetchone()
+    link = conn.execute("SELECT * FROM upload_links WHERE token = %s AND revoked_at IS NULL AND expires_at > now()", (token,)).fetchone()
+    maker = accounts.link_maker(conn, link["created_by"], "/api/upload-links") if link else None
+    return {**link, "maker": maker} if link and maker else None
 
 
 @router.post("/api/upload-links")
@@ -100,7 +102,7 @@ button.btn{padding:9px 18px;border-radius:9px;border:0;background:#4b4bc8;color:
 def page(token: str):
     with db.connect() as c:
         link = _live(c, token)
-    if not link:
+    if not link or not accounts.in_scope(link["folder"], link["maker"]):
         return shares._page("Link ended", shares.GONE, 404)
     left = max(0, link["max_bytes"] - link["bytes"])
     note = f'<div class="sub">{html.escape(link["note"])}</div>' if link["note"] else ""
@@ -129,14 +131,10 @@ def _theirs(folder: str, who: str) -> str:
     return rel
 
 
-def _reaches(conn, link, rel: str) -> bool:
-    """Whether the account that made this link may itself put files into this folder: not into somebody else's private
+def _reaches(maker, rel: str) -> bool:
+    """Whether the account that made a link may itself put files into this folder: not into somebody else's private
     one. A link into a folder that was shared with the account ends when that does."""
-    if not link["created_by"]:
-        return True
-    shared = conn.execute("SELECT f.path FROM folder_shares f JOIN users u ON u.id = f.user_id WHERE u.name = %s", (link["created_by"],)).fetchall()
-    maker = {"role": "editor", "name": link["created_by"], "shared": [r["path"] for r in shared]}
-    return not any(accounts._others_home(posixpath.join(at, "x"), maker) for at in (rel, files._leads(rel, who=maker)))
+    return all(accounts.in_scope(posixpath.join(at, "x"), maker) for at in (rel, files._leads(rel, who=maker)))
 
 
 @router.put("/u/{token}/file")
@@ -154,7 +152,7 @@ async def receive(token: str, request: Request, name: str = Query(...), who: str
                     raise HTTPException(413, "This link has taken as many files as it can")
                 rel = _theirs(link["folder"], who) if link["ask_name"] and who.strip() else link["folder"]
                 there = os.path.join(config.DATA_ROOT, link["folder"])
-                if not os.path.isdir(there) or not _reaches(c, link, rel):
+                if not os.path.isdir(there) or not _reaches(link["maker"], rel):
                     raise HTTPException(409, "The folder this link points to isn't there any more")
                 full = files._into(c, rel)
             fname = files._name(name)

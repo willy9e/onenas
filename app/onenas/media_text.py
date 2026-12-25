@@ -17,7 +17,7 @@ import time
 
 import requests
 
-from . import config, db, extract, reading, tasks
+from . import config, db, extract, formats, reading, tasks
 from .connectors import immich
 
 log = logging.getLogger("onenas.media")
@@ -45,7 +45,7 @@ def transcribe_file(path, url=None, model=None, key=None, max_min=None, wait_min
     max_s = int((max_min or config.TRANSCRIBE_MAX_MIN) * 60)
     with tempfile.TemporaryDirectory() as td:
         audio = os.path.join(td, "a.mp3")
-        r = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k",
+        r = subprocess.run(["ffmpeg", "-v", "error", *formats.MEDIA_ONLY, "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k",
                             "-t", str(max_s), "-y", audio], capture_output=True, text=True, timeout=1800)
         if r.returncode or not os.path.exists(audio) or os.path.getsize(audio) < 1000:
             raise TranscribeError("no audio track" if "does not contain any stream" in r.stderr or not r.stderr.strip()

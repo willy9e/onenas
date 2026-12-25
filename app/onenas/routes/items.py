@@ -31,7 +31,7 @@ def item(item_id: int):
             "SELECT id, original, at FROM (SELECT * FROM conversions WHERE item_id=%s ORDER BY id DESC LIMIT 1) newest WHERE restored_at IS NULL",
             (item_id,)).fetchone()
         # Its original is kept under the folder the file was in then, which may be a private one. Only the owner puts it back.
-        if row["conversion"] and not accounts.in_view(c, row["conversion"]["original"].removeprefix(intake.ORIGINALS + "/")):
+        if row["conversion"] and not accounts.in_view(c, row["conversion"]["original"]):
             row["conversion"] = None
         sc, sp = accounts.view_sql(c, "from_path", "to_path")      # it may point into someone else's private folder
         row["suggestion"] = c.execute(
@@ -160,23 +160,23 @@ def intake_status():
     with conn() as c:
         st = {k: db.get_state(c, k) for k in ("intake_alive", "mail_last")}
         st["mail_error"] = mail.problem(c, accounts.is_owner())         # which emails can't be read is said to the owner alone
+        own, op = accounts.scope_items()
         q = {r["ocr_state"]: r["n"] for r in c.execute(
-            "SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1")}
-        unchecked = c.execute("SELECT count(*) AS n FROM items WHERE ext='.pdf' "
-                              "AND ocr_state IS NULL").fetchone()["n"]
+            f"{own}SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1", op)}
+        unchecked = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE ext='.pdf' "
+                              "AND ocr_state IS NULL", op).fetchone()["n"]
         # who wrote to the owner and what about is the owner's alone, as the connection to the mailbox is
         recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall() if accounts.is_owner() else []
         mail_total = c.execute("SELECT count(*) AS n, coalesce(sum(jsonb_array_length(files)),0) AS files "
                                "FROM mail_imports").fetchone()
         # Why the ones that couldn't be made searchable couldn't. A locked PDF you've since typed the password of
         # has its words in the index, so it's no longer something that went wrong.
-        sc, sp = accounts.scope_sql()
-        failed = c.execute(f"""SELECT id, name, path, pdf_lock AS lock, coalesce(ocr_error, '') AS why FROM items
-                               WHERE ocr_state = 'failed' AND pdf_lock IS DISTINCT FROM 'open' {sc}
-                               ORDER BY pdf_lock IS NULL, name, id LIMIT 200""", sp).fetchall()
+        failed = c.execute(f"""{own}SELECT id, name, path, pdf_lock AS lock, coalesce(ocr_error, '') AS why FROM items
+                               WHERE ocr_state = 'failed' AND pdf_lock IS DISTINCT FROM 'open'
+                               ORDER BY pdf_lock IS NULL, name, id LIMIT 200""", op).fetchall()
         inbox = intake.inbox_rel()
-        waiting = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s",
-                            ((inbox or "\0") + "/%",)).fetchone()["n"] if inbox else 0
+        waiting = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE path LIKE %s",
+                            (*op, (inbox or "\0") + "/%")).fetchone()["n"] if inbox else 0
     alive = st["intake_alive"] and time.time() - int(st["intake_alive"]) < 120
     return {"online": bool(alive), "inbox": inbox, "in_inbox": waiting, "auto_file": config.AUTO_FILE,
             "mail_enabled": config.MAIL_ENABLED, "mail_last": st["mail_last"], "mail_error": st["mail_error"],
@@ -225,10 +225,8 @@ def _nas_file(item_id):
 @router.get("/api/file/{item_id}")
 def open_file(item_id: int, request: Request, download: bool = False):
     full, name = _nas_file(item_id)
-    # Never render HTML/SVG from the share inline: they could run scripts in OneNAS's page
-    risky = delivery.runs_as_page(name)
     return delivery.file_reply(request, full, filename=name,
-                               content_disposition_type="attachment" if (download or risky) else "inline",
+                               content_disposition_type="attachment" if download else delivery.shown(name),
                                headers={"X-Content-Type-Options": "nosniff"})
 
 

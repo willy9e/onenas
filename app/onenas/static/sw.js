@@ -1,7 +1,7 @@
 /* OneNAS offline: keeps the app itself, the files you chose "Keep offline" for, and the last copy
    of a few pages (the emergency binder, your settings) so they open without a connection.
    Plain JavaScript (not built from app/web): browsers load a service worker on its own. */
-const SHELL = "onenas-shell-v2";      // the page, scripts and styles
+const SHELL = "onenas-shell-v3";      // the page, scripts and styles, and the logo (v3: the new squid)
 const FILES = "onenas-offline";       // files kept offline (offline.ts puts them here)
 const PAGES = "onenas-pages-v1";      // last good copy of a few replies
 

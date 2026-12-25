@@ -160,10 +160,11 @@ def vehicle_page(vid: int):
         v = _get(c, vid)
         log = c.execute("""SELECT s.*, i.path AS receipt_path FROM vehicle_service s LEFT JOIN items i ON i.id = s.item_id
                            WHERE s.vehicle_id = %s ORDER BY s.done_on DESC, s.id DESC""", (vid,)).fetchall()
-        # The receipt is there by its number. One this account may not see isn't named to it: the entry stands without
+        # The receipt is there by its number. One this account may not see, somebody's private paper or a picture it
+        # hides, isn't named to it: the entry stands without. (The number of one in the Trash stays: it gets it back.)
         seen = accounts.seen(c, [s["item_id"] for s in log if s["item_id"]])
         for s in log:
-            if s["item_id"] not in seen:
+            if s["receipt_path"] and s["item_id"] not in seen:
                 s.update(item_id=None, receipt_path=None)
         by_year = c.execute("""SELECT extract(year FROM done_on)::int AS year, coalesce(sum(cost), 0)::float AS total, count(*) AS n
                                FROM vehicle_service WHERE vehicle_id = %s GROUP BY 1 ORDER BY 1 DESC""", (vid,)).fetchall()

@@ -117,7 +117,7 @@ def test_largest_files_and_biggest_folders_leave_out_other_peoples_folders(cl, m
     assert largest(ann) == [nude, ours, mine] and folders(ann) == {"S5a/Shared", "Users/Ann"}
     assert largest(bob) == [huge, nude, ours] and folders(bob) == {"Users/Bob", "S5a/Shared"}
     assert largest(cl) == [huge, nude, ours, mine] and folders(cl) == {"Users/Bob", "S5a/Shared", "Users/Ann"}    # the owner's list is still whole
-    assert index(ann)["totals"]["files"] == 4                   # the numbers are the whole NAS's, as before
+    assert [index(who)["totals"]["files"] for who in (ann, bob, cl)] == [3, 3, 4]       # the numbers are of those files too
     bid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Bob")
     assert cl.put(f"/api/accounts/{bid}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
     assert largest(bob) == [huge, ours] and largest(ann) == [nude, ours, mine]

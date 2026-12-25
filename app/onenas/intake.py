@@ -337,7 +337,7 @@ def auto_file(conn):
     # One from before such places were left out waits for somebody's yes or no in Review. A rule's says in its reason
     # that it's theirs.
     rows = list(itertools.islice((r for r in rows if organize.allowed(
-        conn, r["from_path"], r["to_path"], named=(r["reason"] or "").startswith("Rule: "))), 50))
+        conn, r["from_path"], r["to_path"], by_rule=(r["reason"] or "").startswith("Rule: "))), 50))
     n = 0
     for r in rows:
         try:

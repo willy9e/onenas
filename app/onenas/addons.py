@@ -127,7 +127,8 @@ def active() -> list[Addon]:
 
 
 def hooks(name: str) -> list[Callable[..., Any]]:
-    return [x.hooks[name] for x in active() if name in x.hooks]
+    # What's due in an add-on whose pages only the owner opens (Business, Family) is the owner's too
+    return [x.hooks[name] for x in active() if name in x.hooks and (name != "coming_up" or x.read or accounts.is_owner())]
 
 
 def call_all(name: str, *args: Any) -> list[Any]:

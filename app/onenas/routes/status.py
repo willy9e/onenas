@@ -50,9 +50,9 @@ def weekly_send(request: Request):
 @router.get("/api/analytics")
 def get_analytics():
     with conn() as c:
-        # The kept totals are everybody's and never written into. What names files and folders is cut to
-        # what this account may see: the largest files, and no row for another account's home folder. And the
-        # duplicates are counted as its Duplicates page counts them.
+        # The kept answer is never written into. It's made of the files this account may see, and the duplicates are
+        # counted as its Duplicates page counts them. Another account's home folder still isn't named in it, for the
+        # one folder in there that was shared with this account.
         idx = analytics.index_stats(c)
         idx = {**idx, "largest": analytics.largest(c), "subfolders": accounts.visible(idx["subfolders"]),
                "cleanup": {**idx["cleanup"], "duplicates": analytics.duplicates(c)}}
@@ -157,18 +157,20 @@ def _counts(c) -> tuple:
     (items_counts_idx) instead of four over the table. Every open page asks each minute, so they're
     kept: until a file is added, changed or removed (memo.py's counter), and for 20 seconds at most.
     That counter moves a moment before the change it counts can be seen, so a count taken in between
-    would be kept as if it were right; the 20 seconds are how long that could last."""
+    would be kept as if it were right; the 20 seconds are how long that could last.
+    Only the owner's are kept: another account's are of the files it may see."""
     global _COUNTS
+    only, sp = accounts.scope_items()
     ver = memo.items_version(c)     # read before counting: what changes meanwhile is counted next time
     kept_ver, when, kept = _COUNTS
-    if kept and ver >= 0 and ver == kept_ver and time.monotonic() - when < 20 and not os.environ.get("ONENAS_TESTS"):
+    if not only and kept and ver >= 0 and ver == kept_ver and time.monotonic() - when < 20 and not os.environ.get("ONENAS_TESTS"):
         return kept
     st: dict[str, int] = {}
     cat: dict[str, int] = {}
     kind: dict[str | None, list[int]] = {}
     total = [0, 0]
-    for r in c.execute("SELECT kind, coalesce(category,'(untagged)') AS category, status, count(*) AS n, "
-                       "coalesce(sum(size),0)::bigint AS bytes FROM items GROUP BY 1,2,3"):
+    for r in c.execute(only + "SELECT kind, coalesce(category,'(untagged)') AS category, status, count(*) AS n, "
+                       "coalesce(sum(size),0)::bigint AS bytes FROM items GROUP BY 1,2,3", sp):
         n, b = r["n"], int(r["bytes"])
         st[r["status"]] = st.get(r["status"], 0) + n
         cat[r["category"]] = cat.get(r["category"], 0) + n
@@ -181,29 +183,28 @@ def _counts(c) -> tuple:
            [{"category": k, "n": v} for k, v in sorted(cat.items(), key=lambda kv: -kv[1])],
            [{"kind": k, "n": v[0], "bytes": v[1]} for k, v in sorted(kind.items(), key=lambda kv: -kv[1][1])],
            {"n": total[0], "bytes": total[1]})
-    _COUNTS = (ver, time.monotonic(), out)
+    if not only:
+        _COUNTS = (ver, time.monotonic(), out)
     return out
 
 
 @router.get("/api/stats")
 def stats():
-    # The counts name nothing. The files that couldn't be read are named, so that list keeps to what
-    # this account may see: not another's home folder, nor a sensitive photo it is kept from.
-    sc, sp = accounts.scope_sql()
-    sc += sensitive.sql()
+    only, sp = accounts.scope_items()       # all of it is of what this account may see: nothing in another's home folder
     with conn() as c:
         status, cats, kinds, totals = _counts(c)
         pending = review.waiting(c)
-        errors = c.execute(f"SELECT path, error FROM items WHERE status='error'{sc} "
+        # These are named, so a sensitive photo that the account is kept from isn't among them either
+        errors = c.execute(f"{only}SELECT path, error FROM items WHERE status='error'{sensitive.sql()} "
                            "ORDER BY updated_at DESC LIMIT 20", sp).fetchall()
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}
-        dues = c.execute("""SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
+        dues = c.execute(only + """SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
                                    count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,
                                    count(*) FILTER (WHERE expires BETWEEN current_date - 60 AND current_date - 1) AS overdue
-                            FROM items WHERE expires BETWEEN current_date - 60 AND current_date + 30""").fetchone()
+                            FROM items WHERE expires BETWEEN current_date - 60 AND current_date + 30""", sp).fetchone()
         due = dues["month"]
-        missing = c.execute("SELECT count(*) AS n FROM items WHERE status='done' AND doc_type IS NULL AND "
-                            "kind IN ('pdf','document','spreadsheet','presentation','email')"
+        missing = c.execute(only + "SELECT count(*) AS n FROM items WHERE status='done' AND doc_type IS NULL AND "
+                            "kind IN ('pdf','document','spreadsheet','presentation','email')", sp
                             ).fetchone()["n"]
     return {"due_30": due, "due_counts": {"month": dues["month"], "week": dues["week"], "overdue": dues["overdue"]}, "missing_details": missing, "status": status, "categories": cats, "kinds": kinds, "totals": totals, "pending": pending,
             "errors": errors, "state": st, "categories_all": config.CATEGORIES,

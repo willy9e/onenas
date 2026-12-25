@@ -15,7 +15,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from . import config, db, memo
+from . import accounts, config, db, memo
 
 log = logging.getLogger("onenas.analytics")
 
@@ -275,14 +275,15 @@ def scan_volume(conn):
 def index_stats(conn):
     """Totals by kind, folder, year… An overview, so it may be up to two minutes behind while
     files are being added (memo.py); otherwise it's kept until the library changes."""
-    return memo.get(conn, "index-stats", lambda: _index_stats(conn), stale=120)
+    only, sp = accounts.scope_items()                       # another account: of what it may see
+    return memo.get(conn, ("index-stats", only, tuple(map(str, sp))) if only else "index-stats", lambda: _index_stats(conn, only, sp), stale=120)
 
 
 def largest(conn):
-    """The 25 biggest files the account asking may see. Not part of index_stats: that answer is kept
-    once for everybody, and this list names files, so it leaves out other accounts' home folders
-    (and sensitive photos, for an account that hides them). A short walk down items_size_desc_idx."""
-    from . import accounts, sensitive
+    """The 25 biggest files the account asking may see. Not part of index_stats, which is kept: this list
+    names files, so it leaves out sensitive photos too, for an account that hides them, from the moment it
+    does. A short walk down items_size_desc_idx."""
+    from . import sensitive
     sc, sp = accounts.scope_sql()
     return conn.execute(f"SELECT id, path, name, kind, size FROM items WHERE true{sc}{sensitive.sql()} "
                         "ORDER BY size DESC NULLS LAST LIMIT 25", sp).fetchall()
@@ -305,7 +306,7 @@ def may_name(path: str, vol: dict[str, Any]) -> bool:
     drives each drive is on the volume beside the pool, and a home folder shows a second time. Where the walk
     doesn't say (one from before it did, one that stopped early), the home folders are looked for all along
     the path, as if every Users were OneNAS's."""
-    from . import accounts, scanner
+    from . import scanner
     at, home, host, known = path.strip("/"), vol.get("home"), vol.get("host"), False
     if isinstance(home, str) and isinstance(host, str):
         known, rel = True, (path[len(host):] if path.startswith(host + "/") else path).strip("/")       # a backup's path begins with the NAS's
@@ -324,9 +325,9 @@ def may_name(path: str, vol: dict[str, Any]) -> bool:
     return all(accounts.in_scope(p) for p in ours)
 
 
-def _index_stats(conn):
-    q = lambda sql, *a: conn.execute(sql, a).fetchall()
-    one = lambda sql, *a: conn.execute(sql, a).fetchone()
+def _index_stats(conn, only="", sp=()):
+    q = lambda sql: conn.execute(only + sql, tuple(sp)).fetchall()
+    one = lambda sql: conn.execute(only + sql, tuple(sp)).fetchone()
     nas = "true"        # every indexed file is on the NAS
     out = {
         "totals": one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas}"),

@@ -270,15 +270,16 @@ PARENT = "(CASE WHEN strpos(path, '/') > 0 THEN regexp_replace(path, '/[^/]*$', 
 
 
 def _subfolders(c, start: int, like: str) -> list[dict]:
-    """A folder's subfolders with their file counts and sizes. Adding these up for a folder near
-    the top reads much of the library, so the answer is kept until files change (memo.py)."""
-    rows = memo.get(c, ("subfolders", start, like), lambda: [dict(r) for r in c.execute(
-        """SELECT * FROM (
+    """A folder's subfolders with their file counts and sizes, of what this account may see. Adding these up for a
+    folder near the top reads much of the library, so the answer is kept until files change (memo.py)."""
+    sc, sp = accounts.scope_sql()
+    rows = memo.get(c, ("subfolders", start, like, *sp), lambda: [dict(r) for r in c.execute(
+        f"""SELECT * FROM (
              SELECT split_part(substr(path, %s), '/', 1) AS name, count(*) AS files,
                     coalesce(sum(size), 0) AS bytes, max(mtime) AS mtime
-             FROM items WHERE path LIKE %s AND strpos(substr(path, %s), '/') > 0
+             FROM items WHERE path LIKE %s AND strpos(substr(path, %s), '/') > 0{sc}
              GROUP BY 1) f ORDER BY lower(name)""",
-        (start, like, start))])
+        (start, like, start, *sp))])
     return [dict(r) for r in rows]          # the caller adds to these
 
 
@@ -302,18 +303,20 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
         below = sorted({f[len(prefix):].split("/")[0] for f in mine if f.startswith(prefix)})
         if not below:
             raise HTTPException(404, "not found")
+        sc, sp = accounts.scope_sql()
         with conn() as c:
             folders = [c.execute("SELECT %s AS name, count(*) AS files, coalesce(sum(size), 0) AS bytes, max(mtime) AS mtime "
-                                 "FROM items WHERE path LIKE %s", (n, _like_prefix(prefix + n))).fetchone() for n in below]
+                                 f"FROM items WHERE path LIKE %s{sc}", (n, _like_prefix(prefix + n), *sp)).fetchone() for n in below]
         return {"path": folder, "folders": folders, "files": []}
     with conn() as c:
         folders = _subfolders(c, start, like)
         from .. import sensitive
+        sc, sp = accounts.scope_sql()
         files = c.execute(
             f"""SELECT {ITEM_COLS} FROM items
-                WHERE {PARENT} = %s{sensitive.sql()}
+                WHERE {PARENT} = %s{sensitive.sql()}{sc}
                 ORDER BY {order} LIMIT %s""",
-            (folder, BROWSE_MAX + 1)).fetchall()          # one more than it lists, to know whether there are more
+            (folder, *sp, BROWSE_MAX + 1)).fetchall()     # one more than it lists, to know whether there are more
         _live_pairs(c, files)
         lockd = locked.folders(c)
         leads = (folder, _leads(folder, lockd)) if folder else ()

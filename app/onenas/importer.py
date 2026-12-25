@@ -37,7 +37,7 @@ from typing import IO, Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, config, db, extract, organize, scanner
+from . import accounts, activity, config, db, extract, formats, organize, scanner
 
 log = logging.getLogger("onenas.importer")
 router = APIRouter()
@@ -476,7 +476,7 @@ def video_date(path: str) -> float | None:
     """When a video was recorded, as it says itself. An iPhone writes the time on its clock into it, and that's
     taken like the one in a photo (exif_date), so what was taken together stays together. Others write the moment, in UTC."""
     try:
-        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_entries", "format_tags", path],
+        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_entries", "format_tags", *formats.MEDIA_ONLY, path],
                            capture_output=True, text=True, errors="replace", timeout=60)
         tags = {k.lower(): v.split(";")[0] for k, v in json.loads(r.stdout)["format"]["tags"].items()}
         clock = tags.get("com.apple.quicktime.creationdate")

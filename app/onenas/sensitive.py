@@ -19,7 +19,7 @@ from typing import Any
 import requests
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, config, db, reading, tasks
+from . import accounts, activity, config, db, formats, reading, tasks
 
 log = logging.getLogger("onenas.sensitive")
 router = APIRouter()
@@ -49,7 +49,7 @@ def _frame(path: str) -> bytes | None:
     """A frame from a few seconds into a video, as JPEG."""
     for at in ("3", "0"):
         try:
-            r = subprocess.run(["ffmpeg", "-v", "error", "-ss", at, "-i", path, "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2",
+            r = subprocess.run(["ffmpeg", "-v", "error", "-ss", at, *formats.MEDIA_ONLY, "-i", path, "-frames:v", "1", "-vf", "scale='min(1024,iw)':-2",
                                 "-f", "image2", "-c:v", "mjpeg", "pipe:1"], capture_output=True, timeout=90)
         except (OSError, subprocess.TimeoutExpired):
             return None

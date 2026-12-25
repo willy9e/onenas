@@ -272,9 +272,10 @@ def test_review_lists_and_moves_only_what_the_account_may_see(cl):
     for action in ("approve", "reject"):
         r = mom.post("/api/suggestions/bulk", json={"action": action, "ids": hidden}).json()
         assert r["done"] == [] and [f["id"] for f in r["failed"]] == hidden and {f["error"] for f in r["failed"]} == {"suggestion not pending"}
-    # a rule for the sender of hers would send one more file there, as far as she may know; the owner is told of all
+    # a rule for the sender of hers would send one more file there, as far as she may know; the owner is told of all it
+    # would take along: not the two in Dad's private folder, which a rule leaves in there
     assert mom.get(f"/api/suggestions/{a}/rule?folder=S3b/Bills").json()["waiting"] == 0
-    assert cl.get(f"/api/suggestions/{a}/rule?folder=S3b/Bills").json()["waiting"] == 4
+    assert cl.get(f"/api/suggestions/{a}/rule?folder=S3b/Bills").json()["waiting"] == 2
     assert _still_waiting() == set(sids.values())
 
     # "Approve all" took the files out of Dad's private folder

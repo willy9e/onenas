@@ -69,10 +69,20 @@ def _in_reach(at: str) -> bool:
     return accounts.in_scope(at) or not accounts._others_home(at, accounts.current()) and accounts._in(at, [_leads(f) for f in accounts.my_folders()])
 
 
-def _whole(rel: str) -> None:
-    """accounts.check_whole for a folder as it's asked for, and for the one that leads to."""
-    accounts.check_whole(rel)
-    accounts.check_whole(_leads(rel))
+LOCKED_INSIDE = "There's a locked folder inside. Stop locking it first (Settings → Security)"
+
+
+def _whole(conn, rel: str) -> None:
+    """For a folder about to go somewhere with everything in it, as it's asked for and as the one that leads to: not one
+    with others' private folders in it (accounts.check_whole), not an account's own, and not one with a locked folder
+    inside (it would be unlocked where it lands)."""
+    shut = locked.folders(conn)
+    for at in (rel, _leads(rel, shut)):
+        accounts.check_whole(at)
+        if at == accounts.home_of():
+            raise HTTPException(400, "That's your own folder: it stays where it is")
+        if any(accounts._in(f, [at]) for f in shut):
+            raise HTTPException(400, LOCKED_INSIDE)
 
 
 def _abs(rel):
@@ -149,13 +159,17 @@ def _not_ours(rel):
     """Where something new, renamed or moved would land mustn't be one of OneNAS's own names. A folder called
     _to_delete at the top is the Trash, and what's in the Trash is emptied by its date; a file of that name
     is in the Trash's way. The same for _originals, and for what OneNAS names its working files anywhere.
-    Nor may it land inside one of those folders: it would be emptied too, or never be listed anywhere."""
+    Nor may it land inside one of those folders: it would be emptied too, or never be listed anywhere.
+    And to an account but the owner's, the folder with everybody's private ones in it isn't a place to put things:
+    it would lose sight of them, or give somebody a private folder."""
     for at in (rel, _leads(rel)):
         *folders, name = at.split("/")
         if at in scanner.ALWAYS_SKIP or name.startswith(".onenas-"):
             raise HTTPException(400, "OneNAS keeps that name for itself")
         if folders and folders[0] in scanner.ALWAYS_SKIP or any(f.startswith(".onenas-") for f in folders):
             raise HTTPException(400, "OneNAS keeps that folder for itself")
+        if not _in_reach(at):
+            raise HTTPException(400, f"Everybody's private folders are in {config.HOMES_FOLDER}, so only the owner can do that")
 
 
 def _not_the_nas(conn, rel: str) -> None:
@@ -275,7 +289,7 @@ def rename(request: Request, body: dict = Body(...)):
             _guard(c, rel)          # first: the next answer says whether the folder is there
             if not rel or not os.path.isdir(full):
                 raise HTTPException(400, "Pick a folder")
-            _whole(rel)
+            _whole(c, rel)
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
             _not_drive(c, rel)
@@ -329,7 +343,7 @@ def move(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
-                _whole(rel)
+                _whole(c, rel)
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
@@ -379,13 +393,13 @@ def to_trash(request: Request, body: dict = Body(...)):
                     continue
                 # Before its turn, as in rename and move: `full` is where the path led a moment ago (_abs). After a wait
                 # a link on the way can lead elsewhere, and the folder that goes would be one this never looked at
-                _whole(rel)
+                _whole(c, rel)
                 _not_drive(c, rel)
                 with organize.on_its_way(rel, lambda: organize.trash_place(c, rel), folder=True) as into:
                     if not os.path.isdir(full):             # not any more, if this had to wait for somebody else
                         continue
                     _guard(c, rel)                          # and once more: it may have been locked meanwhile,
-                    _whole(rel)                             # or be one that's put away,
+                    _whole(c, rel)                          # or be one that's put away,
                     _not_drive(c, rel)                      # or a drive of its own
                     dst = os.path.join(_root(), into)
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -618,13 +632,22 @@ def _was_in(c, rel: str) -> str:
 
 def _was_seen(rel: str) -> None:
     """Refuse something in the Trash that this account couldn't see where it was: for it, it isn't there, as it isn't
-    in the list it gets either (trash_newest)."""
+    in the list it gets either (trash_newest). The same for a folder that holds such a thing: one that didn't go in
+    whole is only where single things lie, each from a place of its own. Nor may it have in it what's a locked folder
+    where it was: that would be open where it lands."""
     if accounts.is_owner():
         return
     with db.connect() as c:
-        was = _was_in(c, rel)
-        if not accounts.in_view(c, was):
+        was, full = _was_in(c, rel), os.path.join(_root(), rel)
+        inside, shut = [], []
+        if os.path.isdir(full):
+            inside = [m["from_path"] for m in c.execute("SELECT from_path, to_path FROM moves WHERE to_path LIKE %s", (_like(rel) + "/%",))
+                      if os.path.lexists(os.path.join(_root(), m["to_path"]))]
+            shut = [f for f in locked.folders(c) if accounts._in(f, [was]) and os.path.lexists(os.path.join(full, *f.split("/")[was.count("/") + 1:]))]
+        if not accounts.in_view(c, was, *inside):
             raise HTTPException(404, "It's not in the Trash any more")
+        if shut:
+            raise HTTPException(400, LOCKED_INSIDE)
     accounts.check_whole(was)
 
 

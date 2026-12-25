@@ -175,7 +175,8 @@ def similar(limit: int = Query(60, ge=1, le=500)):
     with db.connect() as c:
         p = prefs.effective(c)
         g, total = groups(c, limit, p["dupes.strict"], p["dupes.exclude"])
-        left = c.execute("SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL").fetchone()["n"]
+        own, op = accounts.scope_items()
+        left = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL", op).fetchone()["n"]
         # A Live Photo plays its few seconds here too, as in Photos: they tell two takes apart. (Of the groups that
         # are sent only: clean-up reads all of them.)
         _live_pairs(c, [ph for x in g for ph in x["photos"]])
@@ -197,17 +198,16 @@ def keep(request: Request, body: dict = Body(...)):
         # The others go only while the one that stays is really there. A photo deleted from the share since
         # the last scan, or on a drive that's unplugged, is still in the list: then the others are all there is.
         k = c.execute("SELECT id, path, size, mtime, hash FROM items WHERE id = %s AND kind = 'image'", (best,)).fetchone()
-        if not k or not accounts.in_scope(k["path"]):
+        seen = accounts.seen(c, [best, *remove])        # nor does a picture the account hides count as the one that stays
+        if not k or best not in seen:
             raise HTTPException(404, "The photo to keep isn't there any more")
         if not on_disk(k):
             raise HTTPException(409, "The photo you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
         if damaged(c, k):
             raise HTTPException(409, "The bit-rot check found that the photo you're keeping may be damaged, so nothing was moved. Settle that under Status first")
-        asked = len(set(remove))
-        remove = accounts.seen(c, remove)
-        gone = asked - len(remove)
+        gone = len(set(remove)) - len(seen[1:])
         aside = Aside(c)
-        for i in remove:
+        for i in seen[1:]:              # after the one that stays, those to go, in the order they were named
             row = c.execute("SELECT id, path, size, mtime, hash FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
             if not row:
                 gone += 1

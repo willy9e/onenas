@@ -198,6 +198,30 @@ def _pdf(src, out, size=SIZE):
     raise RuntimeError("; ".join(errors))
 
 
+# LibreOffice's settings while it draws a page: no macros, and nothing from outside the document. One can
+# link to a picture or a sheet by its place on the disk, which could be in someone else's private folder.
+_OFFICE_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+""" + "\n".join(f'<item oor:path="/org.openoffice.Office.{path}"><prop oor:name="{name}" oor:op="fuse"><value>{value}</value></prop></item>' for path, name, value in (
+    ("Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"), ("Common/Security/Scripting", "DisableMacrosExecution", "true"),
+    ("Common/Security/Scripting", "DisableActiveContent", "true"), ("Common/Security/Scripting", "DisablePythonRuntime", "true"),
+    ("Writer/Content/Update", "Link", "2"), ("Calc/Content/Update", "Link", "1"))) + "\n</oor:items>\n"      # both mean never
+
+
+def office_pdf(soffice, src, td, settings=_OFFICE_SETTINGS):
+    """An office document as a PDF in the folder td, or None."""
+    os.makedirs(os.path.join(td, "profile", "user"))
+    with open(os.path.join(td, "profile", "user", "registrymodifications.xcu"), "w", encoding="utf-8") as f:
+        f.write(settings)
+    try:
+        subprocess.run([soffice, f"-env:UserInstallation=file://{td}/profile", "--headless", "--norestore", "--convert-to", "pdf",
+                        "--outdir", td, src], capture_output=True, timeout=90)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    pdf = os.path.join(td, os.path.splitext(os.path.basename(src))[0] + ".pdf")
+    return pdf if os.path.isfile(pdf) else None
+
+
 def office_page(src, size=SIZE):
     """The first page of an office document, drawn by LibreOffice (one at a time: it's heavy)."""
     import shutil
@@ -207,14 +231,8 @@ def office_page(src, size=SIZE):
     if not soffice:
         return None
     with _office_lock, tempfile.TemporaryDirectory() as td:
-        profile = os.path.join(td, "profile")
-        try:
-            subprocess.run([soffice, f"-env:UserInstallation=file://{profile}", "--headless", "--norestore", "--convert-to", "pdf",
-                            "--outdir", td, src], capture_output=True, timeout=90)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        pdf = os.path.join(td, os.path.splitext(os.path.basename(src))[0] + ".pdf")
-        if not os.path.isfile(pdf):
+        pdf = office_pdf(soffice, src, td)
+        if not pdf:
             return None
         try:
             subprocess.run(["pdftoppm", "-jpeg", "-r", "72", "-scale-to", str(max(size * 2, 600)), "-f", "1", "-l", "1", pdf, os.path.join(td, "p")],
