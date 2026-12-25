@@ -427,3 +427,21 @@ def test_a_folder_called_my_documents_is_meant_by_its_whole_name(ai):
     assert done["message"] == "Moved 1 file into My Documents" and _rows("SELECT path FROM items WHERE id = %s", bill) == [{"path": "My Documents/duke.pdf"}]
     assert _tree("My Documents") == ["duke.pdf"] and _tree("Documents") == []
 
+
+
+# ---------------------------------------------------------------- the document editor
+@pytest.fixture()
+def ed(tmp_path, monkeypatch):
+    return _nas(tmp_path, monkeypatch, "docedit")
+
+
+def test_a_document_on_its_way_to_the_editor_isnt_to_be_kept(ed):
+    """The editor's server fetches a document by a signed link, without signing in. The reply didn't say that no copy
+    may be kept, as a file's own does: whatever passes it on between the two could have held on to it."""
+    from addon_docedit import docedit
+    doc = _file("Docs/plan.docx", b"PK the plan")
+    cfg = _ok(ed.get(f"/api/docedit/config/{doc}"))["config"]
+    ed.cookies.clear()
+    r = ed.get(cfg["document"]["url"].replace(docedit.SELF, ""))
+    assert (r.status_code, r.content) == (200, b"PK the plan") and 'filename="plan.docx"' in r.headers["content-disposition"]
+    assert r.headers.get("cache-control") == "private, no-store"

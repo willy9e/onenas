@@ -215,7 +215,8 @@ def serve_file(item_id: int, k: str = "", u: int = 0, s: str = ""):
     full = os.path.join(config.DATA_ROOT, it["path"])
     if not os.path.isfile(full):
         raise HTTPException(404, "missing")
-    return FileResponse(full, filename=it["name"])
+    # a person's file, like any that OneNAS sends: whatever passes it on to the server isn't to keep a copy
+    return FileResponse(full, filename=it["name"], headers={"Cache-Control": "private, no-store"})
 
 
 # ---------------------------------------------------------------- saving
