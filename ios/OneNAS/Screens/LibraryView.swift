@@ -428,21 +428,26 @@ struct LibCover: View {
     var eye = true
     /// For a PDF's first page, which the NAS draws when it has no picture of it yet: see `Pictures.image`.
     var oneAtATime = false
+    /// On the title's own page a tap on a blurred cover shows it, as in Photos. On a shelf it opens the title.
+    var opens = false
     /// The NAS was asked for the picture and had none.
     @State private var missed = false
+    @State private var tapped = false
 
     var body: some View {
-        let hides = Self.hides(sensitive, mode: session.config?.sensitiveMode ?? .blur, missed: missed)
+        let hides = Self.hides(sensitive, mode: session.config?.sensitiveMode ?? .blur, missed: missed, tapped: tapped)
         RemoteImage(url: url, oneAtATime: oneAtATime, missed: $missed) { CoverBlank(icon: icon, big: big) }
             .veiled(hides, size: size)
             .overlay { if hides, eye { VeilMark(size: size) } }
+            .contentShape(Rectangle())
+            .gesture(TapGesture().onEnded { tapped = true }, isEnabled: opens && hides)
     }
 
     /// Whether the picture is drawn blurred: one the NAS marked, unless the account shows those. Not
     /// where the NAS had no picture to give, as it has none for an account that hides them: the blank
     /// stands as it is. An older NAS marks none, and its covers are drawn as they come.
-    nonisolated static func hides(_ sensitive: Bool?, mode: SensitiveMode, missed: Bool) -> Bool {
-        !missed && mode.veils(sensitive)
+    nonisolated static func hides(_ sensitive: Bool?, mode: SensitiveMode, missed: Bool, tapped: Bool = false) -> Bool {
+        !missed && mode.veils(sensitive, tapped: tapped)
     }
 }
 

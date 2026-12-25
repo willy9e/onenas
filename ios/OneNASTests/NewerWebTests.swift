@@ -418,6 +418,9 @@ final class NewerWebTests: XCTestCase {
         XCTAssertFalse(LibCover.hides(true, mode: .show, missed: false))
         XCTAssertTrue(LibCover.hides(true, mode: .hide, missed: false))
         XCTAssertFalse(LibCover.hides(true, mode: .blur, missed: true))
+        // A tap on the title's own page shows it, but not to an account that hides such pictures
+        XCTAssertFalse(LibCover.hides(true, mode: .blur, missed: false, tapped: true))
+        XCTAssertTrue(LibCover.hides(true, mode: .hide, missed: false, tapped: true))
         XCTAssertFalse(LibCover.hides(true, mode: .hide, missed: true))
     }
 

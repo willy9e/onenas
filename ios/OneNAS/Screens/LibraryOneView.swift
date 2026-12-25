@@ -110,7 +110,7 @@ struct LibraryOneView: View {
         return VStack(alignment: .leading, spacing: 16) {
             layout {
                 LibCover(url: session.client?.libraryCoverURL(one.cover), icon: Self.icon(for: ref.tab), sensitive: one.sensitive, size: width,
-                         oneAtATime: ref.tab == "books")
+                         oneAtATime: ref.tab == "books", opens: true)
                     .frame(width: width, height: ref.tab == "audiobooks" ? width : width * 1.5)
                     .clipShape(shape)
                     .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))
