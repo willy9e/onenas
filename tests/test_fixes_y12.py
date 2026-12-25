@@ -790,6 +790,78 @@ def test_faces_named_by_hand_stay_while_the_picture_cant_be_looked_at(cl, monkey
     assert [(f["id"], f["who"], f["manual"]) for f in _faces_of("p.jpg")] == [(face["id"], "Anna", True)]
 
 
+def _look_for_faces(n):
+    from onenas import db, faces
+    with db.connect() as c:
+        assert faces.next_batch(c, n=50) == n
+
+
+def _rated(rel):
+    """Its rating is written into the photo itself: another size and date, and the same picture."""
+    _saved_over(rel, PICTURE)
+    _noticed("scan", rel)
+
+
+def test_a_photo_thats_given_a_rating_keeps_who_is_in_it(cl, monkeypatch):
+    """The faces OneNAS had found by itself were thrown away and found anew. Somebody who is in just one photo by now
+    lost their name with it, and the picture that was picked to show somebody by wasn't that any more."""
+    plan = {"a.jpg": [_vec(1)], "b.jpg": [_vec(1, 0.1)], "c.jpg": [_vec(1, 0.12)]}
+    _fake_faces(monkeypatch, plan)
+    for n in plan:
+        _file(f"Photos/{n}", PICTURE)
+    _look_for_faces(3)
+    people = lambda: [(p["name"], p["photos"], p["cover"]) for p in cl.get("/api/people", params={"all": 1}).json()["people"]]
+    who = cl.get("/api/people", params={"all": 1}).json()["people"][0]["id"]
+    for n in plan:
+        face, = _faces_of(n)
+        assert cl.put(f"/api/people/{who}", json={"name": "Anna", "cover": face["id"]}).status_code == 200
+        _rated(f"Photos/{n}")
+        _look_for_faces(1)
+        assert people() == [("Anna", 3, face["id"])], n
+    for n in ("b.jpg", "c.jpg"):
+        os.remove(_full(f"Photos/{n}"))
+    _scan()
+    _rated("Photos/a.jpg")
+    _look_for_faces(1)
+    assert people() == [("Anna", 1, _faces_of("a.jpg")[0]["id"])]
+
+
+@pytest.mark.parametrize("by_hand", (0, 1))
+def test_two_who_look_alike_dont_change_places(cl, monkeypatch, by_hand):
+    """Two sisters in one photo, one of them named by hand. When it's looked at again each stays who she is: the first
+    that was found took the name for herself, as the two are alike enough to be one."""
+    from onenas import faces
+    _fake_faces(monkeypatch, {"two.jpg": [_vec(1), _vec(1, 0.6)], "a.jpg": [_vec(1, 0.05)], "b.jpg": [_vec(1, 0.61)]})
+    real = faces.detect
+    monkeypatch.setattr(faces, "detect", lambda img: [{**f, "box": [0.1 + 0.4 * i, 0.2, 0.3, 0.3]} for i, f in enumerate(real(img))])
+    for n in ("two.jpg", "a.jpg", "b.jpg"):
+        _file(f"Photos/{n}", PICTURE)
+    _look_for_faces(3)
+    both = _faces_of("two.jpg")
+    assert cl.post(f"/api/faces/{both[1 - by_hand]['id']}", json={"name": "Bea"}).json()["ok"]          # all of them are called that then,
+    assert cl.post(f"/api/faces/{both[by_hand]['id']}", json={"name": "Anna"}).json()["ok"]             # and this one isn't her
+    was = _faces_of("two.jpg")
+    assert [f["who"] for f in was] == (["Anna", "Bea"] if by_hand == 0 else ["Bea", "Anna"])
+    _rated("Photos/two.jpg")
+    _look_for_faces(1)
+    assert _faces_of("two.jpg") == was
+
+
+def test_who_is_in_a_photo_stays_while_it_cant_be_looked_at(cl, monkeypatch):
+    """Half written, or its drive is slow to answer: nothing says that somebody else is in it now."""
+    from onenas import faces
+    _fake_faces(monkeypatch, {"a.jpg": [_vec(1)], "b.jpg": [_vec(1, 0.1)]})
+    for n in ("a.jpg", "b.jpg"):
+        _file(f"Photos/{n}", PICTURE)
+    _look_for_faces(2)
+    assert cl.post(f"/api/faces/{_faces_of('a.jpg')[0]['id']}", json={"name": "Anna"}).json()["ok"]         # the two of them, not this one by hand
+    was = _faces_of("a.jpg")
+    monkeypatch.setattr(faces, "_open", lambda p: None)
+    _rated("Photos/a.jpg")
+    _look_for_faces(1)
+    assert _faces_of("a.jpg") == was and [(f["who"], f["manual"]) for f in was] == [("Anna", False)]
+
+
 def _looking(monkeypatch, handed=None):
     """Does all there is to do with new files: they're read, and then it's looked for what isn't found right away: the words in
     photos, what's said in recordings, what the AI sees in a scan, the date something expires. Here a file says what's in it.

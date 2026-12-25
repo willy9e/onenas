@@ -156,24 +156,27 @@ def next_batch(conn, n: int = BATCH) -> int:
                 found, looked = detect(img), True
             except Exception as e:
                 log.info("faces in %s: %s", r["path"], e)
-        conn.execute("DELETE FROM faces WHERE item_id = %s AND NOT manual", (r["id"],))
-        # A photo that's looked at again (it changed: scanner.AGAIN) can hold faces that somebody put right by hand.
-        # One that's found again keeps what was said of it, where it is now, and isn't there a second time.
-        # (All of this photo's are asked for, not the nearest one: the index for "nearest" may pass over one of so few.)
-        kept: list[int] = []
-        for f in found:
-            by_hand = conn.execute("SELECT id, embedding <=> %s::vector AS d FROM faces WHERE item_id = %s AND manual AND id <> ALL(%s)",
-                                   (str(f["vec"]), r["id"], kept)).fetchall()
-            same = min(by_hand, key=lambda x: x["d"], default=None)
-            if same and same["d"] < SAME:
-                conn.execute("UPDATE faces SET box = %s, score = %s, embedding = %s::vector WHERE id = %s", (f["box"], f["score"], str(f["vec"]), same["id"]))
-                kept.append(same["id"])
-                continue
-            fid = conn.execute("INSERT INTO faces (item_id, box, score, embedding) VALUES (%s, %s, %s, %s::vector) RETURNING id",
-                               (r["id"], f["box"], f["score"], str(f["vec"]))).fetchone()["id"]
-            assign(conn, fid, f["vec"])
+        # A photo that's looked at again (it changed: scanner.AGAIN, and giving it a rating does that too) has faces already.
+        # One that's found again stays the one it was, where it is now: whose it is, what somebody said of it by hand, and
+        # whether it's the one a person is shown with. The closest go together first, or two who look alike would change places.
+        near = sorted((k["d"], i, k["id"]) for i, f in enumerate(found) for k in conn.execute(
+            "SELECT id, embedding <=> %s::vector AS d FROM faces WHERE item_id = %s", (str(f["vec"]), r["id"])).fetchall())
+        again: dict[int, int] = {}
+        for d, i, fid in near:
+            if d < SAME and i not in again and fid not in again.values():
+                again[i] = fid
         if looked:              # and one that isn't in the picture any more goes: its person would be shown a photo of somebody else
-            conn.execute("DELETE FROM faces WHERE item_id = %s AND manual AND id <> ALL(%s)", (r["id"], kept))
+            conn.execute("DELETE FROM faces WHERE item_id = %s AND id <> ALL(%s)", (r["id"], list(again.values())))
+        for i, f in enumerate(found):
+            if i in again:
+                was = conn.execute("UPDATE faces SET box = %s, score = %s, embedding = %s::vector WHERE id = %s RETURNING person_id, manual",
+                                   (f["box"], f["score"], str(f["vec"]), again[i])).fetchone()
+                if was["person_id"] or was["manual"]:
+                    continue
+            else:
+                again[i] = conn.execute("INSERT INTO faces (item_id, box, score, embedding) VALUES (%s, %s, %s, %s::vector) RETURNING id",
+                                        (r["id"], f["box"], f["score"], str(f["vec"]))).fetchone()["id"]
+            assign(conn, again[i], f["vec"])
         conn.execute("UPDATE items SET faces_checked = true WHERE id = %s", (r["id"],))
     return len(rows)
 
