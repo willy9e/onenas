@@ -58,20 +58,25 @@ def _album(c, aid: int, write: bool = False) -> dict[str, Any]:
     return dict(a)
 
 
-def _open_to(c, a: dict[str, Any]) -> tuple[str, list[Any]]:
-    """SQL (over album_items x and items i) for the files of an album this account may see: what it could open
-    anyway, and what the account that added each one has of its own. So a file leaves an album when its adder
-    may no longer see it, and what was only shared with them isn't passed on."""
+FILES = "albums a JOIN album_items x ON x.album_id = a.id JOIN items i ON i.id = x.item_id"
+
+
+def _open_to(c, aids: list[int]) -> tuple[str, list[Any]]:
+    """SQL (over FILES) for the files of these albums that this account may see: what it could open anyway, and
+    what the account that added each one has of its own. So a file leaves an album when its adder may no longer
+    see it, and what was only shared with them isn't passed on. And no sensitive picture, when it hides those."""
+    hide = sensitive.sql("i.")
     sql, args = accounts.scope_sql("i.path")
     if not sql:
-        return "", []
+        return hide, []
     ways, params = [f"(true{sql})"], list(args)
-    for r in c.execute("SELECT DISTINCT coalesce(added_by, %s) AS who FROM album_items WHERE album_id = %s", (a["owner"], a["id"])).fetchall():
+    for r in c.execute("""SELECT DISTINCT coalesce(x.added_by, a.owner) AS who FROM album_items x JOIN albums a ON a.id = x.album_id
+                          WHERE a.id = ANY(%s)""", (aids,)).fetchall():
         if u := accounts.by_key(c, r["who"]):
             sql, args = accounts.scope_sql("i.path", accounts.without_shares(u))
-            ways.append(f"(coalesce(x.added_by, %s) = %s{sql})")
-            params += [a["owner"], r["who"], *args]
-    return f" AND ({' OR '.join(ways)})", params
+            ways.append(f"(coalesce(x.added_by, a.owner) = %s{sql})")
+            params += [r["who"], *args]
+    return f"{hide} AND ({' OR '.join(ways)})", params
 
 
 def _smart(a: dict[str, Any], limit: int, offset: int) -> tuple[list[dict], int]:
@@ -86,34 +91,36 @@ def _smart(a: dict[str, Any], limit: int, offset: int) -> tuple[list[dict], int]
 
 
 COLS = "i.id, i.path, i.name, i.ext, i.kind, i.size, i.mtime, i.summary, i.category, i.tags, i.sensitive"
-# The cover someone chose, for as long as it can be one: a file taken out of the album since, or one the
-# index no longer has, isn't shown as it. A smart album has no files of its own: any file still known will do.
-COVER = """CASE WHEN a.smart IS NULL THEN (SELECT x.item_id FROM album_items x WHERE x.album_id = a.id AND x.item_id = a.cover)
-                ELSE (SELECT i.id FROM items i WHERE i.id = a.cover) END"""
 
 
-def _cover_for(hide: str) -> str:
-    """COVER as the person looking may see it: for an account that hides sensitive pictures (hide, from
-    sensitive.sql("i.")) such a picture isn't the cover either. Its thumbnail would be refused."""
-    return f"(SELECT i.id FROM items i WHERE i.id = ({COVER}){hide})" if hide else COVER
+def _cover_sql(sc: str, sp: list[Any]) -> tuple[str, list[Any]]:
+    """The cover someone chose (over albums a), for as long as it can be one for the person looking. A file taken out
+    of the album since, one the index no longer has, or one that account isn't shown in it (sc and sp, from
+    _open_to) isn't: its thumbnail would be refused. A smart album has no files of its own: any file the account
+    may see will do."""
+    own, op = accounts.scope_sql("i.path")
+    return f"""CASE WHEN a.smart IS NULL THEN (SELECT i.id FROM album_items x JOIN items i ON i.id = x.item_id
+                                               WHERE x.album_id = a.id AND x.item_id = a.cover{sc})
+                    ELSE (SELECT i.id FROM items i WHERE i.id = a.cover{sensitive.sql("i.")}{own}) END""", [*sp, *op]
 
 
 @router.get("/api/albums")
 def list_albums():
     uid = my_id()
-    # For an account that hides sensitive pictures they don't count, and none is the cover, chosen or newest
-    # (get_album leaves them out too, and their thumbnails are refused)
-    hide = sensitive.sql("i.")
-    shown = f"album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = a.id{hide}" if hide else "album_items x WHERE x.album_id = a.id"
     with db.connect() as c:
+        aids = [r["id"] for r in c.execute("""SELECT a.id FROM albums a WHERE a.owner = %s
+                                              OR EXISTS (SELECT 1 FROM album_shares s WHERE s.album_id = a.id AND s.user_id = %s)""",
+                                           (me(), uid if uid is not None else -1))]
+        # A file that get_album leaves out for this account doesn't count, and is no cover, chosen or newest
+        sc, sp = _open_to(c, aids)
+        cover, cp = _cover_sql(sc, sp)
+        shown = f"album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = a.id{sc}" if sc else "album_items x WHERE x.album_id = a.id"
         rows = c.execute(f"""
-            SELECT a.id, a.name, a.smart IS NOT NULL AS smart, a.owner, {_cover_for(hide)} AS cover, a.created_at, a.others_add,
+            SELECT a.id, a.name, a.smart IS NOT NULL AS smart, a.owner, {cover} AS cover, a.created_at, a.others_add,
                    (SELECT count(*) FROM {shown}) AS files,
                    (SELECT array_agg(u.name ORDER BY u.name) FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = a.id) AS shared_with,
                    (SELECT x.item_id FROM {shown} ORDER BY x.added_at DESC LIMIT 1) AS newest
-            FROM albums a
-            WHERE a.owner = %s OR EXISTS (SELECT 1 FROM album_shares s WHERE s.album_id = a.id AND s.user_id = %s)
-            ORDER BY lower(a.name)""", (me(), uid if uid is not None else -1)).fetchall()
+            FROM albums a WHERE a.id = ANY(%s) ORDER BY lower(a.name)""", (*cp, *sp, *sp, aids)).fetchall()
         names = _owner_names(c)
         # which of the covers are marked, so the page can blur those for an account that blurs sensitive pictures
         marked = {x["id"] for x in c.execute("SELECT id FROM items WHERE id = ANY(%s) AND sensitive",
@@ -202,17 +209,16 @@ def get_album(aid: int, offset: int = Query(0, ge=0, le=100_000), limit: int = Q
     with db.connect() as c:
         a = _album(c, aid)
         shared = [dict(r) for r in c.execute("SELECT u.id, u.name FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = %s ORDER BY u.name", (aid,))]
+        sc, sp = _open_to(c, [aid])
         if a["smart"] is None:
-            sc, sp = _open_to(c, a)
-            hide = sensitive.sql("i.") + sc
-            items = [dict(r) for r in c.execute(f"""SELECT {COLS} FROM album_items x JOIN items i ON i.id = x.item_id
-                                                    WHERE x.album_id = %s{hide} ORDER BY i.mtime DESC NULLS LAST, i.id DESC LIMIT %s OFFSET %s""",
-                                                (aid, *sp, limit, offset))]
-            total = c.execute(f"SELECT count(*) AS n FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s{hide}", (aid, *sp)).fetchone()["n"]
+            items = [dict(r) for r in c.execute(f"""SELECT {COLS} FROM {FILES} WHERE a.id = %s{sc}
+                                                    ORDER BY i.mtime DESC NULLS LAST, i.id DESC LIMIT %s OFFSET %s""", (aid, *sp, limit, offset))]
+            total = c.execute(f"SELECT count(*) AS n FROM {FILES} WHERE a.id = %s{sc}", (aid, *sp)).fetchone()["n"]
         else:
             items, total = _smart(a, limit, offset)
         names = _owner_names(c)
-        cover = c.execute(f"SELECT {_cover_for(sensitive.sql('i.'))} AS cover FROM albums a WHERE a.id = %s", (aid,)).fetchone()["cover"]
+        chosen, cp = _cover_sql(sc, sp)
+        cover = c.execute(f"SELECT {chosen} AS cover FROM albums a WHERE a.id = %s", (*cp, aid)).fetchone()["cover"]
     return {"album": {"id": a["id"], "name": a["name"], "smart": a["smart"], "mine": a["owner"] == me(), "others_add": a["others_add"],
                       "shared_by": None if a["owner"] == me() else names.get(a["owner"], "Someone"), "cover": cover},
             "items": items, "total": total, "shared_with": shared}
@@ -220,19 +226,18 @@ def get_album(aid: int, offset: int = Query(0, ge=0, le=100_000), limit: int = Q
 
 def _cover(c, a: dict[str, Any], cover: Any) -> int | None:
     """What a request wants on the album's front, checked: nothing (the album shows the file added last
-    again), or the number of one of its files that a picture can be made of. A smart album holds what its
-    search finds, for whoever is looking: there it's a file this account can see."""
+    again), or the number of one of its files that a picture can be made of, one this account is shown there. A
+    smart album holds what its search finds, for whoever is looking: there it's a file this account can see."""
     if cover is None:
         return None
     no = HTTPException(400, "An album's cover has to be one of the files in it")
     if isinstance(cover, bool) or not isinstance(cover, int):
         raise no
-    hide = sensitive.sql("i.")
     if a["smart"] is None:
-        it = c.execute(f"SELECT i.path, i.ext, i.kind FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s AND x.item_id = %s{hide}",
-                       (a["id"], cover)).fetchone()
+        sc, sp = _open_to(c, [a["id"]])
+        it = c.execute(f"SELECT i.path, i.ext, i.kind FROM {FILES} WHERE a.id = %s AND i.id = %s{sc}", (a["id"], cover, *sp)).fetchone()
     else:
-        it = c.execute(f"SELECT i.path, i.ext, i.kind FROM items i WHERE i.id = %s{hide}", (cover,)).fetchone()
+        it = c.execute(f"SELECT i.path, i.ext, i.kind FROM items i WHERE i.id = %s{sensitive.sql('i.')}", (cover,)).fetchone()
         if it and not accounts.in_scope(it["path"]):
             it = None
     if not it:
@@ -306,18 +311,17 @@ def _album_item(c, aid: int, item_id: int) -> dict[str, Any]:
     """A file shown through an album the account may see (the album is the permission)."""
     a = _album(c, aid)
     if a["smart"] is None:
-        sc, sp = _open_to(c, a)
+        sc, sp = _open_to(c, [aid])
         it = c.execute(f"""SELECT i.id, i.path, i.name, i.ext, i.mtime, i.kind, i.title, left(i.text_content, 6000) AS text
-                           FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s AND x.item_id = %s{sc}""",
-                       (aid, item_id, *sp)).fetchone()
+                           FROM {FILES} WHERE a.id = %s AND i.id = %s{sc}""", (aid, item_id, *sp)).fetchone()
     else:                                   # a smart album only ever shows what the account can see anyway
         it = c.execute("SELECT id, path, name, ext, mtime, kind, title, left(text_content, 6000) AS text FROM items WHERE id = %s",
                        (item_id,)).fetchone()
         if it:
             accounts.check_path(it["path"])
+            sensitive.check_item(c, item_id)
     if not it:
         raise HTTPException(404, "not found")
-    sensitive.check_item(c, item_id)
     return dict(it)
 
 
