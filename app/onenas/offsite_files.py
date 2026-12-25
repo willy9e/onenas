@@ -132,20 +132,24 @@ def _held(conn) -> str | None:
     """On hold (lots of files changed at once, or see changes.waits): the good copies there stay as they are. Says so
     on the page, and gives back what it said; None when a copy may go."""
     from . import changes
-    if not (h := changes.held(conn)):
+    with offsite._connection(conn) as c:
+        h = changes.held(c)
+    if not h:
         return None
     said = changes.waits(h)
     _status(conn, state="held", message=said, folders=folders())
     return said
 
 
-def _copied(f: str, today: str) -> bool:
-    """Copy one folder there. False when it isn't on the NAS (any more): its copy stays as it is. Something that can't be
-    read is tried again, three times in all. rclone would do that by itself, but not look whether the folder is still there,
-    and a stick that was pulled out can read as an empty folder: the next try would clear out its copy.
+def _copied(conn, f: str, today: str) -> bool | None:
+    """Copy one folder there. False when it isn't on the NAS (any more), None when a hold came: its copy stays as it is.
+    Something that can't be read is tried again, three times in all. rclone would do that by itself, but not look whether the
+    folder is still there, and a stick that was pulled out can read as an empty folder: the next try would clear out its copy.
     The Trash needn't be left out: that's _to_delete at the top, and one of that name inside a chosen folder is yours."""
     tries = 3
     while (place := _place(f)) and f in folders():
+        if _held(conn):
+            return None
         try:
             offsite._rclone(["sync", os.path.join(config.DATA_ROOT, place), f"files:current/{_name(f)}",
                              "--backup-dir", f"files:versions/{today}/{_name(f)}", "--exclude", ".onenas-*/**",
@@ -186,10 +190,14 @@ def run(conn, force=False) -> bool | None:
             _status(conn, state="running", message=f"Copying {f} ({i + 1} of {len(fs)})", folders=fs)
             from . import tasks
             with tasks.running("offsite", f):
-                there = _copied(f, today)
-            if there:                    # the ones before it can take hours, and its drive went in the meantime, or while it was copied
+                there = _copied(conn, f, today)
+            if there is None:            # a hold came in the hours that the ones before it took: the rest stays here
+                return None
+            if there:                    # if not, its drive went meanwhile, or while it was copied
                 tasks.done("offsite", 1)
                 done.append(f)
+        if _held(conn):                  # it came during the last one: the old nights stay there
+            return None
         if not done:                     # not a copy that went well: nothing of yours went there tonight
             raise RuntimeError(_none_there())
         gone = prune()

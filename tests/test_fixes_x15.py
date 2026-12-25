@@ -593,3 +593,68 @@ def test_a_link_in_a_chosen_folder_that_is_chosen_too_keeps_its_copy(cl, there, 
     # the link was taken away: that's a change to the folder it was in, like any other
     os.unlink(f"{NAS}/X15/{name}")
     assert _night(cl)[0] and there.has() == ["X15/Docs/a.txt", "X15/Docs/out/Trips/b.jpg"] and there.has(kept) == [f"X15/{name}/b.jpg"]
+
+
+# ---------------------------------------------------------------- on hold
+def test_a_hold_that_comes_during_the_copy_stops_it(cl, there, monkeypatch):
+    """Many files changed at once, as when ransomware is at it, while the first folder was on its way: the ones after it went all the
+    same, over the good copies there, and what those replaced there is only kept for 30 days."""
+    from onenas import changes, db, offsite_files
+    _choose(cl, "X15/Docs", "X15/Photos")
+    _file("X15/Photos/b.jpg")
+    assert _night(cl)[0]
+    night, old = there.path("files:current/X15"), there.path("files:versions/2020-01-01")
+    reads = lambda: [open(f"{night}/{rel}").read() for rel in ("Docs/a.txt", "Photos/b.jpg")]
+    came = []
+
+    def goes(wrong, says):
+        """The night's copy after every file was changed, with a hold that comes while the first folder is copied."""
+        for rel in ("X15/Docs/a.txt", "X15/Photos/b.jpg"):
+            _file(rel, says)
+        os.makedirs(old, exist_ok=True)
+        came.clear()
+        with db.connect() as c:
+            changes.release(c)
+            db.set_state(c, "files_offsite_day", None)
+
+        def comes(args):
+            if args[0] == "sync" and not came:
+                came.append(args)
+                with db.connect() as c:
+                    changes.hold(c, "300 files changed or disappeared in the last hour (0 gone).")
+                if wrong:
+                    raise RuntimeError(wrong)
+        there.meanwhile = comes
+        went, page = _night(cl)
+        return went, page["status"]
+
+    def waits(went, st):
+        """The page says so, and it's made again once the hold is lifted."""
+        with db.connect() as c:
+            day = db.get_state(c, "files_offsite_day")
+        return came and went is None and (st["state"], st["message"]) == ("held", said) and day is None and os.path.isdir(old) and not offsite_files._lock.locked()
+    said = "On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on."
+    went, st = goes("", "scrambled")
+    assert reads() == ["scrambled", "as it was"]
+    assert waits(went, st) and st["folders"] == ["X15/Docs", "X15/Photos"], st
+    # a file that's being changed can't be copied: the folder isn't tried again either then
+    went, st = goes("can't copy - source file is being updated", "scrambled again")
+    assert reads() == ["scrambled", "as it was"] and waits(went, st), st
+    # with the only folder, or the last one, copied by then, the old nights still wait
+    _choose(cl, "X15/Docs")
+    went, st = goes("", "scrambled once more")
+    assert reads() == ["scrambled once more", "as it was"] and waits(went, st), st
+    # one that's lifted as soon as it was seen: a folder was left out for it, so this isn't the night's copy either
+    _choose(cl, "X15/Docs", "X15/Photos")
+    held = changes.held
+    with monkeypatch.context() as m:
+        m.setattr(changes, "held", lambda c: (h := held(c)) and (changes.release(c), h)[1])
+        went, st = goes("", "scrambled once more")
+    said = "On hold no longer: it goes on at night, or when you press Copy now."
+    assert reads() == ["scrambled once more", "as it was"] and waits(went, st), st
+    # they were yours after all
+    there.meanwhile = lambda args: None
+    with db.connect() as c:
+        changes.release(c)
+    went, page = _night(cl)
+    assert went and page["status"]["state"] == "done" and reads() == ["scrambled once more"] * 2 and not os.path.isdir(old)
