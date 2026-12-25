@@ -318,7 +318,8 @@ def _home_renamed(conn, old: str, new: str) -> None:
     """A home folder has another name now: what's written down of the files that were in it follows, as the index
     does. By these paths an account is shown what it put in the Trash, moved, or has waiting in Review. Left as they
     were, it would lose sight of all that, and who gets the old name next would see it."""
-    for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path")):
+    for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path"),
+                       ("upload_links", "folder")):
         conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", (new, len(old) + 1, _esc(old) + "/%"))
 
 
