@@ -82,8 +82,10 @@ def test_mores_menu_has_every_page_the_tab_bar_leaves_out(cl):
 def test_an_account_kept_to_folders_only_reads_in_the_document_editor(tmp_path, monkeypatch):
     """Such an account can only search, browse and open files. An editor kept to folders was given an editing session
     all the same, and "Open in editor" stood in the details of its files though the page behind it sent it to Browse."""
+    from onenas import config
     reset_db()
     monkeypatch.setenv("STATE_DIR", str(tmp_path))           # the add-on keeps its secret there
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path / "nas"))      # or the two files below stay where the next tests look
     who = _people(client(addons=("docedit",)))
     doc, elsewhere = _file("Docs/plan.docx", b"PK"), _file("Other/plan.docx", b"PK")
 
