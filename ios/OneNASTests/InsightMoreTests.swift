@@ -90,6 +90,10 @@ final class InsightMoreTests: XCTestCase {
         XCTAssertTrue(move.isMove)
         XCTAssertEqual(move.words, "This NAS took over from another one.")
         XCTAssertTrue(Changes.Hold(text: nil, by: "owner").words.hasPrefix("So good copies"))
+        // The main folder came up empty: that's nobody's computer, and there's none to turn off
+        let main = Changes.Hold(text: "The main folder came up empty.", by: "main")
+        XCTAssertEqual(main.words, "The main folder came up empty. So good copies aren't cleared out for an empty folder.")
+        XCTAssertEqual([main, many].map(\.goingOn), ["I took them out: carry on", "These changes were mine: carry on"])
     }
 
     // ---------------------------------------------------------------- Coming up

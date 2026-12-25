@@ -140,7 +140,7 @@ struct HoldNotice<Seeing: View>: View {
                     .accessibilityIdentifier("homeFinishMove")
             } else {
                 Flow(spacing: 16) {
-                    AskingButton("These changes were mine: carry on",
+                    AskingButton(hold.goingOn,
                                  question: "Let the off-site copy and clean-ups carry on? Files changed or deleted here will change there too.",
                                  yes: "Carry on", action: carryOn)
                         .buttonStyle(.primary)
@@ -158,9 +158,15 @@ extension Changes.Hold {
     /// It's this NAS that isn't finished taking over from another.
     var isMove: Bool { by == "move" }
 
+    /// The main folder came up empty, which is no computer's doing.
+    var isEmptyMain: Bool { by == "main" }
+
     var words: String {
-        [text, isMove ? nil
+        [text, isMove ? nil : isEmptyMain ? "So good copies aren't cleared out for an empty folder."
             : "So good copies aren't replaced by damaged ones. If these changes were yours, carry on. If not, turn off the computer that made them first."]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
+
+    /// What the button says that ends it.
+    var goingOn: String { isEmptyMain ? "I took them out: carry on" : "These changes were mine: carry on" }
 }
