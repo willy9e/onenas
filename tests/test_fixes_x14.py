@@ -414,10 +414,14 @@ def test_a_request_that_gets_no_answer_is_said_in_onenas_words(cl):
         assert re.search(r'^import \{[^}]*\bnoAnswer\b[^}]*\} from "\./dom";$', src, re.M), page
     chat = _part(_src("ask.ts"), '    const r = await fetch("/api/ask", {', "\n}\n")
     assert "} catch (e) { a.error = errText(e); }" in chat                           # it is the answer's own line there
-    # Keeping files offline stops there as well, and as when the sign-in has run out: with what was kept so far on the list
+    # and it can break off halfway, which the browser said as "network error"
+    assert "const { value, done } = await rd.read().catch(noAnswer); if (done) break;" in chat
+    # Keeping files offline stops there as well, and as when the sign-in has run out: with what was kept so far on the list. Also when a file
+    # breaks off halfway: "Cache.put() encountered a network error", and the files kept before it were on no list, to be removed from
     keep = _part(_src("offline.ts"), "export async function keep(", "\n}\n")
-    assert "const r = await get(`/api/file/${it.id}`).catch(async () => { await listed(); return noAnswer(); });" in keep
-    assert keep.index("return noAnswer(); });") < keep.index("if (r.status === 401) { await listed(); await toSignIn(r); return; }")
+    assert "const stopped = async (e: unknown): Promise<never> => { await listed(); if (e instanceof TypeError) noAnswer(); throw e; };" in keep
+    asked, put = "const r = await get(`/api/file/${it.id}`).catch(stopped);", "await c.put(`/api/file/${it.id}`, r).catch(stopped);"
+    assert keep.index(asked) < keep.index("if (r.status === 401) { await listed(); await toSignIn(r); return; }") < keep.index(put) < keep.index("done.push(")
     # (Browse's upload says the same sentence since test_fixes_y6.py, in its own way: a file that got no answer wasn't uploaded)
 
 

@@ -39,14 +39,16 @@ export async function keep(items: { id: number; name: string; kind?: string | nu
   const get = (url: string) => fetch(url, { credentials: "same-origin", cache: "no-store" });
   // What was fetched has to be on the list, also when this stops halfway: what isn't there can't be removed again
   const listed = () => saveList([...have.filter(h => !done.some(d => d.id === h.id)), ...done]);
+  // No answer at all (the NAS is restarting, the Wi-Fi dropped) stops this as a sign-in that ran out does, and so does a file that breaks off
+  // halfway, or one there's no room for here. The connection is a TypeError to the browser, and is said in OneNAS's words
+  const stopped = async (e: unknown): Promise<never> => { await listed(); if (e instanceof TypeError) noAnswer(); throw e; };
   for (const it of items) {
-    // No answer at all (the NAS is restarting, the Wi-Fi dropped) stops this as a sign-in that ran out does, and is said in OneNAS's words
-    const r = await get(`/api/file/${it.id}`).catch(async () => { await listed(); return noAnswer(); });
+    const r = await get(`/api/file/${it.id}`).catch(stopped);
     if (r.status === 401) { await listed(); await toSignIn(r); return; }
     if (!r.ok) continue;
-    await c.put(`/api/file/${it.id}`, r);
+    await c.put(`/api/file/${it.id}`, r).catch(stopped);
     const t = await get(`/api/thumb/${it.id}`).catch(() => null);
-    if (t?.ok) await c.put(`/api/thumb/${it.id}`, t);
+    if (t?.ok) await c.put(`/api/thumb/${it.id}`, t).catch(() => { /* the file is here, and is on the list without its picture */ });
     done.push({ id: it.id, name: it.name, kind: it.kind ?? null, size: it.size ?? null, at: new Date().toISOString() });
   }
   await listed();

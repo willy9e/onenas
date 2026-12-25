@@ -132,7 +132,7 @@ export async function sendAsk(text: string) {
     else {
       const rd = need(r.body, "The answer").getReader(), dec = new TextDecoder(); let buf = "";
       for (;;) {
-        const { value, done } = await rd.read(); if (done) break;
+        const { value, done } = await rd.read().catch(noAnswer); if (done) break;      // it can also break off halfway: writing one takes a while
         buf += dec.decode(value, { stream: true }); let i;
         while ((i = buf.indexOf("\n")) >= 0) {
           const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line.trim()) continue;
