@@ -13,6 +13,7 @@ can be undone.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import hashlib
@@ -23,6 +24,7 @@ import os
 import secrets
 import tempfile
 import time
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ import requests
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from onenas import accounts, activity, addon_services, config, db, extract, intake, organize, versions
 
@@ -262,6 +265,26 @@ def save_bytes(conn, item_id: int, data: bytes, who: str = "") -> str:
     return it["path"]
 
 
+# One save of a document at a time, in the order the server reported them: the last to come is the newest, however
+# long the one before it takes. (A document's turn is kept for as long as a save of it is waited for.)
+_saving: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def _save_edited(item_id: int, url: str, who: str) -> bool:
+    """Fetch the document the server has saved and write it over the original. False when either didn't work out."""
+    try:
+        content = _fetch_edited(url)
+    except requests.RequestException as e:
+        log.warning("couldn't fetch the edited file: %s", e)
+        return False
+    with db.connect() as c:
+        try:
+            save_bytes(c, item_id, content, who=who)
+        except OSError:
+            return False
+    return True
+
+
 @router.post("/docedit/save/{item_id}")
 async def callback(item_id: int, request: Request, k: str = "", u: int = 0, s: str = ""):
     """The server's report on an open file. Status 2 (everyone closed it) and 6 (saved while open)
@@ -280,16 +303,11 @@ async def callback(item_id: int, request: Request, k: str = "", u: int = 0, s: s
         raise HTTPException(403, "wrong document")
     st = int(data.get("status") or 0)
     if st in (2, 6) and data.get("url"):
-        try:
-            content = _fetch_edited(str(data["url"]))
-        except requests.RequestException as e:
-            log.warning("couldn't fetch the edited file: %s", e)
-            return JSONResponse({"error": 1})
         users = ", ".join(str(x) for x in (data.get("users") or []))
-        with db.connect() as c:
-            try:
-                save_bytes(c, item_id, content, who=users)
-            except OSError:
+        turn = _saving.get(item_id) or _saving.setdefault(item_id, asyncio.Lock())
+        async with turn:
+            # Not here, where every request of everybody's is answered from: the server may take two minutes over the file
+            if not await run_in_threadpool(_save_edited, item_id, str(data["url"]), users):
                 return JSONResponse({"error": 1})            # the editor tells whoever has it open
     return {"error": 0}
 
@@ -357,7 +375,6 @@ async def proxy(rest: str, request: Request):
     if ".." in rest.split("/"):
         raise HTTPException(400, "bad path")
     body = await request.body() if request.method in ("POST", "PUT") else None
-    from starlette.concurrency import run_in_threadpool
     try:
         r = await run_in_threadpool(lambda: requests.request(
             request.method, f"{DS}/{rest}", params=list(request.query_params.multi_items()), headers=_fwd_headers(request),
@@ -387,7 +404,6 @@ async def proxy_ws(ws: WebSocket, rest: str):
     hdrs = {"X-Forwarded-Host": ws.headers.get("host", ""), "X-Forwarded-Proto": "https" if ws.url.scheme == "wss" else "http",
             "X-Forwarded-Prefix": PREFIX}
     await ws.accept()
-    import asyncio
     try:
         async with connect(target, additional_headers=hdrs, max_size=None, open_timeout=10) as up:
             async def down():

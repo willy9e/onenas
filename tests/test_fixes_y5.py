@@ -1,8 +1,12 @@
 """Fixes to Ask, to changes made by asking, and to the add-ons' own server code: what saving the emergency binder does
 to its folder, the time a total is asked for, the folder a move is asked into, and what the AI page and the document
 editor say and send."""
+import asyncio
+import gc
 import json
 import os
+import threading
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -445,3 +449,121 @@ def test_a_document_on_its_way_to_the_editor_isnt_to_be_kept(ed):
     r = ed.get(cfg["document"]["url"].replace(docedit.SELF, ""))
     assert (r.status_code, r.content) == (200, b"PK the plan") and 'filename="plan.docx"' in r.headers["content-disposition"]
     assert r.headers.get("cache-control") == "private, no-store"
+
+
+def _report(cfg, name):
+    """What the editor's server tells OneNAS when a document it has open was saved, and where: the edited file is to be
+    fetched from it under this name."""
+    from addon_docedit import docedit
+    said = {"key": cfg["document"]["key"], "status": 6, "url": f"http://x/office/cache/files/{name}", "users": ["owner"]}
+    return cfg["editorConfig"]["callbackUrl"].replace(docedit.SELF, ""), {**said, "token": docedit.jwt_sign(said)}
+
+
+class _Loop:
+    """The NAS's one loop, for requests made while others are still being answered. The suite's own client waits for
+    each answer before it sends the next request."""
+    def __init__(self, ed):
+        self.cookie = "; ".join(f"{c.name}={c.value}" for c in ed.cookies.jar)
+
+    async def ask(self, method, path, body=None):
+        """One request, as the web server hands it to OneNAS: (the answer's status, what it says)."""
+        from onenas import api
+        path, _, query = path.partition("?")
+        sent = [{"type": "http.request", "body": json.dumps(body).encode() if body is not None else b"", "more_body": False}]
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http", "path": path, "raw_path": path.encode(),
+                 "query_string": query.encode(), "root_path": "", "client": ("testclient", 50000), "server": ("testserver", 80),
+                 "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"), (b"content-length", str(len(sent[0]["body"])).encode()),
+                             (b"cookie", self.cookie.encode())]}
+        reply = {"body": b""}
+
+        async def receive():
+            if sent:
+                return sent.pop()
+            await asyncio.Event().wait()            # nothing more comes, and nobody hangs up
+
+        async def send(msg):
+            if msg["type"] == "http.response.start":
+                reply["status"] = msg["status"]
+            elif msg["type"] == "http.response.body":
+                reply["body"] += msg.get("body", b"")
+        await api.app(scope, receive, send)
+        return reply["status"], json.loads(reply["body"])
+
+
+def _kept(ed, item_id):
+    """What a file held before, by its earlier versions."""
+    return sorted(ed.get(f"/api/items/{item_id}/versions/{v['id']}/file").content for v in _ok(ed.get(f"/api/items/{item_id}/versions")))
+
+
+def test_pages_are_answered_while_the_editor_saves_a_document(ed, monkeypatch):
+    """OneNAS fetched the edited document from the editor's server, and wrote it, in the one place where every request is
+    answered from. Until that was done, up to two minutes with a server slow to answer, nobody's page got anything."""
+    from addon_docedit import docedit
+    doc = _file("Docs/plan.txt", b"first draft")
+    link, report = _report(_ok(ed.get(f"/api/docedit/config/{doc}"))["config"], "out.txt")
+    order, begun, answered = [], threading.Event(), threading.Event()
+
+    def slow(url):
+        begun.set()
+        answered.wait(3)                # the server takes its time over the file: here, until somebody else has an answer
+        order.append("the document came")
+        return b"second draft"
+    monkeypatch.setattr(docedit, "_fetch_edited", slow)
+
+    async def both(nas):
+        saving = asyncio.create_task(nas.ask("POST", link, report))
+        while not begun.is_set():
+            await asyncio.sleep(0.01)
+        page = await nas.ask("GET", "/api/me")
+        order.append("a page was answered")
+        answered.set()
+        return page[0], await saving, _read("Docs/plan.txt")                # the editor is told once it's saved, not before
+    assert asyncio.run(both(_Loop(ed))) == (200, (200, {"error": 0}), b"second draft")
+    assert order == ["a page was answered", "the document came"]
+
+
+def test_two_saves_of_a_document_are_written_in_the_order_they_came(ed, monkeypatch):
+    """The later one may be fetched sooner than the one before it. Written first, it would be written over by the older."""
+    from addon_docedit import docedit
+    doc = _file("Docs/plan.txt", b"first draft")
+    cfg = _ok(ed.get(f"/api/docedit/config/{doc}"))["config"]
+    (link, first), (_, second) = _report(cfg, "first.txt"), _report(cfg, "second.txt")
+    fetched, sent = [], threading.Event()
+
+    def fetch(url):
+        name = url.rsplit("/", 1)[1]
+        fetched.append(name)
+        if name == "first.txt":         # slow, this once: the next report has long come when it's here
+            sent.wait(3)
+            time.sleep(0.3)
+        return {"first.txt": b"second draft", "second.txt": b"third draft"}[name]
+    monkeypatch.setattr(docedit, "_fetch_edited", fetch)
+
+    async def both(nas):
+        one = asyncio.create_task(nas.ask("POST", link, first))
+        while not fetched:
+            await asyncio.sleep(0.01)
+        two = asyncio.create_task(nas.ask("POST", link, second))
+        await asyncio.sleep(0.1)
+        sent.set()
+        return await one, await two
+    assert asyncio.run(both(_Loop(ed))) == ((200, {"error": 0}), (200, {"error": 0}))
+    assert fetched == ["first.txt", "second.txt"] and _read("Docs/plan.txt") == b"third draft"
+    assert _kept(ed, doc) == [b"first draft", b"second draft"]
+
+
+def test_the_editor_is_told_when_its_document_couldnt_be_fetched(ed, monkeypatch):
+    """As it was: "error 1" makes the editor say that it couldn't save, and the next save is taken as any other."""
+    import requests
+    from addon_docedit import docedit
+    doc = _file("Docs/plan.txt", b"first draft")
+    link, report = _report(_ok(ed.get(f"/api/docedit/config/{doc}"))["config"], "out.txt")
+
+    def away(url):
+        raise requests.ConnectionError("the editor's server doesn't answer")
+    monkeypatch.setattr(docedit, "_fetch_edited", away)
+    assert _ok(ed.post(link, json=report)) == {"error": 1} and _read("Docs/plan.txt") == b"first draft" and _kept(ed, doc) == []
+    monkeypatch.setattr(docedit, "_fetch_edited", lambda url: b"second draft")
+    assert _ok(ed.post(link, json=report)) == {"error": 0} and _read("Docs/plan.txt") == b"second draft" and _kept(ed, doc) == [b"first draft"]
+    gc.collect()
+    assert not docedit._saving                                              # nothing is kept of a document nobody is saving
