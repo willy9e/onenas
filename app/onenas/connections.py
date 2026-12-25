@@ -166,9 +166,15 @@ def notify_test():
     if not notify.enabled():
         raise HTTPException(400, "Pick a service and fill in its details, then Save, first.")
     try:
-        notify.send("OneNAS test", "Notifications are working. You'll get alerts and a daily summary here.", "", "test")
+        went = notify.send("OneNAS test", "Notifications are working. You'll get alerts and a daily summary here.", "", "test")
     except notify.NotifyError as e:
         return {"ok": False, "message": str(e)}
+    got, missed = [n for n, why in went if not why], [(n, why) for n, why in went if why]
+    if missed:
+        # One of several places didn't get it. That was only in the log, and the answer was "Sent": somebody who has just
+        # added a second place presses this to see whether it works
+        return {"ok": True, "message": f"Sent to {', '.join(got[:-1])}{' and ' if got[1:] else ''}{got[-1]}. "
+                + " ".join(f"Not sent to {n}: {why.rstrip('.')}." for n, why in missed), "failed": [n for n, _ in missed]}
     return {"ok": True, "message": "Sent. Check your phone."}
 
 

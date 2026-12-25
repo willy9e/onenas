@@ -456,3 +456,36 @@ def test_a_daily_summary_that_still_waits_makes_way_for_the_next_days(cl, monkey
     n, came = _round(at.replace(hour=8) + timedelta(days=2))
     assert n == 4 and [t for t, _ in came].count("OneNAS daily summary") == 1
     assert [m for t, m in came if t == "OneNAS daily summary" and "couldn't be sent" in m] == []
+
+
+# ---------------------------------------------------------------- the test of the places for alerts
+def test_the_test_says_which_place_didnt_get_it(cl, monkeypatch):
+    """With a second place added, "Send a test" answered "Sent. Check your phone." also when one of the two didn't get the
+    test. Which one failed was only in the log, so a place that doesn't work went unnoticed."""
+    from onenas import mailer
+    _put_back(monkeypatch, *ALERTS)
+    HOOKS.clear()
+    away = "Couldn't reach the notification service (ConnectionError)"
+    _place(cl, BACK, ntfy_url="http://127.0.0.1:9/my-topic")            # the webhook works; nothing listens where the ntfy topic is
+    r = cl.post("/api/notify/test").json()
+    assert [h[0] for h in HOOKS] == ["/hook"]
+    assert r == {"ok": True, "message": f"Sent to the webhook. Not sent to ntfy: {away}.", "failed": ["ntfy"]}
+    # two of a kind: the one under "Also send the same alerts to" is the second
+    assert cl.put("/api/settings", json={"notify_provider": "ntfy", "notify_url": "http://127.0.0.1:8777/ntfy/alerts"}).status_code == 200
+    r = cl.post("/api/notify/test").json()
+    assert r == {"ok": True, "message": f"Sent to the first ntfy topic. Not sent to the second ntfy topic: {away}.", "failed": ["the second ntfy topic"]}
+    # three places, and the one in the middle is away
+    monkeypatch.setattr(mailer, "ready", lambda: True)
+    monkeypatch.setattr(mailer, "send", lambda to, subject, text: None)
+    assert cl.put("/api/settings", json={"notify_provider": "webhook", "notify_url": BACK, "notify_email": "me@example.com"}).status_code == 200
+    r = cl.post("/api/notify/test").json()
+    assert r == {"ok": True, "message": f"Sent to the webhook and email. Not sent to ntfy: {away}.", "failed": ["ntfy"]}
+    # all of them got it, or none: as it was
+    assert cl.put("/api/settings", json={"ntfy_url": "http://127.0.0.1:8777/ntfy/too", "notify_email": ""}).status_code == 200
+    assert cl.post("/api/notify/test").json() == {"ok": True, "message": "Sent. Check your phone."}
+    assert cl.put("/api/settings", json={"notify_url": AWAY, "ntfy_url": "http://127.0.0.1:9/too"}).status_code == 200
+    assert cl.post("/api/notify/test").json() == {"ok": False, "message": f"webhook: {away}; ntfy: {away}"}
+    # the page: no tick beside "Not sent to ntfy", which is all that many would read
+    says = _src("connections.ts")
+    says = says[says.index("const answer = (t: TestResult, where: string)"):]
+    assert "if (at) at.innerHTML = t.ok && !t.failed?.length ? `✓ ${esc(t.message)}` : `<span class=\"err\">${esc(t.message)}</span>`;" in says[:says.index("\n};\n")]

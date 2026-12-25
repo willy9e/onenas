@@ -62,21 +62,34 @@ def _link(path=""):
     return f"{config.ONENAS_URL}/{path.lstrip('/')}" if config.ONENAS_URL else None
 
 
-def send(title, body, path="", event="test", priority="default"):
-    """Send one message to every place set up (channels()). Raises NotifyError if none got it;
-    one that fails while another works is logged, not raised."""
+NAMES = {"ntfy": "ntfy", "pushover": "Pushover", "telegram": "Telegram", "webhook": "the webhook", "email": "email"}
+
+
+def names(chans) -> list[str]:
+    """What each place is called in a sentence. Of two of a kind, the second is the one under "Also send the same alerts to"."""
+    kinds = [ch[0] for ch in chans]
+    return [NAMES[k] if kinds.count(k) == 1 else f"the {'second' if k in kinds[:n] else 'first'} {NAMES[k]} {'topic' if k == 'ntfy' else 'key'}"
+            for n, k in enumerate(kinds)]
+
+
+def send(title, body, path="", event="test", priority="default") -> list[tuple[str, str]]:
+    """Send one message to every place set up (channels()). Raises NotifyError if none got it; one that fails while
+    another works is logged, not raised. Hands back how it went at each, for whoever can say so: (the place's name, why
+    it didn't get it or "")."""
     chans = channels()
     if not chans:
         raise NotifyError("Notifications are off")
-    errors = []
-    for ch in chans:
+    went = []
+    for ch, name in zip(chans, names(chans)):
         try:
             _send_one(ch, title, body, _link(path), event, priority)
+            went.append((name, ""))
         except NotifyError as e:
-            errors.append(f"{ch[3]}: {e}")
+            went.append((name, str(e) or "it couldn't be sent"))
             log.warning("alert not sent to %s: %s", ch[3], e)
-    if len(errors) == len(chans):
-        raise NotifyError("; ".join(errors))
+    if all(why for _, why in went):
+        raise NotifyError("; ".join(f"{ch[3]}: {why}" for ch, (_, why) in zip(chans, went)))
+    return went
 
 
 def _send_one(ch, title, body, url, event, priority):

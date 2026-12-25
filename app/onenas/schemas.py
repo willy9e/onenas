@@ -1035,6 +1035,7 @@ class TestResult(TypedDict):
     ok: bool
     message: str
     models: NotRequired[list[str]]  # the AI test: the models on that computer
+    failed: NotRequired[list[str]]  # the test of the places for alerts: those that didn't get it, while another did
 
 
 # ---------------------------------------------------------------- analytics
@@ -1858,6 +1859,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("PUT", "/api/accounts/{uid}/prefs"): Prefs,
     ("GET", "/api/drives/{key}"): DriveDetail,
     ("POST", "/api/setup/test"): TestResult,
+    ("POST", "/api/notify/test"): TestResult,
     ("GET", "/api/analytics"): Analytics,
     ("GET", "/api/music/playlists"): list[Playlist],
     ("GET", "/api/music/playlists/{pid}"): PlaylistDetail,

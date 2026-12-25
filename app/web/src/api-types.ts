@@ -1049,6 +1049,7 @@ export interface TestResult {
   ok: boolean;
   message: string;
   models?: string[];
+  failed?: string[];
 }
 
 export interface FoundBackup {

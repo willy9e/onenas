@@ -106,7 +106,8 @@ export const failed = (e: unknown): TestResult => ({ ok: false, message: errText
 /** A test's answer, beside its button. Some take a minute: when another page is open by then, it comes as a message. */
 const answer = (t: TestResult, where: string) => {
   const at = $maybe(where);
-  if (at) at.innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+  // "Sent to one place, not sent to the other" gets no tick: the tick is all that many would read
+  if (at) at.innerHTML = t.ok && !t.failed?.length ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
   else toast(t.ok ? t.message : `The test failed: ${t.message}`, 5000);
 };
 
