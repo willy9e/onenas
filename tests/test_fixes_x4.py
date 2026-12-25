@@ -1030,8 +1030,9 @@ def test_a_file_thats_still_on_its_way_in_isnt_copied_off_site(cl, monkeypatch, 
     monkeypatch.setenv("OFFSITE_TEST_DIR", str(tmp_path_factory.mktemp("remote")))
     assert cl.put("/api/settings", json={"offsite_kind": "s3", "offsite_bucket": "b", "offsite_key_id": "a made-up key", "offsite_secret": "a made-up secret",
                                          "offsite_passphrase": "a long passphrase", "files_offsite": "In"}).status_code == 200
-    own = ["a.txt", "Sub/b.txt", "Sub/.hidden", "my.onenas-notes.txt"]
-    for rel in (*own, ".onenas-upload-k3j", "Sub/.onenas-import", "Sub/.onenas-move-1/Box/c.txt", "_to_delete/d.txt"):
+    # a folder called _to_delete inside a chosen folder is yours and goes along: the Trash is the one at the top of the NAS
+    own = ["a.txt", "Sub/b.txt", "Sub/.hidden", "my.onenas-notes.txt", "_to_delete/d.txt"]
+    for rel in (*own, ".onenas-upload-k3j", "Sub/.onenas-import", "Sub/.onenas-move-1/Box/c.txt"):
         _write(f"In/{rel}")
     copied = []
 
