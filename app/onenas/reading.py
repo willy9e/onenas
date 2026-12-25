@@ -405,7 +405,7 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
                  (result["summary"], result["category"], result["tags"], str(vec) if vec else None,
                   *[result.get(f) for f in DETAIL_FIELDS], "ai" if a or (label and had_ai) else "rules", item["id"]))
     seen = {**item, **{f: result.get(f) for f in ("doc_date", "correspondent", "doc_type", "title")}}
-    if tidy.wanted(seen) and tidy.is_junk(result.get("suggested_name") or item["name"]):
+    if tidy.wanted(seen) and tidy.is_junk(organize.with_ending(result.get("suggested_name") or item["name"], item["name"])):
         result["suggested_name"] = tidy.tidy_name(seen) or ""     # a move keeps a tidy name too
     if not organize.propose(conn, item, result):
         tidy.propose(conn, seen)

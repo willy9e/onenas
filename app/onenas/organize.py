@@ -102,6 +102,21 @@ def cut(text, most):
     return text if len(raw) <= most else raw[:max(most, 0)].decode("utf-8", "ignore")
 
 
+# What a name that's suggested for a file may end with in place of the file's own ending: "bill.docx" for a PDF. Only these are
+# taken for one. Any other dot is part of the name: "Dr. Smith referral", "2024.01 bill", "Receipt from Amazon.com".
+ENDINGS = config.IMAGE_EXT | config.MEDIA_EXT | {".pdf", ".doc", ".docx", ".odt", ".rtf", ".txt", ".md", ".pages", ".xls", ".xlsx", ".csv", ".ods",
+                                                 ".numbers", ".ppt", ".pptx", ".odp", ".key", ".eml", ".msg", ".epub", ".htm", ".html", ".zip"}
+
+
+def with_ending(name, was):
+    """A name suggested for the file that's called `was`, with that file's ending: an AI leaves it out now and then."""
+    own = os.path.splitext(was)[1]
+    if not own or name.lower().endswith(own.lower()):
+        return name
+    stem, other = os.path.splitext(name)
+    return (stem if other.lower() in ENDINGS else name) + own
+
+
 def build_target(item, result):
     folder = picked(result.get("suggested_folder"))
     if not folder:
@@ -110,11 +125,8 @@ def build_target(item, result):
     top = folder.split("/")[0]
     if not os.path.isdir(os.path.join(config.DATA_ROOT, top)):
         return None
-    orig_ext = os.path.splitext(item["name"])[1]
     name = (result.get("suggested_name") or item["name"]).replace("/", "-").replace("\\", "-").strip()
-    name = name.strip(". ") or item["name"]
-    if orig_ext and not name.lower().endswith(orig_ext.lower()):
-        name = os.path.splitext(name)[0] + orig_ext
+    name = with_ending(name.strip(". ") or item["name"], item["name"])
     stem, ext = os.path.splitext(name)
     room = NAME_BYTES - len(ext.encode("utf-8", "surrogatepass"))
     if len(stem.encode("utf-8", "surrogatepass")) > room:           # longer than a disk takes: the move would fail for good
