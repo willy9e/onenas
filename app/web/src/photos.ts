@@ -175,14 +175,15 @@ export async function viewMap(params: Params) {
   else if (layer === "dark") L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> &copy; CARTO' }).addTo(map);
   else L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
   // Pins are little photo thumbnails; a group shows one of its photos with a count badge.
-  const thumbHTML = (src: string, cls: string, veil: boolean, n?: number) => `<div class="mthumb ${cls}${veil ? " veil" : ""}${n ? " stack" : ""}"><img src="${src}" alt="" loading="lazy" onerror="this.remove()">${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
+  const thumbHTML = (src: string | undefined, cls: string, veil: boolean, n?: number) => `<div class="mthumb ${cls}${veil ? " veil" : ""}${n ? " stack" : ""}">${src ? `<img src="${src}" alt="" loading="lazy" onerror="this.remove()">` : ""}${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
   const pin = (src: string, cls: string, veil: boolean) => L.divIcon({ html: thumbHTML(src, cls, veil), className: "mpin", iconSize: [44, 44], iconAnchor: [22, 22], popupAnchor: [0, -20] });
-  const cluster = (cls: string) => L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: pref("map.cluster") ? 60 : 1, disableClusteringAtZoom: pref("map.cluster") ? undefined : 1, chunkedLoading: true, spiderfyDistanceMultiplier: 1.8,
+  // The zoom level grouping ends at is left out when there's none: given as undefined it isn't "none" to the library, and no pin is ever grouped.
+  const cluster = (cls: string) => L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: pref("map.cluster") ? 60 : 1, ...(pref("map.cluster") ? {} : { disableClusteringAtZoom: 1 }), chunkedLoading: true, spiderfyDistanceMultiplier: 1.8,
     iconCreateFunction: c => {
-      // A group shows a photo that isn't blurred, when it has one
-      const all: { options: unknown }[] = c.getAllChildMarkers();
-      const first = (all.find(m => !(m.options as ThumbMarkerOptions).veil) ?? all[0]).options as ThumbMarkerOptions;
-      return L.divIcon({ html: thumbHTML(first.thumb, cls, !!first.veil, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
+      // A group shows a photo that isn't blurred, when it has one. The pin of a trail has no picture, and a group of those hasn't either
+      const all: Partial<ThumbMarkerOptions>[] = c.getAllChildMarkers().map((m: { options: unknown }) => m.options as Partial<ThumbMarkerOptions>);
+      const first = all.find(o => o.thumb && !o.veil) ?? all.find(o => o.thumb);
+      return L.divIcon({ html: thumbHTML(first?.thumb, cls, !!first?.veil, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
     } });
   // A sensitive photo is blurred where the account blurs them: the lists say which ones are. Its pin isn't a
   // .sens, because a click on it has to reach the map and open the pin's card. The picture there is one:

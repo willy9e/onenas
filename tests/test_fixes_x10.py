@@ -35,6 +35,12 @@ def _page(name):
         return f.read()
 
 
+def _static(name):
+    """A file the web app is served with as it is (its styles, the map's library)."""
+    with open(os.path.join(ROOT, "app", "onenas", "static", name), encoding="utf-8") as f:
+        return f.read()
+
+
 def _between(text, start, end):
     """The part of a page from `start` up to the next `end`."""
     at = text.index(start)
@@ -328,3 +334,28 @@ def test_a_file_that_stays_where_it_is_isnt_said_to_be_in_the_trash():
     assert refused and refused.start() < one.index("closePreview()")               # its details stay open
     assert 'r.trashed ? "In the Trash" : ' in one and 'r.trashed ? "In the Trash" : ' in folder and "r.errors[0]" in folder
     assert "r.errors[0]" in some and '"20 or more"' in some
+
+
+# ---------------------------------------------------------------- the Map: pins that are close together
+def test_the_map_groups_nearby_pins():
+    """"Nearby pins: Group them" is on by default and did nothing. The option that switches grouping off from a zoom level on was
+    passed as undefined, and the library asks whether it's null: its highest level became NaN, and every pin stood alone."""
+    assert "null!==this.options.disableClusteringAtZoom&&(e=this.options.disableClusteringAtZoom-1)" in _static("vendor/leaflet/leaflet.markercluster.js")
+    js = _page("photos.ts")
+    assert not re.search(r"disableClusteringAtZoom:[^,}]*undefined", js)
+    assert '...(pref("map.cluster") ? {} : { disableClusteringAtZoom: 1 })' in js
+    # a group shows a photo that isn't blurred when it has one, then any picture; a group of trails has none at all
+    group = _between(js, "iconCreateFunction: c => {", "\n    } });")
+    assert re.search(r"all\.find\(o => o\.thumb && !o\.veil\) \?\? all\.find\(o => o\.thumb\);", group) and "first?.thumb" in group and "first?.veil" in group
+    assert re.search(r"const thumbHTML = \(src: string \| undefined, .*\$\{src \? `<img src=", js)
+
+
+def test_a_pins_picture_fills_its_frame():
+    """Leaflet's own stylesheet sets the width of every picture in a pin to auto. It names a class more than app.css did, so a
+    4:3 photo stuck out of its frame."""
+    def weight(sel):                    # classes, then elements: which of two rules that both fit the browser goes by
+        return len(re.findall(r"\.[\w-]+", sel)), len(re.findall(r"(?:^|\s)[a-z][\w-]*", sel))
+    theirs = re.search(r"([^{}]*leaflet-marker-pane img[^{}]*)\{[^}]*width: auto", _static("vendor/leaflet/leaflet.css"))[1].split(",")
+    theirs = next(s.strip() for s in theirs if "marker-pane img" in s)
+    ours = re.search(r"^([^{}\n]*\.mthumb img)\{width:100%;height:100%", _static("app.css"), re.M)[1]
+    assert weight(ours) > weight(theirs), (ours, theirs)
