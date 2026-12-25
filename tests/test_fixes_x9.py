@@ -599,6 +599,27 @@ def test_only_the_owner_is_sent_to_settings(cl):
     # a damaged file's "See Status" is a link for whoever can open Status, and a tip is about what the account can do
     assert """${mayOpen("status") ? ' <a href="#/status">See Status</a>.' : ""}""" in _src("safety.ts")
     assert '!canManage() && ["ask", "browse", "people"].includes(route)' in _src("tips.ts")
+    # links there, too: in the pop-up with the colors, which every account can open, and in the words about passkeys on "Your account"
+    assert """${meRole() === "owner" ? '<a href="#/settings/appearance">More in Settings</a>' : '<a href="#/me">More in your account</a>'}""" in _src("appearance.ts")
+    keys = next(x for x in _src("security.ts").splitlines() if "Passkeys need OneNAS on an <b>https</b> address" in x)
+    assert keys.index("""${meRole() === "owner" ? '""") < keys.index('<a href="#/addons">') < keys.index(''' : "The owner can give it one ''')
+
+
+def test_a_drive_is_said_to_be_the_owners_to_change(cl, tmp_path, monkeypatch):
+    """An editor who renamed, moved or deleted a drive's folder in Browse was told to change it in Settings, which an editor can't open."""
+    from onenas import config, db
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    (tmp_path / "USB").mkdir(), (tmp_path / "Docs").mkdir()
+    ed = _people(cl)["Ed"]
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/mnt/usb", "name": "USB"}]))
+    said = "That's a drive of its own. The owner can change or remove it in Settings → Drives & folders"
+    for t in (ed, cl):
+        r = t.post("/api/fs/rename", json={"path": "USB", "name": "Stick"})
+        assert (r.status_code, r.json()["detail"]) == (400, said)
+        for r in (t.post("/api/fs/move", json={"folders": ["USB"], "to": "Docs"}), t.post("/api/fs/trash", json={"folders": ["USB"]})):
+            assert r.status_code == 200 and said in r.json()["errors"][0], r.text
+    assert (tmp_path / "USB").is_dir() and not (tmp_path / "Docs" / "USB").exists()
 
 
 # ---------------------------------------------------------------- the second step, on a phone

@@ -1,5 +1,6 @@
 import type { Actions } from "./types";
 import { $, ls, tgt } from "./dom";
+import { meRole } from "./router";
 
 // Any accent color works: tameAccent keeps its hue, fixes its lightness for the mode and caps its
 // chroma (OKLCH), so a loud pick still reads as calm and passes contrast in light and dark.
@@ -68,7 +69,7 @@ export function appearanceHTML(full?: boolean) {
     <h5>Accent color</h5>
     <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
       <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
-    <p class="appear-note">${full ? "Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud color stays calm. Saved in this browser." : `Any color works; OneNAS keeps it calm. <a href="#/settings/appearance">More in Settings</a>`}</p>
+    <p class="appear-note">${full ? "Pick any color. OneNAS keeps its brightness and strength in a range that reads well in light and dark, so even a loud color stays calm. Saved in this browser." : `Any color works; OneNAS keeps it calm. ${meRole() === "owner" ? '<a href="#/settings/appearance">More in Settings</a>' : '<a href="#/me">More in your account</a>'}`}</p>
     ${full ? `<div class="preview"><button class="primary">Approve</button><button>Not now</button><span class="chip">Bills</span><span class="badge" style="background:var(--soft);color:var(--accent);border-radius:99px;padding:1px 8px;font-size:12px;font-weight:600">12</span><a href="javascript:void 0">A link</a></div>` : ""}
   </div>`;
 }

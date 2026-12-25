@@ -37,7 +37,7 @@ def _mv(src: str, dst: str) -> None:
 def _not_drive(c, rel: str) -> None:
     from . import storage
     if any(d["name"] == rel for d in storage.configured(c)):
-        raise HTTPException(400, "That's a drive of its own. Change or remove it in Settings → Drives & folders")
+        raise HTTPException(400, "That's a drive of its own. The owner can change or remove it in Settings → Drives & folders")
 
 def _root():
     return os.path.realpath(config.DATA_ROOT)

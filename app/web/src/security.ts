@@ -104,7 +104,7 @@ export function passkeysHTML() {
       <button class="sm" data-act="pkRemove" data-id="${k.id}">Remove</button></div>`).join("")}</div>` : "";
   return `<div id="pkbox"><p class="small muted">Sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing your password. A passkey also stands in for the two-step code.</p>
     ${list}${p.usable ? `<button class="primary sm" data-act="pkAdd" style="margin-top:10px">Add a passkey on this device</button>`
-      : `<div class="card note small">Passkeys need OneNAS on an <b>https</b> address with a name. You're on <code>${esc(location.host)}</code>. The <a href="#/addons">Remote access add-on</a> gives OneNAS one through Tailscale; open that address, then add a passkey there. <a href="https://github.com/willy9e/onenas#away-from-home" target="_blank" rel="noopener">More about it</a></div>`}</div>`;
+      : `<div class="card note small">Passkeys need OneNAS on an <b>https</b> address with a name. You're on <code>${esc(location.host)}</code>. ${meRole() === "owner" ? 'The <a href="#/addons">Remote access add-on</a> gives OneNAS one through Tailscale; open that address, then add a passkey there.' : "The owner can give it one with the Remote access add-on. Open that address then, and add a passkey there."} <a href="https://github.com/willy9e/onenas#away-from-home" target="_blank" rel="noopener">More about it</a></div>`}</div>`;
 }
 
 export async function pkReload() { S.pk = await api<PasskeyState>("/api/passkeys"); const b = $("#pkbox"); if (b) b.outerHTML = passkeysHTML(); }
