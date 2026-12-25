@@ -64,3 +64,16 @@ def test_a_panel_thats_closed_casts_no_shadow_on_the_page():
         assert "position:fixed" in closed and "box-shadow:" not in closed, panel
         opened = re.search(r"%s\.open\{([^}]*)\}" % re.escape(panel), css)
         assert opened and "transform:none" in opened[1] and "box-shadow:var(--shadow)" in opened[1], panel
+
+
+def test_a_wrong_setting_is_refused_by_the_name_on_the_page(cl):
+    """"bad value for ntfy_url": that's the setting's inner name, which stands on no page of Settings."""
+    r = cl.put("/api/settings", json={"ntfy_url": "my topic", "trash_days": 31})
+    assert (r.status_code, r.json()["detail"]) == (400, "bad value for ntfy_url")          # what the page goes by
+    assert cl.get("/api/settings").json()["values"]["trash_days"] != 31                    # and nothing of it was saved, as it says
+    page = _src("settings.ts")
+    saves = page[page.index("export async function saveSettings("):]
+    saves = saves[:saves.index("\n}\n")]
+    assert "/^bad value for (\\w+)$/" in saves and "bringUp(field)" in saves and "Nothing was saved." in saves
+    # both ways to save go by it
+    assert _src("security.ts").count("saveSettings(") == 2 and '"/api/settings", {' not in _src("security.ts")

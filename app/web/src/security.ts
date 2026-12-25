@@ -1,11 +1,11 @@
 import type { SettingKey } from "./settings-types";
 import type { ActivityState, OffsiteState, PasskeyState, ResetSetup, SecurityState, ShareTarget } from "./state";
-import type { Account, Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, Me, SettingsState, Share } from "./types";
+import type { Account, Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, Me, Share } from "./types";
 import { b64u, unb64u } from "./b64";
 import { $, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, noAnswer, toast } from "./dom";
 import { go, meRole, parseHash, renderNav } from "./router";
 import { followOffsite } from "./offfiles";
-import { SET_SUB, STEP_LABEL, V, WZ, drawPart, settle, viewSettings, wzCollect } from "./settings";
+import { SET_SUB, STEP_LABEL, V, WZ, drawPart, settle, saveSettings, viewSettings, wzCollect } from "./settings";
 import { wireDrag } from "./menu-settings";
 import { signedOut, toSignIn } from "./signed-out";
 import { S, onPage, sameAddress, view } from "./state";
@@ -275,13 +275,13 @@ const emptied = (...boxes: string[]) => { for (const b of boxes) { const i = $ma
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   wzGo: el => go(parseHash().route, {}, el.dataset.to),
-  wzSaveQuiet: async () => { const vals = wzCollect(); if (Object.keys(vals).length) S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals }); },
+  wzSaveQuiet: () => saveSettings(wzCollect()),
   wzSave: el => guard(async () => {
     const here = sameAddress(), vals = wzCollect();
     const p0 = $maybe<HTMLInputElement>("#pw0")?.value || "", p1 = $maybe<HTMLInputElement>("#pw1")?.value || "", p2 = $maybe<HTMLInputElement>("#pw2")?.value || "";
     if (p1 && p1 !== p2) throw new Error("The new passwords don't match");
     if (p1 && !p0) throw new Error("Enter your current password to change it");
-    if (Object.keys(vals).length) S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals });
+    await saveSettings(vals);
     await saveDrivesIfChanged();
     if (p1) { await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } }); emptied("#pw0", "#pw1", "#pw2"); toast("Password changed. Other browsers are signed out.", 4000); }
     S.cfg = await api("/api/config"); renderNav(parseHash().route);

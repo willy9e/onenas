@@ -79,7 +79,11 @@ export function showField(part: string, label: string) {
   const sec = $maybe(`#ws-${part}`); if (!sec) return;
   const own = (e: Element) => { const c = e.cloneNode(true) as Element; c.querySelectorAll(".chip").forEach(x => x.remove()); return (c.textContent ?? "").replace(/\s+/g, " ").trim(); };
   const el = [...sec.querySelectorAll<HTMLElement>(".field > label, h3, h4, summary")].find(e => own(e) === label);
-  const box = el?.closest<HTMLElement>(".field") ?? el ?? sec;
+  bringUp(el?.closest<HTMLElement>(".field") ?? el ?? sec, !!el);
+}
+
+/** Bring a part of the page into sight, out of "More options" when it's in there, and point it out for a moment */
+export function bringUp(box: HTMLElement, one = true) {
   for (let p: HTMLElement | null = box; p; p = p.parentElement) if (p instanceof HTMLDetailsElement) p.open = true;
-  setTimeout(() => { box.scrollIntoView({ block: el ? "center" : "start" }); if (el) { box.classList.add("found"); setTimeout(() => box.classList.remove("found"), 2600); } }, 40);
+  setTimeout(() => { box.scrollIntoView({ block: one ? "center" : "start" }); if (one) { box.classList.add("found"); setTimeout(() => box.classList.remove("found"), 2600); } }, 40);
 }

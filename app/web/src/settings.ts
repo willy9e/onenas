@@ -6,7 +6,7 @@ import type { SecretSetting, SettingKey, SettingValues } from "./settings-types"
 import type { Account, Actions, Backups, DriveHealth, FilesOffsite, Params, Rule, SettingsState, Share, TestResult } from "./types";
 import { appearanceHTML } from "./appearance";
 import { alertsHTML, cloudHTML, connectHTML, failed } from "./connections";
-import { $, $$, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
+import { $, $$, $maybe, api, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { parseHash } from "./router";
 import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
 import { S, onPage, view } from "./state";
@@ -19,7 +19,7 @@ import { pollUpdate, updatesHTML, watchSystem } from "./updates";
 import { drivesHTML, loadStorage } from "./storage";
 import { loadTarget, lockSensitiveHTML, menuHTML, pagesWrapHTML, wireDrag } from "./menu-settings";
 import { pagesHTML, sectionHTML } from "./prefs";
-import { closeFound, searchBoxHTML, showField, tuck, wireSearch } from "./settings-search";
+import { bringUp, closeFound, searchBoxHTML, showField, tuck, wireSearch } from "./settings-search";
 
 // One line under each page's title in Settings
 export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "What OneNAS recognizes by itself: what files are about, and who and what is in photos.",
@@ -347,6 +347,18 @@ export function wzCollect() {
     o[el.dataset.k as SettingKey] = v;
   });
   return o;
+}
+
+/** Save what the page holds. A value the NAS can't use is refused with the setting's inner name ("bad value for reset_email"),
+ *  which stands on no page: the name beside its box is said instead, and the box is brought into sight. */
+export async function saveSettings(vals: ReturnType<typeof wzCollect>) {
+  if (!Object.keys(vals).length) return;
+  try { S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals }); }
+  catch (e) {
+    const key = /^bad value for (\w+)$/.exec(errText(e))?.[1], field = key && $maybe(`#wz [data-k="${key}"]`)?.closest<HTMLElement>(".field"), name = field && field.querySelector("label")?.textContent?.trim();
+    if (!field || !name) throw e;
+    bringUp(field); throw new Error(`OneNAS can't use what's in “${name}”. Nothing was saved.`);
+  }
 }
 
 export async function doneChecks() {
