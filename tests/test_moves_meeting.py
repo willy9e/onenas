@@ -64,6 +64,118 @@ def test_the_database_goes_away_before_it_has_moved(nas, other, monkeypatch, kin
     _settled(nas, way, known, "", False)
 
 
+def _cut():
+    """All connections to the database are gone, and what they had locked isn't any more."""
+    from onenas import db
+    with db._open() as c:
+        c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()")
+
+
+def _cut_as(m, name, meanwhile):
+    """They're cut as it comes to `name` first, and somebody else does something right then. Whether it did."""
+    from onenas import organize
+    real, cut = getattr(organize, name), []
+
+    def held(*a, **k):
+        if not cut:
+            cut.append(1)
+            _cut()
+            meanwhile()
+        return real(*a, **k)
+    m.setattr(organize, name, held)
+    return cut
+
+
+@pytest.mark.parametrize("act", ["a file", "a folder", "trashed", "a folder trashed", "put back", "undone"])
+def test_the_others_go_on_with_it_before_the_database_is_back(nas, other, monkeypatch, act):
+    """The connection is cut when it has just moved. The other container has something to do at that place: it takes the move for one that
+    was cut short, records it, and goes on, so that the file is somewhere else again. Who had moved it had a connection again a second later,
+    and wrote down where it had put it. No file was there, and what was known about it was forgotten."""
+    i = _known("C/Box/x.jpg")
+    known = _about(i)
+    os.makedirs(_full("C/To"))
+    if act == "put back":
+        _trash(nas, folders=["C/Box"])
+    if act == "undone":
+        assert nas.post("/api/fs/move", json={"item_ids": [i], "to": "C/To"}).json()["moved"] == 1
+    named = lambda path: f"cl.post('/api/fs/rename', json={{'path': '{path}', 'name': 'Case'}})"
+    back = lambda path: f"cl.post('/api/trash/restore', json={{'paths': ['_to_delete/{path}']}})"
+    url, body, then, now = {
+        "a file": ("/api/fs/move", {"item_ids": [i], "to": "C/To"}, named("C/To"), "C/Case/x.jpg"),
+        "a folder": ("/api/fs/move", {"folders": ["C/Box"], "to": "C/To"}, named("C/To/Box"), "C/To/Case/x.jpg"),
+        "trashed": ("/api/fs/trash", {"item_ids": [i]}, back("C/Box/x.jpg"), "C/Box/x.jpg"),
+        "a folder trashed": ("/api/fs/trash", {"folders": ["C/Box"]}, back("C/Box"), "C/Box/x.jpg"),
+        "put back": ("/api/trash/restore", {"paths": ["_to_delete/C/Box"]}, named("C/Box"), "C/Case/x.jpg"),
+        "undone": (f"/api/moves/{_move_id()}/undo", {}, named("C/Box"), "C/Case/x.jpg")}[act]
+    with monkeypatch.context() as m:
+        cut = _cut_as(m, "_record", lambda: elsewhere(other, nas, then))
+        with contextlib.suppress(Exception):        # the page may say that something went wrong
+            nas.post(url, json=body)
+    assert cut
+    _settle(monkeypatch)
+    assert _places()[0][b"what C/Box/x.jpg holds"] == [now] and _at(now) == i and _about(i) == known
+    assert _kept() == [] and _rows("SELECT * FROM moving") == []
+
+
+def test_a_private_folder_gets_its_name_once(nas, other, monkeypatch):
+    """As above. Done twice, what others may see of it was taken for something about an earlier folder of that name."""
+    uid, eva = _account(nas, "Dora"), _account(nas, "Eva")
+    i = _known("Users/Dora/Letters/a.jpg")
+    _run("INSERT INTO folder_shares (path, user_id, from_who) VALUES ('Users/Dora/Letters', %s, %s)", eva, f"user:{uid}")
+    with monkeypatch.context() as m:
+        cut = _cut_as(m, "_record", lambda: elsewhere(other, nas, "organize.recover(c)"))
+        with contextlib.suppress(Exception):
+            nas.put(f"/api/accounts/{uid}", json={"name": "Dorian"})
+    assert cut
+    _settle(monkeypatch)
+    assert _at("Users/Dorian/Letters/a.jpg") == i and _rows("SELECT path FROM folder_shares WHERE user_id = %s", eva) == [{"path": "Users/Dorian/Letters"}]
+
+
+def test_what_waits_for_a_folders_files_is_there_when_its_recorded_twice(nas, other, monkeypatch):
+    """A folder is only just back from the Trash and goes on to another drive. The connection is cut as its originals go, and the other
+    container records what there's to see of it. So what's known about its files was at the new place already, and was taken for something
+    long gone there."""
+    from onenas import files, organize
+    ids = [_known(f"C/Box/{n}.jpg") for n in "xy"]
+    known = {i: _about(i) for i in ids}
+    _trash(nas, folders=["C/Box"])
+    with monkeypatch.context() as m:
+        m.setattr(organize, "put_back", lambda *a, **k: 0)
+        assert nas.post("/api/trash/restore", json={"paths": ["_to_delete/C/Box"]}).json()["restored"] == 1
+        cut = _cut_as(m, "_take_away", lambda: elsewhere(other, nas, "organize.put_back = lambda *a, **k: 0; organize.recover(c)"))
+        with contextlib.suppress(Exception):
+            nas.post("/api/fs/move", json={"folders": ["C/Box"], "to": DISK})
+    assert cut and sorted(_kept()) == [f"{DISK}/Box/x.jpg", f"{DISK}/Box/y.jpg"]
+    files._finish()
+    _settle(monkeypatch)
+    assert [_at(f"{DISK}/Box/{n}.jpg") for n in "xy"] == ids and {i: _about(i) for i in ids} == known and _kept() == []
+
+
+def test_it_goes_right_after_somebody_saw_that_it_hadnt(nas, monkeypatch):
+    """The connection was cut before it moved, so another one looks what became of it: nothing yet. It goes then, and is recorded, and that
+    other one calls it off. What was known about a file in the Trash was taken to its old place with that, where there was none."""
+    from onenas import db, organize
+    i = _known("C/Box/x.jpg")
+    known = _about(i)
+    hold = Hold(monkeypatch, organize, "_transfer", lambda *a: True)
+    one = threading.Thread(target=_trash, args=(nas, i))
+    one.start()
+    assert hold.came.wait(30)
+    real = organize._call_off
+
+    def off(*a):
+        hold.on.set()
+        one.join(60)
+        real(*a)
+    with db.connect() as c, monkeypatch.context() as m:
+        [note] = _rows("SELECT * FROM moving")
+        m.setattr(organize, "_call_off", off)
+        organize._settle(c, dict(note, cut=True), set(), False)
+    _settle(monkeypatch)
+    assert _kept() == ["_to_delete/C/Box/x.jpg"] and _places()[0][b"what C/Box/x.jpg holds"] == _kept()
+    assert nas.post("/api/trash/restore", json={"paths": _kept()}).json()["restored"] == 1 and _at("C/Box/x.jpg") == i and _about(i) == known
+
+
 @pytest.mark.parametrize("kind", ["put_back", "folder_put_back", "folder_trash_undone"])
 def test_what_is_kept_couldnt_go_ahead(nas, monkeypatch, kind):
     """The database had something else to do there, and says no to that alone. The file has come out of the Trash all the same."""
