@@ -697,3 +697,18 @@ UPDATE items SET status = 'extracted', error = NULL, tries = 0 WHERE status = 'e
 
 -- 0.23.18: who put a file in an album (empty: the album's owner), so it leaves when they may no longer see it
 ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;
+
+-- 0.23.18: moves being done right now (organize.py): written before a file moves and cleared when it's recorded,
+-- so one that a crash cut short can be settled
+CREATE TABLE IF NOT EXISTS moving (
+    id             SERIAL PRIMARY KEY,
+    what           TEXT NOT NULL,        -- how to record it: organize.DID, or 'original'
+    from_path      TEXT NOT NULL,
+    to_path        TEXT NOT NULL,
+    item_id        BIGINT,
+    suggestion_id  BIGINT,
+    ref            BIGINT,               -- the move it undoes, or the conversion it takes back
+    batch          TEXT,
+    target         TEXT,                 -- 'original': where its replacement goes
+    started_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);

@@ -4,7 +4,7 @@ Nothing here deletes straight away: "delete" moves into _to_delete/<original pat
 duplicates and undone conversions already go. The Trash lists what's there, puts things back where
 they were, and empties itself after Trash days (Settings → Rules; 0 keeps everything). Emptying
 by hand asks first. Every move is recorded, so History can undo it too."""
-import errno
+import logging
 import os
 import posixpath
 import shutil
@@ -17,6 +17,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from . import accounts, activity, config, db, locked, organize
 
+log = logging.getLogger("onenas.files")
 router = APIRouter()
 TRASH = organize.QUARANTINE
 MAX_UPLOAD = 20 * 1024 ** 3                      # 20 GB a file
@@ -24,20 +25,18 @@ BAD_NAME = set('\\/:*?"<>|')
 
 
 
-def _mv(src: str, dst: str) -> None:
-    """Move, also between volumes (another drive indexed as a folder of its own)."""
-    try:
-        os.rename(src, dst)
-    except OSError as e:
-        if e.errno != errno.EXDEV:
-            raise
-        shutil.move(src, dst)
-
-
 def _not_drive(c, rel: str) -> None:
     from . import storage
     if any(d["name"] == rel for d in storage.configured(c)):
         raise HTTPException(400, "That's a drive of its own. Change or remove it in Settings → Drives & folders")
+
+
+def _moved(c, rel: str, to: str, what: str, unique: bool = False, item_id: int | None = None) -> str:
+    try:
+        return organize.move(c, rel, to, what, unique=unique, item_id=item_id)
+    except (organize.MoveError, OSError) as e:
+        raise HTTPException(409, f"{rel}: {e}")
+
 
 def _root():
     return os.path.realpath(config.DATA_ROOT)
@@ -90,13 +89,6 @@ def _like(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _move_folder_rows(conn, old, new):
-    """Folder moved on disk: move its files in the index too, keeping their ids (and everything linked)."""
-    like = old.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
-    conn.execute("UPDATE items SET path = %s || substr(path, %s), updated_at = now() WHERE path LIKE %s",
-                 (new, len(old) + 1, like))
-
-
 # ---------------------------------------------------------------- Browse
 @router.post("/api/fs/folder")
 def new_folder(request: Request, body: dict = Body(...)):
@@ -127,9 +119,7 @@ def rename(request: Request, body: dict = Body(...)):
             dst = posixpath.join(posixpath.dirname(rel), name)
             if os.path.exists(os.path.join(_root(), dst)):
                 raise HTTPException(409, "There's already something with that name here")
-            final = organize._move(rel, dst)
-            c.execute("UPDATE items SET path = %s, name = %s, updated_at = now() WHERE id = %s", (final, os.path.basename(final), it["id"]))
-            c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (it["id"], rel, final))
+            final = _moved(c, rel, dst, "file", item_id=it["id"])
         else:
             rel, full = _abs(body.get("path"))
             if not rel or not os.path.isdir(full):
@@ -141,8 +131,7 @@ def rename(request: Request, body: dict = Body(...)):
             if os.path.exists(os.path.join(_root(), final)):
                 raise HTTPException(409, "There's already something with that name here")
             _not_drive(c, rel)
-            os.rename(full, os.path.join(_root(), final))
-            _move_folder_rows(c, rel, final)
+            _moved(c, rel, final, "folder")
     activity.log("move", f"Renamed {rel} to {name}", request)
     return {"path": final}
 
@@ -174,9 +163,7 @@ def move(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if posixpath.dirname(rel) == to:
                     continue
-                final = organize._move(rel, posixpath.join(to, posixpath.basename(rel)))
-                c.execute("UPDATE items SET path = %s, name = %s, updated_at = now() WHERE id = %s", (final, os.path.basename(final), i))
-                c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (i, rel, final))
+                organize.move(c, rel, posixpath.join(to, posixpath.basename(rel)), item_id=i)
                 done += 1
             except (HTTPException, organize.MoveError, OSError) as e:
                 errors.append(_cant(it["path"], e))
@@ -188,13 +175,11 @@ def move(request: Request, body: dict = Body(...)):
                     continue
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
-                dst = organize._unique(os.path.join(to_full, posixpath.basename(rel)))
                 _not_drive(c, rel)
                 _whole(c, rel)
-                _mv(full, dst)
-                _move_folder_rows(c, rel, os.path.relpath(dst, _root()))
+                organize.move(c, rel, posixpath.join(to, posixpath.basename(rel)), "folder")
                 done += 1
-            except (HTTPException, OSError) as e:
+            except (HTTPException, organize.MoveError, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
         _rescan(c)
     activity.log("move", f"Moved {done} item{'s' if done != 1 else ''} to {to or 'the top'}", request)
@@ -225,16 +210,11 @@ def to_trash(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
-                dst = organize._unique(os.path.join(_root(), TRASH, rel))
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _not_drive(c, rel)
                 _whole(c, rel)
-                _mv(full, dst)
-                like = rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
-                c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
-                c.execute("DELETE FROM items WHERE path LIKE %s", (like,))
+                organize.move(c, rel, posixpath.join(TRASH, rel), "folder_trash")
                 done += 1
-            except (HTTPException, OSError) as e:
+            except (HTTPException, organize.MoveError, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
     activity.log("delete", f"Moved {done} item{'s' if done != 1 else ''} to the Trash", request)
     return {"trashed": done, "errors": errors[:20]}
@@ -313,7 +293,10 @@ def trash_entries(limit=5000):
                             pass
                 out.append({"path": rel, "from": moved[rel], "folder": True, "files": n, "bytes": b, "at": _when(full)})
                 dirnames.remove(d)
+        dirnames[:] = [d for d in dirnames if not d.startswith(organize.TMP)]          # still being copied in
         for f in filenames:
+            if f.startswith(organize.TMP):
+                continue
             full = os.path.join(dirpath, f)
             rel = posixpath.join(rel_dir, f)
             try:
@@ -370,12 +353,8 @@ def restore(request: Request, body: dict = Body(...)):
             orig = organize.safe_rel(m["from_path"]) if m else rel[len(TRASH) + 1:]
             for x in (rel, orig):
                 (accounts.check_folder if os.path.isdir(full) else accounts.check_path)(x)
-            dst = organize._unique(os.path.join(_root(), orig))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            _mv(full, dst)
+            back.append(_moved(c, rel, orig, "restored", unique=True))
             _drop_empty(full)
-            c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))
-            back.append(os.path.relpath(dst, _root()))
             done += 1
         _rescan(c)
     activity.log("move", f"Put back {done} item{'s' if done != 1 else ''} from the Trash", request)
@@ -436,12 +415,23 @@ def empty_old(conn=None):
     return n
 
 
+def _settle_moves() -> None:
+    try:
+        with db.connect() as c:
+            organize.recover(c)
+    except Exception as e:
+        log.warning("couldn't look for unfinished moves: %s", e)
+
+
 def start(every=3600):
     import threading
 
     def loop():
-        time.sleep(120)
+        time.sleep(5)
+        _settle_moves()                                   # cut short by what made OneNAS restart
+        time.sleep(115)
         while True:
+            _settle_moves()
             try:
                 with db.connect() as c:
                     config.refresh(c)

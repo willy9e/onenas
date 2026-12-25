@@ -78,6 +78,12 @@ window.addEventListener("hashchange", () => { if ($(".themepop")) { $(".themepop
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  navFold: () => guard(async () => {
+    const small = !S.cfg.ui?.["menu.compact"];
+    await api("/api/prefs", { method: "PUT", body: { "menu.compact": small } });
+    if (S.cfg.ui) S.cfg.ui["menu.compact"] = small;
+    prefs.applyUi(); router.renderNav(router.parseHash().route);
+  }),
   navGroup: el => guard(async () => {
     const g = el.dataset.g ?? "", c = new Set(S.cfg.ui?.["menu.collapsed"] ?? []);
     if (c.has(g)) c.delete(g); else c.add(g);

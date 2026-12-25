@@ -517,7 +517,8 @@ def setup():
     return {"ok": True}
 
 
-def search(conn, q: str, limit: int = 60, kind: str = "") -> list[dict[str, Any]]:
+def search(conn, q: str, limit: int = 60, kind: str = "", where: str = "", args: list[Any] | None = None) -> list[dict[str, Any]]:
+    """The photos that look like the words, best first. where, args: more SQL about items i to keep to."""
     vec = str(text_vector(q.strip()[:300]))
     sc, sp = accounts.scope_sql("i.path")
     k = "AND i.kind = 'video'" if kind == "videos" else "AND i.kind = 'image'" if kind == "photos" else ""
@@ -525,8 +526,8 @@ def search(conn, q: str, limit: int = 60, kind: str = "") -> list[dict[str, Any]
         conn.execute("SET LOCAL hnsw.ef_search = 400")
         rows = conn.execute(f"""SELECT i.id, i.name, i.path, i.mtime, i.kind, i.ext, i.sensitive, 1 - (v.embedding <=> %s::vector) AS score
                                 FROM image_vectors v JOIN items i ON i.id = v.item_id
-                                WHERE v.embedding IS NOT NULL {k} {sc}{sensitive.sql("i.")}
-                                ORDER BY v.embedding <=> %s::vector LIMIT %s""", [vec, *sp, vec, limit]).fetchall()
+                                WHERE v.embedding IS NOT NULL {k} {where} {sc}{sensitive.sql("i.")}
+                                ORDER BY v.embedding <=> %s::vector LIMIT %s""", [vec, *(args or []), *sp, vec, limit]).fetchall()
     if not rows or rows[0]["score"] < BEST_MIN:
         return []
     floor = max(BEST_MIN - 0.01, rows[0]["score"] - NEAR_BEST)

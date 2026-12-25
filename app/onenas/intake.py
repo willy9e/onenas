@@ -6,12 +6,11 @@ This is the only background process with write access to your files, and all it 
     in _originals/ and can be put back from the file's preview
   - carry out your automations (automations.py)
   - file inbox items when you've turned on auto-filing (undo from History, like any move)
-It never deletes anything.
+It never deletes anything of yours: originals go to _originals/ or the Trash.
 """
 import logging
 import os
 import posixpath
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -123,15 +122,7 @@ def _image_to_png(src, tmpdir):
     return out
 
 
-def _keep_original(rel):
-    """Move the original to _originals/<same path>. Returns its new relative path."""
-    dst = organize._unique(_full(posixpath.join(ORIGINALS, rel)))
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.move(_full(rel), dst)
-    return _rel(dst)
-
-
-def make_searchable(rel):
+def make_searchable(conn, rel):
     """Turn the scan at `rel` into a searchable PDF. Returns (new_rel, original_rel), or
     (None, None) when the file already has text. Raises OcrError."""
     full = _full(rel)
@@ -150,16 +141,16 @@ def make_searchable(rel):
         else:
             return None, None
         match_owner(out, full)
-        original = _keep_original(rel)
-        os.replace(out, target)
+        with organize.set_aside(conn, rel, posixpath.join(ORIGINALS, rel), _rel(target)) as original:
+            os.replace(out, target)
     return _rel(target), original
 
 
 def convert_item(conn, item):
     """Make one indexed NAS file searchable and update its index entry."""
     try:
-        new_rel, original = make_searchable(item["path"])
-    except (OcrError, OSError) as e:
+        new_rel, original = make_searchable(conn, item["path"])
+    except (OcrError, organize.MoveError, OSError) as e:
         conn.execute("UPDATE items SET ocr_state='failed', ocr_error=%s, pdf_lock=CASE WHEN %s THEN coalesce(pdf_lock, 'ask') ELSE pdf_lock END WHERE id=%s",
                      (str(e)[:300], isinstance(e, LockedPdf), item["id"]))
         log.warning("couldn't make %s searchable: %s", item["path"], e)
@@ -180,7 +171,7 @@ def convert_item(conn, item):
 
 
 def restore(conn, conv_id):
-    """Put the original back; the searchable copy goes to _to_delete/ (nothing is deleted)."""
+    """Put the original back; the searchable copy goes to _to_delete/, the Trash."""
     c = conn.execute("SELECT * FROM conversions WHERE id=%s", (conv_id,)).fetchone()
     if not c or c["restored_at"]:
         raise organize.MoveError("nothing to restore")
@@ -188,16 +179,8 @@ def restore(conn, conv_id):
         raise organize.MoveError("the original is no longer in _originals")
     back = posixpath.join(posixpath.dirname(c["path"]), posixpath.basename(c["original"]))
     if os.path.exists(_full(c["path"])):
-        organize._move(c["path"], posixpath.join(organize.QUARANTINE, c["path"]))
-    final = organize._move(c["original"], back)
-    st = os.stat(_full(final))
-    ext = os.path.splitext(final)[1].lower() or None
-    conn.execute(
-        "UPDATE items SET path=%s, name=%s, ext=%s, size=%s, mtime=%s, hash=NULL, status='new', ocr_state='skipped', "
-        "updated_at=now() WHERE id=%s",
-        (final, os.path.basename(final), ext, st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), c["item_id"]))
-    conn.execute("UPDATE conversions SET restored_at=now() WHERE id=%s", (conv_id,))
-    return final
+        organize.move(conn, c["path"], posixpath.join(organize.QUARANTINE, c["path"]), "aside")
+    return organize.move(conn, c["original"], back, "unconvert", ref=conv_id)
 
 
 # ---------------------------------------------------------------- inbox
@@ -243,14 +226,14 @@ def process_inbox(conn, limit=5):
         result = "seen"
         if config.OCR_INBOX and (ext == ".pdf" or ext in SCAN_IMAGE_EXT):
             try:
-                new_rel, original = make_searchable(rel)
+                new_rel, original = make_searchable(conn, rel)
                 if new_rel:
                     conn.execute("INSERT INTO conversions (path, original) VALUES (%s, %s)", (new_rel, original))
                     log.info("inbox: made searchable %s", new_rel)
                     rel, result = new_rel, "converted"
                 else:
                     result = "has text"
-            except (OcrError, OSError) as e:
+            except (OcrError, organize.MoveError, OSError) as e:
                 log.warning("inbox: couldn't make %s searchable: %s", rel, e)
                 result = f"ocr failed: {e}"[:200]
         _remember(conn, rel, result)
@@ -331,6 +314,10 @@ def main():
     conn = db.connect()
     tasks.start("intake")
     keeplog.start("intake")
+    try:
+        organize.recover(conn)                 # moves the last run didn't get to finish
+    except Exception as e:
+        log.warning("couldn't look for unfinished moves: %s", e)
     threading.Thread(target=cloud_loop, name="cloud", daemon=True).start()
     next_mail = time.time() + 30
     alive = 0.0

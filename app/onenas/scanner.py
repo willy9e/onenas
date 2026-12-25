@@ -269,7 +269,9 @@ def scan(conn, sub=None):
         cur.execute("ANALYZE scan_seen")
         forget_twice(conn, twice, bool(sub))
         # Anything not seen this pass is gone from disk
-        unseen = "NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path)"
+        unseen = ("NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) "
+                  # nor what's just being moved: its row, with its tags, follows it (organize.py)
+                  "AND NOT EXISTS (SELECT 1 FROM moving m WHERE i.path = m.from_path OR starts_with(i.path, m.from_path || '/'))")
         if sub:
             cur.execute(f"DELETE FROM items i WHERE {unseen} AND (i.path = %s OR i.path LIKE %s) RETURNING i.path, i.size",
                         (sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
