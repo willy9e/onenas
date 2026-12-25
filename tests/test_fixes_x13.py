@@ -146,6 +146,20 @@ def test_a_photos_record_is_left_out_in_any_language(imp):
         dict.fromkeys(("IMG_1.jpg", "IMG_1(1).jpg", "IMG_2.jpg"), at.timestamp())            # and what they say is used
 
 
+def test_one_year_of_google_photos_can_be_picked_by_itself(imp):
+    """Its path doesn't say it's Google's. The record of every photo came along to Imports as a file, and what it says wasn't used."""
+    c, year = imp, "Google Photos/Photos from 2019"
+    _unpack("Takeout", {f"{year}/IMG_1.jpg": _jpeg(), f"{year}/IMG_1.jpg.supplemental-metadata.json": _record(datetime(2019, 7, 4, 12)), f"{year}/mine.json": "{}"})
+    for read in (False, True):                                     # also when the worker has read them: it's a part of an export
+        if read:
+            _read()
+        st = _run(c, [f"X13/Takeout/{year}"])
+        assert st["state"] == "done" and _tree("Photos", "Imports") == ["Imports/Photos from 2019/mine.json", "Photos/Imported/Import/2019/07/IMG_1.jpg"], st
+        assert st["message"] == "Imported 2 files; 0 were already on the NAS; 1 of Google's own records (of the photos, the albums and the export) were left out"
+        shutil.rmtree(os.path.join(NAS, "Photos"))
+        shutil.rmtree(os.path.join(NAS, "Imports"))
+
+
 def test_a_hidden_folder_in_somebodys_unpacked_drive_comes_along(imp):
     """In the archive it did (its .json files aside); of the same export unpacked it was left out without a word."""
     c = imp
@@ -192,6 +206,36 @@ def test_an_unpacked_export_is_imported_also_when_its_been_read(imp):
     assert "1 were" not in st["message"] and "2 were already on the NAS;" in st["message"], st
 
 
+def test_an_export_thats_in_the_folder_imports_is_imported_too(imp):
+    """The page says that Google's things go to Imports, so somebody puts the export there, and unpacks it there. What's in
+    that folder counted as imported: "0 imported, 2 already on the NAS", and they were nowhere but in the export."""
+    c, put = imp, lambda folder, files: _unpack(f"../Imports/{folder}", files) and f"Imports/{folder}"
+    brought = lambda: [p for p in _tree("Photos", "Imports") if p.startswith(("Photos/", "Imports/Google ", "Imports/iCloud Drive/"))]
+    inside = {"Drive/a.txt": "a", "Drive/old/Takeout/Drive/b.txt": "b"}                    # with somebody's old Takeout in their Drive
+    unpacked = [put("Takeout", inside), put("takeout-20261201T000000Z-002/Takeout", {"Drive/c.txt": "c"}),       # by a Mac, and by Windows
+                put("iCloud Photos Part 1 of 1", {"Photos/IMG_1.PNG": _jpeg(), "iCloud Drive/d.txt": "d"})]
+    os.rename(os.path.join(NAS, _pack("takeout-20261201T000000Z-001.zip", {f"Takeout/{k}": v for k, v in inside.items()})),
+              os.path.join(NAS, "Imports/takeout-20261201T000000Z-001.zip"))
+    _read()
+    st = _run(c, ["Imports/takeout-20261201T000000Z-001.zip"])
+    drive = ["Imports/Google Drive/a.txt", "Imports/Google Drive/old/Takeout/Drive/b.txt"]
+    assert (st["imported"], st["duplicates"]) == (2, 0) and brought() == drive, st
+    st = _run(c, unpacked)
+    everything = sorted([*drive, "Imports/Google Drive/c.txt", "Imports/iCloud Drive/d.txt", f"Photos/Imported/iCloud/{datetime.now():%Y/%m}/IMG_1.PNG"])
+    assert (st["imported"], st["duplicates"], st["errors"]) == (3, 2, []) and brought() == everything, st
+    # they're on the page, and the old one in the first of them. What came of them isn't, though there's one in that too
+    _read()
+    offered = {x["path"]: x["folder"] for x in c.get("/api/import").json()["candidates"]}
+    assert offered == {"Imports/takeout-20261201T000000Z-001.zip": False, **dict.fromkeys([*unpacked, "Imports/Takeout/Drive/old/Takeout"], True)}
+    for paths in (list(offered), ["Imports/Google Drive"], ["Imports/iCloud Drive"], ["Imports"]):
+        st = _run(c, paths)
+        assert st["imported"] == 0 and brought() == everything, st
+    # one that has to be typed in: its name doesn't say that it's an export
+    typed = put("iCloud Photos", {"Photos/IMG_2.PNG": _jpeg((1, 2, 3))})
+    _read()
+    assert _run(c, [typed])["imported"] == 1 and len(brought()) == len(everything) + 1
+
+
 def test_what_an_unpacked_copy_has_is_still_imported_from_the_archive(imp):
     """The archive picked, and what somebody unpacked from it by hand lying beside it, or in the Trash."""
     c = imp
@@ -200,6 +244,12 @@ def test_what_an_unpacked_copy_has_is_still_imported_from_the_archive(imp):
     _read()
     st = _run(c, [_pack("takeout-20261201T000000Z-001.zip", {"Takeout/Drive/a.txt": "a", "Takeout/Drive/b.txt": "b"})])
     assert (st["state"], st["imported"]) == ("done", 2) and _tree("Imports") == ["Imports/Google Drive/a.txt", "Imports/Google Drive/b.txt"], st
+    # Apple's name for it can be a folder of one's own too: it's this archive's when it's beside it
+    photo = {"iCloud Photos/IMG_1.PNG": _jpeg()}
+    _unpack("", photo)
+    _read()
+    st = _run(c, [_pack("iCloud Photos.zip", photo)])
+    assert (st["state"], st["imported"]) == ("done", 1) and len(_tree("Photos")) == 1, st
 
 
 def test_a_folder_of_ones_own_isnt_copied_but_the_page_says_where_its_files_are(imp):

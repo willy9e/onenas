@@ -57,6 +57,8 @@ EXPORT = r"^(takeout|icloud)[^/]*\.(zip|tgz|tar\.gz|tar)$"      # what Google an
 FOLDER = r"(?:Takeout(?: [0-9]+)?|iCloud[^/]* [0-9]{1,3} [^/0-9]+ [0-9]{1,3})"
 UNPACKED = rf"(^|/){FOLDER}/"
 INTO = ("Imports/", "Photos/Imported/")      # the folders an import fills
+# And what Google's and Apple's things become in there. An export that's in Imports beside those was put there by somebody
+FILLED = re.compile(r"^(?:Photos/Imported|Imports/(?:Google .+|iCloud|iCloud Drive))/")
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
          re.compile(r"^((?:.*/)?Takeout)(?: \d+)?$", re.I),                                # Takeout, "Takeout 2": the folders a Mac unpacks them into, side by side
          re.compile(r"^((?:.*?/)??)([^/]*icloud[^/]* )\d+( [^/\d]+ \d+)(?:\.zip|/\2\d+\3)?$", re.I))      # iCloud Photos Part 1 of 3.zip, or its folder (from Windows in another of that name)
@@ -175,9 +177,12 @@ def kind_of(paths: list[str]) -> str:
 
 def _own(path: str, kind: str, dates: dict[str, float] | None = None) -> bool:
     """Is this one of the files Google adds to its export for itself (OWN)? The folder of Google Photos has another
-    name in some languages ("Google Foto", "Zdjęcia Google"): there a photo's record is one google_dates found a date in."""
+    name in some languages ("Google Foto", "Zdjęcia Google"), and none when only one year's folder in it was picked:
+    there a photo's record is one google_dates found a date in."""
+    if kind == "icloud":
+        return False
     p = path.replace("\\", "/").lstrip("/")
-    return kind == "google" and (bool(OWN.match(p)) or bool(dates and _photo_of(path) in dates and not DRIVE.search(posixpath.dirname(p))))
+    return kind == "google" and bool(OWN.match(p)) or bool(dates and _photo_of(path) in dates and not DRIVE.search(posixpath.dirname(p)))
 
 
 def target(path: str, kind: str, when: float | None) -> str | None:
@@ -323,9 +328,9 @@ def icloud_dates(entries: list[Entry]) -> dict[str, float]:
 
 
 def _dates(entries: list[Entry], kind: str) -> dict[str, float]:
-    """An export's own records of when its photos were taken: by the photo's path from Google, by its name
-    alone from iCloud."""
-    return google_dates(entries) if kind == "google" else icloud_dates(entries) if kind == "icloud" else {}
+    """An export's own records of when its photos were taken: by the photo's path from Google (also in a folder that
+    doesn't say whose it is, like one year of Google Photos), by its name alone from iCloud."""
+    return icloud_dates(entries) if kind == "icloud" else google_dates(entries)
 
 
 def _recorded(path: str, kind: str, dates: dict[str, float], others: dict[str, float]) -> float | None:
@@ -425,13 +430,14 @@ def _spot(full: str, tmp: str, size: int, h: str, when: float | None, half: bool
         p = f"{base} ({n}){ext}"
 
 
-def _present(conn, picked: list[str]) -> set[str]:
+def _present(conn, unpacked: list[str]) -> set[str]:
     """What's on the NAS already, by its contents: a file that is one of these isn't imported. An unpacked export
     is read like any folder, and then all of it was "already on the NAS", in the export itself: nothing was
     imported, and who deleted the export after that, as the page says to, had lost it. So what's only in an
-    unpacked export (UNPACKED) or in one of the picked folders isn't among them."""
-    return {r["hash"] for r in conn.execute(f"""SELECT hash FROM items WHERE hash IS NOT NULL AND (path LIKE 'Imports/%%' OR path !~ '{UNPACKED}')
-                                                AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[]) AS f WHERE starts_with(path, f || '/'))""", (picked,))}
+    unpacked export isn't among them: one of these folders, or one that's known by its name (UNPACKED). An old
+    Takeout in somebody's Drive has come along with that, and is a folder of theirs."""
+    return {r["hash"] for r in conn.execute(f"""SELECT hash FROM items WHERE hash IS NOT NULL AND (path ~ '^Imports/(Google|iCloud) Drive/' OR path !~ '{UNPACKED}')
+                                                AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[]) AS f WHERE starts_with(path, f || '/'))""", (unpacked,))}
 
 
 def _begun(sources: list[str]) -> dict[str, Any]:
@@ -443,9 +449,11 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     """Import each export (paths relative to the NAS). Returns the final status."""
     root = config.DATA_ROOT
     st = _begun(sources)
-    # The unpacked exports among them. Not a folder that was picked for the archives in it, or that an import fills
-    unpacked = [s for s in sources if os.path.isdir(os.path.join(root, s)) and not _archives(os.path.join(root, s))
-                and not any(f"{s}/".startswith(d) or d.startswith(f"{s}/") for d in INTO)]
+    # The unpacked exports among them, and what one of the archives was unpacked into beside it: that has its name, "iCloud
+    # Photos" too. Not a folder that was picked for the archives in it, or that an import fills
+    unpacked = [s for s in sources if os.path.isdir(os.path.join(root, s)) and not _archives(os.path.join(root, s))]
+    unpacked += [ARCHIVE.sub("", s) for s in sources if re.match(EXPORT, posixpath.basename(s).lower())]
+    unpacked = [s for s in unpacked if not FILLED.match(f"{s}/") and not any(d.startswith(f"{s}/") for d in INTO)]
     have = _present(conn, unpacked)
     folders: set[str] = set()
     left_out = stay = 0
@@ -508,10 +516,10 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 others = shared.get(_export(src) or "", {})
                 todo = [(e, t) for e in entries if not _own(e.path, kind, dates) and (t := target(e.path, kind, None))]
                 left_out += sum(_own(e.path, kind, dates) for e in entries)
-                # A folder that's no export of Google's or Apple's: its files are on the NAS as they are. They aren't
-                # copied, and the page says that they are only in there.
+                # A folder that's no export of Google's or Apple's, nor a part of one: its files are on the NAS as they
+                # are. They aren't copied, and the page says that they are only in there.
                 there: set[str] = set()
-                if src in unpacked and kind == "other":
+                if src in unpacked and kind == "other" and not re.search(UNPACKED, f"{src}/"):
                     there = {r["hash"] for r in conn.execute("SELECT hash FROM items WHERE hash IS NOT NULL AND starts_with(path, %s)", (f"{src}/",))} - have
                 # A Live Photo is a photo and a short clip of the same name, and OneNAS plays it when the two are
                 # in one folder. So a clip without a record goes by its photo's date, and after it, whatever date
@@ -642,7 +650,7 @@ def candidates(conn) -> list[dict[str, Any]]:
                                                      substring(path from '^((?:.*/)?iCloud[^/]*)/(?:[^/]+/)?Photo Details[^/]*\\.csv$')) AS p FROM items
                             WHERE (path ~ '{UNPACKED}' OR name LIKE 'Photo Details%%.csv') AND NOT {archive}{sc} ORDER BY p""", sp).fetchall()
     for d in dirs:
-        if d["p"] and not d["p"].startswith(("_to_delete/", *INTO)):
+        if d["p"] and not d["p"].startswith("_to_delete/") and not FILLED.match(f"{d['p']}/"):
             out.append({"path": d["p"], "size": None, "folder": True})
     return out
 
