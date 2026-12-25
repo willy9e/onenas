@@ -542,7 +542,7 @@ def _on_nas(conn, tmp: str, h: str, unpacked: list[str], brought: list[str]) -> 
     return any(_alike(tmp, p) for p in (*brought, *(os.path.join(config.DATA_ROOT, r["path"]) for r in rows)))
 
 
-def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp: str, size: int, h: str, batch: str) -> bool:
+def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp: str, size: int, h: str, batch: str) -> tuple[str, str] | None:
     """Puts right a photo that is here already, under the month of the download. An earlier import found no record of
     when it was taken, since the part of the export with its record couldn't be read then or wasn't picked, and the
     photo itself doesn't say. Importing that part later left it where it was, being "already on the NAS". It gets its
@@ -550,11 +550,12 @@ def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp:
 
     Only the very file that import put there, still in that folder, under the name and with the date it gave it: not
     one that somebody has moved, renamed or given another date since, nor one that was put back there in History. So
-    nothing outside Photos/Imported. Says whether it did."""
+    nothing outside Photos/Imported. Gives where it was and where it is now: the same place for one that was taken in
+    the month of the download, where only the day was wrong. None when there was nothing to put right."""
     root = config.DATA_ROOT
     was, to = _place(e.path, kind, e.when, named), _place(e.path, kind, when, named)
     if not was.startswith("Photos/Imported/"):
-        return False
+        return None
     folder, (stem, ext) = posixpath.dirname(was), posixpath.splitext(posixpath.basename(was))
     its = re.compile(re.escape(stem) + r"( \(\d+\))?" + re.escape(ext))       # or the numbered name it got where its own was taken
     for r in conn.execute("SELECT id, path FROM items WHERE hash = %s AND starts_with(path, %s) ORDER BY path", (h, f"{folder}/")).fetchall():
@@ -565,24 +566,24 @@ def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp:
             at = os.path.getmtime(old)
             if os.path.getsize(old) != size or e.when and abs(at - e.when) > 2 or abs(at - when) <= 2 or size > extract.FULL_HASH_LIMIT and not _alike(old, tmp):
                 continue
-            if folder == posixpath.dirname(to):         # taken in the month of the download: only the day was wrong
+            if folder == posixpath.dirname(to):
                 os.utime(old, (when, when))
-                return True
+                return r["path"], r["path"]
             new, there = _spot(os.path.join(root, to), tmp, size, h, when, _half(to, STILL + CLIP))
             new_rel = os.path.relpath(new, root)
             # Not when a copy of it is in its own month already, or while the list still has something by the name it would get
             if there or conn.execute("SELECT 1 FROM items WHERE path = %s", (new_rel,)).fetchone():
-                return False
+                return None
             os.utime(old, (when, when))
             final = organize._move(r["path"], new_rel)
         except (organize.MoveError, OSError) as ex:
             log.info("couldn't put %s in its own month: %s", r["path"], ex)
-            return False
+            return None
         conn.execute(f"UPDATE items SET path = %s, name = %s, {organize.NEW_ENDING}, seen_at = now(), updated_at = now() WHERE id = %s",
                      (final, os.path.basename(final), organize.ending(final), organize.ending(final), r["id"]))
         conn.execute("INSERT INTO moves (item_id, from_path, to_path, batch) VALUES (%s, %s, %s, %s)", (r["id"], r["path"], final, batch))
-        return True
-    return False
+        return r["path"], final
+    return None
 
 
 def _begun(sources: list[str]) -> dict[str, Any]:
@@ -754,9 +755,10 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         if known:
                             # Here already, but maybe under the month of the download, when its date has only come now
                             late = rec or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" and undated else None)
-                            if late and media and _redate(conn, e, kind, late, named, tmp, size, h, batch):
-                                redated += 1
+                            went = _redate(conn, e, kind, late, named, tmp, size, h, batch) if late and media else None
+                            if went:
                                 st["dated"] += 1
+                                redated += went[0] != went[1]
                                 folders.add("/".join(plain.split("/")[:2]))
                             os.unlink(tmp)
                             have.add(h)
@@ -793,7 +795,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
         if stay:
             st["message"] += f" ({stay:,} of them only in the folder you picked: keep that)"
         if redated:
-            st["message"] += f"; {redated:,} photos that were here under the date of the download got the date they were taken and went to that month's folder (History shows each move)"
+            st["message"] += f"; {redated:,} photos that were here without the date they were taken got it and went to that month's folder (History shows each move)"
         if left_out:
             st["message"] += f"; {left_out:,} of Google's own records (of the photos, the albums and the export) were left out"
         if st["failed"] > len(st["errors"]):       # "50" was all it ever said
@@ -811,7 +813,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
         return st
     finally:
         st["folders"] = sorted(folders)
-        if st["state"] == "done" or st["imported"] or redated:       # what came before a Stop or a failure too: it was found with the hourly scan
+        if st["state"] == "done" or st["imported"] or st["dated"]:       # what came before a Stop or a failure too: it was found with the hourly scan
             db.set_state(conn, "scan_requested", "1")
         _save(conn, st)
 

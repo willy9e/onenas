@@ -396,15 +396,16 @@ def test_a_photo_whose_record_was_in_a_part_that_couldnt_be_read_goes_to_its_mon
     Importing the part later, with the others, didn't put it right: the photo was "already on the NAS", and stayed."""
     c, g = imp, "Photos/Imported/Google"
     now, y2018, spring = f"{g}/{datetime.now():%Y/%m}", "Takeout/Google Photos/Photos from 2018", datetime(2018, 3, 5, 12)
-    photos = {f"{YEAR}/IMG_{n}.jpg": _jpeg((n, n, n)) for n in range(1, 6)}
+    lately = datetime.now().replace(day=1, hour=12, minute=0, second=0, microsecond=0)          # IMG_6 was taken in the month of the download
+    photos = {f"{YEAR}/IMG_{n}.jpg": _jpeg((n, n, n)) for n in range(1, 7)}
     photos[f"{y2018}/IMG_1.jpg"] = _jpeg((50, 60, 70))               # another photo of that name: it became "IMG_1 (2).jpg"
+    when = lambda k: spring if k.startswith(y2018) else lately if k.endswith("IMG_6.jpg") else AT
     parts = [_pack("takeout-20261201T000000Z-001.zip", {**photos, "Takeout/Drive/Trip/IMG_9.jpg": _jpeg((9, 9, 9))}),
-             _pack("takeout-20261201T000000Z-002.zip", {**{f"{k}.supplemental-metadata.json": _record(spring if k.startswith(y2018) else AT) for k in photos},
-                                                        "Takeout/Drive/Trip/IMG_9.jpg.json": _record()})]
+             _pack("takeout-20261201T000000Z-002.zip", {**{f"{k}.supplemental-metadata.json": _record(when(k)) for k in photos}, "Takeout/Drive/Trip/IMG_9.jpg.json": _record()})]
     whole = _cut(parts[1])
     st = _run(c, parts)
-    assert st["state"] == "failed" and (st["imported"], st["dated"]) == (7, 0), st
-    assert _tree("Photos") == sorted([f"{now}/IMG_1 (2).jpg", *(f"{now}/IMG_{n}.jpg" for n in range(1, 6))]), _tree("Photos")
+    assert st["state"] == "failed" and (st["imported"], st["dated"]) == (8, 0), st
+    assert _tree("Photos") == sorted([f"{now}/IMG_1 (2).jpg", *(f"{now}/IMG_{n}.jpg" for n in range(1, 7))]), _tree("Photos")
     _read()
     # meanwhile somebody has given one another name, moved one out of the import's folders and given one another date
     os.rename(os.path.join(NAS, f"{now}/IMG_2.jpg"), os.path.join(NAS, f"{now}/beach.jpg"))
@@ -418,14 +419,15 @@ def test_a_photo_whose_record_was_in_a_part_that_couldnt_be_read_goes_to_its_mon
     st = _run(c, parts)
     assert st["state"] == "done" and not st["errors"], st
     got = _tree("Photos")
-    assert got == sorted([f"{g}/2018/03/IMG_1.jpg", f"{g}/2019/07/IMG_1.jpg", f"{g}/2019/07/IMG_5.jpg",
+    assert got == sorted([f"{g}/2018/03/IMG_1.jpg", f"{g}/2019/07/IMG_1.jpg", f"{g}/2019/07/IMG_5.jpg", f"{now}/IMG_6.jpg",
                           f"{now}/beach.jpg", "Photos/2026/IMG_3.jpg", f"{now}/IMG_4.jpg"]), f"{st['message']}: {got}"
     assert [_date(f"{g}/2018/03/IMG_1.jpg"), _date(f"{g}/2019/07/IMG_1.jpg"), _date(f"{g}/2019/07/IMG_5.jpg")] == [spring.timestamp(), AT.timestamp(), AT.timestamp()]
+    assert _date(f"{now}/IMG_6.jpg") == lately.timestamp()                 # in its month already: only its date was wrong
     # the ones that somebody has touched since are as they were, and so is the picture in Drive, which the record of its name is not for
     assert {p: _date(p) for p in before} == before
-    assert (st["imported"], st["duplicates"], st["dated"]) == (1, 7, 3), st          # the .json in Drive is somebody's own, and new
-    assert st["message"] == ("Imported 1 files; 7 were already on the NAS; 3 photos that were here under the date of the download got the date they were taken and "
-                             "went to that month's folder (History shows each move); 6 of Google's own records (of the photos, the albums and the export) were left out")
+    assert (st["imported"], st["duplicates"], st["dated"]) == (1, 8, 4), st          # the .json in Drive is somebody's own, and new
+    assert st["message"] == ("Imported 1 files; 8 were already on the NAS; 3 photos that were here without the date they were taken got it and went to that month's "
+                             "folder (History shows each move); 7 of Google's own records (of the photos, the albums and the export) were left out")
     assert "Photos/Imported" in st["folders"]
     # the list knows where they are, and History shows the moves, as one that can be undone
     from onenas import db
@@ -441,7 +443,7 @@ def test_a_photo_whose_record_was_in_a_part_that_couldnt_be_read_goes_to_its_mon
     # undone in History, they stay where somebody wants them: the next import doesn't move them again
     r = c.post(f"/api/moves/batch/{min(batch)}/undo")
     assert r.status_code == 200 and r.json() == {"done": 3, "skipped": []}, r.text
-    back = sorted([f"{now}/IMG_1 (2).jpg", f"{now}/IMG_1.jpg", f"{now}/IMG_5.jpg", f"{now}/beach.jpg", "Photos/2026/IMG_3.jpg", f"{now}/IMG_4.jpg"])
+    back = sorted([f"{now}/IMG_1 (2).jpg", f"{now}/IMG_1.jpg", f"{now}/IMG_5.jpg", f"{now}/IMG_6.jpg", f"{now}/beach.jpg", "Photos/2026/IMG_3.jpg", f"{now}/IMG_4.jpg"])
     assert _tree("Photos") == back
     st = _run(c, parts)
     assert (st["state"], st["imported"], st["dated"]) == ("done", 0, 0) and "History" not in st["message"] and _tree("Photos") == back, (st, _tree("Photos"))
