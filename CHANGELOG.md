@@ -29,6 +29,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 - Many wrong passwords sent at the same moment count one by one. A burst got more than five tries.
 
 ### Changed
+- **A new squid** for the logo: it points up, and its three arms fade into colors made from your accent
+  color. The favicon and home-screen icons are the same squid on the green they had.
 - Status says why PDFs couldn't be made searchable. "7 failed" is now "7 need a password", with the files
   listed: click one to type its password or skip it. Anything else that went wrong is listed with its reason.
 - Filing never takes a file out of someone's private folder, and doesn't guess one as the place for a shared
