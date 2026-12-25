@@ -51,11 +51,11 @@ def _put(rel, body):
     return full
 
 
-def _pack(name, files):
-    """An export as it comes: an archive in Y2/."""
+def _pack(name, files, at=None):
+    """An export as it comes: an archive in Y2/. (at: the date that's in it for its files, or now)"""
     with zipfile.ZipFile(os.path.join(NAS, "Y2", name), "w") as zf:
         for path, body in files.items():
-            zf.writestr(path, body)
+            zf.writestr(zipfile.ZipInfo(path, at.timetuple()[:6]) if at else path, body)
     return f"Y2/{name}"
 
 
@@ -66,11 +66,13 @@ def _unpack(folder, files):
     return f"Y2/{folder}"
 
 
-def _jpeg(color=(200, 10, 10)):
+def _jpeg(color=(200, 10, 10), taken=None):
     from io import BytesIO
     from PIL import Image
-    b = BytesIO()
-    Image.new("RGB", (8, 8), color).save(b, "JPEG")
+    b, exif = BytesIO(), Image.Exif()
+    if taken:                                       # it says itself when that was
+        exif[306] = f"{taken:%Y:%m:%d %H:%M:%S}"
+    Image.new("RGB", (8, 8), color).save(b, "JPEG", exif=exif)
     return b.getvalue()
 
 
@@ -565,3 +567,87 @@ def test_a_photo_that_goes_by_the_list_in_another_part_of_icloud_photos_is_put_r
     st = _run(c, parts)
     assert st["state"] == "done" and st["dated"] == 1 and _tree("Photos") == [f"{i}/2019/07/IMG_0005.PNG"], (st["message"], _tree("Photos"))
     assert datetime.fromtimestamp(_date(f"{i}/2019/07/IMG_0005.PNG"), timezone.utc) == datetime(2019, 7, 4, 12, tzinfo=timezone.utc)
+
+
+LIST = "imgName,originalCreationDate\n"                 # Apple's: the photos' names and dates, and nothing about which photo of that name
+
+
+def test_a_photo_that_says_itself_when_it_was_taken_isnt_moved_by_the_list_in_another_part_of_icloud(imp):
+    """An iPhone's names come round again. The list in the other part was of another IMG_0005, and moved this one, which had
+    gone by its own date, to that one's month when the export was imported a second time."""
+    c, part, there = imp, "iCloud Photos Part {} of 2", ["Photos/Imported/iCloud/2019/07/IMG_0005.JPG"]
+    parts = [_pack(f"{part.format(1)}.zip", {f"{part.format(1)}/Photos/IMG_0005.JPG": _jpeg(taken=AT)}, AT),
+             _pack(f"{part.format(2)}.zip", {f"{part.format(2)}/Photos/Photo Details.csv": LIST + 'IMG_0005.JPG,"Tuesday March 2,2021 9:15 AM GMT"\n'})]
+    for _ in range(2):
+        st = _run(c, parts)
+        assert st["state"] == "done" and _tree("Photos") == there and _date(there[0]) == AT.timestamp(), (st["message"], _tree("Photos"))
+        _read()
+    assert (st["imported"], st["dated"]) == (0, 0) and c.get("/api/moves").json() == [], st
+
+
+def test_both_halves_of_a_live_photo_go_to_the_month_that_another_part_of_icloud_says(imp):
+    """The list has the photo's name only. The photo went to its month, and its clip stayed behind in the month of the
+    download: OneNAS plays the two together when they're in one folder."""
+    c, i, part = imp, "Photos/Imported/iCloud", "iCloud Photos Part {} of 2"
+    parts = [_pack(f"{part.format(1)}.zip", {f"{part.format(1)}/Photos/IMG_0007.MOV": b"its clip", f"{part.format(1)}/Photos/IMG_0007.JPG": _jpeg()}),
+             _pack(f"{part.format(2)}.zip", {f"{part.format(2)}/Photos/Photo Details.csv": LIST + 'IMG_0007.JPG,"Thursday July 4,2019 12:00 PM GMT"\n'})]
+    whole, now = _cut(parts[1]), f"{i}/{datetime.now():%Y/%m}"
+    assert _run(c, parts)["state"] == "failed" and _tree("Photos") == [f"{now}/IMG_0007.JPG", f"{now}/IMG_0007.MOV"], _tree("Photos")
+    _read()
+    _put(parts[1], whole)
+    st = _run(c, parts)
+    assert st["state"] == "done" and _tree("Photos") == [f"{i}/2019/07/IMG_0007.JPG", f"{i}/2019/07/IMG_0007.MOV"], (st["message"], _tree("Photos"))
+    assert st["dated"] == 2 and _date(f"{i}/2019/07/IMG_0007.JPG") == _date(f"{i}/2019/07/IMG_0007.MOV"), st
+
+
+def test_the_part_can_be_got_again_and_imported_before_the_worker_has_read_the_photos(imp):
+    """After a big import that takes it hours. Until then the photos were imported a second time, into their own months, and
+    the ones in the month of the download stayed there."""
+    from onenas import db, scanner
+    c, g = imp, "Photos/Imported/Google"
+    now, album = f"{g}/{datetime.now():%Y/%m}", "Takeout/Google Photos/Trip"
+    parts = [_pack("takeout-20261201T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": _jpeg(), f"{album}/IMG_1.jpg": _jpeg((1, 2, 3)), f"{album}/IMG_2.jpg": _jpeg((4, 5, 6))}),
+             _pack("takeout-20261201T000000Z-002.zip", {f"{YEAR}/IMG_1.jpg.json": _record(), f"{album}/IMG_1.jpg.json": _record(datetime(2018, 3, 5, 12))})]
+    whole = _cut(parts[1])
+    assert _run(c, parts)["state"] == "failed" and _tree("Photos") == [f"{now}/IMG_1 (2).jpg", f"{now}/IMG_1.jpg", f"{now}/IMG_2.jpg"], _tree("Photos")
+    with db.connect() as conn:
+        scanner.scan(conn)                          # on the list, and not read yet
+        assert [r["hash"] for r in conn.execute("SELECT hash FROM items WHERE path ~ '^Photos/'")] == [None] * 3
+    _put(parts[1], whole)
+    st = _run(c, parts)
+    want = [f"{g}/2018/03/IMG_1.jpg", f"{g}/2019/07/IMG_1.jpg", f"{now}/IMG_2.jpg"]
+    assert st["state"] == "done" and _tree("Photos") == want, (st["message"], _tree("Photos"))
+    assert (st["imported"], st["duplicates"], st["dated"]) == (0, 3, 2), st
+    with db.connect() as conn:
+        assert sorted(r["path"] for r in conn.execute("SELECT path FROM items WHERE path ~ '^Photos/'")) == want
+
+
+def test_the_part_is_to_be_imported_with_the_others_when_it_can_have_their_photos_dates(imp):
+    """"Get it again, and import that one" was all that was said. By itself it puts nothing right: the photos are in the others."""
+    photos = {f"{YEAR}/IMG_{n}.jpg": _jpeg((n, n, n)) for n in range(1, 4)}
+    parts = [_pack("takeout-20261201T000000Z-001.zip", {**photos, f"{YEAR}/IMG_1.jpg.json": _record()}),
+             _pack("takeout-20261201T000000Z-002.zip", {f"{k}.json": _record() for k in photos}),
+             _pack("takeout-20261220T000000Z-001.zip", {"Takeout/Google Photos/Trip/IMG_9.jpg": _jpeg((9, 9, 9))})]       # another export: it's not in there
+    whole = _cut(parts[1])
+    st = _run(imp, parts)
+    assert st["state"] == "failed" and st["message"].endswith(
+        "Get it again, and import that one. 2 photos went to the month of the export, since nothing says when they were taken: that can be in what couldn't "
+        "be read. Once you have it again, import it together with the other parts, and they go to their own month"), st["message"]
+    _put(parts[1], whole)
+    st = _run(imp, parts)
+    assert st["state"] == "done" and st["dated"] == 2 and "couldn't be read" not in st["message"], st
+
+
+def test_a_photo_that_was_damaged_since_is_left_where_it_is_and_the_good_one_imported(imp):
+    c, g = imp, "Photos/Imported/Google"
+    now, good = f"{g}/{datetime.now():%Y/%m}", _jpeg() + b"the rest of a holiday picture " * 2000
+    parts = [_pack("takeout-20261201T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": good}), _pack("takeout-20261201T000000Z-002.zip", {f"{YEAR}/IMG_1.jpg.json": _record()})]
+    whole = _cut(parts[1])
+    _run(c, parts)
+    _read()
+    bad = _damage(f"{now}/IMG_1.jpg")
+    _put(parts[1], whole)
+    st = _run(c, parts)
+    assert (st["state"], st["imported"], st["duplicates"]) == ("done", 1, 0) and _tree("Photos") == [f"{g}/2019/07/IMG_1.jpg", f"{now}/IMG_1.jpg"], (st, _tree("Photos"))
+    with open(os.path.join(NAS, f"{g}/2019/07/IMG_1.jpg"), "rb") as new, open(os.path.join(NAS, f"{now}/IMG_1.jpg"), "rb") as was:
+        assert (new.read(), was.read()) == (good, bad)

@@ -594,21 +594,27 @@ def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp:
 
     Only the very file that import put there, still in that folder, under the name and with the date it gave it: not
     one that somebody has moved, renamed or given another date since, nor one that was put back there in History. So
-    nothing outside Photos/Imported. Gives where it was and where it is now: the same place for one that was taken in
-    the month of the download, where only the day was wrong. None when there was nothing to put right."""
+    nothing outside Photos/Imported. Also one the worker hasn't read yet, which the list has without a checksum: who
+    gets the part again at once and imports it had each of those a second time, in its own month. What it holds is
+    looked at in any case: one that the bit-rot check found damaged isn't the one in the export any more.
+
+    Gives where it was and where it is now: the same place for one that was taken in the month of the download, where
+    only the day was wrong. None when there was nothing to put right."""
     root = config.DATA_ROOT
     was, to = _place(e.path, kind, e.when, named), _place(e.path, kind, when, named)
     if not was.startswith("Photos/Imported/"):
         return None
     folder, (stem, ext) = posixpath.dirname(was), posixpath.splitext(posixpath.basename(was))
-    its = re.compile(re.escape(stem) + r"( \(\d+\))?" + re.escape(ext))       # or the numbered name it got where its own was taken
-    for r in conn.execute("SELECT id, path FROM items WHERE hash = %s AND starts_with(path, %s) ORDER BY path", (h, f"{folder}/")).fetchall():
+    names = [was, *(f"{folder}/{stem} ({n}){ext}" for n in range(2, 10))]
+    for r in conn.execute("SELECT id, path FROM items WHERE hash = %s AND starts_with(path, %s) OR hash IS NULL AND path = ANY(%s) ORDER BY path",
+                          (h, f"{folder}/", names)).fetchall():
         old = os.path.join(root, r["path"])
-        if posixpath.dirname(r["path"]) != folder or not its.fullmatch(posixpath.basename(r["path"])) or not os.path.isfile(old) or os.path.islink(old):
+        its = rf"{re.escape(folder)}/{re.escape(stem)}( \(\d+\))?{re.escape(ext)}"       # or the numbered name it got where its own was taken
+        if not re.fullmatch(its, r["path"]) or not os.path.isfile(old) or os.path.islink(old):
             continue
         try:
             at = os.path.getmtime(old)
-            if os.path.getsize(old) != size or e.when and abs(at - e.when) > 2 or abs(at - when) <= 2 or size > extract.FULL_HASH_LIMIT and not _alike(old, tmp):
+            if os.path.getsize(old) != size or e.when and abs(at - e.when) > 2 or abs(at - when) <= 2 or not _alike(old, tmp):
                 continue
             if folder == posixpath.dirname(to):
                 os.utime(old, (when, when))
@@ -665,6 +671,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     big: dict[str, list[str]] = {}      # where the files of over 64 MB that this import brought are, by their checksum
     folders: set[str] = set()
     left_out = stay = redated = 0
+    dateless: dict[str, int] = {}       # how many photos of an export went by the archive's date, for want of any other
     batch = f"import-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"      # for History: the photos this import puts in their own months (_redate)
     unread: dict[str, str] = {}         # the exports that can't be read, and why
 
@@ -756,8 +763,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         if stopped():
                             return st
                     stem = posixpath.splitext(e.path)[0]
-                    rec = _recorded(e.path, kind, dates, others)
-                    when = rec or (live.get(stem) if _half(plain, CLIP) else None)
+                    when = _recorded(e.path, kind, dates, others) or (live.get(stem) if _half(plain, CLIP) else None)
                     ext = os.path.splitext(plain)[1].lower()
                     media = ext in MEDIA
                     tmp = ""
@@ -779,14 +785,19 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         h = extract.file_hash(tmp, size)
                         large = size > extract.FULL_HASH_LIMIT       # known by three pieces of it: is it the one that's here?
                         elsewhere = h in have and (not large or _on_nas(conn, tmp, h, unpacked, big.get(h, [])))
-                        if media and not when and (not elsewhere or stem in live):
+                        # Apple's list in another part has only names, which come round again: the date in the photo goes before it
+                        listed = _photo_date(others, posixpath.basename(e.path)) if kind == "icloud" and undated else None
+                        if media and not when and (not elsewhere or listed or stem in live):
                             inside = None if stem in live and ext in VIDEO else _inside(tmp, ext)
-                            when = inside or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" and undated else None)
+                            when = inside or listed
                             if undated:
                                 dest_rel = _place(e.path, kind, when or e.when, named)
                         if stem in live and _half(plain, STILL):
                             live[stem] = when or live[stem]
-                        dest, known = os.path.join(root, dest_rel), elsewhere or h in there
+                        # Here already, but maybe under the month of the download, when its date has only come now. Not only
+                        # for one with a record of its own: the clip of a Live Photo goes where its photo goes
+                        went = _redate(conn, e, kind, when, named, tmp, size, h, batch) if when and media else None
+                        dest, known = os.path.join(root, dest_rel), elsewhere or h in there or went is not None
                         half = _half(dest_rel, STILL + CLIP)
                         if not known or half and not when:
                             dest, here = _spot(dest, tmp, size, h, when, half)
@@ -797,9 +808,6 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                                     dest = beside
                                 given[stem] = os.path.splitext(dest)[0]
                         if known:
-                            # Here already, but maybe under the month of the download, when its date has only come now
-                            late = rec or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" and undated else None)
-                            went = _redate(conn, e, kind, late, named, tmp, size, h, batch) if late and media else None
                             if went:
                                 st["dated"] += 1
                                 redated += went[0] != went[1]
@@ -819,6 +827,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                                 st["dated"] += 1
                             elif e.when:
                                 os.utime(dest, (e.when, e.when))
+                            if undated and not when and (key := _export(src)):
+                                dateless[key] = dateless.get(key, 0) + 1
                             st["imported"] += 1
                             st["bytes"] += e.size
                             folders.add(dest_rel.split("/")[0] + "/" + dest_rel.split("/")[1] if "/" in dest_rel else dest_rel)
@@ -850,6 +860,10 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
         elif names:
             st["message"] += (f". {len(names)} exports can't be read, so nothing in them was imported: {', '.join(names[:5])}"
                               + (f" and {len(names) - 5:,} more" if len(names) > 5 else ""))
+        if waiting := sum(dateless.get(key, 0) for key in {_export(n) or "" for n in names}):
+            # "Import that one" isn't enough then: the photos it has the dates of are in the others (_redate)
+            st["message"] += (f". {waiting:,} photos went to the month of the export, since nothing says when they were taken: that can be in what couldn't "
+                              "be read. Once you have it again, import it together with the other parts, and they go to their own month")
         return st
     except Exception as ex:
         st["state"] = "failed"
