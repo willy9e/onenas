@@ -597,7 +597,8 @@ def still_shut(conn, met=()) -> set[str]:
 def note_locked_roads(conn, roads: set[str]) -> None:
     """Writes down the other roads to a locked volume (locked_roads). Nothing there waits for the AI any more, which never
     gets to see what's locked: no file that wasn't read yet, or only by the rules (reading.process_batch), and no picture
-    it hasn't been asked about (sensitive.next_batch)."""
+    it hasn't been asked about (sensitive.next_batch). Nor does a recording wait for the server that puts them into words
+    (media_text.transcribe_next)."""
     from . import db, locked, sensitive
     db.set_state(conn, "locked_roads", json.dumps(sorted(roads)) if roads else None)
     for p in roads:
@@ -605,6 +606,8 @@ def note_locked_roads(conn, roads: set[str]) -> None:
                      (locked._like(p),))
         conn.execute(f"""UPDATE items SET sensitive = coalesce(sensitive, false), sensitive_by = 'unreadable'
                          WHERE path LIKE %s AND kind IN ('image', 'video') AND {sensitive.TODO}""", (locked._like(p),))
+        conn.execute("UPDATE items SET transcript_state = 'skipped' WHERE path LIKE %s AND kind IN ('audio', 'video') AND transcript_state IS NULL",
+                     (locked._like(p),))
 
 
 def forget_twice(conn, twice: set[str], part: bool = False, roads: Iterable[str] = ()) -> None:

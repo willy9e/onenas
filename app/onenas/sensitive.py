@@ -96,11 +96,13 @@ TODO = "(sensitive IS NULL OR sensitive_by IS NOT DISTINCT FROM 'changed')"
 def _ask_again(conn) -> None:
     """Once: photos and videos that changed since they were first seen are asked about again. They used to keep the
     answer for what was there before, so an explicit picture saved over a harmless one stayed unmarked. (Since then
-    the scanner sees to it when a file changes.) What a person said by hand stays."""
+    the scanner sees to it when a file changes.) What a person said by hand stays, and what's on a locked drive isn't
+    shown to the AI (scanner.note_locked_roads)."""
+    from . import scanner
     if not db.get_state(conn, "sensitive_follows_edits"):
-        conn.execute("""UPDATE items SET sensitive = CASE WHEN sensitive THEN true END, sensitive_by = CASE WHEN sensitive THEN 'changed' END
-                        WHERE kind IN ('image', 'video') AND changed_at IS NOT NULL AND sensitive IS NOT NULL
-                          AND sensitive_by IS DISTINCT FROM 'you' AND sensitive_by IS DISTINCT FROM 'changed'""")
+        conn.execute(f"""UPDATE items SET sensitive = CASE WHEN sensitive THEN true END, sensitive_by = CASE WHEN sensitive THEN 'changed' END
+                         WHERE kind IN ('image', 'video') AND changed_at IS NOT NULL AND sensitive IS NOT NULL
+                           AND sensitive_by IS DISTINCT FROM 'you' AND sensitive_by IS DISTINCT FROM 'changed'{scanner.unlocked_sql("path")}""")
         db.set_state(conn, "sensitive_follows_edits", "1")
 
 

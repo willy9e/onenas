@@ -566,21 +566,27 @@ def test_faces_named_by_hand_stay_while_the_picture_cant_be_looked_at(cl, monkey
     assert [(f["id"], f["who"], f["manual"]) for f in _faces_of("p.jpg")] == [(face["id"], "Anna", True)]
 
 
-def _looking(monkeypatch):
+def _looking(monkeypatch, handed=None):
     """Does all there is to do with new files: they're read, and then it's looked for what isn't found right away: the words in
     photos, what's said in recordings, what the AI sees in a scan, the date something expires. Here a file says what's in it.
-    Tells what's known of each file by then: its date, or else its words."""
+    Tells what's known of each file by then: its date, or else its words. `handed`: a list for what the AI is given to look
+    at, and the server that puts recordings into words."""
     from types import SimpleNamespace
 
     from onenas import config, db, expiry, extract, facts, media_text, photo_text, reading
 
     def inside(path, *_):
         return open(path, encoding="utf-8").read()
+
+    def given(path, *_):
+        if handed is not None:
+            handed.append(os.path.relpath(path, config.DATA_ROOT))
+        return inside(path)
     monkeypatch.setattr(extract, "tika", lambda path, ocr=True: (inside(path) if path.endswith("card.pdf") else None, {}, None))
     monkeypatch.setattr(photo_text, "read", inside)
-    monkeypatch.setattr(media_text, "transcribe_file", inside)
+    monkeypatch.setattr(media_text, "transcribe_file", given)
     monkeypatch.setattr(config, "TRANSCRIBE_URL", "http://127.0.0.1:9/v1")          # never asked: see the line above
-    eyes = SimpleNamespace(vision_read=inside, classify=lambda item, folders: facts.read(item, {}), can_embed=lambda: False)
+    eyes = SimpleNamespace(vision_read=given, classify=lambda item, folders: facts.read(item, {}), can_embed=lambda: False)
     monkeypatch.setattr(reading, "ai", lambda: eyes)
 
     def go():
@@ -935,6 +941,29 @@ def test_whats_waiting_on_a_locked_drive_isnt_read(cl, monkeypatch):
     _scan()
     assert waits() == ["Volume1/Docs/bill.pdf", "Volume1/Docs/letter.pdf", "Volume1/Docs/photo.jpg", "Volume1/Docs/scan.pdf"]
     assert _rows("SELECT sensitive FROM items WHERE name = 'nude.jpg'") == [{"sensitive": True}]
+
+
+def test_nothing_on_a_locked_drive_is_handed_out_by_its_other_road(cl, monkeypatch):
+    """Each scan marks what waits there as done. But a recording went to the server that puts them into words all the same,
+    and what had changed was looked at once more after the update, by the AI too."""
+    from onenas import config, db, sensitive
+    handed, then = [], "2026-03-01T10:00:00+00:00"
+    _two_roads(monkeypatch)
+    _judging(monkeypatch)
+    go = _looking(monkeypatch, handed)
+    monkeypatch.setattr(sensitive, "_jpeg", lambda path, ext: handed.append(os.path.relpath(path, config.DATA_ROOT)) or b"")
+    for at in ("Volume1/usb", "Volume1/Docs"):
+        _file(f"{at}/new.m4a", b"the code of the safe", status="new")
+        _file(f"{at}/changed.m4a", b"the code of the safe", transcript_state="done", changed_at=then)
+        _file(f"{at}/changed.pdf", b"the code of the safe", ocr_source="vision", read_by="ai", changed_at=then)
+        _file(f"{at}/changed.jpg", b"the safe", sensitive=False, sensitive_by="ai", changed_at=then)
+    _lock_usb(cl)
+    _scan()
+    go()
+    with db.connect() as c:
+        while sensitive.next_batch(c):
+            pass
+    assert sorted(handed) == ["Volume1/Docs/" + n for n in ("changed.jpg", "changed.m4a", "changed.pdf", "new.m4a")]
 
 
 # ---------------------------------------------------------------- a folder of one's own that has one of OneNAS's names
