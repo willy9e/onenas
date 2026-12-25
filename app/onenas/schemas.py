@@ -1338,7 +1338,7 @@ class Hold(TypedDict):
     """Off-site copies and clean-ups are on hold, and why (changes.py)."""
     at: str
     text: str
-    by: str                        # changes | owner | move
+    by: str                        # changes | owner | move | main (the main folder came up empty: scanner.main_empty)
 
 
 class Changes(TypedDict):

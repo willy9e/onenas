@@ -212,3 +212,141 @@ def test_a_folder_the_walk_took_for_a_file_is_kept(cl, monkeypatch):
     monkeypatch.setattr(os, "scandir", lambda path=".": _Listing(real(path), _full("Docs/Odd")))
     assert _scan() == 1 and _known() == {"Docs/Odd/a.txt": (a, ["keep"]), "Docs/b.txt": (b, [])} and _gone() == []
     assert list(_not_read(cl)) == ["Docs/Odd"]
+
+
+# ---------------------------------------------------------------- a main folder that comes up empty
+MANY = 24               # more than a main folder may hold for OneNAS to take its emptiness as somebody's doing
+
+
+def _library(n=MANY, folder="Docs"):
+    """A main folder with this many files that OneNAS knows, tagged by hand."""
+    for i in range(n):
+        _file(f"{folder}/f{i:02d}.txt", f"file {i}".encode(), tags=["tax", "2025"])
+    _scan()
+    return _known()
+
+
+def _hold():
+    from onenas import changes, db
+    with db.connect() as c:
+        return changes.held(c)
+
+
+def _not_mounted(m, tmp_path, there=True):
+    """What a share that isn't unlocked yet, or a drive that isn't mounted, looks like from inside: an empty folder
+    where the main folder was (or none at all)."""
+    from onenas import config
+    empty = str(tmp_path.parent / (tmp_path.name + "-not-mounted"))
+    if there:
+        os.makedirs(empty, exist_ok=True)
+    m.setattr(config, "DATA_ROOT", empty)
+    return empty
+
+
+@pytest.mark.parametrize("there", (True, False))
+def test_a_main_folder_that_comes_up_empty_costs_nothing(cl, tmp_path, monkeypatch, there):
+    """One scan in that state forgot every file OneNAS knew, with tags, albums, people and earlier versions; the hold for
+    "a lot changed at once" came after the forgetting."""
+    before = _library()
+    with monkeypatch.context() as m:
+        _not_mounted(m, tmp_path, there)
+        for _ in range(2):                                  # not at the next scan, and not at the one after it
+            assert _scan() == 0 and _known() == before and _gone() == []
+        # the owner is told, where a hold is told: on Home and on What changed, with the way on
+        h = _hold()
+        assert h and h["by"] == "main" and "came up empty" in h["text"] and f"{MANY} files" in h["text"] and "forgotten" in h["text"]
+        assert cl.get("/api/config").json()["hold"] is True and cl.get("/api/changes").json()["hold"]["text"] == h["text"]
+        from onenas import changes
+        assert "main folder came up empty" in changes.waits(h)
+    # it's unlocked: everything is as it was, and nobody had to say anything
+    assert _scan() == MANY and _known() == before and _gone() == [] and _hold() is None
+    assert cl.get("/api/config").json()["hold"] is False
+
+
+def test_an_emptied_main_folder_is_forgotten_once_the_owner_has_said_so(cl, monkeypatch):
+    """It may really have been emptied: then the owner carries on from the hold, and the next scan takes it as it is."""
+    before = _library()
+    shutil.rmtree(_full("Docs"))                            # the test's own files
+    assert _scan() == 0 and _known() == before and _hold()["by"] == "main"
+    assert cl.post("/api/changes/hold", json={"on": False}).json() == {"hold": None}
+    assert _scan() == 0 and _known() == {} and _gone() == sorted(before)
+    # What changed lists them, and the owner isn't asked a second time whether a lot that disappeared was their doing
+    from onenas import changes, config, db
+    monkeypatch.setattr(config, "MASS_CHANGE", 5)
+    with db.connect() as c:
+        assert changes.watch(c) is None
+    assert cl.get("/api/changes", params={"kind": "deleted"}).json()["total"] == MANY
+    assert _scan() == 0 and _hold() is None                 # and nothing more is asked
+
+
+def test_another_hold_taken_off_says_nothing_about_an_empty_main_folder(cl, tmp_path, monkeypatch):
+    """The owner's word is the one given to this question: a hold that was there for something else, and is taken off
+    while the main folder is away, isn't it."""
+    before = _library()
+    assert cl.post("/api/changes/hold", json={"on": True}).json()["hold"]["by"] == "owner"
+    with monkeypatch.context() as m:
+        _not_mounted(m, tmp_path)
+        assert _scan() == 0 and _known() == before and _hold()["by"] == "owner"
+        assert cl.post("/api/changes/hold", json={"on": False}).json() == {"hold": None}
+        assert _scan() == 0 and _known() == before and _hold()["by"] == "main"         # asked now
+        assert cl.post("/api/changes/hold", json={"on": False}).json() == {"hold": None}
+        assert _scan() == 0 and _known() == {}
+
+
+def test_an_added_drive_is_read_as_ever_while_the_main_folder_is_away(cl, tmp_path, monkeypatch):
+    from onenas import storage
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"name": "Usb", "path": "/mnt/Usb"}])
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    x, y = _file("Usb/x.txt", tags=["keep"]), _file("Usb/y.txt")
+    before = _library()
+    with monkeypatch.context() as m:
+        empty = _not_mounted(m, tmp_path)
+        os.makedirs(os.path.join(empty, "Usb"))             # the drive is there, where it always is
+        with open(os.path.join(empty, "Usb/x.txt"), "wb") as f:
+            f.write(b"x")
+        os.makedirs(os.path.join(empty, "Scans"))           # and the inbox, which OneNAS makes anew wherever it's missing
+        assert _scan() == 1
+        assert _known() == {p: v for p, v in before.items() if p != "Usb/y.txt"} and _gone() == ["Usb/y.txt"]
+        assert _known()["Usb/x.txt"] == (x, ["keep"]) and y and _hold()["by"] == "main"
+
+
+def test_a_main_folder_with_little_in_it_may_be_emptied_by_hand(cl):
+    """A new NAS with nothing on it asks nothing, and neither does one whose inbox was cleared out over the network."""
+    assert _scan() == 0 and _hold() is None
+    before = _library(5, "Scans")
+    shutil.rmtree(_full("Scans"))                           # the test's own files
+    assert _scan() == 0 and _known() == {} and _gone() == sorted(before) and _hold() is None
+
+
+def test_a_look_at_one_folder_forgets_nothing_while_the_main_folder_is_away(cl, tmp_path, monkeypatch):
+    """The inbox is looked at by itself whenever something arrives in it. What arrives while the main folder is away
+    lands in the empty folder underneath, and all that was known of the inbox looked deleted beside it."""
+    for i in range(3):
+        _file(f"Scans/old{i}.pdf", tags=["keep"])
+    before = _library()
+    with monkeypatch.context() as m:
+        empty = _not_mounted(m, tmp_path)
+        assert _scan() == 0 and _known() == before
+        os.makedirs(os.path.join(empty, "Scans"))
+        with open(os.path.join(empty, "Scans/new.pdf"), "wb") as f:
+            f.write(b"a scan that arrived meanwhile")
+        assert _scan("Scans") == 1
+        assert {p: v for p, v in _known().items() if p != "Scans/new.pdf"} == before and _gone() == []
+
+
+def test_what_arrives_while_the_main_folder_is_away_doesnt_make_it_be_there(cl, tmp_path, monkeypatch):
+    """A phone's photos, a scan or a mail's attachment land in the empty folder underneath. With one file met, the
+    next scan took the main folder for there again, and forgot all that was known of it."""
+    before = _library()
+    with monkeypatch.context() as m:
+        empty = _not_mounted(m, tmp_path)
+        assert _scan() == 0 and _hold()["by"] == "main"
+        os.makedirs(os.path.join(empty, "Phone"))
+        with open(os.path.join(empty, "Phone/IMG_1.jpg"), "wb") as f:
+            f.write(b"a photo sent meanwhile")
+        for _ in range(2):
+            assert _scan() == 1 and {p: v for p, v in _known().items() if p != "Phone/IMG_1.jpg"} == before
+            assert _gone() == [] and _hold()["by"] == "main"
+    # back: the files from before are met again, and that's what lifts it
+    assert _scan() == MANY and {p: v for p, v in _known().items()} == before and _hold() is None
+    assert _gone() == ["Phone/IMG_1.jpg"]                   # it's under the main folder now, where OneNAS can't see it

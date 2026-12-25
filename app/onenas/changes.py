@@ -61,6 +61,8 @@ def waits(h: dict[str, Any]) -> str:
     """For the pages of what waits for a hold (held()): why it's there, and the way on."""
     if h.get("by") == "move":
         return "On hold until you've said your files are here, after the restore: press Finish the move on Home."
+    if h.get("by") == "main":
+        return "On hold: the main folder came up empty at the last scan. It carries on when the files are back, or when you say on What changed that you emptied it."
     why = ("you put it on hold yourself" if h.get("by") == "owner" else
            "files got names that ransomware uses" if ODD_NAMES in (h.get("text") or "") else "a lot of files changed at once")
     return f"On hold: {why}. Say it's fine on What changed, and it carries on."
@@ -77,6 +79,14 @@ def release(conn) -> None:
     db.set_state(conn, "safety_hold", None)
     # what's happened up to now is accounted for, so it doesn't set the alarm off again
     db.set_state(conn, "changes_ok_at", datetime.now(timezone.utc).isoformat())
+
+
+def lift(conn, by: str, why: str) -> None:
+    """Take off a hold whose reason is over by itself, if that's the one that's on. Nobody has looked at what changed
+    meanwhile, so nothing is accounted for (release): the alarm for that still goes off."""
+    if (held(conn) or {}).get("by") == by:
+        db.set_state(conn, "safety_hold", None)
+        activity.log("system", f"Took off-site copies and clean-ups off hold: {why}", conn=conn, who="")
 
 
 def watch(conn) -> str | None:
