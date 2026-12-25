@@ -645,12 +645,17 @@ def test_a_recovery_code_can_be_typed_on_a_phone(cl):
     assert 'inputmode="numeric"' in tag("code") and '<a href="javascript:void 0" id="letters">Type one of your recovery codes</a>' in page
     js = _src("login.ts")
     letters = _part(js, 'el("letters").onclick = ', "};")
-    assert 'c.inputMode = "text"' in letters and letters.index("c.blur()") < letters.index("c.inputMode") < letters.index("c.focus()")
+    # in a box of its own: a phone may keep the keyboard it has for one that's left and entered again at once
+    order = [letters.index(x) for x in ("old.cloneNode()", 'c.inputMode = "text"', "old.replaceWith(c)", "c.focus()")]
+    assert order == sorted(order) and "blur()" not in letters
     # a forgotten password is seldom enough: all keys from the start
     assert "inputmode" not in tag("r2") and 'inputmode="numeric"' in tag("rc")       # rc is the code from the email: digits
-    assert all('autocapitalize="off"' in tag(i) and int(re.search(r'maxlength="(\d+)"', tag(i))[1]) >= len(codes[0]) for i in ("code", "r2"))
-    # as long as it takes to read, and never shorter than other messages stay
-    assert "toast(text, Math.max(4000, UI.toast, text.length * 60));" in _part(_src("dom.ts"), "export async function guard<T>", "\n}")
+    assert all('autocapitalize="off" autocorrect="off"' in tag(i) and int(re.search(r'maxlength="(\d+)"', tag(i))[1]) >= len(codes[0]) for i in ("code", "r2"))
+    # As long as it takes to read, and never shorter than other messages stay. So does whatever else is given a time of its own: what
+    # the NAS says to a test that failed, or to a file that can't be uploaded, isn't an error for guard
+    dom = _src("dom.ts")
+    assert "toast(errText(e) || String(e), Math.max(4000, UI.toast));" in _part(dom, "export async function guard<T>", "\n}")
+    assert "ms === undefined ? UI.toast : Math.max(ms, msg.length * 60)" in _part(dom, "export function toast(", "\n}")
 
 
 # ---------------------------------------------------------------- offline mode, installed while nobody is signed in

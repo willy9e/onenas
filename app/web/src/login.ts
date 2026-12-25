@@ -45,8 +45,14 @@ const postJSON = (url: string, body?: unknown) =>
   };
   el("back").onclick = () => location.reload();
   // The box asks a phone for its number pad, for the code of every day. A recovery code has letters, which that doesn't.
-  // It's left and entered again, or the pad stays.
-  el("letters").onclick = () => { const c = field("code"); c.blur(); c.inputMode = "text"; c.placeholder = "3f9a-0c12-b7e4"; c.focus(); };
+  // Another box takes its place: a phone may keep the keyboard it has for one that's left and entered again at once.
+  el("letters").onclick = () => {
+    const old = field("code");
+    if (old.inputMode === "text") { old.focus(); return; }
+    const c = old.cloneNode() as HTMLInputElement;
+    c.inputMode = "text"; c.placeholder = "3f9a-0c12-b7e4"; c.value = "";
+    old.replaceWith(c); c.focus();
+  };
 
   async function resetStep() {
     say("");

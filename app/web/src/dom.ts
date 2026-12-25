@@ -64,9 +64,11 @@ export async function api<T>(path: string, opts: ApiOpts = {}): Promise<T> {
 
 export const errText = (e: unknown): string => e instanceof Error ? e.message : String(e);
 
-export function toast(msg: string, ms = UI.toast) {
+/** A line at the bottom of the page, for as long as the option says. One that's given a time of its own has more to say, often why
+ *  something didn't work: it stays at least as long as that takes to read. */
+export function toast(msg: string, ms?: number) {
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
-  setTimeout(() => t.remove(), ms);
+  setTimeout(() => t.remove(), ms === undefined ? UI.toast : Math.max(ms, msg.length * 60));
 }
 
 /** Put text on the clipboard. Browsers only offer their clipboard on https (or localhost); over plain http, as
@@ -86,10 +88,9 @@ export async function copyText(text: string, said = "Copied"): Promise<boolean> 
   return ok;
 }
 
-/** Runs what a button does, and says what went wrong when it does: for as long as that takes to read, some of it is two sentences */
+/** Runs what a button does, and says what went wrong when it does */
 export async function guard<T>(fn: () => T | Promise<T>): Promise<T | undefined> {
-  try { return await fn(); }
-  catch (e) { const text = errText(e) || String(e); toast(text, Math.max(4000, UI.toast, text.length * 60)); return undefined; }
+  try { return await fn(); } catch (e) { toast(errText(e) || String(e), Math.max(4000, UI.toast)); return undefined; }
 }
 
 export const ICONS: Record<string, string> = {
