@@ -29,6 +29,9 @@ def item(item_id: int):
         row["conversion"] = c.execute(
             "SELECT id, original, at FROM conversions WHERE item_id=%s AND restored_at IS NULL ORDER BY id DESC LIMIT 1",
             (item_id,)).fetchone()
+        # Its original is kept under the folder the file was in then, which may be a private one. Only the owner puts it back.
+        if row["conversion"] and not accounts.in_view(c, row["conversion"]["original"].removeprefix(intake.ORIGINALS + "/")):
+            row["conversion"] = None
         sc, sp = accounts.view_sql(c, "from_path", "to_path")      # it may point into someone else's private folder
         row["suggestion"] = c.execute(
             f"SELECT id, to_path FROM suggestions WHERE item_id=%s AND status='pending'{sc}",

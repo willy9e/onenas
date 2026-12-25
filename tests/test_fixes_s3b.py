@@ -350,6 +350,22 @@ def test_a_files_page_names_no_private_folder_it_might_go_to(cl):
         assert cl.get(f"/api/items/{ids[sids[name]]}").json()["suggestion"]["id"] == sids[name]
 
 
+def test_a_files_page_names_no_private_folder_it_came_from(cl):
+    """A scan that was made searchable in Dad's folder, and filed for everybody since: its original is kept under the
+    place the file had then, and the page told everybody that place."""
+    _account(cl, "Mom"); _account(cl, "Dad")
+    mom, dad, ids = _signin("Mom"), _signin("Dad"), []
+    for was in ("Users/Dad/Divorce/scan.pdf", "S3b/In/letter.pdf"):
+        ids.append(_file("S3b/Bills/" + os.path.basename(was), ocr_state="done"))
+        _rows("INSERT INTO conversions (item_id, path, original) VALUES (%s, %s, %s) RETURNING id", ids[-1], was, "_originals/" + was)
+    his, everyones = ids
+    for r in (mom.get(f"/api/items/{his}"), mom.patch(f"/api/items/{his}", json={"title": "Results"})):
+        assert r.status_code == 200 and r.json()["conversion"] is None and "Dad" not in r.text, r.text
+    assert mom.get(f"/api/items/{everyones}").json()["conversion"]["original"] == "_originals/S3b/In/letter.pdf"
+    for who in (dad, cl):
+        assert who.get(f"/api/items/{his}").json()["conversion"]["original"] == "_originals/Users/Dad/Divorce/scan.pdf"
+
+
 # ---------------------------------------------------------------- the tools that tidy up, and the folder all private folders are in
 def test_tidying_up_leaves_other_peoples_private_files_alone(cl):
     _account(cl, "Mom"); _account(cl, "Dad")
