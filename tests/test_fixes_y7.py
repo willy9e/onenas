@@ -845,3 +845,34 @@ def test_a_book_of_text_is_finished_near_its_end_and_marking_by_hand_is_as_it_wa
     assert _progress(cl, book, position=0.996, place="11:0.9") == (True, True, "11:0.9", 0.0)
     comic = _book("Books/Long.cbz")
     assert _progress(cl, comic, done=True)[:2] == (True, True) and _progress(cl, comic, done=False)[:2] == (False, False)
+
+
+# ---------------------------------------------------------------- a place that isn't a number
+NO_PLACES = ['{"position": 1e999}', '{"position": 40, "duration": 1e999}', '{"position": -1e999}', '{"position": NaN}', '{"position": 40, "duration": NaN}',
+             '{"position": Infinity, "duration": 4200}', '{"position": 1%s}' % ("0" * 400)]
+
+
+@pytest.mark.parametrize("body", NO_PLACES)
+def test_a_place_in_a_recording_that_isnt_a_number_is_refused(cl, body):
+    """1e999 is a number to whoever sends it and none to keep: it was kept, and from then on that account's "Continue
+    listening" was a bare server error, until the place was saved again."""
+    talk = _file("Talks/lecture.mp3", b"ID3 a lecture")
+    r = cl.put(f"/api/music/position/{talk}", content=body, headers={"Content-Type": "application/json"})
+    assert (r.status_code, r.json()) == (400, {"detail": "bad position"}) and _rows("SELECT 1 FROM listen_progress") == []
+    assert cl.get("/api/music/continue").json() == []
+    # a place that is one is kept as ever
+    assert cl.put(f"/api/music/position/{talk}", json={"position": 65.5, "duration": 4200}).json() == {"ok": True}
+    assert [(t["id"], t["position"], t["duration"]) for t in cl.get("/api/music/continue").json()] == [(talk, 65.5, 4200)]
+
+
+@pytest.mark.parametrize("body", NO_PLACES)
+def test_a_place_in_a_film_that_isnt_a_number_is_refused(cl, body):
+    """The Library's "Continue watching" takes its places the same way."""
+    from onenas import db
+    film = _file("Films/Heat (1995).mkv", b"a film")
+    with db.connect() as c:
+        c.execute("INSERT INTO library (item_id, kind, path, title, grp) SELECT id, 'movie', path, 'Heat', path FROM items WHERE id = %s", (film,))
+    r = cl.put(f"/api/library/progress/{film}", content=body, headers={"Content-Type": "application/json"})
+    assert (r.status_code, r.json()) == (400, {"detail": "bad position"}) and _rows("SELECT 1 FROM library_progress") == []
+    assert cl.put(f"/api/library/progress/{film}", json={"position": 65.5, "duration": 4200}).json() == {"done": False, "next": None}
+    assert [(p["position"], p["duration"]) for p in _rows("SELECT position, duration FROM library_progress")] == [(65.5, 4200)]

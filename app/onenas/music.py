@@ -320,10 +320,7 @@ def delete_playlist(pid: int):
 # Long audio (audiobooks, podcasts, lectures) picks up where you stopped: each account has its own places
 @router.put("/api/music/position/{item_id}")
 def save_position(item_id: int, body: dict = Body(...)):
-    try:
-        pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0) or None
-    except (TypeError, ValueError):
-        raise HTTPException(400, "bad position")
+    pos, dur = library.how_far(body)
     sc, sp = accounts.scope_sql()                     # a file the account can't see is, here too, as if it weren't there
     with db.connect() as c:
         if dur and pos >= dur - 30:                   # finished: start from the top next time

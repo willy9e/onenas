@@ -14,6 +14,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import math
 import mimetypes
 import os
 import posixpath
@@ -616,13 +617,23 @@ def cover(item_id: int):
     return FileResponse(out, media_type=thumbs.media_type(out), headers={"Cache-Control": "private, max-age=86400"})
 
 
+def how_far(body: dict[str, Any]) -> tuple[float, float | None]:
+    """Where somebody is in a film, a recording or a book, and how long that is, as the apps send them. 400 for what
+    isn't a number that can be kept: 1e999 is one to whoever sends it and infinity here, and a list with that in it
+    can't be sent to anybody."""
+    try:
+        pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0)
+    except (TypeError, ValueError, OverflowError):      # OverflowError: a whole number of hundreds of digits
+        raise HTTPException(400, "bad position")
+    if not (math.isfinite(pos) and math.isfinite(dur)):
+        raise HTTPException(400, "bad position")
+    return pos, dur or None
+
+
 @router.put("/api/library/progress/{item_id}")
 def set_progress(item_id: int, body: dict = Body(...)):
     """{position, duration, place} while playing or reading; {done: true|false} to mark it; {forget: true}."""
-    try:
-        pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0) or None
-    except (TypeError, ValueError):
-        raise HTTPException(400, "bad position")
+    pos, dur = how_far(body)
     with db.connect() as c:
         it = _file(c, item_id)
         if body.get("forget"):
