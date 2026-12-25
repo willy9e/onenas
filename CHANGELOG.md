@@ -5,6 +5,10 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- System check's figure for the empty room in the database counts the indexes, where most of it can be. It no
+  longer takes long texts for empty room, so Compact goes away once there's nothing left to win back.
+
 ## 0.23.16 - 2026-12-24
 
 ### Changed
