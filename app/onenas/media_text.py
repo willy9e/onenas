@@ -117,37 +117,63 @@ def transcribe_next(conn):
 
 
 # ---------------------------------------------------------------- photo descriptions
+def captions_left(conn) -> int | None:
+    """How many of Immich's photos have no description yet, for Tasks. None: not known (see captions_next)."""
+    left = db.get_state(conn, "captions_left") or ""
+    return int(left) if left.isdigit() else None
+
+
 def captions_next(conn, batch=4):
-    """Describe a few Immich photos that don't have a description yet (newest first)."""
+    """Describe a few Immich photos that don't have a description yet (newest first).
+
+    How many are left is kept for Tasks (captions_left). Immich's list doesn't say how many photos there are, so that's known when
+    it comes to the last page and none are left before it. New photos come on the first page. If they're more than fit on it, some
+    may be on pages it has been through already ("behind"), and it takes another round to know."""
     if not (config.PHOTO_CAPTIONS and immich.enabled()) or (a_i := reading.ai()) is None:
         return 0
     page = int(db.get_state(conn, "captions_page") or 1)
-    done = 0
-    for pg in ([1, page] if page > 1 else [1]):          # always look at the newest first
+    clean = float(db.get_state(conn, "captions_clean") or 0)       # the time of the latest description when the first page had none left
+    before = captions_left(conn)
+    known, behind = before is not None, db.get_state(conn, "captions_left") == "behind"
+    done = left = 0
+    pages = [1, page] if page > 1 else [1]               # always look at the newest first
+    for pg in pages:
         try:
             res = immich.timeline(pg, size=100, kind="IMAGE")
         except Exception as e:
             log.info("captions: couldn't list photos (%s)", e)
-            return 0
+            return done
         ids = [a["id"] for a in res["items"]]
-        have = {r["asset_id"] for r in conn.execute("SELECT asset_id FROM photo_captions WHERE asset_id = ANY(%s)", (ids,))}
+        have = {r["asset_id"]: r["at"].timestamp() for r in conn.execute("SELECT asset_id, at FROM photo_captions WHERE asset_id = ANY(%s)", (ids,))}
         todo = [a for a in res["items"] if a["id"] not in have]
+        left += len(todo)
+        if todo and res["next"] and not 0 < have.get(ids[-1], 0) <= clean:         # it ends with a new one, so there may be more on the next
+            known, behind = False, behind or pg < page
+        elif pg == page and not res["next"] and not behind:
+            known = True
         for a in todo[: batch - done]:
             try:
                 data, _ = immich.thumbnail_sized(a["id"], "preview")
                 cap = a_i.caption(data)
             except requests.RequestException as e:
                 log.info("captions: %s", e)
-                return done
+                batch = done                             # no more of them for now
+                break
             if cap:
                 conn.execute("INSERT INTO photo_captions (asset_id, caption, type, taken) VALUES (%s, %s, %s, %s) "
                              "ON CONFLICT (asset_id) DO UPDATE SET caption=EXCLUDED.caption, at=now()",
                              (a["id"], cap, a.get("type"), a.get("taken")))
                 done += 1
-        if done >= batch:
-            return done
+        if pg == 1 and done == len(todo) and (done or not clean):
+            latest = conn.execute("SELECT max(at) AS at FROM photo_captions").fetchone()["at"]
+            db.set_state(conn, "captions_clean", str(latest.timestamp()) if latest else "")
         if pg == page and not todo:
-            db.set_state(conn, "captions_page", str(res["next"] or 1))     # this page is finished: move on
+            page = res["next"] or 1                      # this page is finished: move on
+            db.set_state(conn, "captions_page", str(page))
+            behind = behind and page > 1
+            if before != 0 and page > 1 and len(pages) < 20:       # at once, a few pages at most. With none left there's no hurry
+                pages.append(page)
+    db.set_state(conn, "captions_left", str(left - done) if known else "behind" if behind else "")
     return done
 
 

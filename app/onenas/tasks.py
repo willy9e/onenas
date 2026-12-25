@@ -531,6 +531,13 @@ def _left(conn, stale: float) -> dict[str, int]:
     return {k: max(0, n - made.get(k, 0) + had.get(k, 0)) if k in ELSEWHERE else n for k, n in left.items()}
 
 
+def _photos_left(conn) -> dict[str, int]:
+    """Immich's photos aren't among the files counted above: the job that describes them knows how many are left, once it has been through them."""
+    from . import media_text
+    n = media_text.captions_left(conn) if _captions_on() else None
+    return {} if n is None else {"captions": n}
+
+
 def _owner() -> None:
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can see this")
@@ -543,7 +550,7 @@ def now():
     with db.connect() as c:
         procs = _processes(c)
         jobs = _jobs(c, procs)
-        left = _left(c, stale=30) if jobs else {}
+        left = {**_left(c, stale=30), **_photos_left(c)} if jobs else {}
     for j in jobs:
         j.update(name=TASKS[j["key"]][0], icon=TASKS[j["key"]][1], left=left.get(j["key"]))
     return {"jobs": jobs, **_usage(_containers(procs))}
@@ -557,7 +564,11 @@ def all_tasks():
     with db.connect() as c:
         procs = _processes(c)
         jobs = {j["key"]: j for j in _jobs(c, procs)}
-        left = _left(c, stale=10)
+        left = {**_left(c, stale=10), **_photos_left(c)}
+        so_far = ""
+        if _captions_on() and "captions" not in left:            # not known, which isn't none: say what is
+            n = c.execute("SELECT count(*) AS n FROM photo_captions").fetchone()["n"]
+            so_far = f"{n:,} photo{'' if n == 1 else 's'} described so far; how many are left isn't known yet"
         ai_down = db.get_state(c, "ai_ok") == "0" and "ai" in addons.installed(c)      # without the add-on, OneNAS reads files itself
         ctl = {**CONTROL, **_json(db.get_state(c, "task_control"))}
         from . import changes
@@ -577,13 +588,13 @@ def all_tasks():
     rows = []
     for key, (name, ic, what, needs_ai) in TASKS.items():
         d, j = done_rows.get(key), jobs.get(key)
-        n = left.get(key)
+        n, known = left.get(key), so_far if key == "captions" else ""
         r: dict[str, Any] = {"key": key, "name": name, "icon": ic, "what": what, "left": n, "detail": j["detail"] if j else "",
                              "hour": int(d["hour"]) if d else 0, "day": int(d["day"]) if d else 0,
                              "last": d["at"].isoformat() if d else None, "why": "", "progress": None}
         if j:
             r["state"] = "running"
-        elif n:
+        elif n or known:
             r["state"] = "waiting"
             r["why"] = ("The AI isn't answering, so this waits until it's back" if needs_ai and ai_down else
                         "Waits while someone is using OneNAS" if in_use and key in HEAVY else "Next in line")
@@ -593,6 +604,8 @@ def all_tasks():
         r["mode"] = (ctl["jobs"].get(key) or ("night" if ctl["night_all"] else "auto")) if key in PAUSABLE else None
         if blocked and r["state"] == "waiting":
             r["state"], r["why"] = "paused", blocked
+        if known:
+            r["why"] = f"{r['why']}. {known}" if r["why"] else known
         if key == "scan":
             r["last"] = last_scan or r["last"]
             r["why"] = f"Every {config.SCAN_INTERVAL_MIN} minutes"

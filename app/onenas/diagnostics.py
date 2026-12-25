@@ -100,7 +100,7 @@ def build() -> str:
 
         def jobs() -> list[str]:
             from . import tasks
-            left = tasks._waiting(c)
+            left = {**tasks._waiting(c), **tasks._photos_left(c)}
             did = {r["key"]: r for r in c.execute("""SELECT key, coalesce(sum(n) FILTER (WHERE slot >= now() - interval '1 hour'), 0) AS hour,
                                                             coalesce(sum(n) FILTER (WHERE slot >= now() - interval '24 hours'), 0) AS day, max(slot) AS last
                                                      FROM task_counts GROUP BY key""")}
@@ -111,7 +111,8 @@ def build() -> str:
                 pace = hour or day / 24
                 eta = f", about {n / pace:,.1f} h to go at that pace" if n and pace else (", and none done in the last day" if n else "")
                 why = tasks.why_not(key)
-                lines.append(f"{key}: {n:,} waiting, {hour:,} done in the last hour, {day:,} in the last day{eta}{f' ({why})' if why else ''}")
+                waits = f"{n:,} waiting" if key in left else "not known how many wait"
+                lines.append(f"{key}: {waits}, {hour:,} done in the last hour, {day:,} in the last day{eta}{f' ({why})' if why else ''}")
             return lines or ["(nothing counted yet)"]
         part("background jobs: what's waiting, and the pace", jobs)
 

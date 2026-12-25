@@ -351,4 +351,4 @@ def test_tasks_says_what_isnt_set_up_when_a_model_or_the_ai_is_missing(cl, monke
     with db.connect() as c:
         assert [job(c) for job in (pictures.next_batch, sensitive.next_batch, media_text.captions_next)] == [0, 0, 0]       # what the jobs do
     here.update(model=True, ai=SimpleNamespace(can_embed=lambda: False))
-    assert looks() == {"pictures": ("waiting", 1), "sensitive": ("waiting", 1), "captions": ("idle", None)}
+    assert looks() == {"pictures": ("waiting", 1), "sensitive": ("waiting", 1), "captions": ("waiting", None)}         # Immich doesn't say how many

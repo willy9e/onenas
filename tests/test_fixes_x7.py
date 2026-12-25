@@ -3,6 +3,7 @@ to in words, what an account is told of, how a request is read, and what's said 
 import hashlib
 import json
 import os
+import random
 import threading
 import time
 
@@ -907,3 +908,187 @@ def test_a_download_thats_cut_off_leaves_nothing_behind(monkeypatch, tmp_path, w
     Line(monkeypatch, WHOLE, {})
     download()
     assert here() == ["one.onnx", "two.onnx"] and (tmp_path / "two.onnx").read_bytes() == WHOLE
+
+
+# ---------------------------------------------------------------- Tasks: photos in Immich, whose list doesn't say how many there are
+class Photos:
+    """An Immich with these photos in it, the newest first, three to a page. `away`: who isn't answering, "immich" or "ai", or a page's number."""
+    def __init__(self, monkeypatch, names, per=3):
+        from addon_ai import ollama
+        from onenas import config
+        from onenas.connectors import immich
+        self.names, self.per, self.away, self.looked, self.asked = list(names), per, "", 0, 0
+        monkeypatch.setattr(config, "PHOTO_CAPTIONS", True)
+        monkeypatch.setattr(immich, "enabled", lambda: True)
+        monkeypatch.setattr(immich, "timeline", self.timeline)
+        monkeypatch.setattr(immich, "thumbnail_sized", lambda i, size: (i.encode(), "image/jpeg"))
+        monkeypatch.setattr(ollama, "caption", self.caption)
+        with_db("DELETE FROM state WHERE key IN ('ui_seen', 'ai_ok')")                 # nobody's looking, and the AI is there
+
+    def timeline(self, page, size, kind):
+        self.looked += 1
+        self.answers("immich")
+        self.answers(page)
+        end = page * self.per
+        return {"items": [{"id": n} for n in self.names[end - self.per:end]], "next": page + 1 if self.names[end:] else None}
+
+    def caption(self, data):
+        self.asked += 1
+        self.answers("ai")
+        return f"a photo of {data.decode()}"
+
+    def answers(self, who):
+        import requests
+        if self.away == who:
+            raise requests.ConnectionError("no answer")
+
+    def left(self):
+        have = {r["asset_id"] for r in _rows("SELECT asset_id FROM photo_captions")}
+        return [n for n in self.names if n not in have]
+
+
+def _captions(cl):
+    return next(t for t in _ok(cl.get("/api/tasks"))["tasks"] if t["key"] == "captions")
+
+
+def _describe(cl, photos, turns=1, batch=2):
+    """The job's next turns. After each: what Tasks says of it (its state and number), and how many photos really have no description."""
+    from onenas import db, media_text
+    out = []
+    for _ in range(turns):
+        with db.connect() as c:
+            media_text.captions_next(c, batch=batch)
+        t, left = _captions(cl), len(photos.left())
+        out.append((t["state"], t["left"], left))
+        # It may say that it doesn't know. But a number is the right one, and it's done when they all are
+        assert out[-1] in (("waiting" if left else "idle", left, left), ("waiting", None, left)), out
+    return out
+
+
+def _at_page(n):
+    with_db("INSERT INTO state (key, value) VALUES ('captions_page', %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", str(n))
+
+
+def test_tasks_doesnt_say_immichs_photos_are_done_while_they_arent(cl, monkeypatch):
+    """However many Immich had left, the job stood under "Done for now"."""
+    photos = Photos(monkeypatch, (f"p{i}" for i in range(8)))
+    first = _captions(cl)
+    assert (first["state"], first["left"]) == ("waiting", None)
+    assert first["why"] == "Next in line. 0 photos described so far; how many are left isn't known yet"
+    assert [t["key"] for t in _ok(cl.get("/api/tasks"))["tasks"] if t["state"] == "waiting" or "described" in t["why"]] == ["captions"]
+    assert _describe(cl, photos, 4) == [("waiting", None, n) for n in (6, 5, 3, 2)]
+    assert _captions(cl)["why"] == "Next in line. 6 photos described so far; how many are left isn't known yet"
+    assert _describe(cl, photos, batch=1) == [("waiting", 1, 1)] and _captions(cl)["why"] == "Next in line"          # the last page: now it knows
+    assert _describe(cl, photos, 5) == [("idle", 0, 0)] * 5 and _captions(cl)["why"] == ""
+
+
+def test_tasks_knows_when_more_photos_came_to_immich(cl, monkeypatch):
+    photos = Photos(monkeypatch, (f"p{i}" for i in range(12)))
+    assert _describe(cl, photos, 9)[-1] == ("idle", 0, 0)
+    # two on top
+    photos.names[:0] = ["new 0", "new 1"]
+    assert _describe(cl, photos, 2, batch=1) == [("waiting", 1, 1), ("idle", 0, 0)]
+    # one on top, and an old one on the page it's at just now: both are counted
+    photos.names.insert(0, "new")
+    photos.names.insert(7, "1997")
+    _at_page(3)
+    assert _describe(cl, photos, 2, batch=1) == [("waiting", 1, 1), ("idle", 0, 0)]
+    # more than fit on the first page
+    _at_page(3)
+    photos.names[:0] = [f"beach {i}" for i in range(7)]
+    seen = _describe(cl, photos, 7)
+    assert [s[1] for s in seen[:5]] == [None] * 5 and seen[-1] == ("idle", 0, 0), seen
+    # a phone sends them one after the other, and those that wait are pushed on to the next page
+    for name in ("u0", "u1", "u2", "u3", "u4"):
+        photos.names[:0] = [name, f"{name}b"]
+        _describe(cl, photos, batch=1)
+    assert len(photos.left()) == 5 and _describe(cl, photos, 12, batch=1)[-1] == ("idle", 0, 0)
+    # old ones, further down: it knows of them when it comes to their page
+    photos.names[9:9] = [f"1998 {i}" for i in range(8)]
+    _at_page(4)
+    assert _describe(cl, photos, 6) == [("waiting", None, n) for n in (6, 5, 3, 2, 0)] + [("idle", 0, 0)]
+
+
+def test_a_number_of_immichs_photos_is_right_whatever_comes_in(cl, monkeypatch):
+    """By ones and by the dozen, before it has been through them all and after, with the AI or Immich away at times.
+    (The same each time it's run.)"""
+    from onenas import db, media_text
+    said = {"none": 0, "some": 0}
+    with db.connect() as c:
+        for seed in range(20):
+            r = random.Random(seed)
+            c.execute("DELETE FROM photo_captions")
+            c.execute("DELETE FROM state WHERE key LIKE 'captions%%'")
+            photos, came, turn = Photos(monkeypatch, [f"p{i}" for i in range(r.randint(0, 40))], per=r.choice([3, 6, 9])), 0, 0
+            while turn < 60 or photos.left() or media_text.captions_left(c) != 0:
+                if turn < 60 and r.random() < 0.2:
+                    many = r.choice([1, 1, 2, 3, 5, 12])
+                    photos.names[:0] = [f"n{came + i}" for i in range(many)]
+                    came += many
+                photos.away = r.choice(["", "", "", "", "", "", "", "", "ai", "immich"]) if turn < 60 else ""
+                media_text.captions_next(c, batch=r.choice([1, 2, 4]))
+                n = media_text.captions_left(c)
+                if photos.away != "immich" and n is not None:
+                    assert n == len(photos.left()), (seed, turn)
+                    said["some" if n else "none"] += 1
+                turn += 1
+                assert turn < 200, (seed, photos.left())
+    assert min(said.values()) > 50, said
+
+
+def test_photos_described_before_there_was_a_count_are_gone_through_once(cl, monkeypatch):
+    photos = Photos(monkeypatch, (f"p{i}" for i in range(70)))                          # 24 pages
+    for n in photos.names:
+        with_db("INSERT INTO photo_captions (asset_id, caption) VALUES (%s, 'a dog')", n)
+    _at_page(2)
+    looks = []
+    for said in (("waiting", None, 0), ("idle", 0, 0), ("idle", 0, 0), ("idle", 0, 0)):
+        photos.looked = 0
+        assert _describe(cl, photos) == [said]
+        looks.append(photos.looked)
+    assert looks == [20, 5, 1, 2] and photos.asked == 0                                 # and from then on the newest page and one more a turn
+
+
+def test_tasks_says_what_it_knows_of_immichs_photos_when_it_cant_get_on(cl, monkeypatch):
+    from onenas import config, db, media_text
+    photos = Photos(monkeypatch, ["a", "b", "c", "d"])
+    assert _describe(cl, photos, batch=1) == [("waiting", None, 3)]
+    so_far = "1 photo described so far; how many are left isn't known yet"
+
+    def state(key, value):
+        with db.connect() as c:
+            db.set_state(c, key, value)
+    at_it = json.dumps({"at": time.time(), "jobs": [{"key": "captions", "detail": "", "active": True}]})
+    state("tasks:worker", at_it)
+    assert (_captions(cl)["state"], _captions(cl)["why"]) == ("running", so_far)
+    state("tasks:worker", "{}")
+    with_db("INSERT INTO task_counts (key, slot, n) VALUES ('captions', now() - interval '20 minutes', 1)")
+    assert "\ncaptions: not known how many wait, 1 done in the last hour, 1 in the last day\n" in cl.get("/api/diagnostics").text
+    state("ai_ok", "0")
+    assert (_captions(cl)["state"], _captions(cl)["why"]) == ("waiting", f"The AI isn't answering, so this waits until it's back. {so_far}")
+    _ok(cl.put("/api/tasks/control", json={"jobs": {"captions": "off"}}))
+    assert (_captions(cl)["state"], _captions(cl)["why"].endswith(f". {so_far}")) == ("paused", True)
+    _ok(cl.put("/api/tasks/control", json={"jobs": {"captions": "auto"}}))
+    with_db("DELETE FROM state WHERE key IN ('ui_seen', 'ai_ok')")
+
+    # What it has seen but couldn't have described is left. The AI is asked once a turn, not for each page
+    _describe(cl, photos, 2, batch=1)                                                                                   # b and c
+    photos.names.insert(0, "new")
+    _at_page(2)
+    photos.away, photos.asked = "ai", 0
+    assert _describe(cl, photos) == [("waiting", 2, 2)] and photos.asked == 1
+    # When Immich isn't there, what was known before still holds
+    photos.away = "immich"
+    assert _describe(cl, photos) == [("waiting", 2, 2)] and _captions(cl)["why"] == "Next in line"
+    # When it goes away between two pages, those that were described by then count as done
+    photos.names.insert(0, "one more")
+    photos.away = 2
+    with db.connect() as c:
+        assert media_text.captions_next(c, batch=1) == 1
+    photos.names.pop(0)
+    assert "\ncaptions: 2 waiting, 1 done in the last hour" in cl.get("/api/diagnostics").text
+    state("tasks:worker", at_it)
+    assert [(j["key"], j["left"]) for j in _ok(cl.get("/api/tasks/now"))["jobs"]] == [("captions", 2)]                 # the sidebar's line
+    monkeypatch.setattr(config, "PHOTO_CAPTIONS", False)
+    state("tasks:worker", "{}")
+    assert (_captions(cl)["state"], _captions(cl)["left"]) == ("off", None)
