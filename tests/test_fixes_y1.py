@@ -587,6 +587,54 @@ def test_reviews_saved_filters_on_a_folder_an_account_cant_see_arent_given_to_it
     assert views(cl) == [scans] and views(bob) == [scans] and views(ann) == [scans]
 
 
+# ---------------------------------------------------------------- undoing a change made by asking
+def _labels(*ids):
+    return {r["id"]: (r["tags"], r["category"]) for r in _rows("SELECT id, tags, category FROM items WHERE id = ANY(%s)", list(ids))}
+
+
+def _ask(who, text):
+    """Asks for a change and has it made. What Ask answers: how many files, and the change's number."""
+    ids = who.post("/api/ask/plan", json={"text": text}).json()["action"]["ids"]
+    return who.post("/api/ask/apply", json={"text": text, "ids": ids}).json()
+
+
+def test_undoing_a_change_made_by_asking_leaves_a_picture_the_account_hides_as_it_is(cl):
+    """What is out of an account's sight stays as it is when it undoes a change, and can be taken back by who may see
+    it. That went by the folder only: a picture marked sensitive since, which the account is made to hide, lost its
+    tag or its category all the same, and was counted: "2 undone" to an account that sees one file."""
+    night = _file("Shots/night.jpg", title="Duke beach night", text_content="Duke receipt")
+    bill = _file("Bills/duke.pdf", title="Duke bill", text_content="Duke bill")
+    kid_id = _account(cl, "Kid")
+    kid = _signin("Kid")
+    tagged = _ask(kid, "tag everything from Duke as power")
+    filed = _ask(kid, "set the category of everything from Duke to Home")
+    assert (tagged["done"], filed["done"]) == (2, 2) and _labels(night, bill) == {night: (["power"], "Home"), bill: (["power"], "Home")}
+    # the owner marks the picture, and has Kid's account hide such pictures
+    assert cl.post(f"/api/items/{night}/sensitive", json={"on": True}).status_code == 200
+    assert cl.put(f"/api/accounts/{kid_id}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    assert kid.get(f"/api/items/{night}").status_code == 404
+    undo = lambda who, did: who.post(f"/api/ask/actions/{did['action_id']}/undo").json()
+    # Kid takes both changes back: the file it sees goes back, and is the one that's counted
+    assert undo(kid, tagged) == {"undone": 1, "skipped": []} and undo(kid, filed) == {"undone": 1, "skipped": []}
+    assert _labels(night, bill) == {night: (["power"], "Home"), bill: ([], None)}
+    assert undo(kid, tagged) == {"undone": 0, "skipped": []}                    # nor at a second go
+    assert _labels(night)[night] == (["power"], "Home")
+    # the picture's part is still there to be taken back, by who may see it
+    assert undo(cl, tagged) == {"undone": 1, "skipped": []} and undo(cl, filed) == {"undone": 1, "skipped": []}
+    assert _labels(night, bill) == {night: ([], None), bill: ([], None)}
+    assert cl.post(f"/api/ask/actions/{tagged['action_id']}/undo").status_code == 404      # all of it is undone now
+
+
+def test_the_owner_undoes_all_of_a_change_made_by_asking_sensitive_pictures_too(cl):
+    night = _file("Shots/night.jpg", title="Duke beach night", text_content="Duke receipt")
+    bill = _file("Bills/duke.pdf", title="Duke bill", text_content="Duke bill")
+    tagged = _ask(cl, "tag everything from Duke as power")
+    assert cl.post(f"/api/items/{night}/sensitive", json={"on": True}).status_code == 200
+    assert cl.post(f"/api/ask/actions/{tagged['action_id']}/undo").json() == {"undone": 2, "skipped": []}
+    assert _labels(night, bill) == {night: ([], None), bill: ([], None)}
+    assert cl.post(f"/api/ask/actions/{tagged['action_id']}/undo").status_code == 404
+
+
 # ---------------------------------------------------------------- the add-ons' lists and zip files
 MOMS = b"%PDF-1.4 MOM'S OWN PAPER, wages 81234.00, serial number: SN-MOM-12345"
 YEAR = 2025
