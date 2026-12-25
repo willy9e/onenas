@@ -274,6 +274,10 @@ def test_what_comes_late_for_one_file_isnt_shown_in_another_ones_details():
     # what the details ask for by themselves goes in the place that was drawn for it, if that's still on the page
     opened = _part(_src("preview.ts"), "export async function openPreview(", "\n}\n")
     assert all(f"{place}.isConnected" in opened for place in ("rem", "pf", "fw"))
+    # one that's renamed or put in the Trash closes its own details, not those of the file opened meanwhile
+    for button, after in (("fsRenameItem", "fsRenameFolder"), ("fsTrashItem", "fsTrashSel")):
+        part = _part(_src("browse.ts"), f"  {button}:", f"  {after}:")
+        assert "if (stillOpen(id)) closePreview();" in part and part.count("closePreview(") == 1
 
 
 def test_what_lies_over_a_page_goes_when_another_one_opens():

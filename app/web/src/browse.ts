@@ -2,7 +2,7 @@ import type { Actions, BrowseResult, FsResult, LockedFile, LockedList, Params } 
 import { $, SORT_LABEL, api, esc, fmtBytes, fmtDate, guard, icon, ls, toast } from "./dom";
 import { rerenderItems } from "./events";
 import { itemsHTML, layoutButtons, updateBulk } from "./items";
-import { closePreview } from "./preview";
+import { closePreview, stillOpen } from "./preview";
 import { go, meRole, parseHash, render } from "./router";
 import { pref, setPrefs } from "./prefs";
 import type { PrefValues } from "./prefs-types";
@@ -132,8 +132,8 @@ export const actions = {
   fsNewFolder: () => guard(async () => { const n = prompt("Name the new folder"); if (!n || !n.trim()) return;
     await api("/api/fs/folder", { method: "POST", body: { path: S.browsePath || "", name: n.trim() } }); render(); }),
   fsUpload: () => { const i = $<HTMLInputElement>("#fsFiles"); i.onchange = () => { const fs = [...(i.files ?? [])]; i.value = ""; if (fs.length) uploadFiles(fs, S.browsePath || ""); }; i.click(); },
-  fsRenameItem: el => guard(async () => { const n = prompt("Rename to", el.dataset.name); if (!n || n.trim() === el.dataset.name) return;
-    await api("/api/fs/rename", { method: "POST", body: { item_id: Number(el.dataset.id), name: n.trim() } }); toast("Renamed. Undo it from History."); closePreview(); render(); }),
+  fsRenameItem: el => guard(async () => { const id = Number(el.dataset.id), n = prompt("Rename to", el.dataset.name); if (!n || n.trim() === el.dataset.name) return;
+    await api("/api/fs/rename", { method: "POST", body: { item_id: id, name: n.trim() } }); toast("Renamed. Undo it from History."); if (stillOpen(id)) closePreview(); render(); }),
   fsRenameFolder: el => guard(async () => { const old = (el.dataset.path ?? "").split("/").pop(), n = prompt("Rename the folder to", old); if (!n || n.trim() === old) return;
     await api("/api/fs/rename", { method: "POST", body: { path: el.dataset.path, name: n.trim() } }); render(); }),
   fsMoveFolder: el => guard(async () => { const to = await pickFolder(`Move ${(el.dataset.path ?? "").split("/").pop()} to…`); if (to === null) return;
@@ -141,10 +141,10 @@ export const actions = {
   fsMoveSel: () => guard(async () => { const to = await pickFolder(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to…`, S.browsePath || ""); if (to === null) return;
     const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { item_ids: [...S.sel], to } }), left = stayed(r.errors, "couldn't be moved");
     toast(r.moved ? `Moved ${r.moved}. Undo it from History. ${left}` : left || "Nothing was moved: it's in that folder already, or isn't there any more", left ? 6000 : 4000); S.sel.clear(); updateBulk(); render(); }),
-  fsTrashItem: el => guard(async () => { if (!confirm("Move this file to the Trash? You can put it back from the Trash.")) return;
-    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [Number(el.dataset.id)] } });
+  fsTrashItem: el => guard(async () => { const id = Number(el.dataset.id); if (!confirm("Move this file to the Trash? You can put it back from the Trash.")) return;
+    const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [id] } });
     if (r.errors.length) { toast(r.errors[0], 6000); return; }            // it stays where it is, and its details open
-    toast(r.trashed ? "In the Trash" : "It isn't there any more"); closePreview(); render(); }),
+    toast(r.trashed ? "In the Trash" : "It isn't there any more"); if (stillOpen(id)) closePreview(); render(); }),
   fsTrashSel: () => guard(async () => { if (!confirm(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to the Trash? You can put them back from the Trash.`)) return;
     const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { item_ids: [...S.sel] } }), left = stayed(r.errors, "couldn't go there");
     toast(`${r.trashed} in the Trash${left && `; ${left}`}`, left ? 6000 : undefined); S.sel.clear(); updateBulk(); render(); }),
