@@ -335,3 +335,14 @@ def test_a_folder_that_isnt_there_any_more_is_said_to_be_gone(cl, monkeypatch):
     # some of what was asked for, files too
     assert move("Else", i, 987654, folders=["Docs/Nope", "Docs/Sub"]) == {"moved": 2, "missing": 2, "errors": []}
     assert cl.post("/api/fs/trash", json={"item_ids": [i, 987654]}).json() == {"trashed": 1, "missing": 1, "errors": []}
+
+
+def test_a_name_left_as_it_is_asks_for_nothing():
+    """What's typed is sent without the spaces at its ends, and "Old " was then taken for another name: pressing OK without
+    changing anything renamed the folder, or was refused when an "Old" was there too."""
+    with open(os.path.join(os.path.dirname(__file__), "..", "app", "web", "src", "browse.ts"), encoding="utf-8") as f:
+        js = f.read()
+    for action, following in (("fsRenameItem", "fsRenameFolder"), ("fsRenameFolder", "fsMoveFolder")):
+        asks = js[js.index(f"\n  {action}:"):js.index(f"\n  {following}:")]
+        assert ", old); if (!n || n === old || n.trim() === old) return;" in asks, action
+        assert "name: n.trim()" in asks, action

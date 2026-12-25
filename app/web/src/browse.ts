@@ -140,9 +140,10 @@ export const actions = {
   fsNewFolder: () => guard(async () => { const n = prompt("Name the new folder"); if (!n || !n.trim()) return;
     await api("/api/fs/folder", { method: "POST", body: { path: S.browsePath || "", name: n.trim() } }); render(); }),
   fsUpload: () => { const i = $<HTMLInputElement>("#fsFiles"); i.onchange = () => { const fs = [...(i.files ?? [])]; i.value = ""; if (fs.length) uploadFiles(fs, S.browsePath || ""); }; i.click(); },
-  fsRenameItem: el => guard(async () => { const id = Number(el.dataset.id), n = prompt("Rename to", el.dataset.name); if (!n || n.trim() === el.dataset.name) return;
+  // Pressing OK without changing the name asks for nothing, also when it ends in a space (what's typed is sent without it)
+  fsRenameItem: el => guard(async () => { const id = Number(el.dataset.id), old = el.dataset.name, n = prompt("Rename to", old); if (!n || n === old || n.trim() === old) return;
     await api("/api/fs/rename", { method: "POST", body: { item_id: id, name: n.trim() } }); toast("Renamed. Undo it from History."); if (stillOpen(id)) closePreview(); render(); }),
-  fsRenameFolder: el => guard(async () => { const old = (el.dataset.path ?? "").split("/").pop(), n = prompt("Rename the folder to", old); if (!n || n.trim() === old) return;
+  fsRenameFolder: el => guard(async () => { const old = (el.dataset.path ?? "").split("/").pop(), n = prompt("Rename the folder to", old); if (!n || n === old || n.trim() === old) return;
     await api("/api/fs/rename", { method: "POST", body: { path: el.dataset.path, name: n.trim() } }); render(); }),
   fsMoveFolder: el => guard(async () => { const to = await pickFolder(`Move ${(el.dataset.path ?? "").split("/").pop()} to…`); if (to === null) return;
     const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { folders: [el.dataset.path], to } }); toast(r.errors.length ? r.errors[0] : r.moved ? "Moved" : r.missing ? "It isn't there any more" : "It's in that folder already"); render(); }),
