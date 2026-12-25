@@ -975,15 +975,16 @@ def test_the_emergency_binder_belongs_to_who_the_main_folder_does(own, monkeypat
     assert own.post("/api/binder/save").json()["documents"] == 1
     b = "Emergency binder"
     there_now = [b, f"{b}/Documents", f"{b}/Documents/Wishes - Last will.pdf", f"{b}/{b}.html"]
-    # the page is given away under its hidden name, before it takes its place: nobody meets it as somebody else's
-    assert given == dict.fromkeys([*there_now[:3], f"{b}/.{b}.html.tmp"], (top.st_uid, top.st_gid))
+    # a copy and the page are given away under a hidden name, before they take their places: nobody meets them as somebody else's
+    copy = lambda: next(p for p in given if p.startswith(f"{b}/Documents/.onenas-binder-"))
+    assert given == dict.fromkeys([*there_now[:2], copy(), f"{b}/.{b}.html.tmp"], (top.st_uid, top.st_gid))
     assert _rights(*there_now) == ["0o770", "0o770", "0o660", "0o660"]
-    # saved again: the folder and the page stay whose they are, and as they've been set since
+    # saved again: the folders and the page stay whose they are, and as they've been set since
     os.chmod(_full(b), 0o750)
     os.chmod(_full(f"{b}/{b}.html"), 0o600)
     given.clear()
     assert own.post("/api/binder/save").json()["documents"] == 1
-    assert sorted(given) == [f"{b}/.{b}.html.tmp", *there_now[1:3]] and _rights(*there_now) == ["0o750", "0o750", "0o640", "0o600"]
+    assert sorted(given) == sorted([f"{b}/.{b}.html.tmp", copy()]) and _rights(*there_now) == ["0o750", "0o770", "0o660", "0o600"]
 
 
 # ---------------------------------------------------------------- putting a backup back, and moving in

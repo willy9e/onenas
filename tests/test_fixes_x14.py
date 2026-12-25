@@ -158,7 +158,7 @@ def test_a_volume_on_the_list_thats_inside_the_main_folder_now_has_a_tick_of_its
 
     # The NAS takes no list with it: pressed with it still ticked, the button says so in the page's own words
     r = nas.post("/api/storage/drives", json={"drives": [{"path": T7, "name": "T7"}]})
-    assert r.status_code == 400 and r.json()["detail"] == f"{T7} isn't a volume OneNAS can add"
+    assert r.status_code == 400 and r.json()["detail"].startswith(f"{T7} is inside the main folder already, as sdc1, so its files are indexed there.")
     send = _part(s, "async function applyDrives(", "\n}\n")
     assert 'const stuck = want.find(d => S.stor?.volumes.some(v => v.path === d.path && v.indexed !== "no" && v.indexed !== "added"));' in send
     assert "Untick it, then press the button again." in send
