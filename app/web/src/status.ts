@@ -100,7 +100,7 @@ export async function viewStatus() {
       ${by.error ? ` · <button class="sm" data-act="reprocess" data-scope="errors">Retry ${by.error.toLocaleString()} errors</button>` : ""}</div></div>`}
     ${H("kinds") ? "" : `<div class="card"><b>Storage by type</b>${s.kinds.map(k => `<div class="bar-row"><span>${esc(KIND_LABEL[k.kind ?? ""] || k.kind || "(none)")}</span><span class="b"><i style="width:${(Number(k.bytes) / maxK * 100).toFixed(1)}%"></i></span><span class="small muted">${fmtBytes(k.bytes)}</span></div>`).join("")}</div>`}
     ${H("categories") ? "" : `<div class="card"><b>Categories</b><table>${s.categories.map(c => `<tr><td><a href="#/search?category=${encodeURIComponent(c.category === "(untagged)" ? "__none__" : c.category)}">${esc(c.category)}</a></td><td>${c.n.toLocaleString()}</td></tr>`).join("")}</table></div>`}
-    ${s.errors.length && !H("errors") ? `<div class="card"><b>Recent errors</b> <span class="muted">(${(by.error || 0).toLocaleString()} total)</span><table>${s.errors.map(e => `<tr><td class="small">${esc(e.path)}</td><td class="small err">${esc(e.error)}</td></tr>`).join("")}</table></div>` : ""}`;
+    ${s.errors.length && !H("errors") ? `<div class="card"><b>Recent errors</b> <span class="muted">(${(by.error || s.errors.length).toLocaleString()} total)</span><table>${s.errors.map(e => `<tr><td class="small">${esc(e.path)}</td><td class="small err">${esc(e.error)}</td></tr>`).join("")}</table></div>` : ""}`;
 }
 
 // OneNAS's own backups (the database and .env), made by the backup container

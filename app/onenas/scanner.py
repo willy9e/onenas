@@ -538,15 +538,18 @@ def _spare(cur, where: str, args: list, unread: dict[str, str]) -> None:
 
 
 def note_unread(conn, unread: dict[str, str], sub: str | None = None) -> None:
-    """Writes down what a scan couldn't read, for Status (not_read) and the diagnostics. A look at one folder says
-    nothing about the rest: what was written down outside it stays."""
+    """Writes down what a scan couldn't read, for Status (not_read) and for the jobs (reachable_sql). A look at one folder
+    says nothing about the rest: what was written down outside it stays."""
     from . import db
-    was, _ = _unread(conn)
+    was, had = _unread(conn)
+    n = len(unread)
     if sub:
         unread = {**{p: w for p, w in was.items() if not (p == sub or p.startswith(sub + "/"))}, **unread}
-    some = dict(sorted(unread.items())[:UNREAD_NAMED])
-    if some != was:
-        db.set_state(conn, "scan_unread", json.dumps({"n": len(unread), "some": some}) if unread else None)
+        n = len(unread) + had - len(was)        # with those that aren't written down by name: nobody can tell where they are
+    # A name that isn't text (an old computer's "café") can't be written down as it is, and no page could be sent with it
+    some = {p.encode("utf-8", "replace").decode(): w for p, w in sorted(unread.items())[:UNREAD_NAMED]}
+    if (some, n) != (was, had):
+        db.set_state(conn, "scan_unread", json.dumps({"n": n, "some": some}) if n else None)
     if set(some) - set(was):
         log.warning("couldn't read %s%s: what's known of the files in there is kept, not forgotten",
                     ", ".join(f"{p or 'the main folder'} ({w})" for p, w in list(some.items())[:5]), f" and {len(unread) - 5} more" if len(unread) > 5 else "")

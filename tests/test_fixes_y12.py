@@ -217,6 +217,31 @@ def test_a_folder_the_walk_took_for_a_file_is_kept(cl, monkeypatch):
     assert list(_not_read(cl)) == ["Docs/Odd"]
 
 
+def test_status_says_how_many_couldnt_be_read_at_the_last_scan(cl):
+    """Twenty are named and the others counted. When the same twenty were named again, the number of the others stayed what it
+    was before: "480 more" of a disk that did better since."""
+    from onenas import db, scanner
+
+    def more(n, sub=None):
+        with db.connect() as c:
+            scanner.note_unread(c, {f"Docs/{i:03d}": "Input/output error" for i in range(n)}, sub)
+        return list(_not_read(cl))[20:]
+    assert more(500) == ["480 more folders or files"] and more(25) == ["5 more folders or files"]
+    assert more(0, "Scans") == ["5 more folders or files"]          # a look at the inbox says nothing about those
+    assert more(20) == [] and more(0) == [] and _not_read(cl) == {}
+
+
+def test_a_folder_whose_name_isnt_text_doesnt_take_status_down(cl):
+    """On a NAS a name can be any bytes: a folder an old computer called "café" is one that isn't valid UTF-8. Shut to
+    OneNAS, it was written down as it is, and Status and the numbers in the menu didn't come any more."""
+    from onenas import db, scanner
+    _file("Docs/a.txt")
+    with db.connect() as c:
+        scanner.note_unread(c, {"Docs/caf\udce9": "Permission denied"})
+        assert c.execute(f"SELECT path FROM items WHERE true{scanner.reachable_sql(c)}").fetchall() == [{"path": "Docs/a.txt"}]
+    assert "Permission denied" in _not_read(cl)["Docs/caf?"]
+
+
 # ---------------------------------------------------------------- a main folder that comes up empty
 MANY = 24               # more than a main folder may hold for OneNAS to take its emptiness as somebody's doing
 
