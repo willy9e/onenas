@@ -279,6 +279,36 @@ def test_a_file_thats_only_just_back_takes_along_what_waits_for_it(nas, monkeypa
     assert act == "undo" or _rows("SELECT item_id FROM moves ORDER BY id DESC LIMIT 1") == [{"item_id": x if when != "still waits" else new["id"]}]
 
 
+def test_one_that_goes_again_right_then_takes_nothing_from_the_others(nas, monkeypatch):
+    """Files that somebody had approved in Review come back from the Trash, and one of them goes there again at that very moment. With that
+    History knew of none of them any more that it was Review that had moved it."""
+    from onenas import db, files, locked, organize
+    ids, said = [_known(f"C/In/{n}.jpg") for n in "xy"], []
+    for i, n in zip(ids, "xy"):
+        said.append(_rows("INSERT INTO suggestions (item_id, from_path, to_path) VALUES (%s, %s, %s) RETURNING id", i, f"C/In/{n}.jpg", f"C/To/{n}.jpg")[0]["id"])
+        assert nas.post(f"/api/suggestions/{said[-1]}/approve", json={}).status_code == 200
+    _trash(nas, *ids)
+    with monkeypatch.context() as m:
+        m.setattr(organize, "put_back", lambda *a, **k: 0)
+        assert nas.post("/api/trash/restore", json={"paths": ["_to_delete/C/To/x.jpg", "_to_delete/C/To/y.jpg"]}).json()["restored"] == 2
+    real, going = locked.folders, []
+
+    def goes(c):
+        if not going and _at("C/To/y.jpg"):                 # both are in the index again, and the links are next
+            second = db._open()
+            going.extend([second, second.transaction()])
+            going[1].__enter__()
+            second.execute("DELETE FROM items WHERE id = %s", (ids[1],))
+            going.append(threading.Timer(0.5, lambda: going[1].__exit__(None, None, None)))
+            going[2].start()
+        return real(c)
+    monkeypatch.setattr(locked, "folders", goes)
+    files._finish()
+    going[2].join()
+    going[0].close()
+    assert _rows("SELECT suggestion_id FROM moves WHERE item_id = %s AND to_path = 'C/To/x.jpg'", ids[0]) == [{"suggestion_id": said[0]}]
+
+
 # ---------------------------------------------------------------- what isn't there right now
 @pytest.mark.parametrize("many", [True, False], ids=["a big library", "a small one"])
 @pytest.mark.parametrize("kind", ["filed", "folder_renamed", "folder_trashed", "folder_put_back"])

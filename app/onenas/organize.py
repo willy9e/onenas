@@ -1795,10 +1795,11 @@ def put_back(conn, place: str | None = None, until: float | None = None) -> int:
             into = [s["id"] for s in conn.execute("SELECT id, to_path FROM suggestions WHERE item_id = ANY(%s) AND status = 'pending'", (done,))
                     if locked.is_locked(conn, s["to_path"], shut)]
             conn.execute("DELETE FROM suggestions WHERE id = ANY(%s)", (into,))
-            # Review's History finds the move a decision made by this link, and the database empties it when the suggestion goes
-            conn.execute("""UPDATE moves m SET suggestion_id = s.id FROM suggestions s
-                            WHERE s.item_id = ANY(%s) AND s.status = 'approved' AND m.suggestion_id IS NULL
-                              AND m.item_id = s.item_id AND m.from_path = s.from_path AND m.to_path = s.to_path""", (done,))
+            # Review's History finds the move a decision made by this link, and the database empties it when the suggestion goes.
+            # (Held while that's written: with one that goes right now, as its file is put into the Trash again, none of them got its link)
+            conn.execute("""UPDATE moves m SET suggestion_id = s.id
+                            FROM (SELECT * FROM suggestions WHERE item_id = ANY(%s) AND status = 'approved' FOR KEY SHARE) s
+                            WHERE m.suggestion_id IS NULL AND m.item_id = s.item_id AND m.from_path = s.from_path AND m.to_path = s.to_path""", (done,))
     except Exception as e:
         log.warning("couldn't put back what was known about files from the Trash: %s", e)
     return len(done)
