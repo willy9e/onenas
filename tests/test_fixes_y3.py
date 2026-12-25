@@ -984,6 +984,26 @@ def test_a_backup_that_cant_be_brought_up_to_date_says_why_and_lets_you_go_back(
         movein._finish()
 
 
+def test_a_backup_that_cant_be_brought_up_to_date_doesnt_keep_onenas_from_starting(own, tmp_path, monkeypatch):
+    """The NAS is restarted in that state, or OneNAS is, as the page says to update it: it didn't come up again at all, and with
+    it went the way back."""
+    from fastapi.testclient import TestClient
+    from onenas import api, db
+    st = _service(tmp_path, monkeypatch)
+    in_place = {"state": "swapped", "message": "Restored", "items": 2, "at": "2026-12-24T03:00:00Z", "tries": 9, "error": "it's a newer one's"}
+    (st / "restore-status.json").write_text(json.dumps(in_place))
+    monkeypatch.setattr(db, "init", lambda: (_ for _ in ()).throw(RuntimeError("it's a newer one's")))
+    with TestClient(api.app):                                 # OneNAS starts
+        d = own.get("/api/move").json()
+        assert d["status"]["state"] == "failed" and "it's a newer one's" in d["status"]["message"]
+        assert own.post("/api/move/restore", json={"file": "undo", "password": TEST_PASSWORD}).json() == {"ok": True}
+    assert (st / "restore-request").read_text() == "undo"
+    # and what has nothing to do with a restore still says at the start that something's wrong
+    (st / "restore-status.json").write_text(json.dumps({**in_place, "state": "done"}))
+    with pytest.raises(RuntimeError, match="newer one's"), TestClient(api.app):
+        pass
+
+
 def test_the_request_for_a_restore_is_never_there_half_written(own, tmp_path, monkeypatch):
     """It was written straight into the file the backup service looks for every five seconds. Found in the instant between
     the file being made and the name going into it, the request was empty: the service took it away, and the page said that

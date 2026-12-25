@@ -115,6 +115,11 @@ def _finish() -> None:
     log.info("restored: %s", st.get("message"))
 
 
+def unfinished() -> bool:
+    """Whether a restore's last step is still to be done: the backup is in place, and not brought up to this version yet."""
+    return (status() or {}).get("state") == "swapped"
+
+
 def shown() -> dict[str, Any] | None:
     """The restore's status as the pages are told it. One that's in place and can't be brought up to this version, try
     after try, has failed for them, with why and what to do: that isn't busy, so they offer the way back, which the

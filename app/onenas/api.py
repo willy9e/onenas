@@ -78,7 +78,14 @@ log = logging.getLogger("onenas.api")
 
 @asynccontextmanager
 async def lifespan(app):
-    db.init()          # create or update the schema (safe to run every start)
+    try:
+        db.init()      # create or update the schema (safe to run every start)
+    except Exception as e:
+        # A backup that has been put back and can't be brought up to this version: the way back from it is on the pages, so
+        # they're there all the same after a restart. It's tried again all the time (movein.start)
+        if not movein.unfinished():
+            raise
+        log.warning("starting on a restored backup that couldn't be brought up to this version: %s", e)
     with db.connect() as c:
         await run_in_threadpool(addons.start, c)    # the add-ons added here, fetched if needed and turned on
     if not os.environ.get("ONENAS_TESTS"):
