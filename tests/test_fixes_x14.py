@@ -87,10 +87,10 @@ def test_a_smart_album_that_cant_be_read_still_has_a_page_to_delete_it_from(cl):
 
     web = _src("albums.ts")
     page = _part(web, "async function viewAlbum(", "\n}\n")
-    # an album that can't be opened is looked for on the list, and drawn from there; anything else is said as before
+    # an album whose search can't be read is looked for on the list, and drawn from there; anything else is said as before
     assert "try { d = await api<AlbumPage>(`/api/albums/${id}?offset=${off}&limit=200`); }" in page
-    assert 'const a = more ? undefined : (await api<AlbumCard[]>("/api/albums").catch(() => [])).find(x => x.id === id && x.smart);' in page
-    assert page.index("if (!a) throw e;") < page.index("if (here()) unread(a, errText(e));")
+    assert 'const why = more ? "" : cantRead(e), a = why ? (await api<AlbumCard[]>("/api/albums").catch(() => [])).find(x => x.id === id && x.smart) : undefined;' in page
+    assert page.index("if (!a) throw e;") < page.index("if (here()) unread(a, why);")
     unread = _part(web, "function unread(", "\n}\n")
     assert "${esc(a.name)}" in unread and "${esc(why)}" in unread
     # its two buttons, for whose album it is; and the name Rename offers is this album's, not the last one opened
@@ -104,6 +104,32 @@ def test_a_smart_album_that_cant_be_read_still_has_a_page_to_delete_it_from(cl):
     assert next(a for a in cl.get("/api/albums").json() if a["id"] == aid)["name"] == "Receipts"
     assert cl.delete(f"/api/albums/{aid}").status_code == 200
     assert all(a["id"] != aid for a in cl.get("/api/albums").json())
+
+
+def test_only_an_album_whose_search_cant_be_read_is_said_to_be_one_to_delete(cl):
+    """The page for such an album came up whatever went wrong. A healthy smart album that was opened while the NAS was
+    restarting, or that hit a mistake of the NAS's, got "Delete it and make it again" too. Only the NAS's own refusal of
+    the search it was kept with brings that page now, with the filter in words."""
+    from psycopg.types.json import Jsonb
+    from onenas import db
+    web = _src("albums.ts")
+    words = dict(re.findall(r'(\w+): "([^"]+)"', _part(web, "const UNREAD: Record<string, string> = {", "};")))
+    assert "const cantRead = (e: unknown) => { const m = /^(\\w+) (isn't .+)$/.exec(errText(e)); return m && UNREAD[m[1]] ? `${UNREAD[m[1]]} ${m[2]}` : \"\"; };" in web
+    said = {}
+    for k, bad in (("date_from", "2026-13-40"), ("date_to", "soon"), ("size_min", "big"), ("size_max", "nan")):
+        with db.connect() as c:
+            aid = c.execute("INSERT INTO albums (name, owner, smart) VALUES (%s, 'owner', %s) RETURNING id", (k, Jsonb({"q": "receipt", k: bad}))).fetchone()["id"]
+        r = cl.get(f"/api/albums/{aid}")
+        assert r.status_code == 400
+        # the name of the filter and what is wrong with it: what the web app goes by, and what it makes of it
+        m = re.fullmatch(r"(\w+) (isn't .+)", r.json()["detail"])
+        assert m and m[1] == k
+        said[k] = f"{words[m[1]]} {m[2]}"
+    assert said == {"date_from": "its first day isn't a date (YYYY-MM-DD)", "date_to": "its last day isn't a date (YYYY-MM-DD)",
+                    "size_min": "its smallest size isn't a number of megabytes (like 0.5)", "size_max": "its largest size isn't a number of megabytes (like 0.5)"}
+    # an album that isn't there any more is refused in other words, and what never got to the NAS is said in others too (noAnswer in dom.ts)
+    for other in (cl.get("/api/albums/987654").json()["detail"], "The NAS didn't answer. Check the connection and try again."):
+        assert not re.fullmatch(r"(\w+) (isn't .+)", other)
 
 
 # ---------------------------------------------------------------- Drives & folders

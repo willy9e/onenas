@@ -60,15 +60,21 @@ function unread(a: AlbumCard, why: string) {
       ${a.mine ? "Delete it and make it again: search for what the album should hold, then choose Save as smart album." : `Only ${esc(a.shared_by ?? "whoever made it")} can delete it and make it again.`}</div>`;
 }
 
+const UNREAD: Record<string, string> = { date_from: "its first day", date_to: "its last day", size_min: "its smallest size", size_max: "its largest size" };
+/** What the NAS can't read of the search an album was kept with ("date_from isn't a date (YYYY-MM-DD)", routes/common.py), with the filter in
+ *  words. "" for anything else that went wrong: no answer, or a mistake of the NAS's, is over the next time the album is opened. */
+const cantRead = (e: unknown) => { const m = /^(\w+) (isn't .+)$/.exec(errText(e)); return m && UNREAD[m[1]] ? `${UNREAD[m[1]]} ${m[2]}` : ""; };
+
 async function viewAlbum(id: number, more = false) {
   const here = onPage("albums"), off = more ? A.shown : 0;
   let d: AlbumPage;
   try { d = await api<AlbumPage>(`/api/albums/${id}?offset=${off}&limit=200`); }
   catch (e) {
-    // The list of albums doesn't run their searches: a smart album that is on it, and can't be opened, gets a page from there
-    const a = more ? undefined : (await api<AlbumCard[]>("/api/albums").catch(() => [])).find(x => x.id === id && x.smart);
+    // The list of albums doesn't run their searches: a smart album whose search can't be read is on it, and gets a page from there. One that
+    // couldn't be opened just now doesn't: that page says to delete it.
+    const why = more ? "" : cantRead(e), a = why ? (await api<AlbumCard[]>("/api/albums").catch(() => [])).find(x => x.id === id && x.smart) : undefined;
     if (!a) throw e;
-    if (here()) unread(a, errText(e));
+    if (here()) unread(a, why);
     return;
   }
   if (!here()) return;
