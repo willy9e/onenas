@@ -429,6 +429,12 @@ final class ReviewMoreTests: XCTestCase {
         XCTAssertEqual(Filing.undoQuestion(decisions: 1, moves: 0), "Put 1 decision back in Review?")
         XCTAssertEqual(Filing.undoQuestion(decisions: 240, moves: nil),
                        "Undo 240 decisions? Approved files move back where they were, and everything goes back in Review.")
+        // One press takes the newest 5,000 and no more: "Undo all 7,412" left 2,412 as they were
+        let most = 5000.formatted(), all = 7412.formatted()
+        XCTAssertEqual(Filing.undoQuestion(decisions: 7412, moves: nil),
+                       "Undo the newest \(most) of \(all) decisions? Approved files move back where they were, and those \(most) go back in Review.")
+        XCTAssertEqual(Filing.undoQuestion(decisions: 7412, moves: 0), "Put the newest \(most) of \(all) decisions back in Review?")
+        XCTAssertEqual([12, 5000, 7412].map(Filing.undoesAll), ["Undo all 12", "Undo all \(most)", "Undo newest \(most)"])
         XCTAssertEqual(Filing.reopened(.init(done: 12, movedBack: 3, skipped: 1, why: [.init(id: 4, reason: "it has a newer suggestion")])),
                        "12 back in Review, 3 moved back. 1 skipped (it has a newer suggestion).")
         XCTAssertEqual(Filing.reopened(.init(done: 2, movedBack: 0, skipped: 0, why: [])), "2 back in Review.")

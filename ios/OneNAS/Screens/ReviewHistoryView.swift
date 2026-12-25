@@ -132,8 +132,8 @@ struct ReviewHistoryView: View {
             // How many of them moved a file isn't known: only the kinds that have none are. It always
             // asks, and about what's listed now: that may be more by the time it's answered
             Upkeep.MayAskButton(asks: true, question: Filing.undoQuestion(decisions: all, moves: query.status.isEmpty || query.status == "approved" ? nil : 0),
-                                yes: "Undo all \(all.formatted())") { undoAll(shown) } label: {
-                FilesExtra.BulkLabel(title: "Undo all \(all.formatted())\(query.words.isEmpty ? "" : " matching")", icon: "arrow.uturn.backward.circle")
+                                yes: Filing.undoesAll(all)) { undoAll(shown) } label: {
+                FilesExtra.BulkLabel(title: "\(Filing.undoesAll(all))\(query.words.isEmpty ? "" : " matching")", icon: "arrow.uturn.backward.circle")
             }
             .accessibilityIdentifier("reviewHistoryUndoAll")
             .disabled(all == 0)

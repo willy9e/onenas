@@ -123,12 +123,21 @@ extension Filing {
         "Rule made: \(rule.name)." + (rule.retargeted > 0 ? " \(rule.retargeted.formatted()) waiting now \(rule.retargeted == 1 ? "goes" : "go") there too." : "")
     }
 
+    /// What the NAS takes back at once, the newest first.
+    static let undoneAtOnce = 5000
+
+    /// The button that takes all of them back, or as many as go at once.
+    static func undoesAll(_ n: Int) -> String {
+        n > undoneAtOnce ? "Undo newest \(undoneAtOnce.formatted())" : "Undo all \(n.formatted())"
+    }
+
     /// The web app's question before many decisions are taken back. `moves` is how many files go back
     /// where they were for it; nil when that isn't known, only that some may.
     static func undoQuestion(decisions n: Int, moves: Int?) -> String {
-        let what = Upkeep.count(n, "decision", "decisions")
+        let most = undoneAtOnce.formatted(), isCut = n > undoneAtOnce
+        let what = isCut ? "the newest \(most) of \(n.formatted()) decisions" : Upkeep.count(n, "decision", "decisions")
         switch moves {
-        case nil: return "Undo \(what)? Approved files move back where they were, and everything goes back in Review."
+        case nil: return "Undo \(what)? Approved files move back where they were, and \(isCut ? "those \(most) go" : "everything goes") back in Review."
         case 0: return "Put \(what) back in Review?"
         case 1: return "Undo \(what)? 1 file will move back where it was, and everything goes back in Review."
         case .some(let moves): return "Undo \(what)? \(moves.formatted()) files will move back where they were, and everything goes back in Review."
