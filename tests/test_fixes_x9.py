@@ -733,6 +733,26 @@ def test_a_part_of_settings_is_drawn_again_only_where_it_is():
     assert 'loadMove().then(() => { if (here()) $maybe("#wz")?.insertAdjacentHTML(' in _part(st, "export async function viewSettings(", "\n}")
 
 
+def test_an_answer_that_comes_once_its_page_was_left_isnt_an_error():
+    """A new password, a recovery address, the settings file, a test alert and the weekly summary's preview had all gone through. But
+    with another page open by the time the NAS had answered, the message said "Cannot set properties of null". (Tried in a browser.)"""
+    sets = re.compile(r'\$(?:<\w+>)?\((?:"[^"]+"|\w+)\)\.(?:(?:innerHTML|textContent|value|hidden) = |focus\(\))')
+    seen, late = 0, []
+    for name in ("security.ts", "connections.ts"):
+        src = _src(name)
+        for act, body in re.findall(r"^  (\w+): (.*?)(?=^  \w+: |^} satisfies)", src[src.index("export const actions = {"):], re.S | re.M):
+            seen += 1
+            after = body.split("document.body.appendChild(bg);")[0].partition("await ")[2]       # what a box put there just now has in it is there
+            late += [f"{name} {act}: {m[0]}" for m in sets.finditer(after)]
+    assert seen > 40 and late == []
+    web = _src("security.ts")
+    assert "const i = $maybe<HTMLInputElement>(b); if (i) i.value = \"\";" in _part(web, "const emptied = ", "\n")
+    # a link that was made is said to be there, also when its box was closed before it was
+    make = _part(web, "  shMake: ", "\n  }),")
+    at = [make.index(x) for x in ('"/api/shares"', "if (!out) { toast(`The link was made. ", "out.innerHTML = ", "navigator.share(")]
+    assert at == sorted(at)
+
+
 def test_a_feature_thats_turned_off_isnt_called_on(cl, monkeypatch):
     """The setup's last page said "Search by meaning: on" as soon as what it needs was on the NAS, also with the feature turned
     off. And Drives & folders, when it couldn't load the drives, said "The main folder is ." and named none."""

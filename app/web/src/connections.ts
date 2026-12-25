@@ -126,7 +126,7 @@ export const actions = {
     const t = await api<TestResult>("/api/setup/test", { method: "POST", body: { service: svc, url: $<HTMLInputElement>(`[data-k="${pre}_url"]`).value.trim(), token: tok } }).catch(failed);
     answer(t, "#svcMsg");
   }),
-  notifyTest: () => guard(async () => { await A.wzSaveQuiet(); $("#ntMsg").innerHTML = '<span class="muted">Sending…</span>'; const t = await api<TestResult>("/api/notify/test", { method: "POST" }).catch(failed); answer(t, "#ntMsg"); }),
+  notifyTest: () => guard(async () => { await A.wzSaveQuiet(); const at = $maybe("#ntMsg"); if (at) at.innerHTML = '<span class="muted">Sending…</span>'; const t = await api<TestResult>("/api/notify/test", { method: "POST" }).catch(failed); answer(t, "#ntMsg"); }),
   sttTest: () => guard(async () => { const g = (k: string) => $<HTMLInputElement>(`[data-k="${k}"]`).value.trim(); $("#sttMsg").innerHTML = '<span class="muted">Testing… (a first run can take a minute while the server loads its model)</span>';
     const t = await api<TestResult>("/api/transcribe/test", { method: "POST", body: { url: g("transcribe_url"), model: g("transcribe_model"), key: $<HTMLInputElement>('[data-k="transcribe_key"]').value } }).catch(failed);
     answer(t, "#sttMsg"); }),
@@ -148,6 +148,6 @@ export const actions = {
     bg.onclick = e => { if (e.target === bg) bg.remove(); };
     document.body.appendChild(bg);
   }),
-  weeklyPreview: () => guard(async () => { const r = await api<{ text: string }>("/api/weekly/preview"); const p = $("#wkPrev"); p.textContent = r.text; p.hidden = false; }),
+  weeklyPreview: () => guard(async () => { const r = await api<{ text: string }>("/api/weekly/preview"); const p = $maybe("#wkPrev"); if (p) { p.textContent = r.text; p.hidden = false; } }),
   weeklySend: () => guard(async () => { await api("/api/weekly/send", { method: "POST" }); toast("Sent. Check your inbox (and spam)."); }),
 } satisfies Actions;

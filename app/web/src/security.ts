@@ -252,6 +252,9 @@ export async function tfConfirm() {
   } catch (e) { $("#tferr").textContent = errText(e); }
 }
 
+/** Empties boxes the NAS has taken what was in, if they're still there: another page may be open by the time it answers */
+const emptied = (...boxes: string[]) => { for (const b of boxes) { const i = $maybe<HTMLInputElement>(b); if (i) i.value = ""; } };
+
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   wzGo: el => go(parseHash().route, {}, el.dataset.to),
@@ -263,7 +266,7 @@ export const actions = {
     if (p1 && !p0) throw new Error("Enter your current password to change it");
     if (Object.keys(vals).length) S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals });
     await saveDrivesIfChanged();
-    if (p1) { await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } }); ["#pw0", "#pw1", "#pw2"].forEach(k => { $<HTMLInputElement>(k).value = ""; }); toast("Password changed. Other browsers are signed out.", 4000); }
+    if (p1) { await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } }); emptied("#pw0", "#pw1", "#pw2"); toast("Password changed. Other browsers are signed out.", 4000); }
     S.cfg = await api("/api/config"); renderNav(parseHash().route);
     toast("Saved");
     if (el.dataset.next) go(parseHash().route, {}, el.dataset.next); else viewSettings({}, S.step);
@@ -283,13 +286,14 @@ export const actions = {
     if (!p1) throw new Error("Enter a new password");
     if (p1 !== p2) throw new Error("The new passwords don't match");
     await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } });
-    ["#pw0", "#pw1", "#pw2"].forEach(k => { $<HTMLInputElement>(k).value = ""; }); toast("Password changed. Other browsers are signed out.", 4000);
+    emptied("#pw0", "#pw1", "#pw2"); toast("Password changed. Other browsers are signed out.", 4000);
   }),
   rsSend: () => guard(async () => {
     const email = $<HTMLInputElement>("#rsEmail").value.trim(); if (!email) { $("#rsEmail").focus(); return; }
     const pw = await askPassword("Set the recovery email"); if (!pw) return;
     const r = await api<{ sent_to: string }>("/api/reset/email", { method: "POST", body: { email, password: pw } });
-    await rsReload(); $("#rsConfirm").hidden = false; $("#rsCode").focus(); toast(`Code sent to ${r.sent_to}. Check spam if it isn't there in a minute.`, 4500);
+    await rsReload(); const c = $maybe("#rsConfirm"); if (c) { c.hidden = false; $("#rsCode", c).focus(); }
+    toast(`Code sent to ${r.sent_to}. Check spam if it isn't there in a minute.`, 4500);
   }),
   rsConfirm: () => guard(async () => { const r = await api<{ email: string }>("/api/reset/email/confirm", { method: "POST", body: { code: $<HTMLInputElement>("#rsCode").value } });
     toast(`Password reset by email is on, to ${r.email}`, 4000); rsReload(); }),
@@ -298,7 +302,7 @@ export const actions = {
   myPw: () => guard(async () => {
     if ($<HTMLInputElement>("#mp1").value !== $<HTMLInputElement>("#mp2").value) throw new Error("The new passwords don't match");
     await api("/api/me/password", { method: "POST", body: { current_password: $<HTMLInputElement>("#mp0").value, password: $<HTMLInputElement>("#mp1").value } });
-    ["#mp0", "#mp1", "#mp2"].forEach(k => { $<HTMLInputElement>(k).value = ""; }); toast("Password changed. Your other browsers are signed out.", 4000);
+    emptied("#mp0", "#mp1", "#mp2"); toast("Password changed. Your other browsers are signed out.", 4000);
   }),
   folderMenu: (el, e) => {
     e.stopPropagation(); document.querySelector(".popmenu")?.remove();
@@ -315,7 +319,9 @@ export const actions = {
   shMake: () => guard(async () => {
     const t = need(S.shTarget, "The share"), d = $<HTMLInputElement>("#shDays").value;
     const r = await api<Share>("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $<HTMLInputElement>("#shDl").value === "1", note: $<HTMLInputElement>("#shNote").value } });
-    $("#shOut").innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
+    const out = $maybe("#shOut");
+    if (!out) { toast(`The link was made. ${accounts_owner() ? "You find it" : "The owner finds it"} in Settings → People & sharing.`, 5000); return; }   // the box was closed meanwhile
+    out.innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
       <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${fmtDateTime(r.expires_at)}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network" + (accounts_owner() ? ": set OneNAS's public address in Settings → Connections if you have one." : ". For others the owner has to give OneNAS a public address.") : ""}</div></div>`;
     $maybe('[data-act="shMake"]')?.remove();
     if (r.url && navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {});
@@ -365,7 +371,7 @@ export const actions = {
     const blob = await r.blob(), a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "onenas-settings.json";
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    $<HTMLInputElement>("#cfgP1").value = $<HTMLInputElement>("#cfgP2").value = ""; toast(body.passphrase ? "Downloaded. Keep the passphrase with it, somewhere else." : "Downloaded");
+    emptied("#cfgP1", "#cfgP2"); toast(body.passphrase ? "Downloaded. Keep the passphrase with it, somewhere else." : "Downloaded");
   }),
   cfgPick: () => $("#cfgFile").click(),
   cfgUnlock: () => { if (!S.cfgFile) return; S.cfgFile.phrase = $<HTMLInputElement>("#cfgOpen").value; cfgPreview(); },
