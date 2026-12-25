@@ -127,8 +127,14 @@ def done(tid: int, body: dict = Body(...)):
 @router.get("/api/upkeep/{tid}/log")
 def history(tid: int):
     with db.connect() as c:
-        return c.execute("""SELECT l.*, i.path, i.name AS file_name FROM home_task_log l LEFT JOIN items i ON i.id = l.item_id
+        rows = c.execute("""SELECT l.*, i.path, i.name AS file_name FROM home_task_log l LEFT JOIN items i ON i.id = l.item_id
                             WHERE l.task_id = %s ORDER BY l.done_on DESC, l.id DESC""", (tid,)).fetchall()
+        # The invoice is there by its number. One this account may not see isn't named to it: the entry stands without
+        seen = accounts.seen(c, [r["item_id"] for r in rows if r["item_id"]])
+        for r in rows:
+            if r["item_id"] not in seen:
+                r.update(item_id=None, path=None, file_name=None)
+        return rows
 
 
 @router.delete("/api/upkeep-log/{lid}")

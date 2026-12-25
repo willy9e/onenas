@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from . import accounts
+from . import accounts, sensitive
 
 DOC_COLS = "id, path, name, title, ext, kind, doc_type, correspondent, amount, doc_date, expires, mtime, size"
 
@@ -67,6 +67,7 @@ def mentioning(conn, terms: list[str], limit: int = 200, extra: str = "", args: 
     if not terms:
         return []
     sc, sp = accounts.scope_sql()
+    sc += sensitive.sql()               # nor a sensitive picture, for an account that hides those
     likes = " OR ".join("(name ILIKE %s OR title ILIKE %s OR correspondent ILIKE %s OR left(text_content, 20000) ILIKE %s)" for _ in terms)
     params: list[Any] = []
     for t in terms:

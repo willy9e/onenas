@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
-from onenas import activity, config, db
+from onenas import accounts, activity, config, db, sensitive
 
 router = APIRouter()
 TEXT = ("name", "category", "room", "brand", "model", "serial", "notes")
@@ -61,11 +61,23 @@ def _clean(body, new):
 
 
 def _with_files(c, rows):
+    """Each thing with its files, those this account may see. A file is there by its number alone: one in somebody's
+    private folder, or a picture this account hides, was in the list by its folder and name all the same, and in the
+    claim pack as itself. The owner has every one."""
     ids = sorted({i for r in rows for i in (r["files"] or [])})
-    found = {r["id"]: r for r in c.execute("SELECT id, path, name, title, ext, kind, sensitive FROM items WHERE id = ANY(%s)", (ids,))} if ids else {}
+    found = {r["id"]: r for r in accounts.visible(c.execute(
+        f"SELECT id, path, name, title, ext, kind, sensitive FROM items WHERE id = ANY(%s){sensitive.sql()}", (ids,)).fetchall())} if ids else {}
     for r in rows:
         r["file_rows"] = [found[i] for i in (r["files"] or []) if i in found]
     return rows
+
+
+def _may_link(c, files, had=()):
+    """A file is linked by somebody who may see it. The ones a thing has already stay, whoever saves it: the page
+    sends them back as it got them."""
+    new = [i for i in files if i not in had]
+    if len(accounts.seen(c, new)) < len(new):
+        raise HTTPException(404, "no such file")
 
 
 @router.get("/api/inventory")
@@ -83,6 +95,7 @@ def add(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         if c.execute("SELECT count(*) AS n FROM inventory").fetchone()["n"] >= MAX_ITEMS:
             raise HTTPException(400, f"That's the most the inventory keeps ({MAX_ITEMS})")
+        _may_link(c, v.get("files") or [])
         r = c.execute(f"INSERT INTO inventory ({', '.join(v)}) VALUES ({', '.join(['%s'] * len(v))}) RETURNING *", tuple(v.values())).fetchone()
     activity.log("settings", f"Added {r['name']} to the home inventory", request)
     return r
@@ -94,6 +107,9 @@ def edit(iid: int, body: dict = Body(...)):
     if not v:
         raise HTTPException(400, "nothing to change")
     with db.connect() as c:
+        had = c.execute("SELECT files FROM inventory WHERE id = %s", (iid,)).fetchone()
+        if had:
+            _may_link(c, v.get("files") or [], had["files"] or ())
         r = c.execute(f"UPDATE inventory SET {', '.join(f'{k} = %s' for k in v)}, updated_at = now() WHERE id = %s RETURNING *",
                       (*v.values(), iid)).fetchone()
     if not r:
@@ -112,7 +128,9 @@ def remove(iid: int):
 def from_receipt(item_id: int):
     """A filled-in inventory entry from a receipt or invoice (not saved)."""
     with db.connect() as c:
-        r = c.execute("SELECT id, name, title, correspondent, amount, doc_date, expires, text_content FROM items WHERE id = %s", (item_id,)).fetchone()
+        # of a file this account may see, as it has it open: any number was read out, somebody's private paper too
+        r = c.execute("SELECT id, name, title, correspondent, amount, doc_date, expires, text_content FROM items WHERE id = ANY(%s)",
+                      (accounts.seen(c, [item_id]),)).fetchone()
     if not r:
         raise HTTPException(404, "no such file")
     title = r["title"] or os.path.splitext(r["name"])[0]

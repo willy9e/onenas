@@ -1,7 +1,11 @@
 """Fixes to what an account is shown that isn't its own, and to where a filing rule may put files: people and their
 names, the list of rules, Review's saved filters, a Live Photo's video, the add-ons' lists and zip files."""
+import io
+import json
 import os
 import time
+import zipfile
+from datetime import date
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -513,3 +517,194 @@ def test_reviews_saved_filters_on_a_folder_an_account_cant_see_arent_given_to_it
     # and the owner changes all of them
     assert cl.put("/api/review/views", json=[scans]).json() == [scans]
     assert views(cl) == [scans] and views(bob) == [scans] and views(ann) == [scans]
+
+
+# ---------------------------------------------------------------- the add-ons' lists and zip files
+MOMS = b"%PDF-1.4 MOM'S OWN PAPER, wages 81234.00, serial number: SN-MOM-12345"
+YEAR = 2025
+
+
+@pytest.fixture()
+def ad(tmp_path, monkeypatch):
+    """As `cl`, with Taxes, Rentals, Household and Vehicles added. Mom and Ed may change things, Kid may look, and Hid
+    is made to hide sensitive pictures."""
+    reset_db()
+    t = client(addons=("rentals", "taxes", "household", "vehicles"))
+    from onenas import config
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    _account(t, "Mom")
+    _account(t, "Ed")
+    _account(t, "Kid", "viewer")
+    assert t.put(f"/api/accounts/{_account(t, 'Hid', 'viewer')}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    return t
+
+
+def _doc(rel, body=b"%PDF-1.4 a paper of the household's", on=(YEAR, 6, 1), **cols):
+    return _file(rel, body, title=os.path.splitext(os.path.basename(rel))[0], doc_date=date(*on), **cols)
+
+
+def _zipped(r):
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/zip"), r.text[:300]
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        return {n: z.read(n) for n in z.namelist()}
+
+
+def _nothing_of_moms(*replies):
+    """Not her folder, a file's name, what's read off it, or the file itself, in any of these replies."""
+    for r in replies:
+        body = b"\n".join(_zipped(r).values()) if r.headers.get("content-type", "").startswith("application/zip") else r.content
+        assert r.status_code == 200, r.text[:300]
+        for told in (b"Users/Mom", b"Acme", b"81234", b"SN-MOM", b"MOM'S OWN", b"Ally", b"tenant of Mom"):
+            assert told not in body, (str(r.url), told)
+
+
+def test_the_tax_page_and_its_zip_hold_only_what_the_account_may_see(ad):
+    """The tax page and its zip went through every file on the NAS. A look-only account got the names, senders and
+    amounts of the tax papers in Mom's private folder, and in the zip the papers themselves."""
+    _doc("Users/Mom/Taxes/W-2 2025 Acme.pdf", MOMS, on=(YEAR, 12, 31), doc_type="W-2", correspondent="Acme Corp", amount=81234)
+    _doc("Users/Mom/Taxes/1099-INT 2024 Ally.pdf", MOMS + b" 2", on=(YEAR, 1, 20), doc_type="1099", correspondent="Ally Bank")     # for the year before
+    _doc("Users/Mom/House/Rent payment 12 Oak St April.pdf", MOMS + b" 3", on=(YEAR, 4, 1), doc_type="receipt", correspondent="A tenant of Mom", amount=1500)
+    _doc("Papers/W-2 2025 Globex.pdf", on=(YEAR, 12, 30), doc_type="W-2", correspondent="Globex", amount=50000)
+    _doc("Papers/Rent payment 12 Oak St March.pdf", on=(YEAR, 3, 5), doc_type="receipt", amount=900)
+    _doc("Papers/1098 2025 mortgage.jpg", b"a photo of it", on=(YEAR, 12, 1), doc_type="1098", sensitive=True)
+    pid = ad.post("/api/properties", json={"name": "Oak", "keywords": ["12 Oak St"]}).json()["id"]
+    page = lambda who: who.get(f"/api/taxes/{YEAR}").json()
+    docs = lambda who: sorted(d["name"] for g in page(who)["groups"] for d in g["docs"])
+    kid, hid, mom = _signin("Kid"), _signin("Hid"), _signin("Mom")
+
+    assert docs(kid) == ["1098 2025 mortgage.jpg", "W-2 2025 Globex.pdf"] and page(kid)["count"] == 2
+    assert page(kid)["missing"] == []                           # the 1099 that came last year is Mom's own
+    assert page(kid)["rentals"] == [{"id": pid, "name": "Oak", "income": 900.0, "expenses": 0.0, "net": 900.0}]
+    assert docs(hid) == ["W-2 2025 Globex.pdf"]                 # nor a sensitive picture, for an account that hides those
+    inside = _zipped(kid.get(f"/api/taxes/{YEAR}/zip"))
+    assert sorted(inside) == ["1098 mortgage interest or tuition/1098 2025 mortgage.jpg", "README.txt",
+                              "Rental property/Oak 2025 income and expenses.csv", "W-2 wages/W-2 2025 Globex.pdf"]
+    _nothing_of_moms(kid.get(f"/api/taxes/{YEAR}"), kid.get(f"/api/taxes/{YEAR}/zip"), hid.get(f"/api/taxes/{YEAR}"), hid.get(f"/api/taxes/{YEAR}/zip"))
+    # Mom has her own with the household's, and the owner has everything
+    for who in (mom, ad):
+        assert docs(who) == ["1098 2025 mortgage.jpg", "W-2 2025 Acme.pdf", "W-2 2025 Globex.pdf"]
+        assert [m["from"] for m in page(who)["missing"]] == ["Ally Bank"] and page(who)["rentals"][0]["income"] == 2400.0
+        inside = _zipped(who.get(f"/api/taxes/{YEAR}/zip"))
+        assert inside["W-2 wages/W-2 2025 Acme.pdf"] == MOMS and b"Ally Bank" in inside["README.txt"]
+
+
+def test_a_propertys_page_export_report_and_leases_hold_only_what_the_account_may_see(ad):
+    """A property gathers the files in its folders and the ones with its words in them, wherever they are: also in
+    somebody's private folder. Its page, its year as a zip, its report and "Find leases" gave those to every account."""
+    _doc("Users/Mom/House/Lease 12 Oak St.pdf", MOMS, on=(YEAR, 3, 1), doc_type="lease", correspondent="A tenant of Mom", amount=1500,
+         text_content="Lease for 12 Oak St, rent 1500")
+    _doc("Users/Mom/House/Rent payment 12 Oak St April.pdf", MOMS + b" 2", on=(YEAR, 4, 1), doc_type="receipt", amount=1500)
+    _doc("Papers/Lease 12 Oak St Unit B.pdf", on=(YEAR, 2, 1), doc_type="lease", text_content="Lease for 12 Oak St, unit B")
+    _doc("Papers/Rent payment 12 Oak St March.pdf", on=(YEAR, 3, 5), doc_type="receipt", amount=900)
+    _doc("Papers/12 Oak St front.jpg", b"a photo of the house", on=(YEAR, 5, 1), sensitive=True)
+    pid = ad.post("/api/properties", json={"name": "Oak", "keywords": ["12 Oak St"]}).json()["id"]
+    kid, hid, ed, mom = _signin("Kid"), _signin("Hid"), _signin("Ed"), _signin("Mom")
+    at = f"/api/properties/{pid}"
+    year = {"year": YEAR}
+    listed = lambda who: who.get("/api/properties").json()[0]["n"]
+    names = lambda who: sorted(i["name"] for b in who.get(at, params=year).json()["buckets"] for i in b["items"])
+    ours = ["12 Oak St front.jpg", "Lease 12 Oak St Unit B.pdf", "Rent payment 12 Oak St March.pdf"]
+    moms = ["Lease 12 Oak St.pdf", "Rent payment 12 Oak St April.pdf"]
+
+    assert (listed(kid), names(kid), kid.get(at).json()["total"]) == (3, ours, 3)
+    assert (listed(hid), names(hid)) == (2, ours[1:])           # nor a sensitive picture, for an account that hides those
+    report = kid.get(at + "/report", params=year).json()
+    assert (report["income"], report["documents"], report["unsorted"]) == (900.0, 3, [])
+    assert kid.get(at + "/units", params=year).json()["rent_roll"]["total"] == 900.0
+    inside = _zipped(kid.get(at + "/export", params=year))
+    assert sorted(n.rsplit("/", 1)[1] for n in inside) == sorted([*ours, "summary.csv"])
+    found = ed.post(at + "/units/find").json()
+    assert ([s["document"] for s in found["suggestions"]], found["leases_found"]) == (["Lease 12 Oak St Unit B"], 1)
+    _nothing_of_moms(kid.get("/api/properties"), kid.get(at), kid.get(at, params=year), kid.get(at + "/report", params=year),
+                     kid.get(at + "/report", params={**year, "format": "csv"}), kid.get(at + "/export", params=year),
+                     kid.get(at + "/units", params=year), ed.post(at + "/units/find"))
+    # Mom has her own with the household's, and the owner has everything
+    for who in (mom, ad):
+        assert (listed(who), names(who)) == (5, sorted(ours + moms))
+        assert who.get(at + "/report", params=year).json()["income"] == 2400.0
+        assert who.get(at + "/units", params=year).json()["rent_roll"]["total"] == 2400.0
+        inside = _zipped(who.get(at + "/export", params=year))
+        assert MOMS in inside.values() and b"Users/Mom/House/Lease 12 Oak St.pdf" in inside[f"Oak {YEAR}/summary.csv"]
+    assert [s["document"] for s in ad.post(at + "/units/find").json()["suggestions"]] == ["Lease 12 Oak St", "Lease 12 Oak St Unit B"]
+
+
+def test_the_inventory_gives_and_takes_only_files_the_account_may_see(ad):
+    """A thing in the inventory has its receipts and photos by their numbers. Whatever the number named was given to
+    every account: the file's folder and name in the list, the file itself in the claim pack, and what's read off
+    any file by "Add to inventory"."""
+    receipt = _doc("Papers/Receipt TV.pdf", doc_type="receipt", correspondent="The TV shop", amount=700)
+    photo = _doc("Papers/TV in the den.jpg", b"a photo of it", sensitive=True)
+    moms = _doc("Users/Mom/Receipts/W-2 2025 Acme.pdf", MOMS, doc_type="W-2", correspondent="Acme Corp", amount=81234,
+                text_content="Wages 81234.00 serial number: SN-MOM-12345")
+    moms2 = _doc("Users/Mom/Receipts/Another of Acme.pdf", MOMS + b" 2")
+    tv = ad.post("/api/inventory", json={"name": "TV", "price": 700, "files": [receipt, moms, photo]}).json()["id"]
+    kid, hid, ed, mom = _signin("Kid"), _signin("Hid"), _signin("Ed"), _signin("Mom")
+    files = lambda who: [f["name"] for f in who.get("/api/inventory").json()["items"][0]["file_rows"]]
+    pack = lambda who: sorted(n.rsplit("/", 1)[-1] for n in _zipped(who.get("/api/inventory/claim.zip")))
+
+    assert files(kid) == ["Receipt TV.pdf", "TV in the den.jpg"] and files(ed) == files(kid)
+    assert files(hid) == ["Receipt TV.pdf"]                      # nor a sensitive picture, for an account that hides those
+    assert pack(kid) == ["Home inventory.csv", "Receipt TV.pdf", "TV in the den.jpg"] and pack(hid) == ["Home inventory.csv", "Receipt TV.pdf"]
+    _nothing_of_moms(kid.get("/api/inventory"), kid.get("/api/inventory/export.csv"), kid.get("/api/inventory/claim.zip"),
+                     ed.get("/api/inventory"), hid.get("/api/inventory/claim.zip"))
+    for who in (mom, ad):
+        assert files(who) == ["Receipt TV.pdf", "W-2 2025 Acme.pdf", "TV in the den.jpg"]
+        assert pack(who) == ["Home inventory.csv", "Receipt TV.pdf", "TV in the den.jpg", "W-2 2025 Acme.pdf"]
+        assert b"W-2 2025 Acme.pdf" in who.get("/api/inventory/export.csv").content
+    # "Add to inventory" reads a file the account has open, and no other
+    assert [who.get(f"/api/inventory/from/{moms}").status_code for who in (kid, ed, hid, mom, ad)] == [404, 404, 404, 200, 200]
+    assert [who.get(f"/api/inventory/from/{photo}").status_code for who in (kid, hid)] == [200, 404]
+    assert mom.get(f"/api/inventory/from/{moms}").json()["serial"] == "SN-MOM-12345"
+    # a file is linked by who may see it
+    assert ed.post("/api/inventory", json={"name": "Thing", "files": [moms]}).status_code == 404
+    assert ed.post("/api/inventory", json={"name": "Thing", "files": [receipt]}).status_code == 200
+    assert mom.post("/api/inventory", json={"name": "Mom's", "files": [moms]}).status_code == 200
+    assert ed.put(f"/api/inventory/{tv}", json={"files": [receipt, moms, photo, moms2]}).status_code == 404
+    kept = lambda: _rows("SELECT files FROM inventory WHERE id = %s", tv)[0]["files"]
+    assert kept() == [receipt, moms, photo]
+    # the page sends an item's files back as it got them: the ones linked already stay, whoever saves
+    assert ed.put(f"/api/inventory/{tv}", json={"notes": "In the den", "files": [receipt, moms, photo]}).status_code == 200
+    assert hid.get("/api/inventory").json()["items"][-1]["files"] == [receipt, moms, photo] and kept() == [receipt, moms, photo]
+
+
+def test_a_receipt_an_account_cant_see_isnt_told_by_a_service_entry_or_an_upkeep_job(ad):
+    """A service entry and a done upkeep job name their receipt by its number. An editor could name any file, and the
+    vehicle's page then told where it is; the upkeep job's history told the folder and the name."""
+    moms = _doc("Users/Mom/Divorce/Settlement with Bob 2026.pdf", MOMS)
+    moms2 = _doc("Users/Mom/Divorce/Another.pdf", MOMS + b" 2")
+    ours = _doc("Papers/Brakes Honda.pdf", doc_type="receipt", amount=300, text_content="Honda Civic ABC-1234 brakes")
+    photo = _doc("Papers/Honda Civic ABC-1234.jpg", b"a photo of it", sensitive=True, text_content="Honda Civic ABC-1234")
+    vid = ad.post("/api/vehicles", json={"name": "Honda", "plate": "ABC-1234"}).json()["id"]
+    kid, hid, ed, mom = _signin("Kid"), _signin("Hid"), _signin("Ed"), _signin("Mom")
+    at = f"/api/vehicles/{vid}"
+    log = lambda who: {s["what"]: (s["item_id"], s["receipt_path"]) for s in who.get(at).json()["service"]}
+
+    # an editor names a file as a receipt: one it may see
+    assert ed.post(at + "/service", json={"what": "Oil change", "item_id": moms}).status_code == 404
+    assert ed.post(at + "/service", json={"what": "Oil change", "item_id": 987654321}).status_code == 404
+    assert ed.post(at + "/service", json={"what": "Brakes", "item_id": ours}).status_code == 200
+    sid = mom.post(at + "/service", json={"what": "Tires", "item_id": moms}).json()["id"]
+    assert ad.post(at + "/service", json={"what": "Wash", "item_id": photo}).status_code == 200
+    # and a receipt that isn't for the account isn't named to it
+    for who in (ed, kid):
+        assert log(who) == {"Brakes": (ours, "Papers/Brakes Honda.pdf"), "Tires": (None, None), "Wash": (photo, "Papers/Honda Civic ABC-1234.jpg")}
+    assert log(hid)["Wash"] == (None, None) and log(hid)["Tires"] == (None, None)
+    for who in (mom, ad):
+        assert log(who)["Tires"] == (moms, "Users/Mom/Divorce/Settlement with Bob 2026.pdf")
+    # the entry is changed by who can't see its receipt, and keeps it; another one is as for a new entry
+    assert ed.put(f"/api/vehicle-service/{sid}", json={"notes": "All four", "item_id": moms}).status_code == 200
+    assert ed.put(f"/api/vehicle-service/{sid}", json={"item_id": moms2}).status_code == 404
+    assert log(mom)["Tires"] == (moms, "Users/Mom/Divorce/Settlement with Bob 2026.pdf")
+    # the documents that mention the car: not a sensitive picture, for an account that hides those
+    mention = lambda who: sorted(d["name"] for d in who.get(at).json()["documents"])
+    assert mention(kid) == ["Brakes Honda.pdf", "Honda Civic ABC-1234.jpg"] and mention(hid) == ["Brakes Honda.pdf"]
+
+    # the same for an upkeep job that was done, with its invoice
+    job = ad.post("/api/upkeep", json={"name": "Service the boiler", "every_months": 12}).json()["id"]
+    assert mom.post(f"/api/upkeep/{job}/done", json={"cost": 120, "item_id": moms}).status_code == 200
+    assert ad.post(f"/api/upkeep/{job}/done", json={"cost": 80, "item_id": photo, "done_on": "2026-01-05"}).status_code == 200
+    done = lambda who: [(float(e["cost"]), e["item_id"], e["path"], e["file_name"]) for e in who.get(f"/api/upkeep/{job}/log").json()]
+    assert sorted(done(kid)) == [(80.0, photo, "Papers/Honda Civic ABC-1234.jpg", "Honda Civic ABC-1234.jpg"), (120.0, None, None, None)]
+    assert sorted(done(hid), key=str) == [(120.0, None, None, None), (80.0, None, None, None)]
+    assert (120.0, moms, "Users/Mom/Divorce/Settlement with Bob 2026.pdf", "Settlement with Bob 2026.pdf") in done(ad) and done(ad) == done(mom)
+    _nothing_of_moms(ed.get(at), kid.get(at), kid.get(f"/api/upkeep/{job}/log"))

@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "f14bbc805f08675845470387d706a234c47e58de8e95a6cd8e49e94e5db63927"
+      "sha256": "fa52029951498338c8c1feaf219a749db1de83caff840893da692e69f4342849"
     },
     {
       "id": "recipes",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "2986040277f442cdbe976d9b3a46ac5b215125e33b3e3e739c6b0ea3d7d24b8c"
+      "sha256": "fb478f877aeaf7573c2cff1ae31818a8266e313567f38ed491a6d844608eb382"
     },
     {
       "id": "resumes",
@@ -95,7 +95,7 @@
       "icon": "taxes",
       "summary": "Each year's tax documents in one list and one zip for your accountant.",
       "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too.",
-      "sha256": "c7c17777002d36801f0311665af2c82a0b71a3cb0b28d0a576f88eeced21ff7a"
+      "sha256": "70e8cf0d784f80c9cbb3f8fe82c2101b99f4d56b9738f4e0bacbcaafd1f01099"
     },
     {
       "id": "travel",
@@ -111,7 +111,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "df0880e4fba296a8e475a69e2c0a9ee6032de5093ddade9a9dc6d9b3b2af5e10"
+      "sha256": "5b9353b4f425cec6cd35b1e8ab0877233b7a3ba8aff225283e8c2e56455b0feb"
     }
   ]
 }

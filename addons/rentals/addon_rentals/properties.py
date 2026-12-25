@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from onenas import config, db, organize
+from onenas import accounts, config, db, organize, sensitive
 
 router = APIRouter()
 
@@ -55,7 +55,9 @@ def _like(s):
 
 def where(p):
     """SQL (and parameters) for the items that belong to property p: inside one of its folders, or
-    naming one of its words in the title, sender, name or the start of the text."""
+    naming one of its words in the title, sender, name or the start of the text. Of those this account
+    may see: a property's words are found wherever a file is, in somebody's private folder too, and its
+    page, its year as a zip, its report and its leases are for every account."""
     parts, params = [], []
     for f in p["folders"] or []:
         parts.append("(path LIKE %s)")
@@ -64,7 +66,10 @@ def where(p):
         parts.append("(coalesce(title, '') ILIKE %s OR coalesce(correspondent, '') ILIKE %s OR name ILIKE %s "
                      "OR left(coalesce(text_content, ''), 50000) ILIKE %s)")
         params += [_like(k)] * 4
-    return ("(" + " OR ".join(parts) + ")") if parts else "false", params
+    if not parts:
+        return "false", params
+    sc, sp = accounts.scope_sql()
+    return "(" + " OR ".join(parts) + ")" + sc + sensitive.sql(), params + sp
 
 
 def _in_box(box, kept):
