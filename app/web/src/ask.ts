@@ -1,7 +1,7 @@
 import type { Actions, AskApplied, AskChunk, AskPlan, AskTotals, AskUndone, ChatMsg, Params } from "./types";
 import { hasAddon } from "./addons";
 import { pickFolder } from "./browse";
-import { $, api, errText, esc, fmtDate, guard, icon, isPhone, need, toast } from "./dom";
+import { $, api, errText, esc, fmtDate, guard, icon, isPhone, need, noAnswer, toast } from "./dom";
 import { money } from "./items";
 import { go, meRole, parseHash } from "./router";
 import { S, view } from "./state";
@@ -126,7 +126,7 @@ export async function sendAsk(text: string) {
   const history = S.chat.filter(m => !m.error).map(({ role, content }) => ({ role, content }));
   S.chat.push(a); S.asking = true; renderChat();
   try {
-    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history, folder: S.askFolder || undefined, length: pref("ask.length") }) });
+    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history, folder: S.askFolder || undefined, length: pref("ask.length") }) }).catch(noAnswer);
     if (r.status === 401) { await toSignIn(r); return; }
     if (!r.ok) a.error = ((await r.json().catch(() => ({}))) as { detail?: string }).detail || r.statusText;
     else {

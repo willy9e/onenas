@@ -53,10 +53,14 @@ export const dirOf = (p: string) => p.includes("/") ? p.slice(0, p.lastIndexOf("
 
 export interface ApiOpts { method?: "GET" | "POST" | "PUT" | "DELETE" | "PATCH"; body?: unknown; headers?: Record<string, string> }
 
+/** For fetch(…).catch(noAnswer), here and in a page that asks the NAS by itself. A request that gets no answer at all (the NAS is restarting,
+ *  the Wi-Fi dropped) fails in OneNAS's words: the browser's own were shown, "Failed to fetch" in Chrome and "Load failed" in Safari. */
+export const noAnswer = (): never => { throw new Error("The NAS didn't answer. Check the connection and try again."); };
+
 /** Calls OneNAS's API. T is what the server sends back (see types.ts); it isn't checked at run time. */
 export async function api<T>(path: string, opts: ApiOpts = {}): Promise<T> {
   const body = opts.body === undefined ? undefined : typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
-  const r = await fetch(path, { method: opts.method ?? "GET", headers: { "Content-Type": "application/json", ...opts.headers }, ...(body === undefined ? {} : { body }) });
+  const r = await fetch(path, { method: opts.method ?? "GET", headers: { "Content-Type": "application/json", ...opts.headers }, ...(body === undefined ? {} : { body }) }).catch(noAnswer);
   if (r.status === 401) { await toSignIn(r); throw new Error("Please sign in"); }
   if (!r.ok) { let m = r.statusText; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { /* not JSON */ } throw new Error(m); }
   return (await r.json()) as T;

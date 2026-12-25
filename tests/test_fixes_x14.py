@@ -366,3 +366,26 @@ def test_testing_stays_on_the_button_until_the_offsite_test_has_answered(cl):
     assert test.index("finally {") < test.index('toast("It works: OneNAS wrote, read back and deleted a test file there, encrypted.");')
     # the same way as the button that asks the storage which nights it has
     assert 'el.disabled = true; el.textContent = "Asking the storage…";' in _part(_src("offfiles.ts"), "  offfNights: el => guard(async () => {", "\n  }),")
+
+
+# ---------------------------------------------------------------- when the NAS can't be reached
+def test_a_request_that_gets_no_answer_is_said_in_onenas_words(cl):
+    """While the NAS restarts, or with the Wi-Fi gone, a request gets no answer at all, and the browser says so in
+    its own words: "Failed to fetch" in Chrome, "Load failed" in Safari. Those were what the pages showed."""
+    dom = _src("dom.ts")
+    assert 'export const noAnswer = (): never => { throw new Error("The NAS didn\'t answer. Check the connection and try again."); };' in dom
+    api = _part(dom, "export async function api<T>(", "\n}\n")
+    assert re.search(r"const r = await fetch\(path, \{[^\n]*\}\)\.catch\(noAnswer\);\n", api)
+    # an answer is taken as before: a sign-in that ran out goes to the sign-in page, and the NAS's refusals keep their words
+    assert 'if (r.status === 401) { await toSignIn(r); throw new Error("Please sign in"); }' in api
+    assert "m = ((await r.json()) as { detail?: string }).detail || m;" in api and "throw new Error(m); }" in api
+    r = cl.get("/api/albums/987654")
+    assert r.status_code == 404 and r.json() == {"detail": "not found"}          # such words, in "detail"
+    # the pages that ask by themselves, where the browser's words went into a line on the page or into the chat
+    for page, asks in (("ask.ts", "/api/ask"), ("scan.ts", "/api/capture/page"), ("security.ts", "/api/config-backup/export")):
+        src = _src(page)
+        assert re.search(r'const r = await fetch\("%s", \{[^\n]*\}\)\.catch\(noAnswer\);\n' % asks, src), page
+        assert re.search(r'^import \{[^}]*\bnoAnswer\b[^}]*\} from "\./dom";$', src, re.M), page
+    chat = _part(_src("ask.ts"), '    const r = await fetch("/api/ask", {', "\n}\n")
+    assert "} catch (e) { a.error = errText(e); }" in chat                           # it is the answer's own line there
+    # (Browse's upload says the same sentence since test_fixes_y6.py, in its own way: a file that got no answer wasn't uploaded)

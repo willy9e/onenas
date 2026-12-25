@@ -2,7 +2,7 @@ import type { SettingKey } from "./settings-types";
 import type { ActivityState, OffsiteState, PasskeyState, ResetSetup, SecurityState, ShareTarget } from "./state";
 import type { Account, Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, Me, SettingsState, Share } from "./types";
 import { b64u, unb64u } from "./b64";
-import { $, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
+import { $, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, noAnswer, toast } from "./dom";
 import { go, meRole, parseHash, renderNav } from "./router";
 import { followOffsite } from "./offfiles";
 import { SET_SUB, STEP_LABEL, V, WZ, viewSettings, wzCollect } from "./settings";
@@ -374,7 +374,7 @@ export const actions = {
       const pw = await askPassword("Include passwords and keys in the file"); if (!pw) return;
       Object.assign(body, { passphrase: p1, password: pw });
     }
-    const r = await fetch("/api/config-backup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const r = await fetch("/api/config-backup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(noAnswer);
     if (r.status === 401) { await toSignIn(r); return; }
     if (!r.ok) { let m = "Couldn't make the file"; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } throw new Error(m); }
     const blob = await r.blob(), a = document.createElement("a");

@@ -1,6 +1,6 @@
 import type { ScanState } from "./state";
 import type { Actions } from "./types";
-import { $, $maybe, api, esc, fmtDate, guard, icon, need, toast } from "./dom";
+import { $, $maybe, api, esc, fmtDate, guard, icon, need, noAnswer, toast } from "./dom";
 import { S, onPage, view } from "./state";
 import { pref, scanName } from "./prefs";
 import { toSignIn } from "./signed-out";
@@ -62,7 +62,7 @@ export async function scanUpload(files: File[]) {
   const sc = scanState();
   for (const f of files) {
     toast(`Reading ${files.length > 1 ? "photos" : "the photo"}…`, 1500);
-    const r = await fetch("/api/capture/page", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f });
+    const r = await fetch("/api/capture/page", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f }).catch(noAnswer);
     if (r.status === 401) { await toSignIn(r); return; }
     if (!r.ok) { let m = "Couldn't read that photo"; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } toast(m, 4000); continue; }
     const d = (await r.json()) as { id: string; width: number; height: number; corners: [number, number][]; found: boolean };
