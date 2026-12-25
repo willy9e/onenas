@@ -660,6 +660,11 @@ def test_reviews_saved_filters_on_a_folder_an_account_cant_see_arent_given_to_it
     # one on a folder he can't see isn't kept for him, who would never be given it again
     assert bob.put("/api/review/views", json=[unsure, bobs, {"name": "Peek", "src": "Users/Ann/Taxes 2025"}]).json() == [unsure, bobs]
     assert views(cl) == [unsure, anns, bobs, locked, small]
+    # white space around the folder is no way round that: Review finds the files without it
+    spaced = [{"name": "Ann's, typed so", "src": " Users/Ann/Taxes 2025"}, {"name": "Locked, typed so", "src": "\tVault/Papers/ "}]
+    assert cl.put("/api/review/views", json=[*views(cl), *spaced]).status_code == 200
+    assert views(bob) == [unsure, bobs] and views(ann) == [unsure, anns, small, spaced[0]] and views(cl)[-2:] == spaced
+    assert cl.put("/api/review/views", json=views(cl)[:-2]).json() == [unsure, anns, bobs, locked, small]
     # the list holds thirty in all, as before: the ones he isn't given count
     more = [{"name": f"View {n}"} for n in range(40)]
     assert bob.put("/api/review/views", json=[unsure, bobs, *more]).json() == [unsure, bobs, *more[:25]]

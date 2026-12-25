@@ -101,7 +101,7 @@ def sees_typed(c):
     places = sorted({config.HOMES_FOLDER, accounts.home_of() or config.HOMES_FOLDER, *locked.folders(c)}, key=len, reverse=True)
 
     def ok(typed):
-        typed = typed.strip("/")
+        typed = typed.strip(organize.ENDS)          # the files are found without the white space around it, too (_view_filter)
         for p in places:
             head = "/".join(typed.split("/")[:p.count("/") + 1])
             if accounts._alike(head) == accounts._alike(p):
