@@ -251,8 +251,8 @@ def test_the_ai_hears_of_no_locked_or_private_folder_and_none_is_suggested(cl, m
                    "out": None, "hers": None, "own": "Users/Dad/Bills/power august.pdf"}
     rest = [f for f in folders if not f.startswith(("X6Vault", "Users"))]
     assert "X6/Bills" in rest and told["X6/Post/power may.pdf"] == rest
-    # a private file's own private folder is on its list too, at the end: the model goes on from what it read for the last file
-    assert told["Users/Dad/Post/power june.pdf"] == [*rest, "Users/Dad"]
+    # of a private file it's told of the folders in that private one, which it's never filed out of
+    assert told["Users/Dad/Post/power june.pdf"] == ["Users/Dad", "Users/Dad/Bills", "Users/Dad/Post"]
 
 
 def test_the_list_for_the_ai_is_made_without_places_that_arent_for_filing(cl, monkeypatch, tmp_path):

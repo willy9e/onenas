@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
-from onenas import activity, config, db
+from onenas import accounts, activity, config, db
 
 router = APIRouter()
 TEXT = ("name", "category", "room", "brand", "model", "serial", "notes")
@@ -63,6 +63,7 @@ def _clean(body, new):
 def _with_files(c, rows):
     ids = sorted({i for r in rows for i in (r["files"] or [])})
     found = {r["id"]: r for r in c.execute("SELECT id, path, name, title, ext, kind, sensitive FROM items WHERE id = ANY(%s)", (ids,))} if ids else {}
+    found = {i: r for i, r in found.items() if accounts.in_scope(r["path"])}
     for r in rows:
         r["file_rows"] = [found[i] for i in (r["files"] or []) if i in found]
     return rows
@@ -112,8 +113,8 @@ def remove(iid: int):
 def from_receipt(item_id: int):
     """A filled-in inventory entry from a receipt or invoice (not saved)."""
     with db.connect() as c:
-        r = c.execute("SELECT id, name, title, correspondent, amount, doc_date, expires, text_content FROM items WHERE id = %s", (item_id,)).fetchone()
-    if not r:
+        r = c.execute("SELECT id, path, name, title, correspondent, amount, doc_date, expires, text_content FROM items WHERE id = %s", (item_id,)).fetchone()
+    if not r or not accounts.in_scope(r["path"]):
         raise HTTPException(404, "no such file")
     title = r["title"] or os.path.splitext(r["name"])[0]
     name = re.sub(r"^(receipt|invoice|order|purchase)( for| -|:)?\s*", "", title, flags=re.I).strip() or title

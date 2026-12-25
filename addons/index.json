@@ -31,7 +31,7 @@
       "icon": "pen",
       "summary": "Edit Word, Excel, PowerPoint and PDF files right in OneNAS, on the computer or the phone.",
       "description": "Adds an Edit button to documents, spreadsheets, presentations and PDFs. They open in ONLYOFFICE, a full office suite that runs on the NAS in a container of its own (OneNAS downloads and starts it when you add this; about 1.5 GB to download, and it uses about 1.5 GB of memory while it runs). Changes save back to the file on the NAS, and the file as it was is kept among its earlier versions, so an edit can be undone. Older formats (.doc, .xls, .ppt) open to read, with a button to save a copy as .docx, .xlsx or .pptx to edit.",
-      "sha256": "9a203fcaf1d658143020eb59b1209e3c19bde703d1113887614a6985b72d1850"
+      "sha256": "8def086cfcc6c8e79d24944cee6673fbefae2de837a7dc37dc3a337cffc7ce7d"
     },
     {
       "id": "family",
@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "f14bbc805f08675845470387d706a234c47e58de8e95a6cd8e49e94e5db63927"
+      "sha256": "48b2e67554567a258e04c537afbddc0417f9a8bf8ff46ca240c6b70e9505d535"
     },
     {
       "id": "recipes",
@@ -55,7 +55,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "166fcb5286f41216aa38b950838afa4a17015999fb571a3d99ad256e4f5b20e7"
+      "sha256": "4089b623e0833d46ae5ed87c8bfcf8383cda79cfd240e75d6919aa043db86b22"
     },
     {
       "id": "remote",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "2986040277f442cdbe976d9b3a46ac5b215125e33b3e3e739c6b0ea3d7d24b8c"
+      "sha256": "3c955c77e36d8f6a795f5ef3d60127a52a24b937101c289a974188961a4b9551"
     },
     {
       "id": "resumes",
@@ -95,7 +95,7 @@
       "icon": "taxes",
       "summary": "Each year's tax documents in one list and one zip for your accountant.",
       "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too.",
-      "sha256": "c7c17777002d36801f0311665af2c82a0b71a3cb0b28d0a576f88eeced21ff7a"
+      "sha256": "5045b2056907cb4524ed426f147f8ff5b7c77ea23cca689e3e0eea247c38916d"
     },
     {
       "id": "travel",
@@ -111,7 +111,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "df0880e4fba296a8e475a69e2c0a9ee6032de5093ddade9a9dc6d9b3b2af5e10"
+      "sha256": "6deaa114429797a3085359464f4367269792b01d8599847088bcbc980162c26a"
     }
   ]
 }

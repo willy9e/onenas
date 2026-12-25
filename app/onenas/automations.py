@@ -147,7 +147,7 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
         target = act["folder"].replace("{year}", f"{d:%Y}").replace("{month}", f"{d:%m}")
         conn.execute("DELETE FROM suggestions WHERE item_id = %s AND status = 'pending'", (it["id"],))
         sid = organize.propose(conn, it, {"confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}",
-                                          "named": True, "itself": not act.get("review")})
+                                          "by_rule": True, "itself": not act.get("review")})
         if sid and not act.get("review"):
             final = organize.approve(conn, sid)
             said.append(f"moved to {final.rsplit('/', 1)[0]}")
@@ -155,6 +155,8 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
             said.append("a move waiting in Review")
         elif act.get("review") and locked.is_locked(conn, target):
             said.append("no move: that folder is locked, and Review can't put anything there")
+        elif not organize.allowed(conn, it["path"], f"{target}/x", by_rule=True, itself=True):
+            said.append("no move: a file in somebody's private folder stays in there")
     if act.get("notify"):
         from . import notify
         if notify.enabled():

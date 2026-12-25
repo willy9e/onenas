@@ -25,7 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 
-from . import config, db, library
+from . import config, db, formats, library
 
 log = logging.getLogger("onenas.player")
 router = APIRouter()
@@ -43,7 +43,7 @@ _loop = False
 
 def probe(full: str) -> dict[str, Any]:
     try:
-        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", full],
+        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", *formats.MEDIA_ONLY, full],
                            capture_output=True, timeout=40)
         return json.loads(r.stdout or b"{}")
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -179,13 +179,13 @@ def _plans(full: str, start: float, height: int, audio: int | None, d: dict[str,
     end += ["-sn", "-dn", "-map_metadata", "-1"]
     if _copyable(v) and not height:
         start = _keyframe(full, int(v["index"]), start)
-        return [{"args": ["-ss", f"{start + (0.01 if start else 0):.3f}", "-i", full, *maps, "-c:v", "copy", "-bsf:v", "h264_mp4toannexb", *end], "key": None}], "copy", start
+        return [{"args": ["-ss", f"{start + (0.01 if start else 0):.3f}", *formats.MEDIA_ONLY, "-i", full, *maps, "-c:v", "copy", "-bsf:v", "h264_mp4toannexb", *end], "key": None}], "copy", start
     src = int(v.get("height") or 1080)
     chip = hw()
     limit = most()
     h = min(height or limit, src, limit) // 2 * 2
     hdr = str(v.get("color_transfer") or "") in ("smpte2084", "arib-std-b67")
-    seek = ["-ss", f"{start:.3f}", "-i", full, *maps]
+    seek = ["-ss", f"{start:.3f}", *formats.MEDIA_ONLY, "-i", full, *maps]
     keys = ["-force_key_frames", "expr:gte(t,n_forced*4)"]
     plans: list[dict[str, Any]] = []
     kind = (v.get("codec_name"), v.get("pix_fmt"))
@@ -213,7 +213,7 @@ def _keyframe(full: str, stream: int, at: float) -> float:
         return 0.0
     try:
         r = subprocess.run(["ffprobe", "-v", "quiet", "-select_streams", str(stream), "-read_intervals", f"{at:.3f}%+#1", "-show_entries", "packet=pts_time",
-                            "-of", "csv=p=0", full], capture_output=True, timeout=20)
+                            "-of", "csv=p=0", *formats.MEDIA_ONLY, full], capture_output=True, timeout=20)
         t = float(r.stdout.decode().split("\n")[0].strip(", ") or at)
         return max(0.0, t) if t <= at + 1 else at
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -431,7 +431,7 @@ def subs(item_id: int, sub: str, by: float = Query(0, ge=0)):
         p = os.path.join(SUBS, f"{item_id}-{int(it['mtime'].timestamp())}-{sub}.vtt")
         if not os.path.exists(p):
             tmp = p + ".tmp"            # reads the whole file once, so a long movie takes a little
-            r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", full, "-map", f"0:{int(sub[1:])}", "-f", "webvtt", tmp], capture_output=True, timeout=900)
+            r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", *formats.MEDIA_ONLY, "-i", full, "-map", f"0:{int(sub[1:])}", "-f", "webvtt", tmp], capture_output=True, timeout=900)
             if r.returncode or not os.path.exists(tmp):
                 raise HTTPException(500, "Those subtitles couldn't be read")
             os.replace(tmp, p)

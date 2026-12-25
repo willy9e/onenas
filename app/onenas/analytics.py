@@ -15,7 +15,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from . import config, db, memo
+from . import accounts, config, db, memo
 
 log = logging.getLogger("onenas.analytics")
 
@@ -267,14 +267,15 @@ def scan_volume(conn):
 def index_stats(conn):
     """Totals by kind, folder, year… An overview, so it may be up to two minutes behind while
     files are being added (memo.py); otherwise it's kept until the library changes."""
-    return memo.get(conn, "index-stats", lambda: _index_stats(conn), stale=120)
+    only, sp = accounts.scope_items()                       # another account: of what it may see
+    return memo.get(conn, ("index-stats", only, tuple(map(str, sp))) if only else "index-stats", lambda: _index_stats(conn, only, sp), stale=120)
 
 
 def largest(conn):
-    """The 25 biggest files the account asking may see. Not part of index_stats: that answer is kept
-    once for everybody, and this list names files, so it leaves out other accounts' home folders
-    (and sensitive photos, for an account that hides them). A short walk down items_size_desc_idx."""
-    from . import accounts, sensitive
+    """The 25 biggest files the account asking may see. Not part of index_stats, which is kept: this list
+    names files, so it leaves out sensitive photos too, for an account that hides them, from the moment it
+    does. A short walk down items_size_desc_idx."""
+    from . import sensitive
     sc, sp = accounts.scope_sql()
     return conn.execute(f"SELECT id, path, name, kind, size FROM items WHERE true{sc}{sensitive.sql()} "
                         "ORDER BY size DESC NULLS LAST LIMIT 25", sp).fetchall()
@@ -284,14 +285,13 @@ def may_name(path: str) -> bool:
     """Whether the account asking may be told of a folder the volume walk came across: not of one in
     another account's home folder. The walk names folders from the volume's top, and OneNAS's own folder
     lies somewhere else under it on every NAS, so the home folders are looked for all along the path."""
-    from . import accounts
     homes, parts = config.HOMES_FOLDER.split("/"), path.strip("/").split("/")
     return all(accounts.in_scope("/".join(parts[i:])) for i in range(len(parts)) if parts[i:i + len(homes)] == homes)
 
 
-def _index_stats(conn):
-    q = lambda sql, *a: conn.execute(sql, a).fetchall()
-    one = lambda sql, *a: conn.execute(sql, a).fetchone()
+def _index_stats(conn, only="", sp=()):
+    q = lambda sql: conn.execute(only + sql, tuple(sp)).fetchall()
+    one = lambda sql: conn.execute(only + sql, tuple(sp)).fetchone()
     nas = "true"        # every indexed file is on the NAS
     out = {
         "totals": one(f"SELECT count(*) AS files, coalesce(sum(size),0) AS bytes FROM items WHERE {nas}"),
@@ -313,8 +313,8 @@ def _index_stats(conn):
                      f"count(*) FILTER (WHERE ext IN ({','.join(repr(e) for e in sorted(config.RAW_EXT))})) AS raw "
                      f"FROM items WHERE {nas} AND kind='image' AND meta->>'Model' IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 10"),
     }
-    from .routes.duplicates import dupe_hashes
-    dh = memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))
+    from .routes.duplicates import _shown_sets
+    dh = _shown_sets(conn)
     dup = {"bytes": sum(sz * (n - 1) for _, n, sz in dh), "files": sum(n - 1 for _, n, _ in dh)}
     # three totals in one pass over the table
     inst_in = ",".join(repr(e) for e in INSTALLER_EXT)

@@ -289,8 +289,9 @@ system_refresh() {
   sysstatus running "Switching over"
   # shellcheck disable=SC2086
   if start_up "" "$L" docker compose up -d --no-deps $SYS && webup; then
-    date -u +%s > "$ST/system-refreshed"; sysstatus done "System tools refreshed"; log "system refresh: done"
-    forget                                                                # the previous images (2.5 GB)
+    date -u +%s > "$ST/system-refreshed"
+    forget                                                                # the previous images (2.5 GB), before saying it's done
+    sysstatus done "System tools refreshed"; log "system refresh: done"
     docker builder prune -f --filter until=720h >> "$L" 2>&1              # build leftovers unused for a month
   else
     # shellcheck disable=SC2086

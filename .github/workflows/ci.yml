@@ -120,7 +120,7 @@ jobs:
       - name: Build the drive health image
         run: docker build -t onenas-health:ci health
       - name: The image's own test of its programs (what the monthly refresh runs before switching)
-        run: docker run --rm -e DATABASE_URL=postgresql://x onenas:ci python -m onenas.imagecheck
+        run: docker run --rm -e DATABASE_URL=postgresql://x -e ONENAS_CHECK_CONTROL=1 onenas:ci python -m onenas.imagecheck
       - name: The updater works with older Dockers too
         run: timeout 900 bash tests/updater_dockers.sh onenas-updater:ci 20.10 24 27 29
       - name: Updates and the monthly refresh, for real (Docker)

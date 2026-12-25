@@ -31,7 +31,7 @@ def item(item_id: int):
             "SELECT id, original, at FROM (SELECT * FROM conversions WHERE item_id=%s ORDER BY id DESC LIMIT 1) newest WHERE restored_at IS NULL",
             (item_id,)).fetchone()
         # Its original is kept under the folder the file was in then, which may be a private one. Only the owner puts it back.
-        if row["conversion"] and not accounts.in_view(c, row["conversion"]["original"].removeprefix(intake.ORIGINALS + "/")):
+        if row["conversion"] and not accounts.in_view(c, row["conversion"]["original"]):
             row["conversion"] = None
         sc, sp = accounts.view_sql(c, "from_path", "to_path")      # it may point into someone else's private folder
         row["suggestion"] = c.execute(
@@ -224,10 +224,8 @@ def _nas_file(item_id):
 @router.get("/api/file/{item_id}")
 def open_file(item_id: int, request: Request, download: bool = False):
     full, name = _nas_file(item_id)
-    # Never render HTML/SVG from the share inline: they could run scripts in OneNAS's page
-    risky = delivery.runs_as_page(name)
     return delivery.file_reply(request, full, filename=name,
-                               content_disposition_type="attachment" if (download or risky) else "inline",
+                               content_disposition_type="attachment" if download else delivery.shown(name),
                                headers={"X-Content-Type-Options": "nosniff"})
 
 

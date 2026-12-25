@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import accounts, addons, automations, config, db, facts, locked, meaning, organize, rules, tasks, tidy
+from . import accounts, addons, automations, config, db, facts, locked, meaning, organize, rules, scanner, tasks, tidy
 
 log = logging.getLogger("onenas.reading")
 DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
@@ -278,17 +278,30 @@ def _nothing(item: dict[str, Any], locked: bool) -> bool:
     return (locked or item.get("kind") == "image") and len(re.findall(r"\w{2,}", item.get("text_content") or "")) < 3
 
 
+def _folders_for(item: dict[str, Any], folders, shut=()) -> list[str]:
+    """The folders the AI may choose from, where there are accounts: a private file's own home folder and those in it but the
+    locked ones (`shut`), and nobody's home for the rest. Nothing is filed anywhere else (organize.allowed)."""
+    home = accounts.home_in(item["path"])
+    if not home:
+        return [f for f in folders if not (f + "/").startswith(config.HOMES_FOLDER + "/")]
+    skip = {f[len(home) + 1:] for f in shut if f.startswith(home + "/")}
+    return [home, *(f"{home}/{f}" for f in scanner.list_folders(os.path.join(config.DATA_ROOT, home), limit=100, skip=skip))]
+
+
 def _places(conn, folders) -> Callable[[dict[str, Any]], list[str]]:
-    """The folders the AI is told of when it reads a file. The list is from the last scan: a folder that was locked since
-    isn't named any more. With accounts, their private folders aren't either: they're no places to file something in.
-    Only for a file that lies in one is that one on the list. It comes last, as the model goes on from what's the same
-    as for the file before."""
-    shut, homes = locked.folders(conn), config.HOMES_FOLDER if accounts.has_accounts(conn) else ""
-    shared = [f for f in folders if not locked.is_locked(conn, f, shut) and not (homes and (f + "/").startswith(homes + "/"))]
+    """The folders the AI is told of for each file of a batch. The list is from the last scan: a folder that was locked since
+    isn't named any more. The folders of a home are looked up once."""
+    shut = locked.folders(conn)
+    folders = [f for f in folders if not locked.is_locked(conn, f, shut)]
+    if not accounts.has_accounts(conn):
+        return lambda item: folders             # Users is a folder like the others
+    known: dict[str | None, list[str]] = {}
 
     def told(item):
-        home = accounts.home_in(item["path"]) if homes else None
-        return [*shared, home] if home else shared
+        home = accounts.home_in(item["path"])
+        if home not in known:
+            known[home] = _folders_for(item, folders, shut)
+        return known[home]
     return told
 
 

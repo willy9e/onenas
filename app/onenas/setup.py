@@ -4,7 +4,7 @@ import logging
 import time
 
 import requests
-from fastapi import APIRouter, Body, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 
@@ -97,7 +97,7 @@ def create_password(request: Request, response: Response, body: dict = Body(...)
     return {"ok": True}
 
 
-@router.post("/api/login")
+@router.post("/api/login", dependencies=[Depends(auth.one_try)])
 def login(request: Request, response: Response, body: dict = Body(...)):
     addr = _client(request)
     wait = auth.locked_for(addr)

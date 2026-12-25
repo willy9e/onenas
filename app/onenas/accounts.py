@@ -18,7 +18,7 @@ import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from . import activity, auth, config, db
 
@@ -178,8 +178,17 @@ def _in(path: str, folders: Iterable[str]) -> bool:
     return False
 
 
+def before_moved(path: str) -> str:
+    """Where a file in the Trash or among the kept originals came from: a private one is still private there."""
+    for top in ("_to_delete/", "_originals/"):
+        if path.startswith(top):
+            return path[len(top):]
+    return path
+
+
 def _others_home(path: str, u) -> bool:
     """Inside another account's home folder (and not a folder of it shared with this one)?"""
+    path = before_moved(path)
     if u["role"] == "owner" or _in(path, shared_with(u)):
         return False
     if not _in(path, [config.HOMES_FOLDER]):
@@ -206,10 +215,45 @@ def my_folders(u=None) -> list[str]:
     return f + ([h] if h else []) + shared_with(u) if f else f
 
 
-def scope_sql(col="path"):
+def by_key(conn, who: str) -> dict[str, Any] | None:
+    """The account "owner" or "user:<id>", with what it may see right now. None if it's gone or turned off."""
+    if who == "owner":
+        return OWNER
+    return _with_shares(conn, "id = %s", int(who.split(":")[1]))
+
+
+def by_name(conn, name: str) -> dict[str, Any] | None:
+    """The same by its name, as links keep it (the owner's is empty)."""
+    return _with_shares(conn, "name = %s", name) if name else OWNER
+
+
+def _with_shares(conn, where: str, v) -> dict[str, Any] | None:
+    r = conn.execute(f"""SELECT id, name, role, folders, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared
+                         FROM users WHERE {where} AND NOT disabled""", (v,)).fetchone()
+    return dict(r) if r else None
+
+
+def without_shares(u: dict[str, Any]) -> dict[str, Any]:
+    """The account without what others shared with it: that isn't its own to pass on."""
+    return {**u, "shared": []}
+
+
+def link_maker(conn, made_by: str, making: str) -> dict[str, Any] | None:
+    """The account that made a link, for as long as it could make one (`making` is where that's asked)."""
+    u = by_name(conn, made_by)
+    return u if u and allowed(u, "POST", making) else None
+
+
+def link_stands(conn, made_by: str, path: str, making: str) -> bool:
+    """Whether a link still holds: whoever made it could make it today."""
+    u = link_maker(conn, made_by, making)
+    return u is not None and in_scope(path, u)
+
+
+def scope_sql(col="path", u=None):
     """SQL (and parameters) that keeps an account to what it may see: its folders if it's limited to
     some, and never another account's home folder. Empty for the owner."""
-    u = CURRENT.get()
+    u = u or CURRENT.get()
     if u["role"] == "owner":
         return "", []
     sql, args = "", []
@@ -223,12 +267,33 @@ def scope_sql(col="path"):
     return sql, args
 
 
-def in_scope(path):
-    u = CURRENT.get()
+def in_scope(path, u=None):
+    u = u or CURRENT.get()
     if _others_home(path or "", u):
         return False
     f = my_folders(u)
     return not f or any(path == x or path.startswith(x + "/") for x in f)
+
+
+def scope_items() -> tuple[str, list]:
+    """Put before a query (and its parameters first), makes `items` in it only what this account may see:
+    for counts and totals over everything. Empty for the owner."""
+    sc, sp = scope_sql()
+    return (f"WITH items AS (SELECT * FROM items WHERE true{sc}) ", sp) if sc else ("", [])
+
+
+ITEM = re.compile(r"/api/items/(\d{1,18})(?:/.*)?")
+
+
+def item_open(user, path: str) -> bool:
+    """Every /api/items/<number>… is checked before it runs (api.py), so none can forget to."""
+    m = ITEM.fullmatch(path)
+    if not m or user["role"] == "owner":
+        return True
+    CURRENT.set(user)                       # in this call's own copy of the context (run_in_threadpool)
+    with db.connect() as c:
+        row = c.execute("SELECT path FROM items WHERE id = %s", (int(m[1]),)).fetchone()
+    return not row or in_scope(row["path"])
 
 
 def visible(rows, key="path"):
@@ -279,16 +344,23 @@ def check_whole(path):
     check_path(path)
     if put_away(path):
         raise HTTPException(404, "not found")
-    if not is_owner() and _in(config.HOMES_FOLDER, [path]):
+    if not is_owner() and (not path or _in(config.HOMES_FOLDER, [path])):
         real = "/".join(config.HOMES_FOLDER.split("/")[:path.count("/") + 1])      # as it's spelled, however it was asked for
         raise HTTPException(400, f"Everybody's private folders are in {real}, so only the owner can do that")
+
+
+def check_own(path: str) -> None:
+    """For passing something on: not what someone else shared with this account."""
+    if not in_scope(path, without_shares(CURRENT.get())):
+        raise HTTPException(403, "That was shared with you. Only whose it is can share it further")
 
 
 # A suggestion or a move names two places: where a file was and where it goes. An account may know of it only
 # when it may see both, and to all but the owner a locked folder isn't there (locked.py).
 def view_sql(conn, *cols):
     """SQL (and parameters) that keeps rows whose paths in all these columns this account may see. Empty for
-    the owner. The same answer as in_view, also for a folder's own path."""
+    the owner. The same answer as in_view, also for a folder's own path. (A place in the Trash passes: the other
+    column of such a row says where the file was, or went back to.)"""
     if is_owner():
         return "", []
     from . import locked
@@ -302,12 +374,17 @@ def view_sql(conn, *cols):
 
 
 def sight(conn):
-    """in_view for many, one after the other: the locked folders are read once."""
+    """in_view for many, one after the other: the locked folders are read once. A place in the Trash or among the kept
+    originals doesn't count beside the one a file came from or went to: that one follows an account's new name."""
     if is_owner():
         return lambda *paths: True
     from . import locked
     shut = locked.folders(conn)
-    return lambda *paths: all(in_scope(p or "") and not locked.is_locked(conn, p, shut) for p in paths)
+
+    def sees(*paths):
+        came = {p or "": before_moved(p or "") for p in paths}
+        return all(in_scope(p) and not locked.is_locked(conn, p, shut) for p in [p for p, was in came.items() if p == was] or came.values())
+    return sees
 
 
 def in_view(conn, *paths):
@@ -467,6 +544,8 @@ def delete_account(uid: int, request: Request):
     _owner_only()
     with db.connect() as c:
         r = c.execute("DELETE FROM users WHERE id = %s RETURNING name", (uid,)).fetchone()
+        for t in ("shares", "upload_links") if r else ():      # so a new account with this name doesn't bring them back
+            c.execute(f"UPDATE {t} SET revoked_at = now() WHERE created_by = %s AND revoked_at IS NULL", (r["name"],))
     if r:
         activity.log("security", f"Deleted the account {r['name']}", request)
     return {"ok": True}
@@ -479,7 +558,7 @@ def me():
     return {"name": u["name"] or "Owner", "role": u["role"], "folders": u["folders"], "owner": u["role"] == "owner", "home": home_of(u)}
 
 
-@router.post("/api/me/password")
+@router.post("/api/me/password", dependencies=[Depends(auth.one_try)])
 def my_password(request: Request, body: dict = Body(...)):
     u = CURRENT.get()
     if u["role"] == "owner":

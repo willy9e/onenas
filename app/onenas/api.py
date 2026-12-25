@@ -342,6 +342,8 @@ class Guard:
             return RedirectResponse("/login"), None
         if path.startswith("/api/") and not accounts.allowed(user, request.method, path):
             return JSONResponse({"detail": "Your account can't do that. Ask the owner."}, status_code=403), None
+        if user["role"] != "owner" and path.startswith("/api/items/") and not await run_in_threadpool(accounts.item_open, user, path):
+            return JSONResponse({"detail": "not found"}, status_code=404), None
         return None, user
 
 

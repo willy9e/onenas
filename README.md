@@ -266,8 +266,9 @@ folders: files that come into a folder of the same name later are added to it.
 ## Home folders
 
 Each account gets a folder in `Users/` (`HOMES_FOLDER`), named after it. Other accounts can't see
-inside it anywhere in OneNAS: Browse, Search, Ask, Coming up, Review, Duplicates. The owner sees
-everything, as for every folder. Renaming an account renames its folder.
+inside it or change anything in it anywhere in OneNAS: Browse, Search, Ask, Coming up, Review, History,
+the Trash, Duplicates, Status and add-ons. Filing never moves a file out of one by itself, not even
+because of a rule. The owner sees everything, as for every folder. Renaming an account renames its folder.
 
 ## Add-ons
 

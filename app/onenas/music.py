@@ -103,7 +103,7 @@ def suggest(conn, item, meta):
         return None
     # The folders for music and for recordings are named by the owner, in Settings: everybody's audio may go there also
     # when that's in somebody's private folder. What is in a private folder stays in it.
-    if not organize.allowed(conn, item["path"], to, named=accounts.home_in(item["path"]) is None):
+    if not organize.allowed(conn, item["path"], to, by_rule=True):
         return None
     return conn.execute("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) VALUES (%s, %s, %s, %s, %s) RETURNING id",
                         (item["id"], item["path"], to, reason, conf)).fetchone()["id"]

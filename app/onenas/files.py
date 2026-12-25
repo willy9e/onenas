@@ -65,10 +65,17 @@ def _in_reach(at: str) -> bool:
     return accounts.in_scope(at) or not accounts._others_home(at, accounts.current()) and accounts._in(at, [_leads(f) for f in accounts.my_folders()])
 
 
-def _whole(rel: str) -> None:
-    """accounts.check_whole for a folder as it's asked for, and for the one that leads to."""
-    accounts.check_whole(rel)
-    accounts.check_whole(_leads(rel))
+def _whole(conn, rel: str) -> None:
+    """For a folder about to go somewhere with everything in it, as it's asked for and as the one that leads to: not one
+    with others' private folders in it (accounts.check_whole), not an account's own, and not one with a locked folder
+    inside (it would be unlocked where it lands)."""
+    shut = locked.folders(conn)
+    for at in (rel, _leads(rel, shut)):
+        accounts.check_whole(at)
+        if at == accounts.home_of():
+            raise HTTPException(400, "That's your own folder: it stays where it is")
+        if any(accounts._in(f, [at]) for f in shut):
+            raise HTTPException(400, "There's a locked folder inside. Stop locking it first (Settings → Security)")
 
 
 def _abs(rel):
@@ -145,13 +152,17 @@ def _not_ours(rel):
     """Where something new, renamed or moved would land mustn't be one of OneNAS's own names. A folder called
     _to_delete at the top is the Trash, and what's in the Trash is emptied by its date; a file of that name
     is in the Trash's way. The same for _originals, and for what OneNAS names its working files anywhere.
-    Nor may it land inside one of those folders: it would be emptied too, or never be listed anywhere."""
+    Nor may it land inside one of those folders: it would be emptied too, or never be listed anywhere.
+    And to an account but the owner's, the folder with everybody's private ones in it isn't a place to put things:
+    it would lose sight of them, or give somebody a private folder."""
     for at in (rel, _leads(rel)):
         *folders, name = at.split("/")
         if at in scanner.ALWAYS_SKIP or name.startswith(".onenas-"):
             raise HTTPException(400, "OneNAS keeps that name for itself")
         if folders and folders[0] in scanner.ALWAYS_SKIP or any(f.startswith(".onenas-") for f in folders):
             raise HTTPException(400, "OneNAS keeps that folder for itself")
+        if not _in_reach(at):
+            raise HTTPException(400, f"Everybody's private folders are in {config.HOMES_FOLDER}, so only the owner can do that")
 
 
 def _guard(conn, rel):
@@ -263,7 +274,7 @@ def rename(request: Request, body: dict = Body(...)):
             _guard(c, rel)          # first: the next answer says whether the folder is there
             if not rel or not os.path.isdir(full):
                 raise HTTPException(400, "Pick a folder")
-            _whole(rel)
+            _whole(c, rel)
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
             if os.path.exists(os.path.join(_root(), final)):
@@ -311,7 +322,7 @@ def move(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
-                _whole(rel)
+                _whole(c, rel)
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
@@ -354,7 +365,7 @@ def to_trash(request: Request, body: dict = Body(...)):
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
                     continue
-                _whole(rel)
+                _whole(c, rel)
                 dst = organize._unique(os.path.join(_root(), organize.trash_place(c, rel)), folder=True)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _not_drive(c, rel)

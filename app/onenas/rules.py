@@ -117,7 +117,7 @@ def apply_result(rule, result):
             tags.append(t)
     result["tags"] = tags[:12]
     if rule.get("target_folder"):
-        result["suggested_folder"], result["named"] = rule["target_folder"], True
+        result["suggested_folder"], result["by_rule"] = rule["target_folder"], True
         result["suggested_name"] = ""          # keep the file's own name
         result["confidence"] = 1.0
         result["reason"] = f"Rule: {rule['name']}"

@@ -7,7 +7,7 @@
   "description": "Adds an Edit button to documents, spreadsheets, presentations and PDFs. They open in ONLYOFFICE, a full office suite that runs on the NAS in a container of its own (OneNAS downloads and starts it when you add this; about 1.5 GB to download, and it uses about 1.5 GB of memory while it runs). Changes save back to the file on the NAS, and the file as it was is kept among its earlier versions, so an edit can be undone. Older formats (.doc, .xls, .ppt) open to read, with a button to save a copy as .docx, .xlsx or .pptx to edit.",
   "files": {
     "addon_docedit/__init__.py": "7a8941cf4326cc38324e6dadcd3248fbce07f5f3b02de9fa743e0bc596304f8a",
-    "addon_docedit/docedit.py": "ddd8f54a55621fa3c108fcfe778ae01b77a34f07fc870bd4200575cb0e68ce41",
+    "addon_docedit/docedit.py": "7c759b418a31ce52c513a61c39eea4ba33db0a7651c3f9309931a7b3ede23ab4",
     "web.js": "4230213318bbfdd475be3a5ef655934279746ee57f47d8769284b6506745d0e4"
   }
 }

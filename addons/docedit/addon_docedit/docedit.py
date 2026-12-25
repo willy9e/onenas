@@ -377,7 +377,9 @@ async def proxy_ws(ws: WebSocket, rest: str):
     from onenas import auth
     with db.connect() as c:
         user = auth.session_user(c, ws.cookies.get(auth.COOKIE, ""))
-    if user is None or ".." in rest.split("/"):
+    origin = ws.headers.get("origin")                 # another site's page may open one with this browser's cookie
+    foreign = origin is not None and urlsplit(origin).netloc.lower() != (ws.headers.get("host") or "").lower()
+    if user is None or foreign or ".." in rest.split("/"):
         await ws.close(code=4401)
         return
     from websockets.asyncio.client import connect

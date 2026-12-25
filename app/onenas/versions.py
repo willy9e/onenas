@@ -286,12 +286,11 @@ def open_version(item_id: int, vid: int, request: Request):
     # notes.html, and its versions would then open as pages of OneNAS's own site and run their scripts.
     # And like any file (open_file), never shown in the browser under a name that says it's a page.
     kept = os.path.splitext(src)[1].lower()
-    risky = delivery.runs_as_page(it["name"]) or delivery.runs_as_page("x" + kept)
+    shown = "inline" if delivery.shown(it["name"]) == delivery.shown("x" + kept) == "inline" else "attachment"
     activity.log("download", f"Opened an earlier version of {it['path']}", request, dedupe=600)
     return delivery.file_reply(request, src, filename=f"{stem} (version from {v['saved_at']:%Y-%m-%d}){ext}",
                                media_type=mimetypes.guess_type("x" + kept)[0] or "application/octet-stream",
-                               content_disposition_type="attachment" if risky else "inline",
-                               headers={"X-Content-Type-Options": "nosniff"})
+                               content_disposition_type=shown, headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/api/items/{item_id}/versions/{vid}/restore")

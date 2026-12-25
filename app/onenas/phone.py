@@ -189,14 +189,6 @@ def _earlier(want: str, size: int, whole: str) -> str | None:
     return None
 
 
-def _account(conn, who: str) -> dict[str, Any] | None:
-    if who == "owner":
-        return accounts.OWNER
-    r = conn.execute("""SELECT id, name, role, folders, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared
-                        FROM users WHERE id = %s AND NOT disabled""", (int(who.split(":")[1]),)).fetchone()
-    return dict(r) if r else None
-
-
 @router.post("/api/send")
 async def send(request: Request, name: str = ""):
     """One file with the device's key (Authorization: Bearer on_…): as a form's file, which brings its
@@ -208,7 +200,7 @@ async def send(request: Request, name: str = ""):
     def begin():
         with db.connect() as c:
             d = c.execute("SELECT id, who, name, folder FROM device_keys WHERE key_hash = %s", (_hash(key),)).fetchone() if key.startswith("on_") else None
-            u = _account(c, d["who"]) if d else None
+            u = accounts.by_key(c, d["who"]) if d else None
             if not d or not u:
                 raise HTTPException(401, "This key isn't valid. Make a new one in OneNAS: Settings → People & sharing → Send from your phone.")
             tok = accounts.CURRENT.set(u)

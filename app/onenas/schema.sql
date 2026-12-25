@@ -725,3 +725,6 @@ CREATE TABLE IF NOT EXISTS watch_told (
     search_id   BIGINT NOT NULL REFERENCES saved_searches(id) ON DELETE CASCADE,
     PRIMARY KEY (item_id, search_id)
 );
+
+-- 0.23.18: who put a file in an album (empty: the album's owner), so it leaves when they may no longer see it
+ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;

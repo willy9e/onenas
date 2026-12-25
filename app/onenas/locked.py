@@ -11,7 +11,7 @@ import os
 import posixpath
 import time
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from . import accounts, activity, auth, config, db, delivery, organize
@@ -122,7 +122,7 @@ def unlock_for_good(request: Request, body: dict = Body(...)):
     return {"folders": lst}
 
 
-@router.post("/api/locked/open")
+@router.post("/api/locked/open", dependencies=[Depends(auth.one_try)])
 def open_locked(request: Request, body: dict = Body(...)):
     """Enter the password to see locked folders in this browser for 10 minutes."""
     _owner()
@@ -184,8 +184,7 @@ def locked_file(request: Request, path: str = Query(..., max_length=4000), downl
         rel, full = _inside(c, request, path)
     if not os.path.isfile(full):
         raise HTTPException(404, "not found")
-    risky = delivery.runs_as_page(full)
     activity.log("download", f"Opened {rel} (locked)", request, dedupe=600)
     return FileResponse(full, filename=os.path.basename(full), media_type=mimetypes.guess_type(full)[0] or "application/octet-stream",
-                        content_disposition_type="attachment" if (download or risky) else "inline",
+                        content_disposition_type="attachment" if download else delivery.shown(full),
                         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})

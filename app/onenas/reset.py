@@ -18,7 +18,7 @@ import re
 import secrets
 import time
 
-from fastapi import APIRouter, Body, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
 from . import activity, auth, config, db, mailer, twofa
 
@@ -178,7 +178,7 @@ def request_code(request: Request):
     return {**generic, "sent_to": mask(addr), "needs_twofa": twofa.enabled()}
 
 
-@router.post("/api/reset/finish")
+@router.post("/api/reset/finish", dependencies=[Depends(auth.one_try)])
 def finish(request: Request, response: Response, body: dict = Body(...)):
     from .setup import _reload, _save, _secure
     addr = _client(request)

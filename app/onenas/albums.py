@@ -58,6 +58,22 @@ def _album(c, aid: int, write: bool = False) -> dict[str, Any]:
     return dict(a)
 
 
+def _open_to(c, a: dict[str, Any]) -> tuple[str, list[Any]]:
+    """SQL (over album_items x and items i) for the files of an album this account may see: what it could open
+    anyway, and what the account that added each one has of its own. So a file leaves an album when its adder
+    may no longer see it, and what was only shared with them isn't passed on."""
+    sql, args = accounts.scope_sql("i.path")
+    if not sql:
+        return "", []
+    ways, params = [f"(true{sql})"], list(args)
+    for r in c.execute("SELECT DISTINCT coalesce(added_by, %s) AS who FROM album_items WHERE album_id = %s", (a["owner"], a["id"])).fetchall():
+        if u := accounts.by_key(c, r["who"]):
+            sql, args = accounts.scope_sql("i.path", accounts.without_shares(u))
+            ways.append(f"(coalesce(x.added_by, %s) = %s{sql})")
+            params += [a["owner"], r["who"], *args]
+    return f" AND ({' OR '.join(ways)})", params
+
+
 def _smart(a: dict[str, Any], limit: int, offset: int) -> tuple[list[dict], int]:
     """A smart album's files: its saved search, run now, as the person looking."""
     from .routes import search as s
@@ -177,7 +193,7 @@ def _add(c, aid: int, ids: list[int]) -> int:
     rows = c.execute("SELECT id, path FROM items WHERE id = ANY(%s)", (ids,)).fetchall()
     ok = [r["id"] for r in accounts.visible([dict(r) for r in rows])]
     for i in ok:
-        c.execute("INSERT INTO album_items (album_id, item_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (aid, i))
+        c.execute("INSERT INTO album_items (album_id, item_id, added_by) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (aid, i, me()))
     return len(ok)
 
 
@@ -187,11 +203,12 @@ def get_album(aid: int, offset: int = Query(0, ge=0, le=100_000), limit: int = Q
         a = _album(c, aid)
         shared = [dict(r) for r in c.execute("SELECT u.id, u.name FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = %s ORDER BY u.name", (aid,))]
         if a["smart"] is None:
-            hide = sensitive.sql("i.")
+            sc, sp = _open_to(c, a)
+            hide = sensitive.sql("i.") + sc
             items = [dict(r) for r in c.execute(f"""SELECT {COLS} FROM album_items x JOIN items i ON i.id = x.item_id
                                                     WHERE x.album_id = %s{hide} ORDER BY i.mtime DESC NULLS LAST, i.id DESC LIMIT %s OFFSET %s""",
-                                                (aid, limit, offset))]
-            total = c.execute(f"SELECT count(*) AS n FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s{hide}", (aid,)).fetchone()["n"]
+                                                (aid, *sp, limit, offset))]
+            total = c.execute(f"SELECT count(*) AS n FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s{hide}", (aid, *sp)).fetchone()["n"]
         else:
             items, total = _smart(a, limit, offset)
         names = _owner_names(c)
@@ -250,7 +267,8 @@ def edit_album(aid: int, body: dict = Body(...)):
             c.execute("UPDATE albums SET others_add = %s WHERE id = %s", (bool(body["others_add"]), aid))
         added = _add(c, aid, add) if add else 0
         if gone:
-            c.execute("DELETE FROM album_items WHERE album_id = %s AND item_id = ANY(%s)", (aid, gone))
+            gone = [r["item_id"] for r in c.execute("""DELETE FROM album_items WHERE album_id = %s AND item_id = ANY(%s) AND (%s OR added_by = %s)
+                                                       RETURNING item_id""", (aid, gone, mine, me()))]        # others' additions stay
             # A file taken out isn't on the album's front any more, nor again when it's put back in
             c.execute("UPDATE albums SET cover = NULL WHERE id = %s AND smart IS NULL AND cover = ANY(%s)", (aid, gone))
     return {"ok": True, "added": added}
@@ -288,9 +306,10 @@ def _album_item(c, aid: int, item_id: int) -> dict[str, Any]:
     """A file shown through an album the account may see (the album is the permission)."""
     a = _album(c, aid)
     if a["smart"] is None:
-        it = c.execute("""SELECT i.id, i.path, i.name, i.ext, i.mtime, i.kind, i.title, left(i.text_content, 6000) AS text
-                          FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s AND x.item_id = %s""",
-                       (aid, item_id)).fetchone()
+        sc, sp = _open_to(c, a)
+        it = c.execute(f"""SELECT i.id, i.path, i.name, i.ext, i.mtime, i.kind, i.title, left(i.text_content, 6000) AS text
+                           FROM album_items x JOIN items i ON i.id = x.item_id WHERE x.album_id = %s AND x.item_id = %s{sc}""",
+                       (aid, item_id, *sp)).fetchone()
     else:                                   # a smart album only ever shows what the account can see anyway
         it = c.execute("SELECT id, path, name, ext, mtime, kind, title, left(text_content, 6000) AS text FROM items WHERE id = %s",
                        (item_id,)).fetchone()
@@ -321,8 +340,7 @@ def album_file(aid: int, item_id: int, request: Request, download: bool = False)
     full = os.path.join(config.DATA_ROOT, it["path"])
     if not os.path.isfile(full):
         raise HTTPException(404)
-    risky = delivery.runs_as_page(it["name"])
-    return delivery.file_reply(request, full, filename=it["name"], content_disposition_type="attachment" if (download or risky) else "inline",
+    return delivery.file_reply(request, full, filename=it["name"], content_disposition_type="attachment" if download else delivery.shown(it["name"]),
                                headers={"X-Content-Type-Options": "nosniff"})
 
 
@@ -353,6 +371,7 @@ def share_folder(body: dict = Body(...)):
     if not path:
         raise HTTPException(400, "Pick a folder")
     accounts.check_whole(path)
+    accounts.check_own(path)
     users = set(_ids(body, "users", what="account numbers"))
     uid = my_id()
     with db.connect() as c:
@@ -367,13 +386,15 @@ def share_folder(body: dict = Body(...)):
 @router.delete("/api/shared/folders/{sid}")
 def unshare_folder(sid: int):
     with db.connect() as c:
-        r = c.execute("SELECT from_who, user_id FROM folder_shares WHERE id = %s", (sid,)).fetchone()
+        r = c.execute("SELECT path, from_who, user_id FROM folder_shares WHERE id = %s", (sid,)).fetchone()
         if not r:
             raise HTTPException(404, "not found")
         uid = my_id()
         if r["from_who"] != me() and not accounts.is_owner() and r["user_id"] != uid:
             raise HTTPException(403, "Only who shared it can stop sharing it")
         c.execute("DELETE FROM folder_shares WHERE id = %s", (sid,))
+        # and what that account had passed on of it, back when it could
+        c.execute("DELETE FROM folder_shares WHERE from_who = %s AND (path = %s OR starts_with(path, %s || '/'))", (f"user:{r['user_id']}", r["path"], r["path"]))
     return {"ok": True}
 
 

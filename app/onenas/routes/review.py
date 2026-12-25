@@ -222,6 +222,15 @@ def _rule_from(c, sid, folder):
     return rule, describe
 
 
+def _stays(c, target: str) -> tuple[str, list]:
+    """SQL that leaves out the files a rule for `target` may not take along: one that's in somebody's private folder by
+    now stays in there (organize.allowed)."""
+    if not accounts.has_accounts(c):
+        return "", []
+    like = lambda f: accounts._esc(f) + "/%"
+    return " AND (path NOT LIKE %s OR path LIKE %s)", [like(config.HOMES_FOLDER) + "/%", like(accounts.home_in(target + "/x") or "")]
+
+
 @router.get("/api/suggestions/{sid}/rule")
 def rule_preview(sid: int, folder: str | None = Query(None, max_length=500), to: str | None = Query(None, max_length=4096)):
     """What a rule that files files like this one into `folder` would be. Or `to`, all that is in Review's box: the
@@ -234,9 +243,9 @@ def rule_preview(sid: int, folder: str | None = Query(None, max_length=500), to:
                 raise HTTPException(409, str(e))
         rule, describe = _rule_from(c, sid, folder)
         where, params = rules.sql_where(rule)
-        sc, sp = _seen(c)
+        (sc, sp), (stay, home) = _seen(c), _stays(c, rule["target_folder"])
         n = c.execute(f"""SELECT count(*) AS n FROM suggestions s JOIN items i ON i.id = s.item_id WHERE s.status = 'pending' AND s.id <> %s
-                          AND s.item_id IN (SELECT id FROM items WHERE {where}){sc}""", (sid, *params, *sp)).fetchone()["n"]
+                          AND s.item_id IN (SELECT id FROM items WHERE {where}{stay}){sc}""", (sid, *params, *home, *sp)).fetchone()["n"]
     return {"rule": rule, "describe": describe, "folder": rule["target_folder"], "waiting": n}
 
 
@@ -261,8 +270,9 @@ def rule_create(sid: int, body: dict = Body(default={})):
                                    RETURNING id""", rule).fetchone()["id"]
         rules.invalidate()
         where, params = rules.sql_where(rule)
-        ids = [r["id"] for r in c.execute(f"""SELECT id FROM suggestions WHERE status = 'pending'
-                                               AND item_id IN (SELECT id FROM items WHERE {where}) ORDER BY id""", params)]
+        stay, home = _stays(c, rule["target_folder"])
+        ids = [r["id"] for r in c.execute(f"""SELECT s.id FROM suggestions s WHERE s.status = 'pending'
+                                               AND s.item_id IN (SELECT id FROM items WHERE {where}{stay}) ORDER BY s.id""", (*params, *home))]
         # One that the rule sends somewhere else is put there as a new suggestion, under a number of its own,
         # instead of being changed where it stands: a Review page read before the rule still has the old
         # number, and approving that must not move the file to a place the page never showed. The one the
