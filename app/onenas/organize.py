@@ -505,6 +505,7 @@ def undo(conn, move_id):
         with on_its_way(m["to_path"], m["from_path"]) as final:
             if final != m["from_path"]:         # taken by now, if this had to wait for somebody else
                 raise MoveError("something already exists at the original location")
+            _still_its_own(conn, m)
             final = _move(m["to_path"], final)
             if not conn.execute(
                 f"UPDATE items SET path=%s, name=%s, {NEW_ENDING}, seen_at=now(), updated_at=now() "
@@ -536,6 +537,7 @@ def _undo_folder(conn, m):
             raise MoveError("something already exists at the original location")
         if not os.path.isdir(os.path.join(config.DATA_ROOT, src)):
             raise MoveError(f"source no longer exists: {src}")
+        _still_its_own(conn, m)
         if _trashed(dst):
             with into_trash(conn, src, dst):
                 _move_folder(conn, src, dst)
@@ -549,6 +551,14 @@ def _undo_folder(conn, m):
                     follow(conn, dst, src)      # it's still in the Trash, and so is what's kept
                 raise
     return dst
+
+
+def _still_its_own(conn, m):
+    """Undo takes out of the Trash what this move took there, not what came to its place since from another folder. That
+    one goes back where it was itself, and may be somebody's whom this account sees nothing of."""
+    from . import files
+    if _trashed(m["to_path"]) and files._was_in(conn, m["to_path"]) != safe_rel(m["from_path"], exact=True):
+        raise MoveError("it isn't in the Trash any more")
 
 
 def _trashed(rel):

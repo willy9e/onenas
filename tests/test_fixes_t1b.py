@@ -12,11 +12,12 @@ from test_fixes_t1 import cl, _after_a_wait, _at, _full, _kept, _known, _knows, 
 OTHER = "Another-Strong-Pass-88"
 
 
-def _signin(cl, name):
-    """A second account, one that may change files, signed in."""
+def _signin(cl, name, new=True):
+    """Another account, one that may change files, signed in: a `new` one, or one that's there already."""
     from fastapi.testclient import TestClient
     from onenas import api, auth
-    assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": "editor"}).status_code == 200
+    if new:
+        assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": "editor"}).status_code == 200
     auth.reset_limits()
     t = TestClient(api.app)
     assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
@@ -287,3 +288,62 @@ def test_a_folder_that_went_although_the_disk_said_no_is_one_thing_in_the_trash(
         assert cl.post("/api/fs/trash", json={"folders": ["T1/Box"]}).json()["trashed"] == 0
     assert _listed(cl) == [] and _rows("SELECT from_path FROM moves ORDER BY id DESC LIMIT 1") == [{"from_path": "_to_delete/T1/Box"}]
     assert {i: _knows(i) for i in (a, b)} == before and _kept() == []
+
+
+def test_what_is_in_the_trash_was_where_the_last_move_took_it_from(cl):
+    """T1/Box was in the Trash whole once, so a file of it went beside it, into "Box (2)" (organize.trash_place), and was
+    put back. Then a folder that's really called Box (2) goes there. Its files were in that one: one of them put back by
+    itself went into Box, by the older row of the other file (files._was_in). And Undo in History of the other file's
+    way to the Trash took out what's there now, and put it into Box as well."""
+    _known("T1/Box/k.jpg")
+    _trash(cl, folders=["T1/Box"])
+    x = _known("T1/Box/x.jpg")
+    _trash(cl, x)
+    place = "_to_delete/T1/Box (2)/x.jpg"
+    went = _rows("SELECT id FROM moves WHERE to_path = %s", place)[0]["id"]
+    assert _restore(cl, place) == ["T1/Box/x.jpg"]
+    os.rename(_full("T1/Box/x.jpg"), _full("T1/Box/kept.jpg"))          # so that nothing is in the way of Undo
+    y, z = _known("T1/Box (2)/x.jpg"), _known("T1/Box (2)/z.jpg")
+    before = {i: _knows(i) for i in (y, z)}
+    _trash(cl, folders=["T1/Box (2)"])
+    r = cl.post(f"/api/moves/{went}/undo")
+    assert (r.status_code, r.json()) == (409, {"detail": "it isn't in the Trash any more"})
+    assert _restore(cl, place) == ["T1/Box (2)/x.jpg"]
+    assert os.listdir(_full("T1/Box")) == ["kept.jpg"] and os.listdir(_full("T1/Box (2)")) == ["x.jpg"]
+    # the same for a single file, and for the folder: Undo of the last move to there still takes it back
+    _trash(cl, y)
+    assert cl.post(f"/api/moves/{went}/undo").status_code == 409
+    last = {r["to_path"]: r["id"] for r in _rows("SELECT id, to_path FROM moves ORDER BY id")}
+    for at in ("_to_delete/T1/Box (2) (2)/x.jpg", "_to_delete/T1/Box (2)"):
+        assert cl.post(f"/api/moves/{last[at]}/undo").status_code == (200 if at.endswith("x.jpg") else 409)     # its folder is there again
+    os.rename(_full("T1/Box (2)"), _full("T1/aside"))
+    assert cl.post(f"/api/moves/{last['_to_delete/T1/Box (2)']}/undo").json() == {"path": "T1/Box (2)"}
+    assert _at("T1/Box (2)/z.jpg") == z and _knows(z) == before[z]
+
+
+def test_a_place_in_the_trash_that_was_somebody_elses_before(cl):
+    """Ann had a file in the Trash and put it back, and is called Bea now. The next account called Ann deletes a file, or
+    a folder, of the same name in its own private folder, and that goes to the very place in the Trash. Going by the
+    older row there, Bea could have it put into her private folder, from the Trash or with Undo in History, and Ann
+    was told that it isn't there."""
+    first = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
+    hers = _known("Users/Ann/Box/a.jpg")
+    _trash(cl, hers)
+    place = "_to_delete/Users/Ann/Box/a.jpg"
+    went = _rows("SELECT id FROM moves WHERE to_path = %s", place)[0]["id"]
+    assert _restore(cl, place) == ["Users/Ann/Box/a.jpg"]
+    assert cl.put(f"/api/accounts/{first}", json={"name": "Bea"}).status_code == 200
+    bea, ann = _signin(cl, "Bea", new=False), _signin(cl, "Ann")
+    assert bea.post("/api/fs/rename", json={"item_id": hers, "name": "mine.jpg"}).status_code == 200
+    a = _known("Users/Ann/Box/a.jpg")
+    before = _knows(a)
+    for what in ({"folders": ["Users/Ann/Box"]}, {"item_ids": [a]}):
+        assert ann.post("/api/fs/trash", json=what).json() == {"trashed": 1, "errors": []}
+        at = _listed(ann)[0][0]
+        assert _listed(bea) == [] and at == ("_to_delete/Users/Ann/Box" if "folders" in what else "_to_delete/Users/Ann/Box (2)/a.jpg")
+        assert bea.post("/api/trash/restore", json={"paths": [place]}).status_code == 404
+        r = bea.post(f"/api/moves/{went}/undo")
+        assert r.status_code == 409 and "Ann" not in r.text
+        assert os.listdir(_full("Users/Bea/Box")) == ["mine.jpg"]
+        assert ann.post("/api/trash/restore", json={"paths": [place if "folders" in what else at]}).json()["paths"] == ["Users/Ann/Box/a.jpg"]
+        assert _at("Users/Ann/Box/a.jpg") == a and _knows(a) == before

@@ -597,9 +597,10 @@ def trash_size() -> tuple[int, int]:
 
 def _was_in(c, rel: str) -> str:
     """Where something in the Trash was, and goes back to. A file in a folder that went in whole was in that folder,
-    whatever that is called in here: "Docs (2)", or by the name its account had then."""
+    whatever that is called in here: "Docs (2)", or by the name its account had then. The last move there counts, be it
+    the file's own or the folder's: what an earlier one took to that very place has left it since."""
     ways = [rel[:i] for i, ch in enumerate(rel) if ch == "/"] + [rel]
-    m = c.execute("SELECT from_path, to_path FROM moves WHERE to_path = ANY(%s) ORDER BY length(to_path) DESC, id DESC LIMIT 1", (ways,)).fetchone()
+    m = c.execute("SELECT from_path, to_path FROM moves WHERE to_path = ANY(%s) ORDER BY id DESC LIMIT 1", (ways,)).fetchone()
     return (organize.safe_rel(m["from_path"] + rel[len(m["to_path"]):], exact=True) if m else None) or rel[len(TRASH) + 1:]
 
 
