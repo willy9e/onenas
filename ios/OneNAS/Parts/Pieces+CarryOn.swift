@@ -50,7 +50,10 @@ struct GoingShelf: View {
             if going.isEmpty {
                 CardEmpty(icon: "checkmark", text: "You're not in the middle of anything now.")
             } else if going.count <= 2 {
-                ForEach(going) { GoingOne(going: $0, asRow: true, busy: asking == $0.id, start: start, forget: forget) }
+                // Side by side where there is room for two: one row alone doesn't stretch over a wide page
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 24, alignment: .top)], alignment: .leading, spacing: 12) {
+                    ForEach(going) { GoingOne(going: $0, asRow: true, busy: asking == $0.id, start: start, forget: forget) }
+                }
             } else {
                 Strip(bleed: 16, uneven: true) {
                     ForEach(going) { GoingOne(going: $0, asRow: false, busy: asking == $0.id, start: start, forget: forget) }
