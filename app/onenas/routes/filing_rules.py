@@ -6,7 +6,7 @@ import re
 import psycopg
 from fastapi import APIRouter, Body, HTTPException
 
-from .. import accounts, config, files, organize, rules
+from .. import accounts, config, files, locked, organize, rules
 from .common import conn
 
 router = APIRouter()
@@ -76,14 +76,33 @@ def _from(r):
     return r["pattern"].lstrip("^").strip("/") if on_folder else ""
 
 
+def sees_typed(c):
+    """accounts.sight for a folder as somebody typed it to find files by: a rule's pattern on the path, Review's "In
+    folder" box. Those find files whatever the capitals, so users/dad/letters names Dad's folder as Users/Dad/Letters
+    does: what's typed is read with the capitals of the private or locked place it lies in."""
+    sees = accounts.sight(c)
+    if accounts.is_owner():
+        return sees
+    places = sorted({config.HOMES_FOLDER, accounts.home_of() or config.HOMES_FOLDER, *locked.folders(c)}, key=len, reverse=True)
+
+    def ok(typed):
+        typed = typed.strip("/")
+        for p in places:
+            head = "/".join(typed.split("/")[:p.count("/") + 1])
+            if accounts._alike(head) == accounts._alike(p):
+                return sees(p + typed[len(head):])
+        return sees(typed)
+    return ok
+
+
 @router.get("/api/rules")
 def list_rules():
     with conn() as c:
         # A rule names the folder it files into. One that isn't there for this account, being locked or somebody
         # else's own, isn't told by this list either. Nor is the folder a rule files from: it's the rule's pattern,
         # and the one made from Review has it in its name too.
-        sees = accounts.sight(c)
-        return [r for r in c.execute("SELECT * FROM rules ORDER BY priority, id") if sees(r["target_folder"], _from(r))]
+        sees, typed = accounts.sight(c), sees_typed(c)
+        return [r for r in c.execute("SELECT * FROM rules ORDER BY priority, id") if sees(r["target_folder"]) and typed(_from(r))]
 
 
 @router.post("/api/rules")

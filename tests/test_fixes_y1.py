@@ -427,7 +427,13 @@ def test_live_photos_marked_before_get_their_video_marked_once(cl):
 
 
 # ---------------------------------------------------------------- the list of rules
-def test_the_list_of_rules_leaves_out_one_that_files_from_a_folder_the_account_cant_see(cl):
+def _a_disk_that_tells_capitals_apart(monkeypatch):
+    """As a NAS's own disk does: users/dad isn't Users/Dad there. (A Mac's takes them for one.)"""
+    from onenas import accounts
+    monkeypatch.setattr(accounts.os.path, "samefile", lambda a, b: os.path.normpath(a) == os.path.normpath(b))
+
+
+def test_the_list_of_rules_leaves_out_one_that_files_from_a_folder_the_account_cant_see(cl, monkeypatch):
     """A rule that files INTO a folder an account can't see was left out of its list. One that files what is IN such a
     folder was listed: Review's "Always file files like this" names it by that folder, "Users/Dad/Clinic letters →
     Bills", and matches on the folder's path."""
@@ -451,9 +457,16 @@ def test_the_list_of_rules_leaves_out_one_that_files_from_a_folder_the_account_c
     rule("Acme", "Acme", field="any")                           # rules on words
     rule("Letters", "Users/Dad/Clinic letters", field="text")   # the words in a file, whatever they look like
     rule("PDFs", "pdf", how="ext")
+    # a rule finds files whatever the capitals: typed in small letters it's the same folder
+    rule("Dad's, small", "users/dad/clinic")
+    rule("Locked, small", "vault/papers")
+    rule("Mom's own, small", "users/mom/scans/")
     names = lambda who: sorted(r["name"] for r in who.get("/api/rules").json())
     plain = ["Acme", "Letters", "PDFs", "Receipts"]
-    private = ["Clinic", "Dad's", "Users/Dad/Clinic letters → Bills"]
-    assert names(_signin("Mom")) == sorted([*plain, "Mom's own"])
-    assert names(_signin("Dad")) == sorted([*plain, *private])
-    assert names(cl) == sorted([*plain, *private, "Locked papers", "Mom's own"])
+    dads, moms = ["Clinic", "Dad's", "Dad's, small", "Users/Dad/Clinic letters → Bills"], ["Mom's own", "Mom's own, small"]
+    mom, dad = _signin("Mom"), _signin("Dad")
+    for disk in ("this one", "one that tells capitals apart"):
+        assert names(mom) == sorted([*plain, *moms]), disk
+        assert names(dad) == sorted([*plain, *dads]), disk
+        assert names(cl) == sorted([*plain, *dads, *moms, "Locked papers", "Locked, small"]), disk
+        _a_disk_that_tells_capitals_apart(monkeypatch)
