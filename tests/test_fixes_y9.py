@@ -513,6 +513,36 @@ def test_a_folder_called_users_elsewhere_on_the_volume_is_nobodys_home(cl, monke
     assert backups(ann) == set() and backups(bob) == {"/volume1/Users/Bob/Macs/Bob's MacBook.sparsebundle"}
 
 
+def test_a_backup_that_was_put_away_is_still_whose_it_was(cl, monkeypatch):
+    """What goes into the Trash lies in there by the path it had, and so do the originals of scans. The backup of Bob's
+    Mac, set aside from his home folder, is under _to_delete/Users/Bob then, which isn't in OneNAS's own Users: looked
+    at like that it was nobody's, and Analytics named it to every account."""
+    from onenas import analytics, config, db
+    _account(cl, "Ann"), _account(cl, "Bob")
+    ann, bob = _signin("Ann"), _signin("Bob")
+    top, his, ours = _full("Y9/volume"), "Users/Bob/Macs/Bob's MacBook.sparsebundle", "Shared/Old Mac/Users/Bob/Backups.backupdb"
+    monkeypatch.setattr(analytics, "VOLUME_HOST", "/volume1"), monkeypatch.setattr(config, "DATA_ROOT", top + "/nas")
+    for rel in (f"nas/_to_delete/{his}", f"nas/_to_delete/{ours}", "nas/_originals/Users/Bob/Phone backup",
+                f"disk1/nas/_to_delete/{his}",                                  # pooled drives: each is on the volume too
+                "nas/Users/Bob/FileHistory", "nas/Drive 2/nas/Users/Bob/FileHistory"):          # a drive that has OneNAS's folder in it again
+        os.makedirs(f"{top}/{rel}")
+        with open(f"{top}/{rel}/a.bin", "wb") as f:
+            f.write(b"x")
+
+    def named(who):
+        vol = who.get("/api/analytics").json()["volume"]
+        return {b["path"] for b in vol["backups"]}, {f["path"] for f in vol["folders"]}
+    for walked, nas in ((top, "/volume1/nas"), ("/tmp/does-not-exist", "/volume1")):          # the whole volume, and OneNAS's folder alone
+        monkeypatch.setattr(analytics, "VOLUME", walked)
+        with db.connect() as c:
+            analytics.scan_volume(c)
+        private = {f"{nas}/_to_delete/{his}", f"{nas}/Users/Bob/FileHistory", f"{nas}/Drive 2/nas/Users/Bob/FileHistory",
+                   *([f"/volume1/disk1/nas/_to_delete/{his}"] if walked == top else ["/volume1/_originals/Users/Bob/Phone backup"])}
+        assert named(cl)[0] == named(bob)[0] == {*private, f"{nas}/_to_delete/{ours}"}
+        assert named(ann)[0] == {f"{nas}/_to_delete/{ours}"}            # a copied Mac's disk is nobody's home in the Trash either
+        assert "nas/_to_delete" in named(ann)[1] or walked != top      # and how much room the Trash takes is told as before
+
+
 def test_a_small_picture_a_browser_kept_isnt_shown_for_another_file_after_a_restore(cl):
     """After a backup of another NAS is restored, a number that was one file's is another's, and a browser may keep a small
     picture for a week under its number. It keeps it for the sign-in it was fetched with (Vary: Cookie), and a sign-in is

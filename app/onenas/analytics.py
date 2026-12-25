@@ -305,17 +305,22 @@ def may_name(path: str, vol: dict[str, Any]) -> bool:
     drives each drive is on the volume beside the pool, and a home folder shows a second time. Where the walk
     doesn't say (one from before it did, one that stopped early), the home folders are looked for all along
     the path, as if every Users were OneNAS's."""
-    from . import accounts
-    # Looked for however it's written: some disks take users for Users, and accounts.in_scope asks the disk
-    homes, parts = accounts._alike(config.HOMES_FOLDER).split("/"), path.strip("/").split("/")
-    ours = ["/".join(parts[i:]) for i in range(len(parts)) if accounts._alike("/".join(parts[i:i + len(homes)])).split("/") == homes]
-    home, host = vol.get("home"), vol.get("host")
+    from . import accounts, scanner
+    at, home, host, known = path.strip("/"), vol.get("home"), vol.get("host"), False
     if isinstance(home, str) and isinstance(host, str):
-        rel = (path[len(host):] if path.startswith(host + "/") else path).strip("/")       # a backup's path begins with the NAS's
+        known, rel = True, (path[len(host):] if path.startswith(host + "/") else path).strip("/")       # a backup's path begins with the NAS's
         if not home or rel == home or rel.startswith(home + "/"):
-            inside = rel[len(home):].strip("/")
-            return not accounts._in(inside, [config.HOMES_FOLDER]) or accounts.in_scope(inside)
-        ours = [p for p in ours if os.path.lexists(os.path.join(config.DATA_ROOT, p))]
+            at = rel[len(home):].strip("/")
+            aside, _, was = at.partition("/")
+            if aside in scanner.ALWAYS_SKIP:        # the Trash, the originals of scans: things lie there by the path they had, and are still whose they were
+                at = was
+            if not accounts.in_scope(at):
+                return False
+    # Looked for however it's written: some disks take users for Users, and accounts.in_scope asks the disk
+    homes, parts = accounts._alike(config.HOMES_FOLDER).split("/"), at.split("/")
+    ours = ["/".join(parts[i:]) for i in range(len(parts)) if accounts._alike("/".join(parts[i:i + len(homes)])).split("/") == homes]
+    if known:
+        ours = [p for p in ours if any(os.path.lexists(os.path.join(config.DATA_ROOT, a, p)) for a in ("", *scanner.ALWAYS_SKIP))]
     return all(accounts.in_scope(p) for p in ours)
 
 
