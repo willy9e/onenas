@@ -99,10 +99,11 @@ def map_points():
 
 def _map_files(c) -> tuple[list[dict[str, Any]], str]:
     from .. import sensitive
+    hide = sensitive.hiding()                # they're left out at the end: a picture that's hidden still has its video
     rows = c.execute("SELECT id, name, kind, path, sensitive, meta->>'geo:lat' AS lat, meta->>'geo:long' AS lon, CASE WHEN kind = 'track' THEN meta->'track' END AS track "
-                     "FROM items WHERE meta ? 'geo:lat' AND meta ? 'geo:long'" + sensitive.sql() + " LIMIT 50000").fetchall()
+                     "FROM items WHERE meta ? 'geo:lat' AND meta ? 'geo:long' LIMIT 50000").fetchall()
     skip_photos = immich.enabled()
-    files = []
+    pins = []
     for r in rows:
         lat, lon = _coord(r["lat"], 90), _coord(r["lon"], 180)
         if lat is None or lon is None or (lat == 0 and lon == 0):
@@ -114,7 +115,14 @@ def _map_files(c) -> tuple[list[dict[str, Any]], str]:
             f["track"] = r["track"]
         if r["sensitive"]:                          # said only of the marked ones: see map_points
             f["sensitive"] = True
-        files.append(f)
+        pins.append((r, f))
+    # A Live Photo is one pin, the photo's, as it's one picture in Photos: the few seconds of video that a photo with
+    # a pin plays have none of their own, also when the photo is one the account hides. A video whose photo has no
+    # place keeps its pin: it's the one there is. (A few thousand at a time: each is looked for on the NAS by its name.)
+    halves: set[int] = set()
+    for at in range(0, len(pins), 5000):
+        halves |= {r["live_id"] for r in _live_pairs(c, [r for r, _ in pins[at:at + 5000]]) if "live_id" in r}
+    files = [f for r, f in pins if f["id"] not in halves and not (hide and r["sensitive"])]
     return files, json.dumps([{k: v for k, v in f.items() if k != "path"} for f in files], separators=(",", ":"))
 
 

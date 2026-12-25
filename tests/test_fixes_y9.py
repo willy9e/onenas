@@ -6,6 +6,7 @@ import re
 import shutil
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from conftest import ROOT, client, reset_db
 
@@ -262,3 +263,36 @@ def test_undo_all_says_how_many_one_press_takes(cl, monkeypatch):
     assert r.status_code == 200 and r.json()["done"] == 3, r.text
     assert [s["status"] for s in _rows("SELECT status FROM suggestions WHERE id = ANY(%s) ORDER BY id", ids)] == ["pending"] * 3 + ["rejected"] * 2
     assert cl.get("/api/suggestions/history").json()["total"] == 2
+
+
+# ---------------------------------------------------------------- Live Photos: on the Map, in an album, on a person's page, among the look-alikes
+HERE = {"geo:lat": "48.2", "geo:long": "16.37"}
+
+
+def _live(stem="IMG_0068", place=True, folder="Y9/Trip"):
+    """A Live Photo as an iPhone leaves it on the NAS: a photo, and three seconds of video of the same name."""
+    geo = HERE if place else {}
+    return (_file(f"{folder}/{stem}.HEIC", b"the still", meta=Jsonb(geo)),
+            _file(f"{folder}/{stem}.MOV", b"three seconds", meta=Jsonb({"Length": "0:03", **geo})))
+
+
+def test_a_live_photo_is_one_pin_on_the_map(cl):
+    """A Live Photo on the NAS was two pins on the Map, one upon the other: the photo, and the three seconds of video
+    that the photo plays."""
+    photo, _ = _live()
+    film = _file("Y9/Trip/Arrival.MOV", b"a film", meta=Jsonb({"Length": "1:42", **HERE}))          # nobody's half: it keeps its pin
+    alone = _file("Y9/Trip/IMG_0070.MOV", b"three seconds", meta=Jsonb({"Length": "0:03", **HERE}))  # ...and so does one whose photo is gone
+    _, lost = _live("IMG_0071")                                 # ...or whose photo doesn't know where it was taken: it's the pin there is
+    assert _rows("UPDATE items SET meta = '{}' WHERE path = 'Y9/Trip/IMG_0071.HEIC' RETURNING id")
+    def pins():
+        from onenas import memo
+        memo.forget()                   # found now: the Map keeps its list for five minutes
+        return {f["id"]: f["name"] for f in cl.get("/api/map/points").json()["files"]}
+    shown = {photo: "IMG_0068.HEIC", film: "Arrival.MOV", alone: "IMG_0070.MOV", lost: "IMG_0071.MOV"}
+    assert pins() == shown
+    # a photo that an account hides: its video is no pin of its own then either, as it's no picture in Photos
+    hidden, _ = _live("IMG_0072")
+    assert _rows("UPDATE items SET sensitive = true WHERE id = %s RETURNING id", hidden)
+    assert pins() == {**shown, hidden: "IMG_0072.HEIC"}
+    assert cl.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert pins() == shown
