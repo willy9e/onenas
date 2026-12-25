@@ -74,7 +74,8 @@ def test_the_web_names_only_the_lock_it_changes():
     """Settings → Menu sent every lock as it had read them when the page opened, undoing the ones set since."""
     s = _web("menu-settings.ts")
     assert "...t.locked" not in s
-    assert 'body: { locked: { "menu.hidden": [...lk] } }' in s and "body: { locked: { [k]: v } }" in s
+    # (of the pages locked off, only the one that was ticked, since test_fixes_x14.py: the list is the NAS's to change)
+    assert 'body: on ? { lock_pages: [page] } : { unlock_pages: [page] } }' in s and "body: { locked: { [k]: v } }" in s
     # a lock that couldn't be saved isn't left on the page as if it had been
     assert "finally { await redraw(); }" in s and 'finally { el.value = String(t.locked[k] ?? ""); }' in s
 

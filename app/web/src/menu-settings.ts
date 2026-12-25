@@ -209,10 +209,7 @@ document.addEventListener("change", e => {
     const t = S.prefTarget, page = el.dataset.menulock, on = el.checked;       // read now: the row is drawn again before the save is through
     lockSave(async () => {
       try {
-        t.locked = (await api<PrefsReply>(`/api/accounts/${t.id}/prefs`)).locked;
-        const lk = new Set((t.locked["menu.hidden"] as string[] | undefined) ?? []);
-        if (on) lk.add(page); else lk.delete(page);
-        const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { locked: { "menu.hidden": [...lk] } } });
+        const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: on ? { lock_pages: [page] } : { unlock_pages: [page] } });
         t.locked = r.locked; toast(on ? "Locked off for them" : "Unlocked", 1500);
       } finally { await redraw(); }             // also when it couldn't be saved: the ticks show what holds
     });
@@ -231,8 +228,9 @@ document.addEventListener("change", e => {
 
 // The owner's locks. This page may have been open a while, and a lock may have been set since in
 // another tab or on the phone: so a save names only the lock it changes (the NAS keeps the rest),
-// the pages locked off are read from the NAS just before one is added or taken away, and one save
-// is through before the next begins (two quick ticks would each leave the other's page out).
+// and of the pages locked off only the one that was ticked: the NAS adds it to its own list or takes
+// it off. The list read just before and sent back whole lost a page locked on another device in that
+// moment. One save is through before the next begins, so the ticks are drawn from the latest answer.
 function lockSave(save: () => Promise<void>) { guard(() => inTurn(save)); }
 
 /** For the owner editing a child's account: lock the sensitive-photo setting */

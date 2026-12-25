@@ -358,9 +358,13 @@ def get_account_prefs(uid: int):
 
 @router.put("/api/accounts/{uid}/prefs")
 def put_account_prefs(uid: int, body: dict = Body(...)):
-    """body: {prefs: {...}, locked: {"menu.hidden": [...], "photos.sensitive": "hide" | null}}
+    """body: {prefs: {...}, locked: {"menu.hidden": [...], "photos.sensitive": "hide" | null},
+              lock_pages: [...], unlock_pages: [...]}
     Only the locks named in `locked` change: null, "" or [] lets one go, and one left out stays as
-    it is. A page opened a while ago doesn't know the locks set since, and must not undo them."""
+    it is. A page opened a while ago doesn't know the locks set since, and must not undo them.
+    `lock_pages` and `unlock_pages` name pages to add to the ones locked off (menu.hidden), or to
+    take off them, whatever that list is by then. The whole list in `locked` is what the device
+    had read: from two devices in the same moment, the later one took the other's page off again."""
     with db.connect() as c:
         u = _account(c, uid)
         for part in ("prefs", "locked"):
@@ -375,11 +379,18 @@ def put_account_prefs(uid: int, body: dict = Body(...)):
                     locks[k] = _one(k, lk[k])
                 except ValueError as e:
                     raise HTTPException(400, f"{k}: {e}")
+        turn: dict[str, list[str]] = {}
+        for part in ("lock_pages", "unlock_pages"):
+            if body.get(part) is not None:
+                try:
+                    turn[part] = _one("menu.hidden", body[part])
+                except ValueError:
+                    raise HTTPException(400, f"“{part}” is a list of pages")
         with c.transaction():          # only now, and both or neither: a lock that was refused left the options sent with it saved
             if "prefs" in body:
                 with _changing(c, _who(u)) as cur:
                     cur.update(own)
-            if "locked" in body:
+            if "locked" in body or turn:
                 with _changing(c, "lock:" + _who(u)) as out:
                     for k in [k for k in out if k not in LOCKABLE]:
                         del out[k]
@@ -390,4 +401,11 @@ def put_account_prefs(uid: int, body: dict = Body(...)):
                             out[k] = locks[k]
                         else:
                             out.pop(k, None)
+                    if turn:
+                        off = [r for r in out.get("menu.hidden") or [] if r not in turn.get("unlock_pages", ())]
+                        off += [r for r in turn.get("lock_pages", ()) if r not in off]
+                        if off:
+                            out["menu.hidden"] = off[:SPEC["menu.hidden"][2]]
+                        else:
+                            out.pop("menu.hidden", None)
     return get_account_prefs(uid)

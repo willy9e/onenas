@@ -209,3 +209,73 @@ def test_an_addons_card_isnt_asked_for_by_an_account_that_cant_use_the_addon():
     assert "addonHome(pref(\"addons.home_hidden\"), meRole())" in _part(_src("home.ts"), "export async function viewHome()", "\n}\n")
     cards = _part(_src("addons.ts"), "export async function addonHome(", "\n}\n")
     assert "ADDONS.filter(x => !hidden.includes(x.id) && (role === \"owner\" || (role !== \"limited\" && x.roles?.[role]?.length)))" in cards
+
+
+# ---------------------------------------------------------------- the owner's locks on an account's pages
+def test_two_devices_that_each_lock_a_page_off_in_one_moment_both_keep_theirs(cl, monkeypatch):
+    """The pages the owner locks off for an account are one list. Settings read it, added the page that was ticked and
+    sent the whole list back. From the desk and the phone in the same moment, both had read the same list, and the
+    later of the two took the other's page off again, though the NAS lets only one of them in at a time."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi.testclient import TestClient
+    from conftest import TEST_PASSWORD
+    from onenas import api, auth, prefs
+    kid = cl.post("/api/accounts", json={"name": "Kid", "role": "viewer", "password": OTHER}).json()["id"]
+    url, k = f"/api/accounts/{kid}/prefs", _signin("Kid")
+    auth.reset_limits()
+    phone = TestClient(api.app)                                  # the owner, on another device
+    assert phone.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+    locked = lambda: cl.get(url).json()["locked"]
+
+    # The whole list, as the page sent it and the iPhone app still does: what one device read is what it sends back
+    seen = [locked().get("menu.hidden", []), locked().get("menu.hidden", [])]
+    assert cl.put(url, json={"locked": {"menu.hidden": [*seen[0], "map"]}}).json()["locked"] == {"menu.hidden": ["map"]}
+    assert phone.put(url, json={"locked": {"menu.hidden": [*seen[1], "music"]}}).json()["locked"] == {"menu.hidden": ["music"]}      # Map's is gone
+    assert cl.put(url, json={"locked": {"menu.hidden": [], "photos.sensitive": "blur"}}).json()["locked"] == {"photos.sensitive": "blur"}
+
+    # Only the page is named now, and the NAS changes its own list, one device after the other
+    load = prefs._load
+
+    def slowly(c, who):
+        got = load(c, who)
+        if who == f"lock:user:{kid}":
+            time.sleep(0.15)                                     # so that the other one is there by now, and waits
+        return got
+    monkeypatch.setattr(prefs, "_load", slowly)
+
+    def at_once(*saves):
+        with ThreadPoolExecutor(len(saves)) as ex:
+            assert [f.result().status_code for f in [ex.submit(s) for s in saves]] == [200] * len(saves)
+    at_once(lambda: cl.put(url, json={"lock_pages": ["map"]}), lambda: phone.put(url, json={"lock_pages": ["music"]}))
+    assert sorted(locked()["menu.hidden"]) == ["map", "music"] and locked()["photos.sensitive"] == "blur"       # the other lock is as it was
+    assert {"map", "music"} <= set(k.get("/api/prefs").json()["prefs"]["menu.hidden"])
+    at_once(lambda: cl.put(url, json={"unlock_pages": ["map"]}), lambda: phone.put(url, json={"lock_pages": ["people"]}))
+    assert sorted(locked()["menu.hidden"]) == ["music", "people"]
+    monkeypatch.setattr(prefs, "_load", load)
+
+    # the answer is the one it always was, with the list as it holds now
+    r = cl.put(url, json={"lock_pages": ["people", "trash"]})                 # one that's locked already is there once
+    assert r.status_code == 200 and sorted(r.json()) == ["defaults", "locked", "name", "prefs"]
+    assert r.json()["locked"] == {"menu.hidden": ["music", "people", "trash"], "photos.sensitive": "blur"}
+    assert cl.put(url, json={"unlock_pages": ["map"]}).json()["locked"]["menu.hidden"] == ["music", "people", "trash"]       # one that isn't locked: nothing to do
+    # with the account's own options in the same save, and with the whole list, which comes first
+    r = cl.put(url, json={"prefs": {"menu.start": "photos"}, "unlock_pages": ["trash"]}).json()
+    assert (r["prefs"]["menu.start"], r["locked"]["menu.hidden"]) == ("photos", ["music", "people"])
+    assert cl.put(url, json={"locked": {"menu.hidden": ["albums"]}, "lock_pages": ["map"], "unlock_pages": ["albums"]}).json()["locked"]["menu.hidden"] == ["map"]
+    # the last one let go of leaves no empty list behind, and the account has its page back
+    assert cl.put(url, json={"unlock_pages": ["map"]}).json()["locked"] == {"photos.sensitive": "blur"}
+    assert "map" not in k.get("/api/prefs").json()["prefs"]["menu.hidden"]
+    # what isn't a list of pages is refused in words, and changes nothing, the options sent with it neither
+    for bad in ("map", {"map": True}, 7):
+        r = cl.put(url, json={"prefs": {"menu.start": "browse"}, "lock_pages": bad})
+        assert r.status_code == 400 and r.json()["detail"] == "“lock_pages” is a list of pages", r.text
+        assert cl.put(url, json={"unlock_pages": bad}).json()["detail"] == "“unlock_pages” is a list of pages"
+    assert cl.get(url).json()["locked"] == {"photos.sensitive": "blur"} and cl.get(url).json()["prefs"]["menu.start"] == "photos"
+    assert k.put(url, json={"lock_pages": ["map"]}).status_code == 403            # the owner's to say, as before
+
+    # Settings, Menu: a tick names its page, and the list is no longer read first to be sent back whole
+    tick = _part(_src("menu-settings.ts"), "  } else if (el.dataset.menulock && S.prefTarget) {", "\n  } else if")
+    assert 'body: on ? { lock_pages: [page] } : { unlock_pages: [page] } });' in tick
+    assert '"menu.hidden"' not in tick and tick.count("api<PrefsReply>(") == 1
+    assert "lockSave(async () => {" in tick and "t.locked = r.locked;" in tick and "finally { await redraw(); }" in tick
