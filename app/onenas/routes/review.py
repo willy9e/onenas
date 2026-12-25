@@ -340,6 +340,7 @@ def _destination(c, sid, to_path=None):
             if posixpath.basename(rel) not in (now, suggested):
                 files._name(posixpath.basename(rel))
     files._not_ours(rel)        # also what's on the card itself: a rule from before may still name one of OneNAS's own folders
+    files._not_the_nas(c, rel)
     files._guard(c, rel)
     return rel if typed else None
 

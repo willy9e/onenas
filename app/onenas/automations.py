@@ -48,9 +48,10 @@ def _clean(body: dict[str, Any], kept: tuple[str, ...] = ()) -> tuple[str, bool,
         folder = organize.picked(said, kept)
         if not folder:
             raise HTTPException(400, "The folder must be inside OneNAS")
-        if folder not in kept:              # nor the Trash or another folder of OneNAS's own, as for a rule (routes/filing_rules.py)
-            from . import files
-            files._not_ours(posixpath.join(folder, "x"))
+        if folder not in kept:              # nor the Trash or the NAS's recycle bin, as for a rule (routes/filing_rules.py)
+            with db.connect() as c:
+                if why := organize.refused(c, posixpath.join(folder, "x"), itself=True):
+                    raise HTTPException(400, why)
         act.update(folder=folder, review=bool(a.get("review")))
     for cat in (match["category"], a.get("category")):
         if cat and cat not in config.CATEGORIES:
@@ -158,6 +159,8 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
             said.append("a move waiting in Review")
         elif act.get("review") and locked.is_locked(conn, target):
             said.append("no move: that folder is locked, and Review can't put anything there")
+        elif why := organize.refused(conn, posixpath.join(target, it["name"]), itself=True):
+            said.append(f"no move: {why}")
     if act.get("notify"):
         from . import notify
         if notify.enabled():

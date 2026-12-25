@@ -205,6 +205,72 @@ def test_an_automation_moves_nothing_into_the_trash_either(cl):
     assert cl.put(f"/api/automations/{aid}", json={**now, "actions": {"folder": "_originals/flyers"}}).status_code == 400
 
 
+NAS_OWN = ("@Recycle", "#recycle/flyers", "Bills/@eaDir", "Bin/flyers")               # Bin is a link to #recycle
+
+
+def _nas_folders():
+    """What a NAS has beside the files: its recycle bins, which it empties by itself, and a link into one of them."""
+    for f in ("Bills/@eaDir", "@Recycle", "#recycle"):
+        _folder(f)
+    os.symlink(_full("#recycle"), _full("Bin"))
+
+
+def test_nor_into_the_nass_own_recycle_bin_or_an_apps_library(cl):
+    """The NAS empties its recycle bin by itself, as OneNAS does the Trash, and no scan looks inside: what a rule or an
+    automation put there was gone from every list, and later from the disk. A phone's photos, uploads and scans were
+    refused such a folder already."""
+    _nas_folders()
+    _folder("Shots.lrdata")
+    said = lambda r: (r.status_code, r.json().get("detail"))
+    no, library = (400, "The NAS keeps that folder for itself"), (400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
+    auto = lambda folder: {"name": "A", "match": {"field": "name", "pattern": "flyer"}, "actions": {"folder": folder}}
+    rule, robot = cl.post("/api/rules", json=_rule("Bills")).json(), cl.post("/api/automations", json=auto("Bills")).json()["id"]
+    sid = _suggest(_file("In/Town hall/flyer 1.pdf"), "Bills/flyer 1.pdf")
+    for folder, answer in [*((f, no) for f in NAS_OWN), ("Shots.lrdata/flyers", library), ("Shots.lrdata", library)]:
+        assert said(cl.post("/api/rules", json=_rule(folder))) == answer, folder
+        assert said(cl.put(f"/api/rules/{rule['id']}", json=_rule(folder))) == answer, folder
+        assert said(cl.get(f"/api/suggestions/{sid}/rule", params={"folder": folder})) == answer, folder
+        assert said(cl.post(f"/api/suggestions/{sid}/rule", json={"folder": folder})) == answer, folder
+        assert said(cl.post("/api/automations", json=auto(folder))) == answer, folder
+        assert said(cl.put(f"/api/automations/{robot}", json=auto(folder))) == answer, folder
+        # nor by hand, in the box on the card
+        assert said(cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": folder + "/"})) == answer, folder
+    assert cl.get("/api/rules").json() == [rule] and _waiting() == {"In/Town hall/flyer 1.pdf": "Bills/flyer 1.pdf"}
+    assert [a["actions"]["folder"] for a in cl.get("/api/automations").json()] == ["Bills"]
+
+
+@pytest.mark.parametrize("folder", NAS_OWN)
+def test_a_rule_and_an_automation_saved_before_put_nothing_into_the_nass_own_folders(cl, monkeypatch, folder):
+    from onenas import automations, config, db, intake, scanner
+    monkeypatch.setattr(config, "AUTO_FILE", True)
+    monkeypatch.setattr(config, "INBOX_FOLDER", "In")
+    _nas_folders()
+    rid = _old_rule(folder)
+    _file("In/flyer from the school.pdf", b"%PDF-1.7 the only copy")
+    card = _suggest(_file("In/flyer from the club.pdf", b"%PDF-1.7 another"), f"{folder}/flyer from the club.pdf", 1.0, "Rule: Flyers")        # made before the update
+    here = ["In/flyer from the club.pdf", "In/flyer from the school.pdf"]
+    assert cl.post(f"/api/rules/{rid}/apply").json() == {"matched": 2, "updated": 2, "suggested": 0}
+    with db.connect() as c:
+        assert intake.auto_file(c) == 0
+    assert _on_disk("flyer") == here and cl.post(f"/api/suggestions/{card}/approve", json={}).status_code == 400
+    # an automation, which moves files by itself, says why it didn't
+    aid = cl.post("/api/automations", json={"name": "A", "match": {"field": "name", "pattern": "flyer"}, "actions": {"folder": "Bills"}}).json()["id"]
+    _rows("UPDATE automations SET since = '2000-01-01', actions = jsonb_set(actions, '{folder}', to_jsonb(%s::text)) WHERE id = %s RETURNING id", folder, aid)
+    with db.connect() as c:
+        while automations.next_batch(c):
+            pass
+        scanner.scan(c)
+    assert _on_disk("flyer") == here and sorted(r["path"] for r in _rows("SELECT path FROM items")) == here
+    robot = cl.get("/api/automations").json()[0]
+    assert {r["said"] for r in robot["recent"]} == {"no move: The NAS keeps that folder for itself"}
+    # both are still listed, and can be switched off and given another folder
+    rule = cl.get("/api/rules").json()[0]
+    assert rule["target_folder"] == robot["actions"]["folder"] == folder
+    assert cl.put(f"/api/rules/{rid}", json={**rule, "enabled": False}).json() == {**rule, "enabled": False}
+    assert cl.put(f"/api/automations/{aid}", json={**robot, "enabled": False}).status_code == 200
+    assert cl.put(f"/api/rules/{rid}", json={**rule, "target_folder": "Bills"}).json()["target_folder"] == "Bills"
+
+
 def test_a_rule_cant_be_made_to_file_into_a_locked_folder(cl):
     """It was saved, and "Apply" found the files and suggested nothing, without a word why: Review can't put anything in
     a locked folder. Made from Review's "Always file files like this", it sent the waiting cards there as well, where
@@ -228,6 +294,10 @@ def test_a_rule_cant_be_made_to_file_into_a_locked_folder(cl):
     assert said(cl.post(f"/api/suggestions/{sa}/rule", json={"folder": "Vault/Inner"})) == no
     assert _waiting() == {"In/Water works/water 1.pdf": "Bills/water 1.pdf", "In/Water works/water 2.pdf": "Bills/water 2.pdf"}
     assert len(_rows("SELECT 1 FROM rules")) == 1 and sb
+    # nor by a link that leads into one, as Approve sees it
+    os.symlink(_full("Vault/Inner"), _full("Shortcut"))
+    assert said(cl.post("/api/rules", json=_rule("Shortcut/2026", "water"))) == no
+    assert said(cl.post(f"/api/suggestions/{sa}/rule", json={"folder": "Shortcut"})) == no
     # a folder that isn't locked is taken as before
     assert cl.post(f"/api/suggestions/{sa}/rule", json={"folder": "Bills"}).status_code == 200
 
