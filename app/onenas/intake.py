@@ -372,6 +372,7 @@ def cloud_loop():
             if db.get_state(conn, "cloud_running") == "1":
                 db.set_state(conn, "cloud_requested", "1")
             db.set_state(conn, "cloud_running", "0")
+            cloud.cut_short(conn)
             time.sleep(wait)
             wait = 60
             config.refresh(conn)

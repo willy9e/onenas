@@ -596,6 +596,9 @@ def settle(conn):
         lost = [p for p in _put_backs(conn)["going"] if p["to"] not in _at_it]
     for p in lost:
         _ended(conn, p, "it was cut short when OneNAS restarted")
+        # What had come by then is given to whom the main folder belongs to, as at the end of any other. Beside the start of
+        # OneNAS, as it can be a lot
+        threading.Thread(target=organize.hand_over, args=(os.path.join(config.DATA_ROOT, os.path.dirname(p["to"])),), daemon=True).start()
     if (status(conn) or {}).get("state") != "running" or not _lock.acquire(blocking=False):
         return
     try:
@@ -797,7 +800,10 @@ def restore(request: Request, body: dict = Body(...)):
 
     def go():
         error, around = "", os.path.dirname(dest)
-        made = [f for f in (around, os.path.dirname(around)) if not os.path.lexists(f)]
+        made, up = [], around
+        while not os.path.lexists(up):
+            made.append(up)
+            up = os.path.dirname(up)
         try:
             # rclone would make the folders as the user OneNAS runs as, and leaves what it brings as that one's: nobody
             # could move the files back to where they belong from a computer. They're whose the main folder is, like all

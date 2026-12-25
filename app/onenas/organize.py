@@ -299,12 +299,24 @@ def inside(top):
     return {hash((e.path, e.inode())) for _, entries in _listed(top) for e in entries}
 
 
-def hand_over(top, was=frozenset()):
+def _made_since(entry, since):
+    """Whether a file or a folder was made after that moment. A disk tells when something was last written, renamed or given
+    to somebody, and of a folder that's also when anything came into it or went: one with something older in it isn't new."""
+    if entry.stat(follow_symlinks=False).st_ctime < since:
+        return False
+    if not entry.is_dir(follow_symlinks=False):
+        return True
+    with os.scandir(entry.path) as found:
+        return all(e.stat(follow_symlinks=False).st_ctime >= since for e in found)
+
+
+def hand_over(top, was=frozenset(), since=0.0):
     """What another program has made in a folder since `was` was taken there (see `inside`) gets the owner and the
     permissions of the folder it lies in, as make_dirs and match_owner give them to what OneNAS writes itself. rclone
     leaves it as the user's that OneNAS runs as, root on most: nobody could change it, rename it or delete it over SMB.
     What was there before stays whose it is, and so does what somebody else has put there meanwhile. (And what's in the
-    Trash stays OneNAS's, as in make_dirs.)"""
+    Trash stays OneNAS's, as in make_dirs.) When a restart cut that program short, what was there before isn't known any
+    more: then it goes by the moment it had begun, `since`."""
     if _trashed(os.path.relpath(top, config.DATA_ROOT) + "/"):
         return
     me = os.geteuid()
@@ -312,6 +324,8 @@ def hand_over(top, was=frozenset()):
         for e in entries:
             try:
                 if hash((e.path, e.inode())) in was or e.is_symlink() or e.stat(follow_symlinks=False).st_uid != me:
+                    continue
+                if since and not _made_since(e, since):
                     continue
                 if e.is_dir(follow_symlinks=False):
                     _as_above(e.path, folder)

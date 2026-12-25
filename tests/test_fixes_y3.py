@@ -4,7 +4,10 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -830,12 +833,79 @@ def test_what_is_put_back_from_off_site_belongs_to_who_the_main_folder_does(cl, 
     again, went = _put_back(cl, "X15/Docs")
     assert went["ok"] and again != to and given == dict.fromkeys(came(again), (top.st_uid, top.st_gid))
     assert _rights(*came(again)) == ["0o770", "0o770", "0o770", "0o770", "0o660", "0o660"]
-    # nothing of a folder there: the one made for it doesn't stay behind, empty
-    os.makedirs(f"{NAS}/X15/Later")
-    _choose(cl, "X15/Docs", "X15/Later")
+    # nothing of a folder there: those made for it don't stay behind, empty, however deep it is
+    os.makedirs(f"{NAS}/X15/Later/2026/Papers")
+    _choose(cl, "X15/Docs", "X15/Later", "X15/Later/2026/Papers")
     was = sorted(os.listdir(f"{NAS}/_restored"))
-    _, went = _put_back(cl, "X15/Later")
-    assert not went["ok"] and "nothing of it" in went["error"] and sorted(os.listdir(f"{NAS}/_restored")) == was
+    for folder in ("X15/Later", "X15/Later/2026/Papers"):
+        time.sleep(1.1)
+        _, went = _put_back(cl, folder)
+        assert not went["ok"] and "nothing of it" in went["error"] and sorted(os.listdir(f"{NAS}/_restored")) == was, folder
+
+
+def test_what_a_cloud_drive_had_brought_when_onenas_was_restarted_belongs_to_who_its_folder_does(own, tmp_path, monkeypatch):
+    """An update in the middle of a drive's first copy, which can take days, ends it then and there. What had come by then stayed
+    OneNAS's own for good: the next copy took it for something that was there before."""
+    from onenas import config, intake
+    _write("Shared/GDrive/Trip/mine.txt")                    # somebody's own, which was there before the copy
+    os.chmod(_full("Shared/GDrive"), 0o770)
+    os.chmod(_full("Shared/GDrive/Trip"), 0o770)
+    assert _add(own, dest="Shared/GDrive").status_code == 200
+    _rclone_program(tmp_path, monkeypatch, f"""echo x > "$5/Trip/a.jpg"; mkdir "$5/New"; echo x > "$5/New/b.jpg"; touch '{tmp_path}/half'
+n=0; while [ $n -lt 300 ] && [ ! -f '{tmp_path}/enough' ]; do n=$((n + 1)); sleep 0.1; done""")
+    time.sleep(1.1)
+    copies = subprocess.Popen([sys.executable, "-c", "from onenas import cloud, db\nwith db.connect() as c: cloud.sync_all(c)"],
+                              env={**os.environ, "DATA_ROOT": config.DATA_ROOT, "PYTHONPATH": os.path.join(ROOT, "app")})
+    try:
+        _wait((tmp_path / "half").exists, "the copy never began")
+    finally:
+        copies.kill()
+        copies.wait()
+        (tmp_path / "enough").touch()
+    given, share = _whose(monkeypatch), os.stat(_full("Shared/GDrive"))
+
+    class Enough(Exception):
+        pass
+
+    def starts():
+        """The process that copies starts, and is stopped again before it copies anything."""
+        def sleep(seconds):
+            raise Enough
+        monkeypatch.setattr(intake, "time", SimpleNamespace(sleep=sleep, time=time.time))
+        with pytest.raises(Enough):
+            intake.cloud_loop()
+    starts()
+    came = ["Shared/GDrive/New", "Shared/GDrive/New/b.jpg", "Shared/GDrive/Trip/a.jpg"]
+    assert given == dict.fromkeys(came, (share.st_uid, share.st_gid)) and _rights(*came) == ["0o770", "0o660", "0o660"]
+    given.clear()                                             # settled with that: the next start leaves them as they've been set since
+    starts()
+    assert given == {}
+
+
+def test_what_had_been_put_back_when_onenas_was_restarted_belongs_to_who_the_main_folder_does(cl, there, monkeypatch):
+    from onenas import db, offsite, offsite_files
+    _file("X15/Docs/2026/will.pdf")
+    assert _night(cl)[0]
+    here, enough, real = threading.Event(), threading.Event(), offsite._rclone
+
+    def rclone(args, **kw):
+        out = real(args, **kw)
+        here.set()                                            # all of it has come, and rclone is still at it
+        enough.wait(20)
+        return out
+    monkeypatch.setattr(offsite, "_rclone", rclone)
+    to = cl.post("/api/offsite/files/restore", json={"folder": "X15/Docs", "night": "current"}).json()["to"]
+    try:
+        assert here.wait(10)
+        given, top = _whose(monkeypatch), os.stat(NAS)
+        monkeypatch.setattr(offsite_files, "_at_it", set())       # OneNAS restarts: nobody is at it any more
+        with db.connect() as c:
+            offsite_files.settle(c)
+        came = [to, f"{to}/2026", f"{to}/2026/will.pdf", f"{to}/a.txt"]
+        _wait(lambda: len(given) >= len(came), "it's still OneNAS's own", 5)
+        assert given == dict.fromkeys(came, (top.st_uid, top.st_gid))
+    finally:
+        enough.set()
 
 
 @pytest.mark.parametrize("root", [True, False])

@@ -290,6 +290,23 @@ def _while_its_there(conn, r):
             pass
 
 
+def _into(conn, dest):
+    """Writes down which folder files are being copied into, and since when; None once it's done."""
+    db.set_state(conn, "cloud_into", json.dumps({"dest": dest, "since": time.time() - 1}) if dest else "")
+
+
+def cut_short(conn):
+    """When OneNAS was restarted in the middle of a copy, which can take hours: what had come by then is given to whom its
+    folder belongs to, as at the end of any other. The next copy takes it for something that was there before."""
+    try:
+        at = json.loads(db.get_state(conn, "cloud_into") or "null")
+    except ValueError:
+        at = None
+    if at:
+        organize.hand_over(os.path.join(config.DATA_ROOT, at["dest"]), since=at["since"])
+        _into(conn, None)
+
+
 def _failed(why):
     return {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "copied": 0, "error": why}
 
@@ -320,11 +337,13 @@ def sync_all(conn):
                 try:
                     organize.make_dirs(dest)
                     was = organize.inside(dest)
+                    _into(conn, r["dest"])
                     try:
                         res = _rclone(["copy", f"{_rid(r['name'])}:{r['folder']}", dest, "--transfers", "4", "--checkers", "8",
                                        "--stats-one-line", "--stats", "0", "-v", "--drive-acknowledge-abuse"], conf, _while_its_there(conn, r))
                     finally:
                         organize.hand_over(dest, was)       # what it brought is whose the folder is, however the copy ended
+                        _into(conn, None)
                     out = res.stderr
                     st = {"at": datetime.now(timezone.utc).isoformat(), "ok": res.returncode == 0, "copied": _arrived(out),
                           "seconds": round(time.time() - t0),
