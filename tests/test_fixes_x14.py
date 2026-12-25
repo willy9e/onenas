@@ -407,7 +407,7 @@ def test_a_request_that_gets_no_answer_is_said_in_onenas_words(cl):
     assert re.search(r"const r = await fetch\(path, \{[^\n]*\}\)\.catch\(noAnswer\);\n", api)
     # an answer is taken as before: a sign-in that ran out goes to the sign-in page, and the NAS's refusals keep their words
     assert 'if (r.status === 401) { await toSignIn(r); throw new Error("Please sign in"); }' in api
-    assert "m = ((await r.json()) as { detail?: string }).detail || m;" in api and "throw new Error(m); }" in api
+    assert "m = refusal(((await r.json()) as { detail?: unknown }).detail, m);" in api and "throw new Error(m); }" in api
     r = cl.get("/api/albums/987654")
     assert r.status_code == 404 and r.json() == {"detail": "not found"}          # such words, in "detail"
     # the pages that ask by themselves, where the browser's words went into a line on the page or into the chat
