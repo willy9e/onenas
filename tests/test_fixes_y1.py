@@ -576,6 +576,43 @@ def test_the_ai_marks_a_live_photos_video_with_its_photo(cl, monkeypatch):
     assert check(poster, film) == [(True, "ai"), (False, "ai")]
 
 
+def test_a_live_photo_whose_mark_goes_has_its_video_asked_about_too(cl, monkeypatch):
+    """A marked photo was cropped, or another saved over it, and the AI takes its mark back. Its video was marked for the
+    photo's sake alone: it stayed marked for good, out of the sight of the accounts that hide such pictures."""
+    from onenas import config, db, reading, sensitive
+    monkeypatch.setattr(config, "IMMICH_URL", "")
+    monkeypatch.setattr(config, "SENSITIVE_CHECK", True)
+    monkeypatch.setattr(reading, "ai", lambda: object())
+    monkeypatch.setattr(sensitive, "_jpeg", lambda path, ext: open(path, "rb").read())
+    monkeypatch.setattr(sensitive, "judge", lambda jpeg: False)
+
+    def saved_over(photo, clip, by="photo"):          # as a scan leaves the photo (scanner.AGAIN)
+        with db.connect() as c:
+            db.set_state(c, "ai_ok", "1")
+            db.set_state(c, "sensitive_follows_edits", "1")               # nothing else waits for a look here
+            c.execute("UPDATE items SET sensitive = false, sensitive_by = 'ai' WHERE sensitive IS NULL")
+            c.execute("UPDATE items SET sensitive = true, sensitive_by = CASE WHEN id = %s THEN 'changed' ELSE %s END WHERE id = ANY(%s)", (photo, by, [photo, clip]))
+
+    def look():
+        with db.connect() as c:
+            return sensitive.next_batch(c, limit=1)
+    photo, clip = _live()
+    saved_over(photo, clip)
+    assert look() == 1 and _marks(photo, clip) == [(False, "ai"), (True, "changed")]        # hidden until it has been looked at itself
+    assert look() == 1 and _marks(photo, clip) == [(False, "ai"), (False, "ai")] and look() == 0
+    # not while it's another photo's too, which is still marked (a HEIC with the JPEG made of it)
+    jpeg = _file("Y1/Trip/IMG_0068.JPG", b"the still")
+    saved_over(photo, clip)
+    with db.connect() as c:
+        c.execute("UPDATE items SET sensitive = true, sensitive_by = 'ai' WHERE id = %s", (jpeg,))
+    assert look() == 1 and _marks(photo, clip, jpeg) == [(False, "ai"), (True, "photo"), (True, "ai")] and look() == 0
+    # nor one that was marked by itself
+    other, film = _live("IMG_0069")
+    for by in ("ai", "you"):
+        saved_over(other, film, by)
+        assert look() == 1 and _marks(other, film) == [(False, "ai"), (True, by)] and look() == 0
+
+
 def test_live_photos_marked_before_get_their_video_marked_once(cl):
     from onenas import db
     by_hand, by_ai, said_no, not_marked, both, said_yes = (_live(f"IMG_007{n}") for n in range(6))
