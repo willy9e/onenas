@@ -418,3 +418,27 @@ def test_the_count_of_selected_files_in_an_album_goes_along():
     for act in ("albumOpen", "albumPick"):
         part = _between(js, f"  {act}: ", "\n  album")
         assert "tick(" in part and "S.sel.add(" not in part, act
+
+
+# ---------------------------------------------------------------- Similar photos: what a card's button frees
+def test_a_similar_photos_card_says_what_its_button_frees_by_now():
+    """"frees 9 MB" stayed on the card when all but one of its photos had gone to the Trash, and when another one was picked
+    to be kept. The photos still on it, less the one that's kept, are what goes."""
+    js = _page("similar.ts")
+    keep, pick = _between(js, "  simKeep: ", "\n  simSkip: "), _between(js, "  simPick: ", "\n  simKeep: ")
+    assert "sayFrees(el, g)" in keep, "the card goes on saying what all of them would have freed"
+    assert keep.index("g.photos = g.photos.filter(") < keep.index("sayFrees(el, g)") and pick.index("g.best = ") < pick.index("sayFrees(el, g)")
+    frees = _between(js, "const frees = (", ";\n")
+    assert "g.photos" in frees and "p.id === g.best ? 0 : p.size" in frees
+    assert "bytes_saved" not in js and "${frees(g)}" in _between(js, "export async function viewSimilar()", "\n}\n")
+
+
+def test_what_a_card_frees_is_what_the_nas_says(cl):
+    """The page adds that up itself now, from the sizes it's sent."""
+    from onenas import db
+    with db.connect() as c:
+        for n, size in (("a", 900), ("b", 500), ("c", None)):
+            iid = _file(f"X10/Trip/{n}.jpg", size=size, hash=n * 8)
+            c.execute("UPDATE items SET phash = 12345, sharp = %s, px = 12000000 WHERE id = %s", (size or 1, iid))
+    g, = cl.get("/api/similar").json()["groups"]
+    assert g["bytes_saved"] == sum(p["size"] or 0 for p in g["photos"] if p["id"] != g["best"]) == 500
