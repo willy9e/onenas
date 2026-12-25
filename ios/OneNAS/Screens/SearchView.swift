@@ -58,6 +58,8 @@ struct SearchView: View {
     @AccountOption("search.suggest") private var suggests: Bool
     @AccountOption("search.suggest_count") private var suggestsMost: Int
     private let edge: CGFloat = 16
+    /// How far the strips run on past the column, out to the page's edges.
+    @State private var bleed: CGFloat = 16
     private let gap: CGFloat = 14
     /// The least a File type tile is wide. It grows with the text, so that large text gets one
     /// tile to a line with its name whole, not two with the names cut to a few letters.
@@ -192,6 +194,7 @@ struct SearchView: View {
                 .frame(maxWidth: widest)
                 .frame(maxWidth: .infinity)
         }
+        .onGeometryChange(for: CGFloat.self) { ReadableRoom.bleed(in: $0.size.width, most: widest, edge: edge) } action: { bleed = $0 }
     }
 
     // ---------------------------------------------------------------- the bar
@@ -543,7 +546,7 @@ struct SearchView: View {
         }
         VStack(alignment: .leading, spacing: 0) {
             if !finds.isEmpty {
-                PhotoStrips(words: search.text, finds: finds, pulls: pulls, bleed: edge)
+                PhotoStrips(words: search.text, finds: finds, pulls: pulls, bleed: bleed)
                     .id(search.text)
                     .disabled(picks.isOn)
                     .opacity(picks.isOn ? 0.45 : 1)
@@ -656,7 +659,7 @@ struct SearchView: View {
     private func strip(_ asked: Asked) -> some View {
         let search = asked.search, inForce = Narrowing.all(in: search)
         let picked = SearchFilter.kind.values(in: search.base)
-        return Strip(bleed: edge, reach: 5) {
+        return Strip(bleed: bleed, reach: 5) {
             Button { filtering = Filtering(search: search, facets: countedFor == asked ? facets : nil) } label: {
                 SearchChip(text: "Filters", icon: "line.3.horizontal.decrease")
             }

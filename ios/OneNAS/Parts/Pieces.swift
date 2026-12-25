@@ -78,6 +78,8 @@ struct Strip<Content: View>: View {
             .padding(.horizontal, bleed)
             .padding(.vertical, reach)
         }
+        // It ends where its holder does: with iOS's bars at the side, it went on under their buttons
+        .clipped()
         .padding(.horizontal, -bleed)
         .padding(.vertical, -reach)
     }

@@ -48,6 +48,12 @@ enum ReadableRoom {
     nonisolated static func margin(in width: CGFloat, most: CGFloat, inset: CGFloat) -> CGFloat? {
         width > most + 40 ? (width - most) / 2 + inset : nil
     }
+
+    /// How far a strip in a column that stands in the middle of a wide page runs on past what the column
+    /// holds, to end at the page's own edges as it does on a narrow one. `edge` is the column's padding.
+    nonisolated static func bleed(in width: CGFloat, most: CGFloat, edge: CGFloat) -> CGFloat {
+        edge + max(0, (width - most) / 2)
+    }
 }
 
 private struct Themed: ViewModifier {

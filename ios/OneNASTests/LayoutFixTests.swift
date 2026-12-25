@@ -39,6 +39,14 @@ final class LayoutFixTests: XCTestCase {
         XCTAssertEqual(FilesExtra.files(1204), "\(1204.formatted()) files")
     }
 
+    /// A strip in a column that stands in the middle runs on through the room beside the column.
+    func testAStripRunsOutToThePagesEdges() {
+        XCTAssertEqual(ReadableRoom.bleed(in: 390, most: 720, edge: 16), 16)
+        XCTAssertEqual(ReadableRoom.bleed(in: 720, most: 720, edge: 16), 16)
+        XCTAssertEqual(ReadableRoom.bleed(in: 860, most: 720, edge: 16), 86)
+        XCTAssertEqual(ReadableRoom.bleed(in: 0, most: 720, edge: 16), 16)
+    }
+
     /// Two folders to a row on a phone, with names that break where they have to. On a wide screen
     /// there's room for whole words, so tiles are wider before there are more of them.
     func testTilesOnAWideScreenHaveRoomForTheirWords() {
