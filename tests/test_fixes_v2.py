@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import ROOT, client, reset_db
+from conftest import ROOT, add_addons, client, reset_db
 
 
 @pytest.fixture()
@@ -69,6 +69,7 @@ def test_a_page_that_asks_again_by_itself_isnt_somebody_using_onenas(cl, monkeyp
         said = use()
         with db.connect() as c:
             return background.busy(c), getattr(said, "status_code", 200)
+    add_addons(("ai", "docedit", "remote"))                                       # whose pages some of these are
     asked = {p: held_off_by(lambda p=p: cl.get(p)) for p in api.WATCHED}
     assert {p: got for p, got in asked.items() if got != (False, 200)} == {}      # each of them is a page's own question
     assert held_off_by(lambda: cl.get("/api/moves"))[0]                            # opening History isn't

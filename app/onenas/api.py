@@ -221,19 +221,29 @@ NO_WAKE = ("/api/login", "/api/logout", "/api/play/", "/api/library/progress", "
 # photo search has got (the last three) would hold off the very work it's watching.
 QUIET = ("/api/tasks", "/api/tasks/now", "/api/stats", "/api/health", "/api/sidebar", "/api/updates/status",
          "/api/meaning", "/api/pictures", "/api/pictures/chip")
-# The same for the pages that ask again by themselves for as long as they're open: Status as often as you've set it,
-# Import, Move in, Analytics, off-site copies and Apps while something is under way. Only the asking (GET): pressing a
-# button on one of them is using OneNAS.
-WATCHED = ("/api/analytics", "/api/apps", "/api/backups", "/api/drives", "/api/import", "/api/intake", "/api/integrity",
-           "/api/move", "/api/offsite", "/api/offsite/files", "/api/storage")
+# The same for the pages that ask again by themselves for as long as they're open: Status as often as you've set it (the
+# iPhone app's asks for the checks and for updates too), Remote access, and while something is under way Import, Move in,
+# Analytics, off-site copies, Apps, Updates, AI, System check (it compacts the database) and a document whose editor is
+# still starting. Only the asking (GET): pressing a button on one of them is using OneNAS.
+WATCHED = ("/api/ai", "/api/ai/pull", "/api/analytics", "/api/apps", "/api/backups", "/api/database", "/api/docedit/status",
+           "/api/drives", "/api/import", "/api/intake", "/api/integrity", "/api/move", "/api/offsite", "/api/offsite/files",
+           "/api/remote", "/api/selfcheck", "/api/storage", "/api/updates")
+# Some of what a page asks again is also what somebody asks who opens another one: the iPhone app's Cloud drives reads the
+# settings every few seconds while a copy runs. That can't go by the address, so an app says it with this header: 1.
+BY_ITSELF = "x-onenas-by-itself"
 # Of what a page sends by itself, what moves, removes or marks no file: the Map's kept list stays good
 # through these (memo.touched). Ask isn't among them: what it's asked to do can move files.
 NO_TOUCH = ("/api/play/", "/api/library/progress", "/api/library/seen", "/api/music/position", "/api/prefs")
 
 
+def _asked_by_itself(request, path):
+    """Whether this comes from a page that's open, and not from somebody who's using OneNAS."""
+    return path in QUIET or (request.method == "GET" and (path in WATCHED or request.headers.get(BY_ITSELF) == "1"))
+
+
 def _to_record(request, path):
     """The line in the activity log a request is worth, as a function to run, or None (most requests)."""
-    if path.startswith("/api/") and path not in QUIET and not (request.method == "GET" and path in WATCHED):
+    if path.startswith("/api/") and not _asked_by_itself(request, path):
         background.seen()                    # someone is using the page: background work holds off
     if request.method == "GET":
         m = FILE_PATH.match(path)

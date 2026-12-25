@@ -11,7 +11,7 @@ import time
 import pytest
 from psycopg.types.json import Jsonb
 
-from conftest import ROOT, TEST_PASSWORD, client, reset_db
+from conftest import ROOT, TEST_PASSWORD, add_addons, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -731,3 +731,45 @@ def test_the_activity_log_has_no_line_for_what_wasnt_done(cl):
     _saved_again(SHOT, BACKUP)
     assert _said(cl, "/api/similar/keep", {"keep": row[RETAKE], "remove": [row[SHOT], row[BACKUP]]}, 0) == []
     assert _said(cl, "/api/cleanup/trash", {"ids": [row[SHOT], row[BACKUP]]}, 0) == []
+
+
+# ---------------------------------------------------------------- what a page asks by itself isn't somebody using OneNAS
+def _holds_off(monkeypatch, ask):
+    """Whether thumbnails, faces and the other heavy work wait after this was asked, as they do for 20 seconds after
+    somebody used OneNAS."""
+    from onenas import background, db
+    monkeypatch.setattr(background, "_last_seen", 0.0)
+    with db.connect() as c:
+        db.set_state(c, "ui_seen", "0")
+    r = ask()
+    assert r.status_code == 200, r.text[:300]
+    with db.connect() as c:
+        return background.busy(c)
+
+
+def test_a_page_that_goes_on_asking_doesnt_hold_off_the_work_in_the_background(cl, monkeypatch):
+    """Status, Import and some others no longer did. These still counted as somebody using OneNAS each time they asked
+    again, every few seconds, so for as long as one was open the heavy work got a turn once a minute."""
+    add_addons(("ai", "docedit", "remote"))
+    from addon_docedit import docedit
+    monkeypatch.setattr(docedit, "running", lambda: False)
+    pages = {"AI, while a model is downloaded": ("/api/ai", "/api/ai/pull"),
+             "Remote access": ("/api/remote",),
+             "a document whose editor is still starting": ("/api/docedit/status",),
+             "Updates, while one is installed": ("/api/updates",),
+             "System check, while the database is compacted": ("/api/database",),
+             "Status on the iPhone": ("/api/sidebar", "/api/stats", "/api/intake", "/api/backups", "/api/storage", "/api/drives",
+                                      "/api/integrity", "/api/apps", "/api/selfcheck", "/api/updates")}
+    held = {page: [p for p in asked if _holds_off(monkeypatch, lambda: cl.get(p))] for page, asked in pages.items()}
+    assert {page: asked for page, asked in held.items() if asked} == {}
+    # pressing something on one of them is using OneNAS, and so is opening Settings
+    assert _holds_off(monkeypatch, lambda: cl.put("/api/ai", json={"vision_mode": "off"}))
+    assert _holds_off(monkeypatch, lambda: cl.get("/api/settings")) and _holds_off(monkeypatch, lambda: cl.get("/api/connections"))
+
+
+def test_an_app_can_say_that_its_page_asked_by_itself(cl, monkeypatch):
+    """The iPhone app's Cloud drives asks for the settings and the connections again every 5 seconds while a copy runs. So
+    does opening Settings, once: only the app can tell the two apart."""
+    itself = {"X-OneNAS-By-Itself": "1"}
+    assert [p for p in ("/api/settings", "/api/connections") if _holds_off(monkeypatch, lambda: cl.get(p, headers=itself))] == []
+    assert _holds_off(monkeypatch, lambda: cl.put("/api/settings", json={"cloud_interval_hours": 6}, headers=itself))      # a change never is
