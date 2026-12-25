@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection, Iterator
+from datetime import datetime
+from typing import Any
 
 from . import config, formats
 from .importer import CLIP, STILL, _inside
@@ -105,3 +107,54 @@ def spot(src: str, want: str, along: Collection[str] = ()) -> str:
 def place(src: str, to: str, along: Collection[str] = ()) -> str:
     """The same for a move, whose paths are the ones in the main folder."""
     return os.path.relpath(spot(os.path.join(config.DATA_ROOT, src), os.path.join(config.DATA_ROOT, to), along), config.DATA_ROOT)
+
+
+# What the index knows of a photo or a video: when it was taken, and whether it's too long for a clip (as routes/common.py has it)
+KNOWN = "meta->>'DateTimeOriginal' AS taken, ext IN ('.mov', '.mp4') AND (size >= 50000000 OR meta->>'Length' NOT LIKE '0:0%%') AS film"
+
+
+def _moment(row: dict[str, Any]) -> float | None:
+    try:
+        return datetime.fromisoformat(row["taken"] or "").timestamp()
+    except (ValueError, OverflowError):
+        return None
+
+
+class Names:
+    """The names of photos and clips when many files are renamed at once (rename.py): the two halves of a Live Photo keep one
+    name, and no two pictures get the same, whatever their endings. Looking into each of them, as `spot` does, would take
+    minutes: here it's what the index knows that counts. `rows` are the files, with their id, path, sensitive and what's KNOWN."""
+
+    def __init__(self, conn, rows: list[dict[str, Any]]) -> None:
+        from .routes.common import _live_pairs
+        self.conn, ids = conn, {r["id"] for r in rows}
+        self.photo: dict[int, int] = {}                     # a clip, or a second photo of the same name, gets the name of this one
+        self.ends: dict[int, list[str]] = {}                # and what they end with, by that photo
+        for r in _live_pairs(conn, rows):
+            if r.get("live_id") in ids and (first := self.photo.setdefault(r["live_id"], r["id"])) != r["id"]:
+                self.photo[r["id"]] = first
+        self.whose: dict[str, str] = {}                     # a name without its ending, and what the picture is called now
+        self.there: dict[str, list[dict[str, Any]]] = {}    # what's there already under a name, with another ending
+        for r in rows:
+            self.give(r, r["path"])
+            if r["id"] in self.photo:
+                self.ends.setdefault(self.photo[r["id"]], []).append(os.path.splitext(r["path"])[1])
+
+    def give(self, it: dict[str, Any], to: str) -> None:
+        if is_half(to) and not it["film"]:
+            self.whose[os.path.splitext(to)[0].lower()] = os.path.splitext(it["path"])[0]
+
+    def anothers(self, it: dict[str, Any], to: str) -> bool:
+        """Is this name, which is free for the file, another picture's all the same? One that's renamed with it, or one that's
+        there and was taken at another moment. Where that can't be told it isn't."""
+        if not is_half(to) or it["film"]:
+            return False
+        name, was = os.path.splitext(to)[0], os.path.splitext(it["path"])[0]
+        if self.whose.get(name.lower(), was) != was:
+            return True
+        if to not in self.there:
+            self.there[to] = []
+            if next(numbered(os.path.join(config.DATA_ROOT, to)))[1]:
+                rows = self.conn.execute(f"SELECT {KNOWN} FROM items WHERE path = ANY(%s)", ([name + e for x in HALVES for e in (x, x.upper())],))
+                self.there[to] = rows.fetchall() or [{"taken": None, "film": None}]         # not in the index yet
+        return any(it["id"] in self.ends or not p["film"] and _together(_moment(it), _moment(p)) is False for p in self.there[to])

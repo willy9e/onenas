@@ -663,6 +663,13 @@ def _was_in(c, rel: str) -> str:
     return (organize.safe_rel(m["from_path"] + rel[len(m["to_path"]):], exact=True) if m else None) or rel[len(TRASH) + 1:]
 
 
+def _back_to(c, rel: str) -> str:
+    """Where something is put back: where it was. But the half of a Live Photo doesn't go beside somebody else's photo that has
+    their name by now, it goes with its other half (livephoto)."""
+    was = _was_in(c, rel)
+    return livephoto.place(rel, was) if livephoto.is_half(was) and os.path.isfile(os.path.join(_root(), rel)) else was
+
+
 def _was_seen(rel: str) -> None:
     """Refuse something in the Trash that this account couldn't see where it was: for it, it isn't there, as it isn't
     in the list it gets either (trash_newest). The same for a folder that holds such a thing: one that didn't go in
@@ -722,13 +729,16 @@ def restore(request: Request, body: dict = Body(...)):
     errors: list[str] = []
     first: HTTPException | OSError | None = None
     left: float = WAIT
+    turn: dict[str, int] = {}               # of a Live Photo the clip comes right after its photo
+    for p in paths:
+        turn.setdefault(posixpath.splitext(p)[0], len(turn))
     with db.connect() as c:
-        for p in paths:
+        for p in sorted(paths, key=lambda p: (turn[posixpath.splitext(p)[0]], p.lower().endswith(livephoto.CLIP))):
             try:
                 rel, _ = _in_trash(p)
                 # Where it was is asked in its turn, and again after a wait, as is whether it's still in there: what went
                 # first may have been this very thing, put back, and something else at its place in here by now
-                now = organize.move(c, rel, partial(_was_in, c, rel), "restored", check=partial(_in_trash, rel))
+                now = organize.move(c, rel, partial(_back_to, c, rel), "restored", check=partial(_in_trash, rel))
                 back.append(now)
                 if left > 0:
                     began = time.monotonic()

@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, activity, config, db, organize
+from . import accounts, activity, config, db, livephoto, organize
 from .routes.common import _id
 
 router = APIRouter()
@@ -64,32 +64,40 @@ def plan(c, ids, pattern, start=1):
         if k not in TOKENS:
             raise HTTPException(400, f"unknown {{{k}}}; use " + ", ".join("{" + t + "}" for t in TOKENS))
     ids = accounts.seen(c, ids)
-    rows = c.execute("""SELECT id, path, name, ext, title, correspondent, doc_type, amount, doc_date, mtime FROM items
-                        WHERE id = ANY(%s)""", (ids,)).fetchall()
+    rows = c.execute(f"""SELECT id, path, name, ext, title, correspondent, doc_type, amount, doc_date, mtime, sensitive, {livephoto.KNOWN}
+                         FROM items WHERE id = ANY(%s)""", (ids,)).fetchall()
     order = {i: k for k, i in enumerate(ids)}
     rows.sort(key=lambda r: order[r["id"]])
-    taken, out = set(), []
+    names = livephoto.Names(c, rows)
+    rows.sort(key=lambda r: r["id"] in names.photo)         # the clip of a Live Photo comes after its photo
+    taken: set[str] = set()
+    out: dict[int, dict] = {}
     for n, it in enumerate(rows, start=start):
         ext = os.path.splitext(it["name"])[1]
-        row = {"id": it["id"], "from": it["path"], "to": None, "error": None}
-        if config.in_library(it["path"]):
+        row = out[it["id"]] = {"id": it["id"], "from": it["path"], "to": None, "error": None}
+        if it["id"] in names.photo:             # and gets the name that this one got: for {n}, too, the two are one
+            its = out[names.photo[it["id"]]]
+            row["error"] = its["error"]
+            if its["to"]:
+                row["to"], row["same"] = posixpath.splitext(its["to"])[0] + ext, its["same"]
+        elif config.in_library(it["path"]):
             row["error"] = "part of an app library"
         else:
             stem = render(pattern, it, n)
             if not stem:
                 row["error"] = "the pattern leaves nothing for this file"
             else:
-                folder = posixpath.dirname(it["path"])
-                to = posixpath.join(folder, stem + ext)
-                k = 2
-                while to.lower() in taken or (to != it["path"] and os.path.exists(os.path.join(config.DATA_ROOT, to))):
-                    to = posixpath.join(folder, f"{stem} ({k}){ext}")
+                base, ends = posixpath.join(posixpath.dirname(it["path"]), stem), [ext, *names.ends.get(it["id"], [])]
+                at, k = base, 2
+                while any((at + e).lower() in taken for e in ends) or (at + ext != it["path"] and (
+                        os.path.exists(os.path.join(config.DATA_ROOT, at + ext)) or names.anothers(it, at + ext))):
+                    at = f"{base} ({k})"
                     k += 1
-                taken.add(to.lower())
-                row["to"] = to
-                row["same"] = to == it["path"]
-        out.append(row)
-    return out
+                taken.update((at + e).lower() for e in ends)
+                names.give(it, at + ext)
+                row["to"] = at + ext
+                row["same"] = at + ext == it["path"]
+    return [out[i] for i in ids if i in out]
 
 
 @router.post("/api/rename/preview")

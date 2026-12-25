@@ -331,6 +331,88 @@ def test_a_live_photo_that_is_filed_keeps_its_clip(cl, tmp_path_factory, way):
     assert _whose() == {"IMG_7.JPG": "ann", "IMG_7 (2).JPG": "bob", "IMG_7 (2).MOV": "bob"}
 
 
+@pytest.mark.parametrize("pattern, now", [("{date}", ["2026-07-04", "2026-07-04 (2)", "2026-07-04 (3)", "2026-07-04 (4)"]),
+                                          ("Trip {n:2}", ["Trip 01", "Trip 02", "Trip 03", "Trip 04"])])
+@pytest.mark.parametrize("ends", [["HEIC", "MOV"], ["MOV", "HEIC"]])
+def test_a_live_photo_renamed_with_others_keeps_its_clip(cl, pattern, now, ends):
+    """Many renamed at once by a pattern, where only some of the photos have a clip. Each half was numbered by itself: by the date a
+    clip played with the photo before its own, and with a counter every Live Photo fell apart."""
+    ids = [_file(f"In/IMG_{n}.{end}", b"a half of p%d" % n) for n in (1, 2, 3, 4) for end in ends if (n, end) not in ((1, "MOV"), (4, "HEIC"))]
+    was = _rows("UPDATE items SET doc_date = '2026-07-04' RETURNING path") and _whose()
+    said = cl.post("/api/rename/preview", json={"ids": ids, "pattern": pattern}).json()
+    assert [r["id"] for r in said["rows"]] == ids and said["changes"] == 6
+    r = cl.post("/api/rename/apply", json={"ids": ids, "pattern": pattern}).json()
+    assert (r["done"], r["skipped"]) == (6, [])
+    assert _whose() == {f"{now[0]}.HEIC": "p1", f"{now[1]}.HEIC": "p2", f"{now[1]}.MOV": "p2", f"{now[2]}.HEIC": "p3", f"{now[2]}.MOV": "p3", f"{now[3]}.MOV": "p4"}
+    assert {os.path.basename(r["to"]) for r in said["rows"]} == set(_whose())
+    assert [_plays(cl, f"{n}.HEIC") for n in now[:3]] == [None, f"{now[1]}.MOV", f"{now[2]}.MOV"]
+    assert cl.post(f"/api/moves/batch/{r['batch']}/undo").json() == {"done": 6, "skipped": []} and _whose() == was
+
+
+def test_and_doesnt_take_a_name_that_another_picture_has(cl):
+    """The same with what's there already, from an earlier rename by the date. The index says when they were taken."""
+    def known(rel, clock=None, length=None):
+        i = _file(f"In/{rel}", b"a half of " + (b"ann" if rel.startswith("Day") else b"bob"))
+        _rows("UPDATE items SET meta = %s::jsonb WHERE id = %s RETURNING id",
+              json.dumps({k: v for k, v in (("DateTimeOriginal", clock and f"2026-07-04T{clock}"), ("Length", length)) if v}), i)
+        return i
+
+    def rename(*ids):
+        rows = cl.post("/api/rename/preview", json={"ids": ids, "pattern": "Day"}).json()["rows"]
+        return [os.path.basename(r["to"]) for r in rows]
+    known("Day.HEIC", ANN)
+    pair = [known("IMG_1.HEIC", BOB), known("IMG_1.MOV", BOB, "0:03")]
+    assert rename(*pair) == ["Day (2).HEIC", "Day (2).MOV"]                 # a number that's free for both
+    clip, late, film, unread = known("IMG_2.MOV", BOB, "0:03"), known("IMG_3.MOV", "09:59:58", "0:03"), known("IMG_4.MOV", BOB, "1:10"), known("IMG_5.MOV")
+    assert [rename(i) for i in (clip, late, film, unread)] == [["Day (2).MOV"], ["Day.MOV"], ["Day.MOV"], ["Day.MOV"]]
+    known("Day (2).JPG", ANN)
+    known("Day (2).MOV", ANN, "0:03")
+    photo, other = known("IMG_6.jpeg", BOB), known("IMG_7.HEIC", BOB)
+    assert rename(photo) == ["Day (3).jpeg"] and rename(*pair, photo, other, film) == [
+        "Day (3).HEIC", "Day (3).MOV", "Day (4).jpeg", "Day (5).HEIC", "Day.MOV"]
+    # a second photo made of the first goes along, and a film keeps the name of its poster
+    pair.append(known("IMG_1.JPG", BOB))
+    both = [known("Movie.mp4", BOB, "1:10:00"), known("Movie.jpg", ANN)]
+    assert rename(*both, *pair) == ["Day.mp4", "Day.jpg", "Day (3).HEIC", "Day (3).MOV", "Day (3).JPG"]
+
+
+@FFMPEG
+@pytest.mark.parametrize("dated", [True, False])
+@pytest.mark.parametrize("order", [["IMG_7.JPG", "IMG_7.MOV"], ["IMG_7.MOV", "IMG_7.JPG"]])
+def test_a_live_photo_put_back_from_the_trash_keeps_its_clip(cl, tmp_path_factory, order, dated):
+    """Both halves were in the Trash, and somebody else's photo has their name by now: the clip went back beside that."""
+    tmp = tmp_path_factory.mktemp("clips")
+    half = {"JPG": _photo(dated and BOB, b" bob"), "MOV": _clip(tmp, dated and BOB, more=b" bob")}
+    names = [*order, *(name.replace("7", "8") for name in order)]
+    assert cl.post("/api/fs/trash", json={"item_ids": [_file(f"In/{name}", half[name[-3:]]) for name in names]}).json()["trashed"] == 4
+    _file("In/IMG_7.JPG", _photo(dated and ANN, b" ann"))
+    r = cl.post("/api/trash/restore", json={"paths": [f"_to_delete/In/{name}" for name in names]}).json()
+    assert (r["restored"], r["errors"]) == (4, [])
+    assert _whose() == {"IMG_7.JPG": "ann", "IMG_7 (2).JPG": "bob", "IMG_7 (2).MOV": "bob", "IMG_8.JPG": "bob", "IMG_8.MOV": "bob"}
+    assert [_plays(cl, f"IMG_{n}.JPG") for n in ("7", "7 (2)", "8")] == [None, "IMG_7 (2).MOV", "IMG_8.MOV"]
+    # two of one name that went in one after the other and come back at once
+    for who, clock in ((b" bob", BOB), (b" ann", ANN)):
+        one = {"JPG": _photo(dated and clock, who), "MOV": _clip(tmp, dated and clock, more=who)}
+        assert cl.post("/api/fs/trash", json={"item_ids": [_file(f"In/{name.replace('7', '9')}", one[name[-3:]]) for name in order]}).json()["trashed"] == 2
+    r = cl.post("/api/trash/restore", json={"paths": [e["path"] for e in cl.get("/api/trash").json()["items"]]}).json()
+    now = _whose()
+    assert r["restored"] == 4 and {now["IMG_9.JPG"], now["IMG_9 (2).JPG"]} == {"ann", "bob"}
+    assert now["IMG_9.JPG"] == now["IMG_9.MOV"] and now["IMG_9 (2).JPG"] == now["IMG_9 (2).MOV"]
+
+
+@FFMPEG
+@pytest.mark.parametrize("one_by_one", [False, True])
+def test_and_doesnt_come_back_with_the_photo_it_lies_beside_in_there(cl, tmp_path_factory, one_by_one):
+    """Somebody else's photo of that name went in before, without a clip: in the Trash the clip is beside that one."""
+    tmp = tmp_path_factory.mktemp("clips")
+    for halves in ({"JPG": _photo(ANN, b" ann")}, {"JPG": _photo(BOB, b" bob"), "MOV": _clip(tmp, BOB, more=b" bob")}):
+        assert cl.post("/api/fs/trash", json={"item_ids": [_file(f"In/IMG_7.{end}", body) for end, body in halves.items()]}).json()["errors"] == []
+    paths = [f"_to_delete/In/{name}" for name in ("IMG_7.JPG", "IMG_7.MOV", "IMG_7 (2).JPG")]
+    for some in ([[p] for p in paths] if one_by_one else [paths]):
+        assert cl.post("/api/trash/restore", json={"paths": some}).json()["errors"] == []
+    assert _whose() == {"IMG_7.JPG": "ann", "IMG_7 (2).JPG": "bob", "IMG_7 (2).MOV": "bob"} and _plays(cl, "IMG_7.JPG") is None
+
+
 # ---------------------------------------------------------------- what the disk refuses
 def _page(cl, monkeypatch, tmp_path_factory):
     """A photographed page waiting in the cache, as a save names it: all of the photo is the page."""

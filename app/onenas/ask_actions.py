@@ -345,12 +345,17 @@ def apply(request: Request, body: dict = Body(...)):
         batch = None
         if p["kind"] == "move":
             batch = "ask-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+            landed: dict[str, str] = {}         # where a Live Photo's photo went, its clip goes, without a look into both
             for x in changes:
+                stem, end = posixpath.splitext(x["path"])
                 try:
-                    final = organize.move(c, x["path"], livephoto.place(x["path"], x["to"]), item_id=x["id"], batch=batch)
+                    to = landed[stem] + end if stem in landed and livephoto.is_half(end) else livephoto.place(x["path"], x["to"])
+                    final = organize.move(c, x["path"], to, item_id=x["id"], batch=batch)
                 except (organize.MoveError, OSError) as e:
                     errors.append(f"{x['path']}: {e}")
                     continue
+                if livephoto.is_half(end):
+                    landed[stem] = posixpath.splitext(final)[0]
                 before.append({"id": x["id"], "path": final})
                 done += 1
         else:
