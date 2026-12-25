@@ -5,6 +5,22 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.16 - 2026-12-24
+
+### Changed
+- The Drives list on Status shows the drives inside the NAS and the ones connected by USB apart, and a drive's
+  own page says which it is.
+
+## 0.23.15 - 2026-12-24
+
+### Changed
+- **Compact** is on System check's Database line from 100 MB of empty room. It was only there once half the
+  database was empty. The line stays green until then: that room is used again for new files.
+
+### Fixed
+- System check could say Reading documents doesn't work when the document reader was only starting: OneNAS stops
+  it while there's nothing to read. The check now waits for it, and says when it's still on its way.
+
 ## 0.23.14 - 2026-12-24
 
 ### Faster

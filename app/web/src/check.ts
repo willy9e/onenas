@@ -22,7 +22,7 @@ function rowHTML(c: CheckRow) {
     <div class="grow"><div class="name">${esc(c.name)} <span class="small muted">${busy ? "Checking…" : st?.[0] ?? "Not checked yet"}</span></div>
       ${!busy && c.said ? `<div class="small">${esc(c.said)}</div>` : ""}
       ${!busy && c.fix ? `<div class="small ckfix"><b>${c.state === "off" ? "To use it:" : "What to do:"}</b> ${esc(c.fix)}</div>` : ""}</div>
-    <div class="row">${!busy && c.link && c.state !== "ok" ? (c.link.startsWith("act:") ? `<button class="sm" data-act="${esc(c.link.slice(4))}">${esc(DO[c.link.slice(4)] ?? "Do it")}</button>`
+    <div class="row">${!busy && c.link && (c.state !== "ok" || c.link.startsWith("act:")) ? (c.link.startsWith("act:") ? `<button class="sm" data-act="${esc(c.link.slice(4))}">${esc(DO[c.link.slice(4)] ?? "Do it")}</button>`
       : `<a class="btn sm" href="${esc(c.link)}">${c.state === "off" ? "Set it up" : "Open"}</a>`) : ""}<button class="sm ghost" data-act="ckOne" data-key="${c.key}" ${running ? "disabled" : ""}>${c.state ? "Again" : "Check"}</button></div></div>`;
 }
 

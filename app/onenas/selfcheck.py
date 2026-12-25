@@ -94,7 +94,11 @@ def database() -> Result:
     if room["worth"]:
         return warn(f"{text} About {room['free'] / 1e9:.1f} GB of that is empty room left by files that were removed from the index.",
                     "Compact it to give that space back to the drive. Search and the lists pause for a few minutes while it runs; nothing is lost.", "act:dbCompact")
-    return ok(text) if ms < 1500 else warn(text, "That's slow. If the NAS is busy with something else, try again later.", "#/tasks")
+    if ms >= 1500:
+        return warn(text, "That's slow. If the NAS is busy with something else, try again later.", "#/tasks")
+    if room["free"] >= compact.SOME:             # nothing wrong with it, but it's yours to take back whenever you like
+        return _r("ok", f"{text} About {room['free'] / 1e9:.1f} GB of that is empty room. It's used again for new files, or Compact gives it back to the drive.", "", "act:dbCompact")
+    return ok(text)
 
 
 def workers() -> Result:
@@ -152,19 +156,18 @@ def reading() -> Result:
         good = r.ok and "4711" in r.text
     except requests.RequestException:
         good = False
-    if not good:                         # resting while there's nothing to read? wake it and try once more
+    if not good:                         # resting while there's nothing to read, or only just started? give it time
         from . import reader
         with db.connect() as c:
-            asleep = reader.resting(c)
-        if asleep:
-            reader.want()
-            with db.connect() as c:
-                reader.mind(c, True)
-            for _ in range(24):
-                time.sleep(5)
-                if extract.tika_up():
-                    return ok("Reads documents. The reader was resting (it stops while there's nothing to read) and started again in time.")
-    if not good:
+            waking = reader.wake(c)
+        for _ in range(24 if waking else 6):
+            time.sleep(5)
+            if extract.tika_up():
+                return ok("Reads documents. The reader was resting (it stops while there's nothing to read) and started again in time." if waking
+                          else "Reads documents. The reader was just starting.")
+        if waking:
+            return warn("The document reader was resting (it stops while there's nothing to read) and is still starting. New documents wait for it.",
+                        "Press Again in a few minutes.", "#/apps")
         return fail("The document reader (Tika) isn't answering, so new documents can't be searched by their text.", "Restart it on the Apps page. It needs a minute to start.", "#/apps")
     try:
         os.makedirs(os.path.join(config.env("CACHE_DIR", "/cache")), exist_ok=True)

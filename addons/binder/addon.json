@@ -1,6 +1,6 @@
 {
   "id": "binder",
-  "version": "0.23.14",
+  "version": "0.23.16",
   "name": "Emergency binder",
   "icon": "shield",
   "summary": "What someone would need if something happened to you: who to call, where things are, and the key documents.",

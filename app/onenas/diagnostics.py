@@ -20,7 +20,7 @@ router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
 # Settings worth knowing that say nothing private (never the "about you" text, addresses of mail servers, or anything secret)
 SAFE = ("scan_interval_min", "extract_workers", "reader_rests", "ollama_model", "vision_model", "filing_model", "ai_parallel", "embed_model", "vision_mode", "exclude_folders")
-STATES = ("last_scan", "scan_running", "ai_ok", "ai_adopted", "ai_threads", "system_dirs", "changes_since", "reader_wanted", "reader_rested")
+STATES = ("last_scan", "scan_running", "ai_ok", "ai_adopted", "ai_threads", "system_dirs", "changes_since", "reader_wanted", "reader_rested", "reader_woken", "reader_resting")
 
 _SECRET = re.compile(r"(?i)\b(pass(?:word|wd)?|token|secret|api[_-]?key|authorization|bearer|cookie|session)\b(\s*[=:]\s*|\s+)(\S+)")
 _USERINFO = re.compile(r"://[^/\s:@]+:[^/\s@]+@")

@@ -605,6 +605,7 @@ class Drive(TypedDict):
     temp: int | None
     hours: int | None
     wear: NotRequired[int]
+    usb: bool | None                # plugged in by USB, inside the NAS, or can't be told
     status: str
     notes: list[str]
 
