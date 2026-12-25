@@ -712,3 +712,5 @@ CREATE TABLE IF NOT EXISTS moving (
     target         TEXT,                 -- 'original': where its replacement goes
     started_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Files about a package (shipping.py): few, and the Shipping page asks for just those
+CREATE INDEX IF NOT EXISTS items_shipping_idx ON items (id) WHERE meta ? 'shipping';

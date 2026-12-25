@@ -23,7 +23,7 @@
       "icon": "briefcase",
       "summary": "Clients, invoices and whether they're paid, expenses, mileage, and a Schedule C year.",
       "description": "Keep your clients and the invoices you send (with the PDF you sent), see what's unpaid and overdue (in Coming up), log business miles, and gather expenses from the folders or tag you use for the business. The year adds up by Schedule C line, with a spreadsheet for your accountant.",
-      "sha256": "005991a22403c7c40e15be266c407aac6bcfb30be2bd242671d5ead98f838e15"
+      "sha256": "eeca6f21258bc03055901e05ba5b77e9db1aa88e6940a3fea0ede952840159f8"
     },
     {
       "id": "docedit",
@@ -80,6 +80,14 @@
       "summary": "Every resume and cover letter on the NAS by person, what changed between versions, a check against a job posting, and your applications.",
       "description": "Finds the resumes, CVs and cover letters on the NAS and groups them by person, newest first, with the current one marked. Compare two versions to see what changed, and paste a job posting to see which of its keywords your resume covers and which it's missing. Track your applications (company, role, date, status, the resume and cover letter you sent), with follow-ups and interviews in Coming up.",
       "sha256": "e0825af284a2d288ae7ab8b3c4582daf00d2ae0fec2c33709edff0e891c1f495"
+    },
+    {
+      "id": "shipping",
+      "name": "Shipping",
+      "icon": "truck",
+      "summary": "Every package in one place: what you sent and received, a Track button for each carrier, and an address book made from your labels.",
+      "description": "Gathers the shipping labels OneNAS recognizes on the NAS (UPS, FedEx, USPS, DHL, Amazon, Canada Post, Royal Mail, DPD, GLS and some thirty more), along with order emails and papers that mention a tracking number. See what went out and what came in, how many by carrier, and the postage printed on the labels. Track opens the carrier's own page with the number filled in; OneNAS itself asks nobody. Everyone you ship to or hear from is in an address book, made from the labels. Paste a tracking number to keep a package that has no label here, and save the year as a spreadsheet.",
+      "sha256": "01623b50f372a19dd5a915c32ac54792ca70398c5bf9acac554383a875c231ad"
     },
     {
       "id": "subscriptions",

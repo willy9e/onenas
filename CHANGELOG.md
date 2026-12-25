@@ -8,8 +8,20 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ### Added
 - Install OneNAS by pasting one YAML file into your NAS's Docker app (UGREEN, Synology, Portainer…), without
   SSH: `onenas-install.yml`, explained in the README under Install.
+- Shipping labels are recognized: UPS, FedEx, USPS, DHL, Amazon, Canada Post, Royal Mail, DPD, GLS and about
+  thirty more. A label gets a clear title, who it's from and to, its tracking number, and tags for the carrier
+  and the addresses. Labels already on the NAS are gone over once; details you edited yourself stay.
+- **Track package** in a file's panel opens the carrier's own tracking page with the number filled in, also for
+  numbers read from scans and photos. OneNAS itself doesn't contact the carrier.
+- A **Shipping** add-on: what you sent and received by year, an address book made from the labels, tracking
+  numbers you paste in, and a spreadsheet. Small business shows the year's packages too.
+- Settings → Pages → Your details and addresses takes more than one address, so OneNAS can tell what you sent
+  from what you received.
 
 ### Fixed
+- The NAS's own system folders at the top of a drive (`ugos-…`, `@docker`, `@appstore` and the like) stay out of
+  the index too. `@home`, where people's files are, stays in.
+- Pages scanned or printed sideways, and photos stored sideways, are turned before their text is read.
 - `install.sh` no longer ends with an error, after installing fine, on systems whose `hostname` can't list
   addresses.
 

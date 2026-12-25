@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
-from .. import accounts, config, db, delivery, intake, organize, reading, sensitive, thumbs
+from .. import accounts, config, db, delivery, intake, organize, prefs, reading, sensitive, shipping, thumbs
 from .common import ITEM_COLS, _live_pairs, conn
 
 router = APIRouter()
@@ -33,6 +33,9 @@ def item(item_id: int):
             (item_id,)).fetchone()
         _live_pairs(c, [row])
         row["versions"] = c.execute("SELECT count(*) AS n FROM file_versions WHERE item_id = %s", (item_id,)).fetchone()["n"]
+        row["shipping"] = shipping.shown((row["meta"] or {}).pop("shipping", None))
+        if row["shipping"]:
+            row["shipping"]["direction"] = shipping.direction(row["shipping"], shipping.mine(prefs.effective(c)))
         row["damaged"] = bool(c.execute("SELECT 1 FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (item_id,)).fetchone())
     row["has_thumb"] = thumbs.can_thumb(row)
     return row

@@ -7,8 +7,8 @@
   "description": "Keep your clients and the invoices you send (with the PDF you sent), see what's unpaid and overdue (in Coming up), log business miles, and gather expenses from the folders or tag you use for the business. The year adds up by Schedule C line, with a spreadsheet for your accountant.",
   "files": {
     "addon_business/__init__.py": "83bbef221a3cd50d5fa190547a48228004a7e66a3db3bbea660bcbb5f33212da",
-    "addon_business/business.py": "6269df18df7a81d6c1459451974262bca3c7f25e8cd14f6cd64f930c601b77f2",
+    "addon_business/business.py": "aaca04c26e138dfb65bbdd25190fe56d431c843723d36461ce38ea426dcd8655",
     "addon_business/schema.sql": "7909dc846947ce73b16839f40ab69fcc1c7dbc3b8b01a7d4f7af17246dcfa024",
-    "web.js": "6f2226206f997762705a35b5a8373075b700da1ab4b9bc95b9f8c282c86d8743"
+    "web.js": "c27d041ad1c9cc5b1cd4de7d61e376b726464020638fde4d197e7878a72b66c5"
   }
 }

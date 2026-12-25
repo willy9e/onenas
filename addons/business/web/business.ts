@@ -2,6 +2,7 @@
 import type { Actions, Params } from "@core/types";
 import type { Business } from "./types";
 import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
+import { hasAddon } from "@core/addons";
 import { homeCard } from "@core/home";
 import { money } from "@core/items";
 import { go } from "@core/router";
@@ -32,6 +33,7 @@ export async function viewBusiness(params: Params) {
         ${b.trips.slice(0, 50).map(t => `<div class="row small" style="padding:4px 0;border-bottom:1px solid var(--line)"><span>${d(t.day)}</span><span class="grow">&nbsp;${esc(t.purpose)}${t.route ? ` <span class="muted">${esc(t.route)}</span>` : ""}</span><b>${t.miles}</b>&nbsp;mi&nbsp;<a href="javascript:void 0" data-act="bizTripDel" data-id="${t.id}">✕</a></div>`).join("") || `<p class="small muted">No trips this year.</p>`}</div>
       <div class="card proprep"><div class="row"><h3 style="margin:0" class="grow">Clients</h3><button class="sm" data-act="bizClientNew">${icon("plus")} Client</button></div><div id="bizclient"></div>
         ${b.clients.map(c => `<div class="row small" style="padding:4px 0;border-bottom:1px solid var(--line)"><b class="grow">${esc(c.name)}</b><span class="muted">${c.invoices} invoice${c.invoices === 1 ? "" : "s"} · paid ${money(c.paid)}${c.owed ? ` · <b>owes ${money(c.owed)}</b>` : ""}</span></div>`).join("") || `<p class="small muted">No clients yet.</p>`}</div></div>
+    ${b.packages.all ? `<div class="card proprep row"><div class="grow"><b>Shipping</b><div class="small muted">${b.packages.all} package${b.packages.all === 1 ? "" : "s"} in ${year}: ${b.packages.sent} sent, ${b.packages.received} received</div></div><a class="btn sm" href="${hasAddon("shipping") ? `#/shipping?year=${year}` : "#/addons"}">${hasAddon("shipping") ? "See them" : "Add the Shipping add-on"}</a></div>` : ""}
     <p class="small muted">A starting point for you or your accountant, not tax advice: check each line. Mileage uses the rate in Settings; look up the IRS standard mileage rate for the year.</p>`;
   if (params.invoice_from) invoiceFrom(Number(params.invoice_from));
 }
