@@ -870,8 +870,9 @@ def set_drives(request: Request, body: dict = Body(...)):
             db.set_state(c, "drives", json.dumps(want))
             db.set_state(c, "drives_removed", json.dumps(off))
             db.set_state(c, "drives_swapped", json.dumps([d["name"] for d in want if d["name"] in other]))
-            from . import offsite_files     # nor is the copy off-site of one that's new here, or at another place, cleared out for another disk's files
-            offsite_files.may_be_another(c, [d["name"] for d in want if before.get(d["name"]) != d["path"]])
+            # nor is the copy off-site of one that's new here, at another place, or said to be another disk now, cleared out for that one's files
+            from . import offsite_files
+            offsite_files.may_be_another(c, [d["name"] for d in want if d["name"] in taken or before.get(d["name"]) != d["path"]])
             open(os.path.join(STATE_DIR, "drives-next"), "w").close()       # there until the updater has been asked for it (start)
         try:
             for name in off:               # they leave the index now, not as deletions on the next scan, and with them what a failed try left

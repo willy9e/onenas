@@ -74,6 +74,13 @@ def _goes_to(cl, tmp_path, path, started=True):
                                                                            for s in ("web", "worker", "intake")}}))
 
 
+def _its_the_new_one(cl, tmp_path):
+    """"It's the new “X15Disk”" is pressed in Drives & folders, for the disk that's at /volume2 now, and OneNAS has started again."""
+    assert cl.post("/api/storage/drives", json={"drives": [{"path": "/volume2", "name": "X15Disk", "other": True}]}).status_code == 200
+    state = tmp_path / "state"
+    (state / "drives-applied").write_text(json.loads((state / "drives.json").read_text())["digest"])
+
+
 def _of_the_disk(there, where="files:current"):
     return there.has(f"{where}/X15Disk") if os.path.isdir(there.path(f"{where}/X15Disk")) else []
 
@@ -402,7 +409,7 @@ def _at_its_place(monkeypatch, tmp_path, uuid, number=0, source="/dev/sdb1", fst
 def test_another_disk_at_the_very_same_place_is_told_by_its_filesystem(cl, there, monkeypatch, tmp_path, told_by):
     """The disk broke, and the NAS calls the one that was put in for it /volume2 again: so there was nothing to choose in Drives &
     folders. And it had fewer files than the alarm takes for a lot at once: nobody was asked anything, and the night's copy followed the
-    new disk."""
+    new disk. (Where the NAS tells which disk it is, the new one is left alone until the owner says that it's the one to go on with.)"""
     from onenas import changes, db, scanner
     is_now = lambda n: _at_its_place(monkeypatch, tmp_path, *((f"the UUID of disk {n}", 0) if told_by == "its UUID" else (None, n)))
     disk = _nas_with_volumes(monkeypatch, tmp_path)
@@ -418,6 +425,12 @@ def test_another_disk_at_the_very_same_place_is_told_by_its_filesystem(cl, there
     shutil.rmtree(disk.top)
     _file("X15Disk/New/a.txt")
     is_now(2)
+    if told_by == "its UUID":
+        with db.connect() as c:
+            scanner.scan(c)
+        went, page = _night(cl)
+        assert not went and "is a drive missing?" in page["status"]["message"] and _of_the_disk(there) == old
+        _its_the_new_one(cl, tmp_path)
     with db.connect() as c:
         scanner.scan(c)
         assert changes.watch(c) is None and changes.held(c) is None
@@ -439,8 +452,39 @@ def test_another_disk_at_the_very_same_place_is_told_by_its_filesystem(cl, there
     shutil.rmtree(disk.top)
     _file("X15Disk/Newer/b.txt")
     is_now(3)
+    if told_by == "its UUID":
+        (tmp_path / "state" / "drives-error").unlink()
+        _its_the_new_one(cl, tmp_path)
+        (tmp_path / "state" / "drives-applied").unlink()
+        (tmp_path / "state" / "drives-error").write_text("invalid mount config for type bind: bind source path does not exist: /volume3")
     went, page = _night(cl)
     assert went and _of_the_disk(there) == ["New/a.txt", "Newer/b.txt"] and page["other_disk"] == []
+
+
+def test_a_disk_said_to_be_the_new_one_is_asked_about_whatever_the_nas_said_last_night(cl, there, monkeypatch, tmp_path):
+    """On the night of the last copy the NAS didn't say which disk was there, and the stick that was put in for it has the kernel's
+    number of the old one. The owner pressed "It's the new one", so it is another disk: the copy followed it all the same."""
+    from onenas import db, scanner
+    disk = _nas_with_volumes(monkeypatch, tmp_path)
+    _goes_to(cl, tmp_path, "/volume2")
+    for i in range(30):
+        _file(f"X15Disk/Photos/{i:02}.jpg")
+    _choose(cl, "X15Disk")
+    _at_its_place(monkeypatch, tmp_path, "the UUID of disk 1", 7)
+    with db.connect() as c:
+        scanner.scan(c)
+    _at_its_place(monkeypatch, tmp_path, None, 7)
+    assert _night(cl)[0]
+    old = _of_the_disk(there)
+    shutil.rmtree(disk.top)
+    _file("X15Disk/New/a.txt")
+    _at_its_place(monkeypatch, tmp_path, "the UUID of disk 2", 7)
+    _its_the_new_one(cl, tmp_path)
+    with db.connect() as c:
+        scanner.scan(c)
+    went, page = _night(cl)
+    assert went and _of_the_disk(there) == sorted([*old, "New/a.txt"]) and there.has("files:versions") == []
+    assert page["other_disk"] == ["X15Disk"]
 
 
 def test_the_same_disk_at_its_place_is_copied_as_ever(cl, there, monkeypatch, tmp_path):
