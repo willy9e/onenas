@@ -8,6 +8,11 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ### Added
 - Install OneNAS by pasting one YAML file into your NAS's Docker app (UGREEN, Synology, Portainer…), without
   SSH: `onenas-install.yml`, explained in the README under Install.
+- **See what's in the NAS's recycle bin.** Analytics → Recycle bin lists each recycle folder on the volume it
+  measures, with its size and its largest and oldest files. In your main folder and the drives you've added, you can
+  look through a whole recycle folder and open what's in it. Nothing can be put back or emptied from there.
+  Only the owner sees it, and files that were in a locked folder aren't shown. The list fills in at the next
+  measurement.
 
 ### Fixed
 - `install.sh` no longer ends with an error, after installing fine, on systems whose `hostname` can't list
