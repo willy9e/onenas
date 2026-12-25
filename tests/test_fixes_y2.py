@@ -145,3 +145,47 @@ def test_big_files_that_only_look_alike_are_each_imported_once(imp, monkeypatch)
     for name, body in (("one", other(1)), ("one (2)", other(3))):
         with open(os.path.join(NAS, f"Imports/Google Drive/a/{name}.img"), "rb") as f:
             assert f.read() == body
+
+
+# ---------------------------------------------------------------- a file that the bit-rot check found damaged
+def _damage(rel):
+    """The disk loses a piece of a file: the same size and date, other contents. And the bit-rot check finds it."""
+    from onenas import db, integrity
+    full = os.path.join(NAS, rel)
+    was = os.stat(full)
+    with open(full, "r+b") as f:
+        f.seek(4096)
+        f.write(b"\0" * 4096)
+    os.utime(full, ns=(was.st_atime_ns, was.st_mtime_ns))
+    with db.connect() as conn:
+        row = conn.execute("SELECT id, path, size, mtime, hash FROM items WHERE path = %s", (rel,)).fetchone()
+        assert integrity.check_one(conn, row) == "bad"
+    with open(full, "rb") as f:
+        return f.read()
+
+
+def test_the_good_copy_of_a_file_the_bit_rot_check_found_damaged_is_imported(imp):
+    """A damaged file still counted as "already on the NAS", by the checksum it had when it was whole. So the good copy
+    of it in an export was left there: Status says to put such a file right from a copy of your own, and the Import
+    page to delete the exports."""
+    c, good, month = imp, _jpeg() + b"the rest of a holiday picture " * 2000, "Photos/Imported/Google/2019/07"
+    export = _pack("takeout-20261201T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": good, f"{YEAR}/IMG_1.jpg.supplemental-metadata.json": _record()})
+    _put("Y2/Pictures/IMG_1.jpg", good)
+    _read()
+    _damage("Y2/Pictures/IMG_1.jpg")
+    assert [i["path"] for i in c.get("/api/integrity").json()["issues"]] == ["Y2/Pictures/IMG_1.jpg"]      # Status says so
+    st = _run(c, [export])
+    assert st["state"] == "done" and (st["imported"], st["duplicates"]) == (1, 0), f"the export's good one wasn't imported: {st['message']!r}"
+    with open(os.path.join(NAS, month, "IMG_1.jpg"), "rb") as f:
+        assert f.read() == good
+    # again, before the worker has read it and after: what's here and sound is skipped
+    for _ in range(2):
+        st = _run(c, [export])
+        assert (st["imported"], st["duplicates"]) == (0, 1) and _tree("Photos") == [f"{month}/IMG_1.jpg"], st
+        _read()
+    # the one an import brought is damaged too: the good one gets a name of its own, and the damaged one isn't written over
+    bad = _damage(f"{month}/IMG_1.jpg")
+    st = _run(c, [export])
+    assert (st["imported"], st["duplicates"]) == (1, 0) and _tree("Photos") == [f"{month}/IMG_1 (2).jpg", f"{month}/IMG_1.jpg"], st
+    with open(os.path.join(NAS, month, "IMG_1.jpg"), "rb") as was, open(os.path.join(NAS, month, "IMG_1 (2).jpg"), "rb") as new:
+        assert (was.read(), new.read()) == (bad, good)

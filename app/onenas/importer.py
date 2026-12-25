@@ -454,8 +454,12 @@ def _present(conn, unpacked: list[str]) -> set[str]:
     is read like any folder, and then all of it was "already on the NAS", in the export itself: nothing was
     imported, and who deleted the export after that, as the page says to, had lost it. So what's only in an
     unpacked export isn't among them: one of these folders, or one that's known by its name (UNPACKED). An old
-    Takeout in somebody's Drive has come along with that, and is a folder of theirs."""
-    return {r["hash"] for r in conn.execute(f"SELECT hash FROM items WHERE hash IS NOT NULL AND {NOT_IN_EXPORT}", (unpacked,))}
+    Takeout in somebody's Drive has come along with that, and is a folder of theirs.
+
+    Nor is a file that the bit-rot check found damaged: it doesn't hold what its checksum says any more. It counted
+    all the same, so the good copy of it in an export was left there, where the page says to delete it afterwards."""
+    from .routes.duplicates import undamaged
+    return {r["hash"] for r in conn.execute(f"SELECT hash FROM items WHERE hash IS NOT NULL AND {NOT_IN_EXPORT}{undamaged()}", (unpacked,))}
 
 
 def _on_nas(conn, tmp: str, h: str, unpacked: list[str], brought: list[str]) -> bool:
