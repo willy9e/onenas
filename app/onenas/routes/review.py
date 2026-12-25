@@ -391,10 +391,15 @@ def reject(sid: int):
 @router.post("/api/suggestions/bulk")
 def bulk(request: Request, body: dict = Body(...)):
     """Approve or reject the given ids, or a whole group: {"group": {"by", "key", "min_conf"}}. With "upto" (the
-    groups' `newest`), only what was waiting when they were counted: files go on coming in while Review is open."""
+    groups' `newest`), only what was waiting when they were counted: files go on coming in while Review is open.
+    With "places" ({a file's number: a path}), a file among them goes to the place given for it, as when it's
+    approved by itself: Review sends what was typed for files that aren't on the page."""
     action, ids = body.get("action"), body.get("ids") or []
     if action not in ("approve", "reject"):
         raise HTTPException(400, "action must be approve or reject")
+    places = body.get("places") or {}
+    if not isinstance(places, dict):
+        raise HTTPException(400, "“places” is where each file is to go, by its number")
     done, failed = [], []
     with conn() as c:
         g = body.get("group")
@@ -419,7 +424,8 @@ def bulk(request: Request, body: dict = Body(...)):
         for sid in ids:
             try:
                 if action == "approve":
-                    organize.approve(c, int(sid), _destination(c, int(sid)))
+                    s = c.execute("SELECT item_id FROM suggestions WHERE id = %s", (int(sid),)).fetchone() if places else None
+                    organize.approve(c, int(sid), _destination(c, int(sid), places.get(str(s["item_id"])) if s else None))
                 elif action == "reject":
                     organize.reject(c, _number(c, int(sid)))
                 done.append(sid)

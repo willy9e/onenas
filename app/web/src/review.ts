@@ -177,15 +177,21 @@ async function rvSend(typed: Map<number, string>) {
   return failed;
 }
 
+/** The places kept for files whose rows aren't on the page, each with the file's number. Whether a button takes such a file along,
+ *  only the NAS knows: it may be in another group, or not fit the filters */
+const rvAway = () => [...rvPlaces].filter(([file]) => !$maybe(`.rvto[data-item="${file}"]`)).map(([file, p]) => [file, p.to] as const);
+
 /** For the question before many go to the places suggested: how many of them don't */
-const rvElsewhere = (typed: Map<number, string>) => typed.size ? ` (${typed.size} to the place${typed.size === 1 ? "" : "s"} you typed)` : "";
+const rvElsewhere = (typed: Map<number, string>) => rvAway().length ? " (those you typed another place for go there)"
+  : typed.size ? ` (${typed.size} to the place${typed.size === 1 ? "" : "s"} you typed)` : "";
 
 /** Decides on a whole group, or on everything, and says how it went. The NAS takes those to the places it suggested, so the
  *  files that are to go somewhere else go first. When one of them can't, the rest wait too: it would be taken along with
- *  them, to where it wasn't to go */
+ *  them, to where it wasn't to go. What was typed for files that aren't on the page goes along (`places`) */
 async function rvMany(action: string | undefined, group: Record<string, unknown>, typed: Map<number, string>) {
+  const places = Object.fromEntries(rvAway());                // as they were when the button was pressed
   const stuck = await rvSend(typed), stop = stuck.length > 0;
-  const r: BulkResult = stop ? { done: [], failed: stuck } : await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action, group } });
+  const r: BulkResult = stop ? { done: [], failed: stuck } : await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action, group, places } });
   rvForget(r.done);
   toast(`${action === "approve" ? "Moved" : "Rejected"} ${(typed.size - stuck.length + r.done.length).toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
   if (r.failed.length) alert(`${r.failed.length} failed:\n` + r.failed.slice(0, 20).map(f => f.error).join("\n") + (stop ? "\n\nThe rest are still waiting. Put that right first, then approve them again." : ""));

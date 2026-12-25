@@ -473,3 +473,33 @@ def test_a_place_typed_for_a_file_in_review_is_kept_while_the_file_waits(nas):
     assert now[file]["id"] != sid and now[file]["to_path"] == "Y6/Bills/Duke/duke-march.pdf"
     # and what the NAS answers when files are decided together is their suggestions' numbers
     assert nas.post("/api/suggestions/bulk", json={"action": "reject", "ids": [now[file]["id"]]}).json() == {"done": [now[file]["id"]], "failed": []}
+
+
+def test_a_group_approved_takes_a_file_where_it_was_typed_to_go_also_when_its_not_on_the_page(nas):
+    """What's typed for a file is kept while the file waits, also when its row has left the page. "Approve 4" on its group
+    took it to the suggested place all the same, and the question before that said nothing of it."""
+    js = _page("review.ts")
+    assert '[...rvPlaces].filter(([file]) => !$maybe(`.rvto[data-item="${file}"]`))' in _between(js, "const rvAway = ", ";\n")
+    many = _between(js, "async function rvMany(", "\n}\n")
+    assert many.index("const places = Object.fromEntries(rvAway());") < many.index("await ") and 'body: { action, group, places } })' in many
+    assert 'rvAway().length ? " (those you typed another place for go there)"' in _between(js, "const rvElsewhere = ", ";\n")
+
+    there = lambda rel: os.path.exists(_full(rel))
+    (a, sa), (b, sb), (_, sc), (d, sd) = (_waiting(f"Y6/In/{n}.pdf", f"Y6/{to}/{n}.pdf") for n, to in (("a", "Out"), ("b", "Out"), ("c", "Out"), ("d", "Else")))
+    os.makedirs(_full("Y6/Taxes"))
+    group = {"action": "approve", "group": {"by": "to", "key": "Y6/Out"}}
+    r = nas.post("/api/suggestions/bulk", json={**group, "places": {str(a): "Y6/Taxes", str(b): "_to_delete/b.pdf", str(d): "Y6/Taxes/d.pdf"}}).json()
+    assert sorted(r["done"]) == [sa, sc] and [f["id"] for f in r["failed"]] == [sb] and r["failed"][0]["error"]
+    # to the place typed, by the same rules as Approve beside the file: a folder means into it, and OneNAS's own folders are refused
+    assert there("Y6/Taxes/a.pdf") and there("Y6/Out/c.pdf") and not there("Y6/Out/a.pdf")
+    # one that can't go there waits where it is: it isn't taken to the suggested place instead. And one of another group isn't touched
+    assert there("Y6/In/b.pdf") and there("Y6/In/d.pdf") and sorted(s["id"] for s in nas.get("/api/suggestions").json()) == [sb, sd]
+    # by the file's number, not its suggestion's: a rule gives the file a new one, which the page hasn't seen when the row isn't there
+    duke = {"correspondent": "Duke Energy", "text_content": "Duke Energy statement"}
+    (e, se), (_, made_from) = (_waiting(f"Y6/In/duke-{n}.pdf", f"Y6/Old/duke-{n}.pdf", **duke) for n in "ef")
+    assert nas.post(f"/api/suggestions/{made_from}/rule", json={"folder": "Y6/Bills/Duke"}).json()["retargeted"] == 2
+    r = nas.post("/api/suggestions/bulk", json={"action": "approve", "group": {"by": "to", "key": "Y6/Bills/Duke"}, "places": {str(e): "Y6/Taxes/duke.pdf"}}).json()
+    assert len(r["done"]) == 2 and se not in r["done"] and r["failed"] == [] and there("Y6/Taxes/duke.pdf") and there("Y6/Bills/Duke/duke-f.pdf")
+    # with nothing typed, as the iPhone app asks and always did
+    assert nas.post("/api/suggestions/bulk", json={**group, "places": {}}).json() == {"done": [sb], "failed": []} and there("Y6/Out/b.pdf")
+    assert nas.post("/api/suggestions/bulk", json={**group, "places": ["Y6/Taxes"]}).status_code == 400
