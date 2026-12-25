@@ -253,6 +253,39 @@ def test_nobody_is_told_who_is_in_somebody_elses_private_photos(cl):
     assert bob.get(f"/api/people/{pals}").json()["total"] == 1
 
 
+def test_somebody_in_private_photos_alone_isnt_changed_by_their_number(cl):
+    """Whoever may change files could rename, hide or merge anybody by their number, also a person who's only in somebody's
+    private photos. Merged into a nameless group, or put on a photo of one's own, that person's name was told."""
+    from onenas import db
+    _account(cl, "Ann"), _account(cl, "Bob")
+    party, clinic = _photo("Apart/party.jpg"), _photo("Users/Ann/clinic.jpg", "blue")
+    with db.connect() as c:
+        doc, group = (c.execute("INSERT INTO people (name) VALUES (%s) RETURNING id", (n,)).fetchone()["id"] for n in ("Dora Doctor", None))
+        hers, his = (c.execute("INSERT INTO faces (item_id, box, score, embedding, person_id) VALUES (%s, %s, 0.95, %s::vector, %s) RETURNING id",
+                               (i, [0.2, 0.2, 0.3, 0.3], str([0.1] * 128), p)).fetchone()["id"] for i, p in ((clinic, doc), (party, group)))
+
+    def people():
+        with db.connect() as c:
+            return ([tuple(r.values()) for r in c.execute("SELECT id, name, hidden, cover_face FROM people ORDER BY id")],
+                    {r["id"]: r["person_id"] for r in c.execute("SELECT id, person_id FROM faces")})
+
+    def tried(n):
+        done = [bob.put(f"/api/people/{n}", json=b) for b in ({"name": "Zed"}, {"hidden": True}, {"cover": hers})]
+        done += [bob.post(f"/api/people/{n}/merge", json={"into": group}), bob.post(f"/api/people/{group}/merge", json={"into": n}),
+                 bob.post(f"/api/faces/{his}", json={"person": n})]
+        return [(r.status_code, r.text) for r in done]
+    was, bob, ann = people(), _signin("Bob"), _signin("Ann")
+    assert tried(doc) == tried(987654) and {s for s, _ in tried(doc)} == {404}
+    assert people() == was == ([(doc, "Dora Doctor", False, None), (group, None, False, None)], {hers: doc, his: group})
+    # who has the photo changes them as before, and so does Bob by a name he knows himself: a name is one person's on the whole NAS
+    assert ann.put(f"/api/people/{doc}", json={"name": "Dora D"}).status_code == cl.put(f"/api/people/{doc}", json={"name": "Dora"}).status_code == 200
+    assert bob.put(f"/api/people/{group}", json={"name": "dora"}).status_code == 409
+    assert bob.put(f"/api/people/{group}", json={"name": "dora", "merge": True}).json() == {"ok": True, "id": doc}
+    assert people() == ([(doc, "Dora", False, None)], {hers: doc, his: doc})
+    assert [who.get(f"/api/people/{doc}").json()["total"] for who in (bob, ann, cl)] == [1, 2, 2]
+    assert bob.put(f"/api/people/{doc}", json={"hidden": True}).status_code == 200           # in a photo of his now
+
+
 def test_browse_counts_what_the_account_may_see(cl):
     """The folder all private folders are in said how many files are in them and how big they are, everybody's, and above
     the folder an account is kept to, the same of all that is beside it."""
