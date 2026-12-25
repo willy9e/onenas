@@ -395,9 +395,15 @@ def _duke(first=1987, last=2026):
 SPANS = [("in 1988", [1988]), ("in 2020", [2020]), ("in 2019 and 2021", [2019, 2021]),
          ("from 2019 to 2021", [2019, 2020, 2021]), ("in 2019-2021", [2019, 2020, 2021]), ("between 2021 and 2019", [2019, 2020, 2021]),
          ("from 2018 until 2020 and in 1988", [1988, 2018, 2019, 2020]), ("from 2019\nto  2021", [2019, 2020, 2021]),
+         ("from 1/2019 to 3/2021", [2019, 2020, 2021]), ("between 1/1/2019 and 3/31/2021", [2019, 2020, 2021]), ("from 1.2019 to 3.2021", [2019, 2020, 2021]),
          # one end left open
          ("since 2024", [2024, 2025, 2026]), ("after 2024", [2025, 2026]), ("before 1990", [1987, 1988, 1989]), ("until 1990", [1987, 1988, 1989, 1990]),
-         ("up to 1988 and after 2025", [1987, 1988, 2026]), ("after 2026", []), ("since 2027", [])]
+         ("up to 1988 and after 2025", [1987, 1988, 2026]), ("after 2026", []), ("since 2027", []),
+         ("older than 1989", [1987, 1988]), ("no later than 1988", [1987, 1988]), ("not before 2025", [2025, 2026]), ("from 2024 on", [2024, 2025, 2026]),
+         ("2025 onwards", [2025, 2026]), ("from 2025 until now", [2025, 2026]),
+         # both ends in other words: never more than what lies between
+         ("from 2019 till 2021", [2019, 2020, 2021]), ("from 2019, up to 2021", [2019, 2020, 2021]), ("from 2019 and until 2021", [2019, 2020, 2021]),
+         ("after 2018 and before 2021", [2019, 2020]), ("before 2024 and since 2022", [2022, 2023])]
 
 
 @pytest.mark.parametrize("when, years", SPANS)
@@ -422,6 +428,14 @@ def test_a_total_is_of_the_years_asked_about(cl, monkeypatch, when, years):
     # a change to the same files takes the same ones
     p = _plan(cl, f"tag all Duke bills {when} as power")
     assert sorted(p["ids"]) == [ids[y] for y in years]
+
+
+def test_what_a_year_was_spent_on_is_no_stretch_of_years():
+    """ "From 2020 on" goes on until today. "In 2020 on the roof" doesn't."""
+    from onenas import ask_actions
+    for said in ("in 2020 on the roof", "from 2020 on the roof", "2020 online"):
+        assert ask_actions.years_in(said)[0] == {2020}, said
+    assert ask_actions.years_in("from 2019-01-01 to 2021-03-31")[0] == {2019, 2020, 2021} and ask_actions.years_in("on 2020-03-04")[0] == {2020}
 
 
 def test_a_long_stretch_of_years_isnt_spelled_out(cl):

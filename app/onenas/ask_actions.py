@@ -45,10 +45,16 @@ THANKS = re.compile(r"(?:(?:[,.!]| [-–])? (?:please|pls|thanks|thx|thank you(?
 STOP = {"all", "the", "my", "of", "from", "files", "file", "documents", "document", "docs", "everything", "anything", "stuff",
         "things", "and", "for", "to", "that", "are", "is", "in", "on", "with", "any", "every", "each", "ones", "which", "those"}
 YEAR = re.compile(r"\b(19[89]\d|20\d\d)\b")
-# "from 2019 to 2021", "2019-2021", "between 2019 and 2021": 2020 is meant too
-SPAN = re.compile(YEAR.pattern + r" ?(?:to|through|until|-|–) ?" + YEAR.pattern + r"|\bbetween " + YEAR.pattern + " and " + YEAR.pattern, re.I)
-# and so are the years after, or before: "since 2020", "before 2020"
-OPEN = re.compile(r"\b(since|after|before|until|till|up to) " + YEAR.pattern, re.I)
+# "from 2019 to 2021", "2019-2021", "between 2019 and 2021": 2020 is meant too. So it is with a day or a month in
+# figures: "from 1/2019 to 3/2021", "from 2019-01-01 to 2021-03-31"
+DAY, DAY_AFTER = r"(?:\d\d?[/.]){0,2}", r"(?:-\d\d?){0,2}"
+SPAN = re.compile(YEAR.pattern + DAY_AFTER + r",?(?: and)?(?: up)? ?(?:to|till|until|through|-|–) ?" + DAY + YEAR.pattern
+                  + r"|\bbetween " + DAY + YEAR.pattern + DAY_AFTER + " (?:and|&) " + DAY + YEAR.pattern, re.I)
+# and so are the years after, or before: "since 2020", "before 2020", "no older than 2020", "from 2020 on"
+LATER = ("since", "after", "newer than", "later than")
+OPEN = re.compile(r"\b(not? )?(" + "|".join(LATER) + "|before|older than|earlier than|prior to|until|till|up to) " + YEAR.pattern, re.I)
+ONWARDS = re.compile(r"(?:\bfrom )?" + YEAR.pattern + r" (?:onwards?|(?:up )?(?:to|till|until) (?:now|today|date|this year))\b"
+                     r"|\bfrom " + YEAR.pattern + r" on(?=[,.?!]|$)", re.I)         # "in 2020 on the roof" is that year
 
 
 def parse(text: str) -> dict[str, str] | None:
@@ -80,19 +86,28 @@ def years_in(text: str) -> tuple[set[int], str]:
     """The years a sentence means (none: it doesn't say), and the sentence without them. Also what a total in Ask
     goes by (addons/ai), so that "from 2019 to 2021" is the same three years there."""
     years: set[int] = set()
-    text = " ".join(text.split())
+    text = ONWARDS.sub(lambda m: f"since {m[1] or m[2]}", " ".join(text.split()))
     for m in SPAN.finditer(text):
         first, last = sorted(int(y) for y in m.groups() if y)
         years.update(range(first, last + 1))
     text = SPAN.sub(" ", text)
+    since: list[int] = []
+    until: list[int] = []
     for m in OPEN.finditer(text):
-        word, y = m[1].lower(), int(m[2])
-        if word in ("since", "after"):
-            first = y + (word == "after")
-            years.update(range(first, max(first, date.today().year) + 1))       # one still to come is a year too, not "any"
+        word = m[2].lower()
+        turn = int(m[3]) + (word in ("after", "newer than", "later than", "until", "till", "up to"))         # the first year on its later side
+        if (word in LATER) != bool(m[1]):               # "not before 2020" is since then
+            since.append(turn)
         else:
-            years.update(range(1900, y + (word != "before")))
+            until.append(turn - 1)
     text = OPEN.sub(" ", text)
+    if since and until and min(since) <= max(until):    # "after 2018 but before 2021": what lies between, not all there is
+        years.update(range(min(since), max(until) + 1))
+    else:
+        for y in since:
+            years.update(range(y, max(y, date.today().year) + 1))       # one still to come is a year too, not "any"
+        for y in until:
+            years.update(range(1900, y + 1))
     return years | {int(y) for y in YEAR.findall(text)}, YEAR.sub(" ", text)
 
 
