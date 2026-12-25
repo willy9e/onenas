@@ -1191,6 +1191,54 @@ class Analytics(TypedDict):
     forecast: "Forecast"
 
 
+class BinFile(TypedDict):
+    path: str
+    bytes: int
+    changed: float
+
+
+class BinFolder(TypedDict):
+    path: str
+    bytes: int
+    files: int
+    largest: list[BinFile]
+    oldest: list[BinFile]
+    opens: bool
+
+
+class RecycleBin(TypedDict):
+    at: str
+    root: str
+    truncated: bool
+    bytes: int
+    files: int
+    count: int
+    folders: list[BinFolder]
+
+
+class BinEntry(TypedDict):
+    name: str
+    path: str
+    bytes: int
+    changed: float
+    opens: bool
+
+
+class BinListing(TypedDict):
+    """One folder inside a recycle folder."""
+    folder: str
+    path: str
+    folders: list[BinEntry]
+    files: list[BinEntry]
+    more: int
+
+
+class RecyclePage(TypedDict):
+    """The NAS's own recycle folders (the Recycle bin page)."""
+    bin: RecycleBin | None
+    running: bool
+
+
 # ---------------------------------------------------------------- music
 class Playlist(TypedDict):
     id: int
@@ -1901,6 +1949,8 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("POST", "/api/setup/test"): TestResult,
     ("POST", "/api/notify/test"): TestResult,
     ("GET", "/api/analytics"): Analytics,
+    ("GET", "/api/analytics/recycle"): RecyclePage,
+    ("GET", "/api/recycle/list"): BinListing,
     ("GET", "/api/music/playlists"): list[Playlist],
     ("GET", "/api/music/playlists/{pid}"): PlaylistDetail,
     ("GET", "/api/music/albums"): Albums,

@@ -7,6 +7,7 @@ Two sources:
     Sizes use real disk blocks, so sparse Time Machine bundles aren't over-counted. Nothing is
     read except file sizes and dates; the volume is mounted read-only.
 """
+import heapq
 import json
 import logging
 import os
@@ -26,6 +27,9 @@ SNAPSHOT_DIRS = {".snapshots", "@snapshots", "#snapshot", "@sharesnap", ".snapsh
 RECYCLE = {"#recycle", "@recycle", "@Recycle", ".recycle", ".Recycle.Bin", "$RECYCLE.BIN", ".Trash", ".Trashes"}
 THUMB_CACHE = {"@eaDir", ".@__thumb", "@Recently-Snapshot"}
 MAX_SECONDS = 45 * 60
+BIN_FILES = 15                                               # largest and oldest files kept for each recycle folder
+BIN_FOLDERS = 100                                            # recycle folders kept, the largest first
+CLUTTER = {".DS_Store", "desktop.ini", "Thumbs.db"}          # not worth listing as someone's oldest files
 
 # Groups shown in the "What's using the space" bar, in this fixed order (colors follow the group)
 GROUPS = ["Your files", "Photo library", "Backups", "Apps (Docker)", "Recycle bin", "System & other"]
@@ -75,6 +79,67 @@ def _tm_details(path):
     return {}
 
 
+# ---------------------------------------------------------------- recycle folders
+class BinFiles:
+    """The largest and the oldest files in one recycle folder, without keeping the whole list."""
+    def __init__(self, top):
+        self.top = top
+        self.large: list[tuple[int, str, float]] = []        # (bytes, path, changed), a heap: smallest first
+        self.old: list[tuple[float, str, int]] = []          # (-changed, path, bytes), a heap: newest first
+
+    def add(self, path, size, mtime):
+        name = os.path.basename(path)
+        if name in CLUTTER or name.startswith("._") or not THUMB_CACHE.isdisjoint(path.split("/")):
+            return
+        rel = os.fsencode(os.path.relpath(path, self.top)).decode("utf-8", "replace")
+        self._keep(self.large, (size, rel, mtime))
+        if mtime > 0:                                        # no date at all isn't old
+            self._keep(self.old, (-mtime, rel, size))
+
+    @staticmethod
+    def _keep(heap, entry):
+        if len(heap) < BIN_FILES:
+            heapq.heappush(heap, entry)
+        else:
+            heapq.heappushpop(heap, entry)
+
+    def lists(self):
+        return {"largest": [{"path": p, "bytes": b, "changed": m} for b, p, m in sorted(self.large, reverse=True)],
+                "oldest": [{"path": p, "bytes": b, "changed": -m} for m, p, b in sorted(self.old, reverse=True)]}
+
+
+def from_locked(folder, path, locked_folders):
+    """Did a file in a recycle folder come out of a locked folder? A recycle folder keeps the path a file
+    had below its share, and the share can be the main folder, above it or below it, so this looks for the
+    locked folder's path (with or without its first part) anywhere in the file's. Better one hidden too many."""
+    parts = [x for x in f"{folder}/{path}".split("/") if x and x not in RECYCLE]
+    for f in locked_folders:
+        want = [x for x in f.split("/") if x]
+        for w in (want, want[1:]):
+            if w and any(parts[i:i + len(w)] == w for i in range(len(parts) - len(w) + 1)):
+                return True
+    return False
+
+
+def without_locked(bins, locked_folders):
+    """The recycle folders without the names of files that were in locked folders."""
+    if not locked_folders:
+        return bins
+    return [{**b, **{k: [f for f in b[k] if not from_locked(b["path"], f["path"], locked_folders)] for k in ("largest", "oldest")}}
+            for b in bins]
+
+
+def recycle_bins(conn):
+    """What the last measurement found in the recycle folders, or None before the first one."""
+    from . import locked
+    raw = db.get_state(conn, "analytics_recycle")
+    if not raw:
+        return None
+    r = json.loads(raw)
+    r["folders"] = without_locked(r["folders"], locked.folders(conn))
+    return r
+
+
 # ---------------------------------------------------------------- whole-volume walk
 class Walk:
     def __init__(self, root, home_id, appdata):
@@ -83,6 +148,7 @@ class Walk:
         self.folders = {}           # depth-2 folder (relative to root) -> [bytes, files]
         self.backups = []
         self.recycle = 0
+        self.bins = []              # each recycle folder, with its largest and oldest files
         self.thumbs = 0
         self.files = 0
         self.seen = set()
@@ -98,8 +164,8 @@ class Walk:
             self.seen.add(key)
         return st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
 
-    def tree(self, path):
-        """(bytes, files, newest mtime) for everything under path."""
+    def tree(self, path, seen=None):
+        """(bytes, files, newest mtime) for everything under path; seen(path, bytes, mtime) hears of each file."""
         total = n = 0
         newest = 0.0
         stack = [path]
@@ -124,8 +190,11 @@ class Walk:
                         st = e.stat(follow_symlinks=False)
                     except OSError:
                         continue
-                    total += self._size(st)
+                    size = self._size(st)
+                    total += size
                     n += 1
+                    if seen:
+                        seen(e.path, size, st.st_mtime)
                     newest = max(newest, st.st_mtime)
         return total, n, newest
 
@@ -176,7 +245,10 @@ class Walk:
             if here_home and not in_home:
                 self.home = r
             if e.name in RECYCLE:
-                size, n, _ = self.tree(e.path)
+                kept = BinFiles(e.path)
+                size, n, _ = self.tree(e.path, kept.add)
+                if n:
+                    self.bins.append({"path": self._shown(r), "bytes": size, "files": n, **kept.lists()})
                 self.recycle += size; self.groups["Recycle bin"] += size; self.files += n
                 self._folder(r, size, n, dir_=True)
                 continue
@@ -203,6 +275,12 @@ class Walk:
         key = "/".join(parts[:2]) if (len(parts) > 2 or dir_) else (parts[0] if len(parts) > 1 else "(top level)")
         f = self.folders.setdefault(key, [0, 0])
         f[0] += size; f[1] += n
+
+    def _shown(self, rel):
+        """A path as text that can be sent and stored, whatever bytes its name has: on the NAS, or in the
+        main folder when that's all there is to measure."""
+        full = self._host(rel) if self.root == VOLUME else rel
+        return os.fsencode(full).decode("utf-8", "replace")
 
     def _host(self, rel):
         return f"{VOLUME_HOST.rstrip('/')}/{rel}"
@@ -231,6 +309,7 @@ def disk_usage(path):
 
 def scan_volume(conn):
     """Measure the whole volume (falls back to the indexed folder if the volume isn't mounted)."""
+    from . import locked
     root = VOLUME if os.path.isdir(VOLUME) and os.listdir(VOLUME) else config.DATA_ROOT
     try:
         hs = os.stat(config.DATA_ROOT)
@@ -262,6 +341,12 @@ def scan_volume(conn):
         "home": w.home, "host": VOLUME_HOST.rstrip("/"),
     }
     db.set_state(conn, "analytics_volume", json.dumps(result))
+    # Apart from the rest: file names, for the owner only
+    bins = sorted(w.bins, key=lambda b: -b["bytes"])
+    db.set_state(conn, "analytics_recycle", json.dumps({
+        "at": result["at"], "root": VOLUME_HOST if root == VOLUME else "", "truncated": w.truncated,
+        "bytes": w.recycle, "files": sum(b["files"] for b in bins), "count": len(bins),
+        "folders": without_locked(bins[:BIN_FOLDERS], locked.folders(conn))}))
     if disk:
         conn.execute(
             "INSERT INTO storage_history (day, used, total, files) VALUES (%s, %s, %s, %s) "

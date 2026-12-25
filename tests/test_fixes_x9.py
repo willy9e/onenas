@@ -642,8 +642,8 @@ def test_only_the_owner_is_sent_to_settings(cl):
         assert who[name].get("/api/settings").status_code == 403
     assert who["Ed"].get("/api/trash").status_code == who["Ed"].get("/api/duplicates").status_code == 200          # the pages are theirs all the same
     # Settings itself, and the pages that are only in the owner's menu
-    owners = {"analytics.ts", "apps.ts", "changes.ts", "connections.ts", "menu-settings.ts", "movein.ts", "offfiles.ts", "palette.ts", "safety.ts",
-              "settings.ts", "settings-search.ts", "status.ts", "storage.ts", "updates.ts"}
+    owners = {"analytics.ts", "apps.ts", "changes.ts", "connections.ts", "menu-settings.ts", "movein.ts", "offfiles.ts", "palette.ts", "recycle.ts",
+              "safety.ts", "settings.ts", "settings-search.ts", "status.ts", "storage.ts", "updates.ts"}
     asks = re.compile(r'meRole\(\) === "owner"|accounts_owner\(\)|\.owner\b|ownerHelp: |OWNER_TIPS|The owner')
     said = []
     for name in sorted(os.listdir(os.path.join(ROOT, "app", "web", "src"))):

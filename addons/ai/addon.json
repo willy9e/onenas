@@ -1,6 +1,6 @@
 {
   "id": "ai",
-  "version": "0.24.0",
+  "version": "0.26.0",
   "name": "AI",
   "icon": "ask",
   "summary": "Summaries, better details and filing, hard scans read, and Ask: questions answered from your own files. Runs on this NAS or another computer; nothing leaves your network.",

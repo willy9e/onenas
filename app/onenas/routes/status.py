@@ -24,6 +24,7 @@ from .. import (
     updates,
     changes,
     movein,
+    recycle,
 )
 from ..connectors import immich
 from . import review
@@ -49,6 +50,10 @@ def weekly_send(request: Request):
     return {"ok": True}
 
 # ---------------------------------------------------------------- analytics
+def _measuring(c):
+    return db.get_state(c, "analytics_running") == "1" or db.get_state(c, "analytics_requested") == "1"
+
+
 @router.get("/api/analytics")
 def get_analytics():
     with conn() as c:
@@ -59,7 +64,7 @@ def get_analytics():
         idx = {**idx, "largest": analytics.largest(c), "subfolders": accounts.visible(idx["subfolders"]),
                "cleanup": {**idx["cleanup"], "duplicates": analytics.duplicates(c)}}
         raw = db.get_state(c, "analytics_volume")
-        running = db.get_state(c, "analytics_running") == "1" or db.get_state(c, "analytics_requested") == "1"
+        running = _measuring(c)
         fc = analytics.forecast(c)
     vol = json.loads(raw) if raw else None
     if vol:
@@ -71,6 +76,15 @@ def get_analytics():
             b["status"] = analytics.backup_status(b)
     return {"index": idx, "volume": vol, "running": running, "backup_warn_days": config.BACKUP_WARN_DAYS,
             "groups": analytics.GROUPS, "forecast": fc}
+
+
+@router.get("/api/analytics/recycle")
+def get_recycle():
+    """What's in the NAS's own recycle folders, as last measured. Owner only: they hold what anyone deleted."""
+    if not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can see the recycle bin")
+    with conn() as c:
+        return {"bin": recycle.page(c), "running": _measuring(c)}
 
 
 @router.get("/api/storage/forecast")

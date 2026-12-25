@@ -26,6 +26,7 @@ export const ACTIONS: [label: string, icon: string, run: () => unknown, when?: (
   ["Rename files in bulk (select files in Search or Browse first)", "bolt", () => S.sel.size ? openRename([...S.sel]) : go("browse"), () => canManage()],
   ["Review history (undo)", "history", () => { S.rv = { ...S.rv, tab: "history" }; go("review"); }, () => mayOpen("review")],
   ["Clean up: free space", "trash", () => go("cleanup"), () => mayOpen("cleanup")],
+  ["Recycle bin: what's in it", "trash", () => go("recycle"), owner],
   ["Import from Google Takeout or iCloud", "download", () => go("import"), () => mayOpen("import")],
   ["Apps: Docker containers", "box", () => go("apps"), () => mayOpen("apps")],
   ["Drives & folders", "drive", () => go("settings", {}, "drives"), owner],
