@@ -19,7 +19,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
-from onenas import accounts, db
+from onenas import accounts, db, sensitive
 from onenas.addon_kit import day, text
 
 router = APIRouter()
@@ -53,12 +53,15 @@ def _kind_of(doc: dict) -> str:
 
 
 def collect(c) -> dict[str, Any]:
+    """The resumes and cover letters, by whose they are. Each says whether somebody marked it sensitive, so that its
+    small picture can be blurred as Browse blurs it. For who chose not to be shown such files they aren't listed."""
     sc, sp = accounts.scope_sql()
     rows = c.execute(f"""SELECT i.id, i.path, i.name, i.title, i.summary, i.doc_type, i.ext, i.kind, coalesce(i.doc_date, i.mtime::date) AS dated, i.mtime,
+                                coalesce(i.sensitive, false) AS sensitive,
                                 m.person AS m_person, m.kind AS m_kind, coalesce(m.current, false) AS m_current, coalesce(m.hidden, false) AS m_hidden
                          FROM items i LEFT JOIN resume_marks m ON m.item_id = i.id
                          WHERE ((coalesce(i.doc_type, '') || ' ' || coalesce(i.title, '') || ' ' || i.name) ~* %s OR m.added)
-                           AND i.kind IN ('pdf', 'document', 'other') AND i.path NOT LIKE '\\_to\\_delete/%%'{sc.replace('path', 'i.path')}
+                           AND i.kind IN ('pdf', 'document', 'other') AND i.path NOT LIKE '\\_to\\_delete/%%'{sc.replace('path', 'i.path')}{sensitive.sql('i.')}
                          ORDER BY dated DESC NULLS LAST, i.id DESC LIMIT 2000""", (FIND, *sp)).fetchall()
     people: dict[str, dict[str, Any]] = {}
     hidden = 0
@@ -70,7 +73,8 @@ def collect(c) -> dict[str, Any]:
         kind = r["m_kind"] or _kind_of(r)
         p = people.setdefault(person, {"name": person, "resumes": [], "covers": []})
         p["resumes" if kind == "resume" else "covers"].append({"item_id": r["id"], "title": r["title"] or r["name"], "name": r["name"], "path": r["path"],
-                                                                "ext": r["ext"], "kind": r["kind"], "dated": r["dated"], "current": r["m_current"]})
+                                                                "ext": r["ext"], "kind": r["kind"], "dated": r["dated"], "current": r["m_current"],
+                                                                "sensitive": r["sensitive"]})
     for p in people.values():
         if p["resumes"] and not any(x["current"] for x in p["resumes"]):
             p["resumes"][0]["current"] = True                # the newest, unless you chose another

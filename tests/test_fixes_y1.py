@@ -824,3 +824,46 @@ def test_a_receipt_an_account_cant_see_isnt_told_by_a_service_entry_or_an_upkeep
     assert sorted(done(hid), key=str) == [(120.0, None, None, None), (80.0, None, None, None)]
     assert (120.0, moms, "Users/Mom/Divorce/Settlement with Bob 2026.pdf", "Settlement with Bob 2026.pdf") in done(ad) and done(ad) == done(mom)
     _nothing_of_moms(ed.get(at), kid.get(at), kid.get(f"/api/upkeep/{job}/log"))
+
+
+# ---------------------------------------------------------------- the Resumes page
+@pytest.fixture()
+def rs(tmp_path, monkeypatch):
+    """The owner, with the Resumes add-on."""
+    reset_db()
+    t = client(addons=("resumes",))
+    from onenas import config
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    return t
+
+
+def _resumes(rs):
+    """A resume, a newer one and a cover letter; the last two are marked sensitive. Their numbers."""
+    plain = _file("Jobs/Resume - Ann Lee 2024.pdf", title="Resume - Ann Lee", doc_type="resume", doc_date=date(2024, 3, 1))
+    marked = _file("Jobs/Resume - Ann Lee 2025.pdf", title="Resume - Ann Lee", doc_type="resume", doc_date=date(2025, 6, 1))
+    cover = _file("Jobs/Cover letter Acme.pdf", title="Cover letter for Acme", doc_type="letter", doc_date=date(2025, 6, 2))
+    for i in (marked, cover):
+        assert rs.post(f"/api/items/{i}/sensitive", json={"on": True}).status_code == 200
+    return plain, marked, cover
+
+
+def _listed(rs):
+    return [x for p in rs.get("/api/resumes").json()["people"] for x in [*p["resumes"], *p["covers"]]]
+
+
+def test_the_list_of_resumes_says_which_are_marked_sensitive(rs):
+    """The page draws each one's small picture, and wasn't told which files somebody marked: it drew them sharp where
+    Browse blurs them until tapped."""
+    plain, marked, cover = _resumes(rs)
+    assert {x["item_id"]: x.get("sensitive") for x in _listed(rs)} == {plain: False, marked: True, cover: True}
+
+
+def test_the_list_of_resumes_leaves_out_what_the_owner_chose_not_to_be_shown(rs):
+    """Sensitive pictures hidden, in the owner's own options: Browse and Search leave such files out, and here they
+    were listed with their names and folders."""
+    plain, marked, cover = _resumes(rs)
+    assert rs.put("/api/prefs", json={"photos.sensitive": "hide"}).status_code == 200
+    assert [(x["item_id"], x["current"]) for x in _listed(rs)] == [(plain, True)]      # the newest of those listed is the current one
+    # shown again, blurred: they are back as they were
+    assert rs.put("/api/prefs", json={"photos.sensitive": "blur"}).status_code == 200
+    assert [(x["item_id"], x["current"]) for x in _listed(rs)] == [(marked, True), (plain, False), (cover, False)]
