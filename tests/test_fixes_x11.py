@@ -276,6 +276,27 @@ def test_a_name_the_ai_gives_has_no_character_in_it_that_nobody_sees(cl):
     assert organize.build_target(asked, {"suggested_folder": "Bills", "suggested_name": "\n"}) == "Bills/scan.pdf"
 
 
+def test_a_folder_thats_to_be_made_has_no_character_in_it_that_nobody_sees(cl):
+    """The one an AI suggests, a rule files into or a scan is to go to may not be there yet, and is made by that name. With
+    a line end or a tab in it, it looked like any other, and nobody could type it."""
+    from onenas import db, organize
+    _folder("Bills/a\tb")
+    to = lambda folder: organize.build_target({"name": "scan.pdf"}, {"suggested_folder": folder, "suggested_name": ""})
+    assert to("Bills/Duke\tEnergy\n2024\n") == "Bills/Duke Energy 2024/scan.pdf"
+    assert to("Bills/Duke\x00Energy") is None      # no disk takes that, and it isn't a name
+    # one that's there under such a name is that one, and so is one that was saved before, whose drive may be away
+    assert (to("Bills/a\tb"), to("Bills/a\tb/c\td")) == ("Bills/a\tb/scan.pdf", "Bills/a\tb/c d/scan.pdf")
+    assert (organize.picked("Away/a\tb", ["Away/a\tb"]), organize.picked("Away/a\tb")) == ("Away/a\tb", "Away/a b")
+    assert cl.post("/api/rules", json={"name": "Duke", "pattern": "duke", "target_folder": "Bills/Duke\tEnergy"}).json()["target_folder"] == "Bills/Duke Energy"
+    i = _file("In/scan.pdf")
+    with db.connect() as c:
+        sid = organize.propose(c, c.execute("SELECT * FROM items WHERE id = %s", (i,)).fetchone(),
+                               {"suggested_folder": "Bills/Duke\nEnergy", "suggested_name": "March", "confidence": 1.0, "reason": "a bill"})
+    r = cl.post(f"/api/suggestions/{sid}/approve", json={})
+    assert r.status_code == 200, r.text
+    assert _here("Bills") == ["Duke Energy", "a\tb"] and _here("Bills/Duke Energy") == ["March.pdf"]
+
+
 def test_a_zero_byte_is_refused_in_words_wherever_its_sent(cl):
     """No text in the database can hold one. A name or a search with one in it was "Internal Server Error", nearly
     wherever it was sent; nothing was kept of it."""

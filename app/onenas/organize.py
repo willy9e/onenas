@@ -78,10 +78,10 @@ def safe_rel(path, exact=False):
 
 def picked(path, kept=()):
     """safe_rel for a path that says where to look or where something goes, and may have been picked from a list or
-    typed: as much of it as is there under that very name is taken to the letter, the rest is tidied. One of `kept`,
-    those saved before, is left as it is: a form sends them again with every Save, and by then the folder may be away
-    (its drive unplugged)."""
-    exact, typed = safe_rel(path, exact=True), safe_rel(path)
+    typed: as much of it as is there under that very name is taken to the letter, the rest is tidied, with a space for
+    what nobody sees in it (UNSEEN), as a folder may be made by that name. One of `kept`, those saved before, is left as
+    it is: a form sends them again with every Save, and by then the folder may be away (its drive unplugged)."""
+    exact, typed = safe_rel(path, exact=True), safe_rel(path) and safe_rel(path.translate(UNSEEN))
     if not exact or exact == typed:
         return typed
     if exact in kept:
@@ -89,12 +89,13 @@ def picked(path, kept=()):
     there = exact
     while there and not os.path.lexists(os.path.join(config.DATA_ROOT, there)):
         there = posixpath.dirname(there)
-    return safe_rel(there + exact[len(there):].replace("\\", "/").rstrip(ENDS), exact=True) if there else typed
+    return safe_rel(there + exact[len(there):].replace("\\", "/").translate(UNSEEN).rstrip(ENDS), exact=True) if there else typed
 
 
 NAME_BYTES = 240          # a disk takes 255 bytes for one name; " (2)" and the endings of files being written need room
 # What nobody sees in a name, or can type again: a line end, a tab, a zero byte, which no disk takes. A name that comes with
-# a file, or from an AI, gets a space there (it's for str.translate). In one that somebody types it's refused (files._name).
+# a file, or from an AI, gets a space there (it's for str.translate), and so does the path of a folder that isn't there yet
+# (picked). In a name that somebody types it's refused (files._name).
 UNSEEN = dict.fromkeys([*range(32), 127], " ")
 
 
