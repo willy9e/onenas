@@ -3,11 +3,13 @@ import type { Actions } from "./types";
 import { $, $maybe, api, esc, fmtDateTime, guard, toast } from "./dom";
 import { V, drawPart } from "./settings";
 import { S } from "./state";
+import { mayOpen } from "./router";
 
+/** "Update 1.2" in the top bar. It leads to Settings, which only the owner can open: anyone else it took back to Home */
 export function refreshUpdatePill() {
-  const p = $("#updPill"); if (!p) return;
-  p.classList.toggle("hidden", !S.cfg.update_available);
-  p.innerHTML = S.cfg.update_available ? `Update<span class="hide-sm"> ${esc(S.cfg.update_latest)}</span>` : "";
+  const p = $("#updPill"), on = !!S.cfg.update_available && mayOpen("settings"); if (!p) return;
+  p.classList.toggle("hidden", !on);
+  p.innerHTML = on ? `Update<span class="hide-sm"> ${esc(S.cfg.update_latest)}</span>` : "";
 }
 
 export function mdLite(md: string) {

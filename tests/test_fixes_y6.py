@@ -288,13 +288,28 @@ def test_history_offers_what_changed_only_to_who_can_open_it():
     pages = re.search(r'export const ROLE_NAV: [^\n]*\n\s*editor: \[([^\]]*)\]', router)[1]
     assert '"history"' in pages and '"changes"' not in pages                    # an editor has History, and not What changed
     assert "export const mayOpen = (r: string) => opens(meRole(), r);" in router
-    hist = _between(_page("status.ts"), "export async function viewHistory() {", "\n}\n")
+    hist = _page("status.ts")
     button = '<a class="btn sm" href="#/changes">What changed on the NAS</a>'
     assert hist.count(button) == 1
     assert '${mayOpen("changes") ? `<span class="right">' + button + '</span>` : ""}' in hist, "the button is there for everybody"
     assert re.search(r'^import \{ [^}]*\bmayOpen\b[^}]* \} from "\./router";$', _page("status.ts"), re.M)
     # the page that's opened from there has its own way back, for whoever got there
     assert '<a class="btn sm" href="#/history">Moves and approvals</a>' in _page("changes.ts")
+
+
+def test_an_editor_isnt_led_to_the_rules_page_or_to_the_updates():
+    """Two more ways to pages of the owner's that took anybody else back to Home, without a word: in Review the name of the rule
+    behind a suggestion (a link to Rules), and "Update 1.2" in the top bar of every page, which leads to Settings."""
+    opens = re.search(r"export const ROLE_NAV: [^\n]*\n[^\n]*", _page("router.ts"))[0]
+    assert '"rules"' not in opens and '"settings"' not in opens and '"review"' in opens
+    # the rule's name is said to an editor too, and is a link for who can open the page
+    why = _between(_page("review.ts"), "export function rvWhy(", "\n}\n")
+    assert '`Matched rule ${mayOpen("rules") ? `<a href="#/rules">${name}</a>` : `<b>${name}</b>`}`' in why and why.count("#/rules") == 1
+    # the NAS tells every account that there's a new version: the button is for the one who can put it in
+    pill = _between(_page("updates.ts"), "export function refreshUpdatePill() {", "\n}\n")
+    assert 'on = !!S.cfg.update_available && mayOpen("settings");' in pill and 'p.classList.toggle("hidden", !on);' in pill and "p.innerHTML = on ? " in pill
+    page = open(os.path.join(ROOT, "app", "onenas", "static", "index.html"), encoding="utf-8").read()
+    assert re.search(r'<a class="updpill hidden" id="updPill" href="#/settings/updates"', page)
 
 
 # ---------------------------------------------------------------- a search the NAS finds too long
