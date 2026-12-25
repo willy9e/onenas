@@ -257,14 +257,20 @@ function keepIndex(g: DupeGroup) {
 }
 const KEEP_LABEL: Record<string, string> = { organized: "the copy in a tidy folder", oldest: "the oldest copy", newest: "the newest copy" };
 
+/** The line at the top of Duplicates: how many sets there are, and what their extra copies take. The NAS counts them when the
+ *  page is drawn. A set that's settled on the page is taken off here (resolveGroup), not only when the page is drawn anew */
+let dupNow = { sets: 0, bytes: 0 };
+const dupTop = () => `<b>${dupNow.sets.toLocaleString()}</b> set${dupNow.sets === 1 ? "" : "s"} of identical files · <b>${fmtBytes(dupNow.bytes)}</b> reclaimable.`;
+
 export async function viewDupes() {
   const here = onPage("dupes"), d0 = await api<Duplicates>("/api/duplicates?limit=100");
   if (!here()) return;
   const ex = pref("dupes.exclude").map(f => f.replace(/^\/+|\/+$/g, "") + "/");
   const groups = d0.groups.map(g => ({ ...g, files: g.files.filter(f => !ex.some(e => f.path.startsWith(e))) })).filter(g => g.files.length > 1).map(g => ({ ...g, copies: g.files.length }));
   const d = { ...d0, groups };
+  dupNow = { sets: d.total_groups, bytes: d.total_wasted };
   view().innerHTML = `<h2>Duplicates</h2>
-    <div class="card"><b>${d.total_groups.toLocaleString()}</b> set${d.total_groups === 1 ? "" : "s"} of identical files · <b>${fmtBytes(d.total_wasted)}</b> reclaimable.
+    <div class="card"><span id="dtop">${dupTop()}</span>
       <div class="small muted" style="margin-top:4px">Extra copies go to the <a href="#/trash">Trash</a>. Put them back from there, or undo from History. ${!d.trash_days && meRole() !== "owner" ? "Nothing is deleted until the owner empties the Trash." : d.trash_days ? `Each is deleted for good ${d.trash_days} day${d.trash_days === 1 ? "" : "s"} after it went in${meRole() === "owner" ? " (change it in Settings → Rules)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>
     ${d.groups.length ? `<div class="toolbar"><button class="sm" data-act="dupAuto">Keep ${KEEP_LABEL[pref("dupes.keep")]} in every set below</button></div>` : ""}
     <div id="dgroups">${d.groups.map(g => `
@@ -308,6 +314,9 @@ const asideText = (moved: number, failed: { error: string }[]) => `Moved ${moved
 export async function resolveGroup(hash: string, keep = Number($<HTMLInputElement>(`input[name="k-${CSS.escape(hash)}"]:checked`).value), g = need(S.dupes[hash], "That set of copies")) {
   const res = await api<{ moved: string[]; failed: { id: number; error: string }[] }>("/api/duplicates/resolve", { method: "POST", body: { keep_id: keep, remove_ids: g.files.map(f => f.id).filter(id => id !== keep) } });
   const card = $maybe(`.dgroup[data-hash="${CSS.escape(hash)}"]`);
+  // What went is off the line at the top: the room of each copy that was moved, and the set itself unless some of it stays.
+  // (Without its card the page is another one by now, or was drawn anew with the NAS's own numbers.)
+  if (card) { dupNow = { sets: Math.max(0, dupNow.sets - (res.failed.length ? 0 : 1)), bytes: Math.max(0, dupNow.bytes - res.moved.length * g.size) }; const top = $maybe("#dtop"); if (top) top.innerHTML = dupTop(); }
   if (!res.failed.length) { card?.remove(); return res; }
   // Some couldn't be moved: they stay on the card beside the one that's kept, and the page says why
   g.files = g.files.filter(f => f.id === keep || res.failed.some(x => x.id === f.id));

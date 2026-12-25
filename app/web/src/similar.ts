@@ -1,5 +1,5 @@
 import type { ActEl, Actions, SimilarGroup } from "./types";
-import { api, esc, fmtBytes, guard, need, toast } from "./dom";
+import { $maybe, api, esc, fmtBytes, guard, need, toast } from "./dom";
 import { pref } from "./prefs";
 import { S, onPage, view } from "./state";
 
@@ -15,11 +15,22 @@ const shot = (p: SimilarGroup["photos"][number]) => {
 const frees = (g: SimilarGroup) => `· frees ${fmtBytes(g.photos.reduce((n, p) => n + (p.id === g.best ? 0 : p.size ?? 0), 0))}`;
 const sayFrees = (el: ActEl, g: SimilarGroup) => { const s = el.closest(".simg")?.querySelector(".simfree"); if (s) s.textContent = frees(g); };
 
+/** How many groups there are, as the line at the top says. The NAS counts them when the page is drawn. A group whose other photos
+ *  went to the Trash is one less (simLess), not only when the page is drawn anew. One that's left for now is still a group */
+let simNow = 0;
+const simTotal = () => `${simNow} group${simNow === 1 ? "" : "s"}`;
+const simLess = (card: Element | null | undefined) => {
+  if (!card?.isConnected) return;                // the page was drawn anew meanwhile, with the NAS's own number
+  simNow = Math.max(0, simNow - 1);
+  const t = $maybe("#simtotal"); if (t) t.textContent = simTotal();
+};
+
 export async function viewSimilar() {
   const here = onPage("similar"), d = await api<{ groups: SimilarGroup[]; total: number; still_checking: number }>("/api/similar?limit=60");
   if (!here()) return;
   S.sim = d.groups;
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Similar photos</h2><span class="muted small">${d.total} group${d.total === 1 ? "" : "s"}${d.still_checking ? ` · still looking at ${d.still_checking.toLocaleString()} photos` : ""}</span></div>
+  simNow = d.total;
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Similar photos</h2><span class="muted small"><span id="simtotal">${simTotal()}</span>${d.still_checking ? ` · still looking at ${d.still_checking.toLocaleString()} photos` : ""}</span></div>
     <p class="muted small">Bursts and near-copies (not just identical files). The sharpest is marked; keeping it moves the others to the Trash, where you can put them back. Nothing happens unless you choose.${S.cfg.immich ? " Immich drops moved photos on its next scan." : ""}</p>
     ${d.groups.length ? d.groups.map((g, gi) => `<div class="card simg" style="padding:12px;margin-bottom:12px"><div class="row"><b class="small">${g.photos.length} photos</b><span class="muted small simfree">${frees(g)}</span>
         <span class="right row"><button class="sm" data-act="simSkip" data-g="${gi}">Leave them</button><button class="primary sm" data-act="simKeep" data-g="${gi}">Keep the marked one</button></span></div>
@@ -37,7 +48,7 @@ export const actions = {
     const stuck = r.failed ?? [], card = el.closest(".simg");
     // One that was cleared or moved away since this list was made isn't there to move: it's said, and no more
     const done = `Kept one; ${r.trashed} in the Trash${r.gone ? ` · ${r.gone} ${r.gone === 1 ? "was" : "were"} already gone` : ""}`;
-    if (!stuck.length) { toast(done); card?.remove(); return; }
+    if (!stuck.length) { toast(done); simLess(card); card?.remove(); return; }
     // Some couldn't be moved: they stay on the card beside the one that's kept, and the toast says why
     g.photos = g.photos.filter(p => p.id === g.best || stuck.some(f => f.id === p.id));
     card?.querySelectorAll<HTMLInputElement>(".simph input").forEach(i => { if (!g.photos.some(p => p.id === Number(i.value))) i.closest(".simph")?.remove(); });

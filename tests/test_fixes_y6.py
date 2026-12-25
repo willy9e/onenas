@@ -3,6 +3,7 @@ player, Photos, Duplicates, Similar photos, History and Ask. The web app (app/we
 only a browser runs is pinned here by reading the page's source, and whatever it leans on at the NAS is run for real."""
 import os
 import re
+import shutil
 
 import pytest
 
@@ -262,3 +263,99 @@ def test_a_search_thats_too_long_is_refused_in_words_and_cant_be_typed(cl):
     # the NAS's own sentences come through as they are: the name of an upload that's too long (X4's)
     r = cl.post("/api/fs/upload", params={"path": "", "name": "n" * 300 + ".txt"}, content=b"x")
     assert r.status_code == 400 and r.json()["detail"] == "That name is too long. Use a shorter one."
+
+
+# ---------------------------------------------------------------- Duplicates and Similar photos: the line at the top
+def _full(rel):
+    from onenas import config
+    return os.path.join(config.DATA_ROOT, rel)
+
+
+def _indexed(rel, **cols):
+    """A file that's on the NAS, put into the index as if it had been read."""
+    from onenas import db
+    cols = {"path": rel, "name": os.path.basename(rel), "ext": os.path.splitext(rel)[1].lower(), "status": "done", "size": os.path.getsize(_full(rel)), **cols}
+    with db.connect() as c:
+        return c.execute(f"INSERT INTO items ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", list(cols.values())).fetchone()["id"]
+
+
+def _copy(rel, content, **cols):
+    """A file on the NAS and in the index."""
+    os.makedirs(os.path.dirname(_full(rel)), exist_ok=True)
+    with open(_full(rel), "wb") as f:
+        f.write(content)
+    return _indexed(rel, **cols)
+
+
+@pytest.fixture()
+def nas(cl):
+    """The signed-in owner, with a folder of its own on the NAS (Y6). Nothing of it is left afterwards: the test files
+    after this one scan the whole NAS."""
+    from onenas import config, memo
+    mine = [os.path.join(config.DATA_ROOT, d) for d in ("Y6", "_to_delete/Y6")]
+
+    def clear():
+        for d in mine:
+            shutil.rmtree(d, ignore_errors=True)
+        memo.forget()
+    clear()
+    yield cl
+    clear()
+
+
+def test_the_top_line_of_duplicates_and_similar_photos_counts_down_as_sets_are_settled(nas):
+    """"3 sets of identical files · 40 MB reclaimable" and "12 groups" stayed as they were while sets and groups were
+    settled on the page: only the cards went. The lines were right again when the page was drawn anew."""
+    js = _page("review.ts")
+    draw = _between(js, "export async function viewDupes() {", "\n}\n")
+    # Duplicates keeps its two numbers, and draws the line from them in a place of its own
+    assert "dupNow = { sets: d.total_groups, bytes: d.total_wasted };" in draw, "the numbers are written once, into the page"
+    assert draw.index("dupNow = {") < draw.index("view().innerHTML = ") and '<div class="card"><span id="dtop">${dupTop()}</span>' in draw
+    line = next(l for l in js.splitlines() if l.startswith("const dupTop = "))
+    assert "${dupNow.sets.toLocaleString()}" in line and "${fmtBytes(dupNow.bytes)}" in line and "of identical files" in line and "reclaimable" in line
+    # a set that's settled is taken off: the room of each copy that went, and the set itself unless some of it stays on its card
+    settle = _between(js, "export async function resolveGroup(", "\n}\n")
+    assert settle.index('"/api/duplicates/resolve"') < settle.index("dupNow = {") < settle.index("if (!res.failed.length) { card?.remove(); return res; }")
+    assert "sets: Math.max(0, dupNow.sets - (res.failed.length ? 0 : 1))" in settle and "bytes: Math.max(0, dupNow.bytes - res.moved.length * g.size)" in settle
+    assert 'const top = $maybe("#dtop"); if (top) top.innerHTML = dupTop();' in settle
+    assert "await resolveGroup(h, keep, g)" in _between(js, "  dupAuto: ", "\n  },\n")           # "Keep … in every set below": one by one, the same way
+
+    # that is what the NAS says when it's asked again. Two sets: three files of 7 bytes, two of 5
+    seven = [_copy(f"Y6/{d}/deed.pdf", b"7 bytes", hash="7" * 64) for d in ("Papers", "Downloads")]
+    os.makedirs(_full("Y6/Old"))
+    os.link(_full("Y6/Papers/deed.pdf"), _full("Y6/Old/deed.pdf"))               # no copy: a second name for the one in Papers
+    seven.append(_indexed("Y6/Old/deed.pdf", hash="7" * 64))
+    five = [_copy(f"Y6/{d}/map.png", b"5 byt", hash="5" * 64) for d in ("Trip", "Copy of trip")]
+    top = lambda: [d[k] for d in [nas.get("/api/duplicates").json()] for k in ("total_groups", "total_wasted")]
+    assert top() == [2, 19]                    # two extra 7s and an extra 5
+    # one of the three can't be moved (it's the kept file itself): the other goes, and the set stays, with less to win
+    r = nas.post("/api/duplicates/resolve", json={"keep_id": seven[0], "remove_ids": seven[1:]}).json()
+    assert (len(r["moved"]), [f["id"] for f in r["failed"]]) == (1, [seven[2]])
+    assert top() == [2 - 0, 19 - 1 * 7]
+    # all of a set's extra copies go: one set less
+    r = nas.post("/api/duplicates/resolve", json={"keep_id": five[0], "remove_ids": five[1:]}).json()
+    assert (len(r["moved"]), r["failed"]) == (1, [])
+    assert top() == [2 - 1, 12 - 1 * 5]
+
+    # Similar photos: "N groups" in a place of its own, one less when a group's others have gone to the Trash
+    sim = _page("similar.ts")
+    draw = _between(sim, "export async function viewSimilar() {", "\n}\n")
+    assert "simNow = d.total;" in draw and draw.index("simNow = d.total;") < draw.index("view().innerHTML = ")
+    assert '<span id="simtotal">${simTotal()}</span>' in draw and "${d.total} group" not in sim
+    keep, skip = _between(sim, "  simKeep: ", "\n  simSkip: "), next(l for l in sim.splitlines() if l.startswith("  simSkip: "))
+    gone = keep[keep.index("if (!stuck.length) {"):keep.index("// Some couldn't be moved")]
+    assert "card?.remove();" in gone and "simLess(card);" in gone, "the group is still counted"
+    assert "simLess" not in keep[keep.index("// Some couldn't be moved"):]          # with some of them stuck it's still a group
+    assert "simLess" not in skip                                                   # and so is one that's only left for now: nothing is told to the NAS
+    # which is what the NAS says: a group whose others went is no group, one that's left alone is one
+    from onenas import db
+    with db.connect() as c:
+        for g, look in (("Beach", 12345), ("Party", 777000)):
+            for n in "ab":
+                iid = _copy(f"Y6/{g}/{n}.jpg", f"{g} {n}".encode(), hash=f"{g}{n}".ljust(12, "0"))
+                c.execute("UPDATE items SET phash = %s, sharp = 9, px = 12000000 WHERE id = %s", (look, iid))
+    d = nas.get("/api/similar").json()
+    assert d["total"] == 2
+    g = d["groups"][0]
+    r = nas.post("/api/similar/keep", json={"keep": g["best"], "remove": [p["id"] for p in g["photos"] if p["id"] != g["best"]]}).json()
+    assert r["trashed"] == 1 and not r.get("failed") and nas.get("/api/similar").json()["total"] == 2 - 1
