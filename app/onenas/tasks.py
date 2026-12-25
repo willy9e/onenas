@@ -572,7 +572,7 @@ def all_tasks():
             n = c.execute("SELECT count(*) AS n FROM photo_captions").fetchone()["n"]
             so_far = f"{n:,} photo{'' if n == 1 else 's'} described so far; how many are left isn't known yet"
         elif _captions_on() and (n := media_text.captions_aside(c)):       # those don't wait for their turn: they've had it
-            so_far = f"{n:,} couldn't be described and {'is' if n == 1 else 'are'} tried again a day later"
+            so_far = f"{n:,} couldn't be described yet and {'is' if n == 1 else 'are'} tried again later"
         ai_down = db.get_state(c, "ai_ok") == "0" and "ai" in addons.installed(c)      # without the add-on, OneNAS reads files itself
         ctl = {**CONTROL, **_json(db.get_state(c, "task_control"))}
         from . import changes

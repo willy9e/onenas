@@ -648,15 +648,17 @@ def _http(status):
 
 class Photos:
     """An Immich with these photos, the newest first, three to a page (as tests/test_fixes_x7.py has it).
-    `no_picture`: Immich has no preview of these (404). `no_words`: the AI answers with nothing for these.
-    `away`: who doesn't answer at all, "immich" (asked for a preview) or "ai"."""
-    def __init__(self, monkeypatch, names, per=3, no_picture=(), no_words=()):
+    `no_picture`: Immich has no preview of these (404). `no_words`: the AI answers with nothing for these, and at those
+    it `stops` at it gives an error (500). `away`: who doesn't answer at all, "immich" (asked for a preview) or "ai".
+    `trouble`: what Immich answers to all that's asked of one photo, and the AI (`no_model`) to all it's asked."""
+    def __init__(self, monkeypatch, names, per=3, no_picture=(), no_words=(), stops=()):
         from addon_ai import ollama
-        from onenas import config, db
+        from onenas import config, db, media_text
         from onenas.connectors import immich
-        self.names, self.per, self.no_picture, self.no_words = list(names), per, set(no_picture), set(no_words)
+        self.names, self.per, self.no_picture, self.no_words, self.stops = list(names), per, set(no_picture), set(no_words), set(stops)
         self.asked: list[str] = []
-        self.away = ""
+        self.away, self.trouble, self.no_model = "", 0, 0
+        monkeypatch.setattr(media_text, "_saw", 0.0, raising=False)
         monkeypatch.setattr(config, "PHOTO_CAPTIONS", True)
         monkeypatch.setattr(immich, "enabled", lambda: True)
         monkeypatch.setattr(immich, "timeline", self.timeline)
@@ -673,11 +675,15 @@ class Photos:
     def preview(self, asset_id, size):
         if self.away == "immich":
             raise requests.ConnectionError("no answer")
+        if self.trouble:
+            raise _http(self.trouble)
         if asset_id in self.no_picture or asset_id not in self.names:
             raise _http(404)
         return asset_id.encode(), "image/jpeg"
 
     def asset(self, asset_id):
+        if self.trouble:
+            raise _http(self.trouble)
         if asset_id not in self.names:
             raise _http(400)                    # "Not found or no asset.read access"
         return {"id": asset_id}
@@ -685,8 +691,15 @@ class Photos:
     def caption(self, data):
         if self.away == "ai":
             raise requests.ConnectionError("no answer")
-        self.asked.append(data.decode())
-        return "" if data.decode() in self.no_words else f"a photo of {data.decode()}"
+        if self.no_model:
+            raise _http(self.no_model)
+        if data.startswith(b"\xff\xd8"):         # none of Immich's: the plain picture it's asked about after an error
+            return "a plain picture"
+        name = data.decode()
+        self.asked.append(name)
+        if name in self.stops:
+            raise _http(500)
+        return "" if name in self.no_words else f"a photo of {name}"
 
     def left(self):
         have = {r["asset_id"] for r in _rows("SELECT asset_id FROM photo_captions")}
@@ -699,10 +712,10 @@ def _turns(n=1, batch=4):
         return [media_text.captions_next(c, batch=batch) for _ in range(n)]
 
 
-def _photos_a_day_later():
+def _photos_later(minutes):
     from onenas import db
     with db.connect() as c:
-        c.execute("UPDATE photo_captions_aside SET tried = tried - interval '25 hours'")
+        c.execute("UPDATE photo_captions_aside SET at = at - make_interval(mins => %(m)s), tried = tried - make_interval(mins => %(m)s)", {"m": minutes})
 
 
 def _captions_task(cl):
@@ -716,25 +729,62 @@ def test_a_photo_immich_has_no_picture_of_doesnt_hold_up_the_others(ai, monkeypa
     photos = Photos(monkeypatch, [f"p{i}" for i in range(9)], no_picture={"p1"})
     done = _turns(8)
     assert photos.left() == ["p1"] and sum(done) == 8, done
-    assert "p1" not in photos.asked and _captions_task(ai) == ("waiting", 1, "Next in line. 1 couldn't be described and is tried again a day later")
-    # a day later Immich has made its preview
+    assert "p1" not in photos.asked and _captions_task(ai) == ("waiting", 1, "Next in line. 1 couldn't be described yet and is tried again later")
+    # by then Immich has made its preview
     photos.no_picture.clear()
-    assert _turns() == [0] and photos.left() == ["p1"]             # not before
-    _photos_a_day_later()
+    assert _turns() == [0] and photos.left() == ["p1"]             # not on every turn
+    _photos_later(11)
     assert _turns() == [1] and photos.left() == [] and _captions_task(ai) == ("idle", 0, "")
     assert _rows("SELECT 1 FROM photo_captions_aside") == []
 
 
-def test_a_photo_the_ai_has_no_words_for_is_asked_about_once_a_day(ai, monkeypatch):
+def test_a_photo_the_ai_has_no_words_for_is_asked_about_once_a_day_in_the_end(ai, monkeypatch):
     """The AI was asked about the same photo on every turn, and the page it's on was never finished: no older photo
     had its turn."""
     photos = Photos(monkeypatch, [f"p{i}" for i in range(9)], no_words={"p1"})
     _turns(60)
     assert photos.left() == ["p1"] and photos.asked.count("p1") == 1
-    assert _captions_task(ai)[:2] == ("waiting", 1)
-    _photos_a_day_later()
+    asked = []
+    for hours in (1, 5, 18, 24, 24, 24, 24):
+        for _ in range(hours * 4):
+            _photos_later(15)
+            _turns()
+        asked.append(photos.asked.count("p1"))
+    assert asked[0] <= 4 and asked[2] <= 8 and asked[-1] - asked[-4] == 3, asked       # less and less often: every day a time
+    assert photos.left() == ["p1"] and _captions_task(ai)[:2] == ("waiting", 1)
+
+
+def test_a_photo_the_ai_stops_at_doesnt_hold_up_the_others(ai, monkeypatch):
+    """The model stops at some photos, a very long one say, and answers with an error. That ended the turn, and every
+    turn after it, like a photo without a preview."""
+    photos = Photos(monkeypatch, [f"p{i}" for i in range(9)], stops={"p1", "p4"})
+    _turns(60)
+    assert photos.left() == ["p1", "p4"] and photos.asked.count("p1") == 1 and _captions_task(ai)[:2] == ("waiting", 2)
+
+
+def test_an_ai_that_describes_nothing_sets_no_photo_aside(ai, monkeypatch):
+    """An error for every photo (the model isn't there, or has no memory to run in) says nothing of the photo."""
+    photos = Photos(monkeypatch, [f"p{i}" for i in range(5)])
+    photos.no_model = 404
+    assert _turns(3) == [0, 0, 0] and _rows("SELECT 1 FROM photo_captions_aside") == []
+    photos.no_model = 0
+    assert sum(_turns(4)) == 5 and photos.left() == [] and _captions_task(ai) == ("idle", 0, "")
+
+
+def test_a_photo_that_has_just_come_doesnt_wait_for_all_the_older_ones(ai, monkeypatch):
+    """Immich lists a photo at once, and makes its preview after that. Set aside at that moment, it was tried again a
+    day later at the soonest, and only when every other photo had been described: with a big library, weeks."""
+    photos = Photos(monkeypatch, [f"p{i}" for i in range(80)], per=100)
     _turns(3)
-    assert photos.asked.count("p1") == 2 and photos.left() == ["p1"] and _captions_task(ai)[:2] == ("waiting", 1)
+    photos.names.insert(0, "new")
+    photos.no_picture.add("new")
+    _turns()
+    photos.no_picture.clear()
+    _turns(2)
+    assert photos.left()[0] == "new"
+    _photos_later(11)
+    _turns()
+    assert "new" not in photos.left() and len(photos.left()) > 50
 
 
 def test_a_server_that_doesnt_answer_sets_no_photo_aside(ai, monkeypatch):
@@ -751,8 +801,14 @@ def test_a_photo_thats_gone_from_immich_isnt_waited_for(ai, monkeypatch):
     photos = Photos(monkeypatch, [f"p{i}" for i in range(4)], no_words={"p2"})
     _turns(4)
     assert photos.left() == ["p2"] and _captions_task(ai)[:2] == ("waiting", 1)
+    # while it's being restarted, say, Immich answers with errors: that's no word of the photo
+    photos.trouble = 502
+    _photos_later(25 * 60)
+    _turns()
+    assert _captions_task(ai)[:2] == ("waiting", 1)
+    photos.trouble = 0
     photos.names.remove("p2")                                       # deleted in Immich
-    _photos_a_day_later()
+    _photos_later(25 * 60)
     _turns()
     assert _rows("SELECT 1 FROM photo_captions_aside") == [] and _captions_task(ai) == ("idle", 0, "")
 
@@ -772,7 +828,8 @@ def test_the_number_of_photos_left_counts_those_set_aside(ai, monkeypatch):
             names = [f"p{i}" for i in range(r.randint(0, 40))]
             cant = set(r.sample(names, min(len(names), r.randint(0, 4))))
             photos, came, turn = Photos(monkeypatch, names, per=r.choice([3, 6, 9]), no_picture={n for n in cant if r.random() < 0.5}), 0, 0
-            photos.no_words = cant - photos.no_picture
+            photos.stops = {n for n in cant - photos.no_picture if r.random() < 0.3}
+            photos.no_words = cant - photos.no_picture - photos.stops
             while turn < 60 or set(photos.left()) != cant or media_text.captions_left(c) != len(cant):
                 if turn < 60 and r.random() < 0.2:
                     many = r.choice([1, 1, 2, 3, 5, 12])

@@ -227,7 +227,7 @@ CREATE TABLE IF NOT EXISTS photo_captions (
 );
 CREATE INDEX IF NOT EXISTS photo_captions_tsv_idx ON photo_captions USING gin (tsv);
 -- Those of Immich's photos that couldn't be described when it was their turn: Immich had no preview of one, or the AI
--- no words for it. They're tried again a day later, and the others don't wait for them.
+-- no words for it. They're tried again later (media_text.AGAIN), and the others don't wait for them.
 CREATE TABLE IF NOT EXISTS photo_captions_aside (
     asset_id  TEXT PRIMARY KEY,
     type      TEXT,

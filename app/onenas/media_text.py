@@ -8,10 +8,12 @@ added to the file's searchable text and the file goes back through the AI for a 
 Photo descriptions come from the AI add-on, which looks at Immich's preview of each photo; they're
 stored in OneNAS (Immich isn't changed) and searched together with Immich's own search.
 """
+import io
 import logging
 import os
 import subprocess
 import tempfile
+import time
 
 import requests
 
@@ -117,9 +119,15 @@ def transcribe_next(conn):
 
 
 # ---------------------------------------------------------------- photo descriptions
+# One that was set aside is tried again after ten minutes: a photo that has only just come has no preview until Immich has
+# made it. Then after as long again as it has waited by then, and in the end once a day.
+AGAIN = "tried < now() - least(greatest(tried - at, interval '10 minutes'), interval '1 day')"
+_saw = 0.0              # when the AI last described the plain picture (_sees)
+
+
 def captions_left(conn) -> int | None:
     """How many of Immich's photos have no description yet, for Tasks. None: not known (see captions_next). Those that
-    were set aside for a day are among them: they aren't described, and they aren't forgotten."""
+    were set aside are among them: they aren't described, and they aren't forgotten."""
     new = _new_left(conn)
     return None if new is None else new + captions_aside(conn)
 
@@ -135,10 +143,27 @@ def _new_left(conn) -> int | None:
     return int(left) if left.isdigit() else None
 
 
+def _sees(a_i) -> bool:
+    """Does the AI describe pictures at all? Asked with a plain one after it failed at a photo: some photos make a model
+    stop (a very long one, say), and then it's that photo. Without its model, or the memory for it, it's all of them."""
+    global _saw
+    if time.time() - _saw < 600:
+        return True
+    from PIL import Image
+    plain = io.BytesIO()
+    Image.new("RGB", (640, 480), (90, 140, 200)).save(plain, "JPEG")
+    try:
+        a_i.caption(plain.getvalue())
+    except requests.RequestException:
+        return False
+    _saw = time.time()
+    return True
+
+
 def _describe(a_i, asset_id) -> str | None:
     """A photo's description. "" when there's none to be had of this photo now: Immich has no preview of it (it said
-    so, having listed the photo a moment ago), or the AI has no words for it. None when Immich or the AI doesn't
-    answer: then there's no more of them for now."""
+    so, having listed the photo a moment ago), or the AI has no words for it, or fails at it and not at others. None
+    when Immich or the AI doesn't answer: then there's no more of them for now."""
     try:
         data, _ = immich.thumbnail_sized(asset_id, "preview")
     except requests.HTTPError as e:
@@ -149,17 +174,21 @@ def _describe(a_i, asset_id) -> str | None:
         return None
     try:
         return a_i.caption(data)
+    except (requests.HTTPError, requests.ReadTimeout) as e:
+        log.info("captions: the AI couldn't describe %s (%s)", asset_id, e)
+        return "" if _sees(a_i) else None
     except requests.RequestException as e:
         log.info("captions: %s", e)
         return None
 
 
 def _gone(asset_id) -> bool:
-    """Is a photo that couldn't be described again not in Immich any more? (Deleted there since it was set aside.)"""
+    """Is a photo that couldn't be described again not in Immich any more? (Deleted there since it was set aside.) Immich
+    answers 400 or 404 then. Any other no, as while it's being restarted, says nothing of the photo."""
     try:
         immich.asset(asset_id)
-    except requests.HTTPError:
-        return True
+    except requests.HTTPError as e:
+        return e.response is not None and e.response.status_code in (400, 404)
     except requests.RequestException:
         pass
     return False
@@ -178,8 +207,8 @@ def captions_next(conn, batch=4):
     may be on pages it has been through already ("behind"), and it takes another round to know. So it does when it finds one where
     none were left: somebody put old photos in, and they go in between the others.
 
-    A photo that can't be described (_describe) is set aside for a day and has had its turn, like one that was: at such a photo
-    the turn ended, every time, and no photo after it was ever described."""
+    A photo that can't be described (_describe) is set aside for a while (AGAIN) and has had its turn, like one that was: at such
+    a photo the turn ended, every time, and no photo after it was ever described."""
     if not (config.PHOTO_CAPTIONS and immich.enabled()) or (a_i := reading.ai()) is None:
         return 0
     page = int(db.get_state(conn, "captions_page") or 1)
@@ -187,6 +216,7 @@ def captions_next(conn, batch=4):
     before = _new_left(conn)
     known, behind = before is not None, db.get_state(conn, "captions_left") == "behind"
     done = tried = left = 0                              # tried: described, or set aside
+    away = False                                         # Immich or the AI doesn't answer
     pages = [1, page] if page > 1 else [1]               # always look at the newest first
     for pg in pages:
         try:
@@ -195,7 +225,7 @@ def captions_next(conn, batch=4):
             log.info("captions: couldn't list photos (%s)", e)
             if known:
                 return done                              # the number from before stands
-            batch = tried
+            away = True
             break
         ids = [a["id"] for a in res["items"]]
         have = {r["asset_id"]: r["at"].timestamp() for r in conn.execute(
@@ -212,7 +242,7 @@ def captions_next(conn, batch=4):
         for a in todo[: batch - tried]:
             cap = _describe(a_i, a["id"])
             if cap is None:
-                batch = tried                            # no more of them for now
+                batch, away = tried, True                # no more of them for now
                 break
             tried += 1
             if cap:
@@ -231,9 +261,10 @@ def captions_next(conn, batch=4):
             if before != 0 and page > 1 and len(pages) < 20:       # at once, a few pages at most. With none left there's no hurry
                 pages.append(page)
     db.set_state(conn, "captions_left", str(left - tried) if known else "behind" if behind else "")
-    # With what this turn has left, those that were set aside a day ago have another try: the new ones come first
-    for r in conn.execute("SELECT asset_id AS id, type, taken FROM photo_captions_aside WHERE tried < now() - interval '1 day' ORDER BY tried LIMIT %s",
-                          (max(0, batch - tried),)).fetchall():
+    # With what this turn has left, those that were set aside have another try. One at least: a photo that came today would
+    # wait for all the older ones, and with a big library that's weeks
+    for r in conn.execute(f"SELECT asset_id AS id, type, taken FROM photo_captions_aside WHERE {AGAIN} ORDER BY tried LIMIT %s",
+                          (0 if away else max(1, batch - tried),)).fetchall():
         cap = _describe(a_i, r["id"])
         if cap is None:
             break
