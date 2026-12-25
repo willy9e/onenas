@@ -290,6 +290,21 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(Theme.Paints(tamed: 0xff0000).dark, .init(fill: 0xfb998a, ink: 0x0d0d0f, text: 0xfb998a))
     }
 
+    /// iOS draws the knob of a switch in white. On a white that somebody picked, one that was on was a plain
+    /// white pill, and nothing said whether it was on.
+    func testASwitchThatsOnShowsItsKnob() {
+        for dark in [false, true] {
+            for (name, pick) in Theme.accents {
+                let paint = Theme.Paint(pick, dark: dark)
+                XCTAssertEqual(paint.track, paint.fill, "\(name) shows its knob as it is")
+            }
+        }
+        XCTAssertEqual(Theme.Paint(0xffffff, dark: true).track, 0xb8b8b8)
+        XCTAssertEqual(Theme.Paint(0xffd60a, dark: true).track, 0xdbb809, "a light yellow, a little darker")
+        XCTAssertEqual(Theme.Paint(0x34c759, dark: true).track, 0x34c759, "a green like iOS's own stays as it is")
+        XCTAssertEqual(Theme.Paint(0x000000, dark: true).track, Theme.Paint(0x000000, dark: true).fill)
+    }
+
     /// The colors are worked out once, when one is picked.
     @MainActor
     func testAPickChangesWhatThePagesArePaintedWith() {

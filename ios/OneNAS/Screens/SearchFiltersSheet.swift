@@ -235,7 +235,7 @@ struct SearchFiltersSheet: View {
                     // It starts out with today, or as near to it as the other day lets it
                     text.wrappedValue = on ? Dates.dayText(min(max(.now, range.lowerBound), range.upperBound)) : ""
                 }))
-                .tint(Theme.shared.fill)
+                .tint(Theme.shared.track)
                 .labelsHidden()
             }
             .frame(minHeight: 44)

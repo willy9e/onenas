@@ -114,6 +114,19 @@ final class Theme {
             (fill, ink) = isLost ? (text, Self.reads(on: shade)) : (pick, Self.reads(on: own))
         }
 
+        /// What a switch that's on has under its knob, which iOS draws in white: the fill, or where the knob
+        /// would be lost on so light a color, the first darker shade of it that the knob stands out on.
+        nonisolated var track: UInt32 {
+            let own = Self.parts(fill), knob = Self.parts(Self.white)
+            var share = 0.0, shade = own
+            // 1.9: a little less than the ready-made colors have, which stay as they are
+            while Self.contrast(shade, knob) < 1.9 {
+                share += 0.02
+                shade = own.map { ($0 * (1 - share)).rounded() }
+            }
+            return shade.reduce(0) { $0 << 8 | UInt32($1) }
+        }
+
         /// White or near-black, whichever reads better on the color.
         private nonisolated static func reads(on color: [Double]) -> UInt32 {
             contrast(color, parts(white)) >= contrast(color, parts(black)) ? white : black
@@ -152,6 +165,8 @@ final class Theme {
     /// The accent for what's filled with it: buttons, bars and badges. A color of the person's own is that
     /// very color here.
     var fill: Color { Color(light: paints.light.fill, dark: paints.dark.fill) }
+    /// The accent on a switch that's on: `fill`, but never so light that the white knob is lost on it.
+    var track: Color { Color(light: paints.light.track, dark: paints.dark.track) }
     /// What reads on top of `fill`.
     var accentInk: Color { Color(light: paints.light.ink, dark: paints.dark.ink) }
     /// The squid's three arms on the accent, left to right: see `arms(on:deep:)`.

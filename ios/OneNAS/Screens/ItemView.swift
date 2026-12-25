@@ -468,7 +468,7 @@ struct ItemView: View {
                     if coming { ProgressView().controlSize(.small) }
                 }
             }
-            .tint(Theme.shared.fill)
+            .tint(Theme.shared.track)
             .disabled(coming)
             .confirmationDialog(CopyNote.question, isPresented: $removing, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) { offline.remove(it) }

@@ -78,7 +78,7 @@ enum ReadableRoom {
 /// when it has a style of its own. A switch outside a list is given the color where it stands.
 private struct FilledSwitch: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Toggle(configuration).toggleStyle(.switch).tint(Theme.shared.fill)
+        Toggle(configuration).toggleStyle(.switch).tint(Theme.shared.track)
     }
 }
 

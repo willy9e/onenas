@@ -786,7 +786,7 @@ extension PdfTools {
                                 Text("Remember it on this iPhone (never sent anywhere except onto pages you sign)")
                                     .font(.footnote).foregroundStyle(Theme.ink)
                             }
-                            .tint(Theme.shared.fill)
+                            .tint(Theme.shared.track)
                             .accessibilityIdentifier("pdfSignRemember")
                             Flow {
                                 if saved != nil {

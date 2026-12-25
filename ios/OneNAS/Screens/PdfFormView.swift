@@ -717,7 +717,7 @@ extension PdfTools {
                     if field.isSwitch {
                         Toggle(spoken, isOn: Binding { !value.isEmpty } set: { value = $0 ? field.ticks[0].on : "" })
                             .labelsHidden()
-                            .tint(Theme.shared.fill)
+                            .tint(Theme.shared.track)
                             .accessibilityIdentifier("pdfBox-\(field.name)")
                     }
                 }
@@ -1209,7 +1209,7 @@ extension PdfTools {
                     if Self.canLock(form) {
                         Section {
                             Toggle("Lock the answers, so nobody can change them in the form", isOn: $locked)
-                                .tint(Theme.shared.fill)
+                                .tint(Theme.shared.track)
                                 .accessibilityIdentifier("pdfFormSaveLock")
                         }
                     } else {
