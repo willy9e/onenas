@@ -3,7 +3,7 @@ import type { Actions, FileVersion, Integrity, Item, VersionsSummary } from "./t
 import { $, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
 import { ago } from "./analytics";
 import { canManage } from "./browse";
-import { openPreview } from "./preview";
+import { openPreview, stillOpen } from "./preview";
 import { mayOpen } from "./router";
 import { V, yesNo } from "./settings";
 
@@ -61,7 +61,7 @@ export const actions = {
     if (!confirm("Put this version back? The file as it is now is kept as a version too, so you can undo it.")) return;
     const id = Number(el.dataset.id);
     await api(`/api/items/${id}/versions/${el.dataset.v}/restore`, { method: "POST" });
-    toast("Put back"); openPreview(id);
+    toast("Put back"); if (stillOpen(id)) await openPreview(id);
   }),
   intgRestore: el => guard(async () => {
     if (!confirm("Put back the good copy OneNAS kept? The damaged file is replaced.")) return;

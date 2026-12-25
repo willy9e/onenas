@@ -21,8 +21,10 @@ const knownRows = (it: Item) => [["Title", esc(it.title)], ["Document type", esc
   ["Document date", fmtDate(it.doc_date)], ["Ends / due", fmtDate(it.expires)], ["Category", esc(it.category)], ["Tags", esc((it.tags ?? []).join(", "))]]
   .map(([k, v]) => v ? `<div>${k}</div><div>${v}</div>` : "").join("");
 
+let asked = 0;       // goes up with each file that's asked for, and when the details are closed, as they are when a page is left
 export async function openPreview(id: number) {
-  const it = await api<Item>("/api/items/" + id);
+  const n = ++asked, it = await api<Item>("/api/items/" + id);
+  if (n !== asked) return;         // another file was opened since, or another page: this one's details would lie over it
   S.current = it;
   const pv = $("#pv");
   const file = `/api/file/${it.id}`, phone = isPhone();
@@ -111,32 +113,36 @@ async function openLocked(id: number) {
   await guard(async () => {
     const r = await api<{ words: number; copies: number }>(`/api/items/${id}/pdf-password`, { method: "POST", body: { password } });
     toast((r.words ? "Read. It's filed again in a moment." : "It opened, but there are no words in it to read.") + (r.copies ? ` Its ${r.copies === 1 ? "identical copy was" : `${r.copies} identical copies were`} read too.` : ""), 4500);
-    await openPreview(id);
+    if (stillOpen(id)) await openPreview(id);
   });
   go.forEach(b => { b.disabled = false; });
 }
+
+/** Whether these are the details on the screen. Asked once something has been done to the file: they may have been closed since, or be another file's */
+export const stillOpen = (id: number) => $("#pv").classList.contains("open") && S.current?.id === id;
 
 /** Saves edits to the open file; reopen redraws the drawer with what came back */
 export async function saveItem(patch: Partial<Record<keyof Item, unknown>>, reopen = false) {
   await guard(async () => {
     const it = await api<Item>("/api/items/" + need(S.current).id, { method: "PATCH", body: patch });
-    S.current = it; toast("Saved");
+    if (S.current?.id === it.id) S.current = it;       // not once another file is open: what's typed there would be saved to this one
+    toast("Saved");
     const old = S.byId.get(it.id); if (old) Object.assign(old, { tags: it.tags, category: it.category, summary: it.summary, title: it.title, doc_type: it.doc_type, correspondent: it.correspondent, amount: it.amount, doc_date: it.doc_date, expires: it.expires, locked: true });
     const card = $(`#results .it[data-id="${it.id}"]`); if (card && old) card.outerHTML = itemHTML(old);
-    if (reopen) { await openPreview(it.id); $("#pvtag")?.focus(); }
+    if (reopen && stillOpen(it.id)) { await openPreview(it.id); $("#pvtag")?.focus(); }
   });
 }
 
-export function closePreview() { const pv = $("#pv"); pv.classList.remove("open"); pv.setAttribute("aria-hidden", "true"); setTimeout(() => { if (!pv.classList.contains("open")) pv.innerHTML = ""; }, 250); }
+export function closePreview() { asked++; const pv = $("#pv"); pv.classList.remove("open"); pv.setAttribute("aria-hidden", "true"); setTimeout(() => { if (!pv.classList.contains("open")) pv.innerHTML = ""; }, 250); }
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   pvPlay: el => guard(() => openPlayer({ id: Number(el.dataset.id), title: el.dataset.n ?? "", at: 0, queue: [] })),
-  pdfSkip: el => guard(async () => { await api(`/api/items/${el.dataset.id}/pdf-password`, { method: "POST", body: { skip: true } }); toast("Skipped: it stays filed by its name"); await openPreview(Number(el.dataset.id)); }),
-  searchable: () => guard(async () => { await api(`/api/items/${need(S.current).id}/searchable`, { method: "POST" }); toast("Queued: it'll be a searchable PDF in a minute or two."); openPreview(need(S.current).id); }),
+  pdfSkip: el => guard(async () => { const id = Number(el.dataset.id); await api(`/api/items/${id}/pdf-password`, { method: "POST", body: { skip: true } }); toast("Skipped: it stays filed by its name"); if (stillOpen(id)) await openPreview(id); }),
+  searchable: () => guard(async () => { const id = need(S.current).id; await api(`/api/items/${id}/searchable`, { method: "POST" }); toast("Queued: it'll be a searchable PDF in a minute or two."); if (stillOpen(id)) await openPreview(id); }),
   restoreOrig: el => guard(async () => {
     if (!confirm("Put the original file back? The searchable copy goes to the Trash.")) return;
-    await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" }); toast("Original restored"); openPreview(need(S.current).id);
+    const id = need(S.current).id; await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" }); toast("Original restored"); if (stillOpen(id)) await openPreview(id);
   }),
   markSensitive: el => guard(async () => {
     const on = el.dataset.on === "1";

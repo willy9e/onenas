@@ -218,6 +218,24 @@ def test_what_a_button_brings_late_isnt_put_over_the_page_opened_since():
             assert re.search(rf"^  {act}: el => guard\(async \(\) => {{(?:(?!^  \w+: ).)*?; again\((?:id|Number\(el\.dataset\.id\))\);", src, re.S | re.M), act
 
 
+def test_whats_typed_in_a_files_details_is_saved_to_that_file():
+    """With one file's category still being saved, another file was opened. The late answer to the save made the first one the
+    open file again, under the details of the second, and the summary typed there went to the first. (Tried in a browser.)"""
+    web = _src("preview.ts")
+    save = _part(web, "export async function saveItem(", "\n}\n")
+    assert "if (S.current?.id === it.id) S.current = it;" in save and "if (reopen && stillOpen(it.id)) {" in save
+    # a file's details don't open over a page, or another file, that was opened while they were on their way
+    opened = _part(web, "export async function openPreview(", "\n}\n")
+    assert "const n = ++asked, it = await api" in opened and opened.index("if (n !== asked) return;") < opened.index("S.current = it;")
+    assert web.count("S.current = ") == 2
+    assert "export function closePreview() { asked++;" in web                 # they're closed when a page is left (main.ts)
+    # nor do they open again by themselves, once something was done to the file, when they were closed meanwhile
+    assert 'export const stillOpen = (id: number) => $("#pv").classList.contains("open") && S.current?.id === id;' in web
+    for part in (_part(web, "async function openLocked(", "\n}\n"), _part(web, "  pdfSkip:", "\n"), _part(web, "  searchable:", "\n"),
+                 _part(web, "  restoreOrig:", "  markSensitive:"), _part(_src("safety.ts"), "  verRestore:", "  intgRestore:")):
+        assert "if (stillOpen(id)) await openPreview(id);" in part and part.count("openPreview(") == 1
+
+
 def test_what_lies_over_a_page_goes_when_another_one_opens():
     """Back is how a box is closed on a phone. It opened the page before and left the box lying on top of that one: Add a
     phone, a folder to pick, the photo on the screen, a page's own options. (Tried in a browser: thirteen of thirteen stayed.)"""
