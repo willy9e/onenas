@@ -17,6 +17,9 @@ def test_nothing_is_filled_with_the_shade_for_words():
         with open(f, encoding="utf-8") as h:
             wrong += [f"{os.path.relpath(f, ROOT)}: {m[0]}" for m in re.finditer(r"background(-color)?:\s*var\(--accent\)", h.read())]
     assert wrong == []
+    # and how many files have it is written in the same ink as its name, not in gray
+    with open(os.path.join(ROOT, "app", "web", "src", "search.ts"), encoding="utf-8") as h:
+        assert """${esc(r.v)} <span${has("tag", r.v) ? "" : ' class="muted"'}>${r.n}</span></span>""" in h.read()
 
 
 def test_reviews_buttons_dont_push_the_page_wider_than_a_phone():
