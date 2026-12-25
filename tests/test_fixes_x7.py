@@ -692,10 +692,11 @@ def ai_settings(monkeypatch):
     return config
 
 
-def test_the_ai_page_is_saved_as_a_whole_or_not_at_all(cl, ai_settings):
+def test_the_ai_page_is_saved_as_a_whole_or_not_at_all(cl, ai_settings, monkeypatch):
     """A field that can't be used was a server error, after the ones before it were saved and this NAS's own AI was turned off."""
     from addon_ai import local
     from onenas import db
+    monkeypatch.setattr(local, "bring_up", lambda: None)      # looking at the page would start it, and its trouble stays for other tests
     with db.connect() as c:
         db.set_state(c, "ai_local", json.dumps({"on": True, "before": {}}))
     was = _ok(cl.get("/api/ai"))["values"]
