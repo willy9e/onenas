@@ -323,14 +323,16 @@ def _another_here(conn, away: set[str]) -> None:
     choose in Drives & folders. But it's another filesystem than on the last night: that's asked about like another place. This only
     ever asks. What tells is what's on it, so a NAS that says the wrong thing here, or nothing, does no harm."""
     from . import storage
-    now = {n: fs for d in storage.configured(conn) if (n := d["name"]) not in away and (fs := storage.filesystem(n))}
+    now = {d["name"]: storage.filesystem(d["name"]) for d in storage.configured(conn) if d["name"] not in away}
     if not now:
         return
     with conn.transaction():
         conn.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")               # a choice of volumes made this moment waits for this
         other = _others(conn)
         was = other["disks"]
-        may_be_another(conn, [n for n, fs in now.items() if was.get(n, fs) != fs and n not in other["asked"]])       # one that's asked already keeps its moment
+        # by the first of the two that's known of both nights: the UUID, or else the kernel's number
+        another = [n for n, fs in now.items() if next((a != b for a, b in zip(was.get(n, []), fs) if a and b), False)]
+        may_be_another(conn, [n for n in another if n not in other["asked"]])             # one that's asked already keeps its moment
         db.set_state(conn, "files_offsite_other", json.dumps({**_others(conn), "disks": {**was, **now}}))
 
 

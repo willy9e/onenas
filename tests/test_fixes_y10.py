@@ -7,6 +7,7 @@ import shutil
 import sys
 import threading
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -210,7 +211,7 @@ def test_a_volume_thats_new_on_the_list_is_copied_as_ever(cl, there, monkeypatch
         went, page = _night(cl)
         assert went and page["other_disk"] == [] and _of_the_disk(there) == ["Film/a.mkv", "Photos/b.jpg"]
     with db.connect() as c:
-        assert offsite_files._others(c) == {"asked": {}, "kept": {}, "disks": {}}
+        assert (o := offsite_files._others(c))["asked"] == {} == o["kept"]
     os.unlink(f"{NAS}/X15Disk/Film/a.mkv")
     assert _night(cl)[0] and _of_the_disk(there) == ["Photos/b.jpg"]
     assert [f.split("/", 2)[2] for f in there.has("files:versions")] == ["Film/a.mkv"]
@@ -379,38 +380,44 @@ def test_a_copy_that_cant_be_looked_at_is_only_added_to_and_the_others_are_copie
     assert _night(cl)[1]["other_disk"] == ["X15Disk"] and _of_the_disk(there) == sorted([*old, "New/a.txt"])
 
 
-def _at_its_place(monkeypatch, tmp_path, uuid, source="/dev/sdb1", fstype="ext4", majmin="8:17", btrfs=""):
+def _at_its_place(monkeypatch, tmp_path, uuid, number=0, source="/dev/sdb1", fstype="ext4", majmin="8:17"):
     """X15Disk as OneNAS's own container has it mounted, from the device `source`, and what the NAS says of its devices (health.sh):
-    the filesystem on that one has this UUID. None: the NAS doesn't say."""
+    the filesystem on that one has this UUID. None: the NAS doesn't say. number: the one that the kernel has for that filesystem."""
     from onenas import config, storage
-    (tmp_path / "mounts").write_text("650 600 0:52 / / rw - overlay overlay rw\n" + (
-        f"701 650 {majmin} / {os.path.realpath(config.DATA_ROOT)}/X15Disk rw,relatime - {fstype} {source} rw\n" if source else ""))
+    top, real = f"{os.path.realpath(config.DATA_ROOT)}/X15Disk", os.statvfs
+    (tmp_path / "mounts").write_text("650 600 0:52 / / rw - overlay overlay rw\n" + (f"701 650 {majmin} / {top} rw,relatime - {fstype} {source} rw\n" if source else ""))
     monkeypatch.setattr(storage, "MOUNTS", str(tmp_path / "mounts"))
+
+    def statvfs(p):
+        st = real(p)
+        return SimpleNamespace(**{k: getattr(st, k) for k in dir(st) if k.startswith("f_")} | {"f_fsid": number}) if os.path.realpath(p) == top else st
+    monkeypatch.setattr(os, "statvfs", statvfs)
     one = lambda name, kname, mm, **more: {"name": name, "kname": kname, "path": f"/dev/{kname}", "type": "disk", "size": 4_000_000_000_000, "maj:min": mm, **more}
     (tmp_path / "state" / "storage" / "lsblk.json").write_text(json.dumps({"blockdevices": [
         one("sda", "sda", "8:0", children=[one("sda1", "sda1", "8:1", uuid="the main folder's")]),
         one("sdb", "sdb", "8:16", children=[one("sdb1", "sdb1", "8:17", uuid=uuid), one("vg2-volume_2", "dm-2", "253:2", uuid=uuid)])]}))
-    (tmp_path / "state" / "storage" / "btrfs").write_text(btrfs)
 
 
-def test_another_disk_at_the_very_same_place_is_told_by_its_filesystem(cl, there, monkeypatch, tmp_path):
+@pytest.mark.parametrize("told_by", ["its UUID", "the kernel's number"])
+def test_another_disk_at_the_very_same_place_is_told_by_its_filesystem(cl, there, monkeypatch, tmp_path, told_by):
     """The disk broke, and the NAS calls the one that was put in for it /volume2 again: so there was nothing to choose in Drives &
     folders. And it had fewer files than the alarm takes for a lot at once: nobody was asked anything, and the night's copy followed the
     new disk."""
     from onenas import changes, db, scanner
+    is_now = lambda n: _at_its_place(monkeypatch, tmp_path, *((f"the UUID of disk {n}", 0) if told_by == "its UUID" else (None, n)))
     disk = _nas_with_volumes(monkeypatch, tmp_path)
     _goes_to(cl, tmp_path, "/volume2")                       # where it is already
     for i in range(150):
         _file(f"X15Disk/Film/{i:03}.mkv")
     _choose(cl, "X15Disk")
-    _at_its_place(monkeypatch, tmp_path, "the old one's")
+    is_now(1)
     with db.connect() as c:
         scanner.scan(c)
     assert _night(cl)[0]
     old = _of_the_disk(there)
     shutil.rmtree(disk.top)
     _file("X15Disk/New/a.txt")
-    _at_its_place(monkeypatch, tmp_path, "the new one's")
+    is_now(2)
     with db.connect() as c:
         scanner.scan(c)
         assert changes.watch(c) is None and changes.held(c) is None
@@ -431,20 +438,21 @@ def test_another_disk_at_the_very_same_place_is_told_by_its_filesystem(cl, there
     (tmp_path / "state" / "drives-error").write_text("invalid mount config for type bind: bind source path does not exist: /volume3")
     shutil.rmtree(disk.top)
     _file("X15Disk/Newer/b.txt")
-    _at_its_place(monkeypatch, tmp_path, "a third one's")
+    is_now(3)
     went, page = _night(cl)
     assert went and _of_the_disk(there) == ["New/a.txt", "Newer/b.txt"] and page["other_disk"] == []
 
 
 def test_the_same_disk_at_its_place_is_copied_as_ever(cl, there, monkeypatch, tmp_path):
-    """Whatever goes from it goes from its copy. A night on which the NAS doesn't say what's there is no other disk either."""
+    """Whatever goes from it goes from its copy. A night on which the NAS doesn't say what's there is no other disk either, nor is a stick
+    that came up as another device, for which the kernel has another number then."""
     disk = _nas_with_volumes(monkeypatch, tmp_path)
     _goes_to(cl, tmp_path, "/volume2")
     for i in range(12):
         _file(f"X15Disk/Photos/{i:02}.jpg")
     _choose(cl, "X15Disk")
-    for i, says in enumerate(("its own", None, "its own", "its own")):
-        _at_its_place(monkeypatch, tmp_path, says)
+    for i, says in enumerate((("its own", 7), (None, 7), ("its own", 7), ("its own", 8))):
+        _at_its_place(monkeypatch, tmp_path, *says)
         for n in range(3):
             if i:
                 os.unlink(f"{NAS}/X15Disk/Photos/{i * 3 + n:02}.jpg")
@@ -483,22 +491,23 @@ def test_a_disk_thats_asked_about_already_keeps_the_day_it_came(cl, there, monke
     went, page = _night(cl)
     assert went and page["other_disk"] == ["X15Disk"] and _of_the_disk(there) == sorted([*old, "New/a.txt"]) and os.path.isdir(there.path(night))
     with db.connect() as c:
-        assert state(c) == {"asked": {}, "kept": {"X15Disk": came}, "disks": {"X15Disk": "the new one's"}}
+        assert state(c) == {"asked": {}, "kept": {"X15Disk": came}, "disks": {"X15Disk": ["the new one's", None]}}
 
 
 def test_which_filesystem_a_volume_is(cl, monkeypatch, tmp_path):
     from onenas import storage
+    _file("X15Disk/Film/a.mkv")
     is_now = lambda *a, **k: _at_its_place(monkeypatch, tmp_path, *a, **k) or storage.filesystem("X15Disk")
-    assert is_now("0c1d") == "0c1d"
-    assert is_now("0c1d", source="/dev/root") == "0c1d"                             # by its number, where the device goes by another name
-    assert is_now("0c1d", source="/dev/mapper/vg2-volume_2", majmin="0:45", fstype="btrfs") == "0c1d"          # and by its name
-    # a volume on LVM that lsblk has no more than the name of (Synology): for btrfs the kernel says it
-    lines = "aaaa\tother\tsingle \tsda1 \t0\t0\nbbbb\t2024.10.01\tsingle dup \tdm-2 \t0\t0\n"
-    assert is_now(None, source="/dev/mapper/vg2-volume_2", majmin="0:45", fstype="btrfs", btrfs=lines) == "bbbb"
-    assert is_now(None) is None and is_now("0c1d", source="tank/films", majmin="0:60", fstype="zfs") is None
-    assert is_now("0c1d", source=None) is None                                      # nothing is mounted there
+    assert is_now("0c1d", 7) == ["0c1d", "7"]
+    assert is_now("0c1d", source="/dev/root") == ["0c1d", None]                     # by the device's number, where that goes by another name
+    assert is_now("0c1d", source="/dev/mapper/vg2-volume_2", majmin="0:45", fstype="btrfs") == ["0c1d", None]          # and by its name
+    # a volume on LVM that lsblk has no more than the name of, and a ZFS pool, which is on no device of its own
+    assert is_now(None, 7, source="/dev/mapper/vg2-volume_2", majmin="0:45", fstype="btrfs") == [None, "7"]
+    assert is_now("0c1d", 7, source="tank/films", majmin="0:60", fstype="zfs") == [None, "7"]
+    assert is_now("0c1d", source=None) == [None, None]                              # nothing is mounted there
     os.unlink(tmp_path / "state" / "storage" / "lsblk.json")                        # drive health was never on, or is older than this
-    assert storage.filesystem("X15Disk") is None
+    shutil.rmtree(f"{NAS}/X15Disk")
+    assert storage.filesystem("X15Disk") == [None, None]
 
 
 def test_another_account_cant_say_that_the_old_disks_files_may_go(cl, there, monkeypatch, tmp_path):
@@ -909,7 +918,6 @@ def test_a_link_in_a_locked_folder_is_told_by_the_folder_alone(cl, there):
 def test_an_entry_the_disk_cant_tell_about_doesnt_fail_a_night_that_went_well(cl, monkeypatch):
     """Everything was copied and read back by then. And a name from an old computer, in letters that are no text today, is one the
     page can show: sent as it is, it kept the whole page from opening."""
-    from types import SimpleNamespace
     from onenas import offsite_files
     real, at = os.scandir, os.path.realpath(f"{NAS}/X15/Docs")
 
