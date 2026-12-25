@@ -689,10 +689,10 @@ def _release(conn, note: int) -> None:
 def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], more: dict[str, Any]) -> dict[str, Any] | None:
     """Write a move down, on the disk, before anything moves. Into the Trash or out of it, what's kept goes ahead of it in the
     same moment: a note says that too, whatever happens next. None when another note spoke of one of these places. That one
-    comes first, or what's kept about its files would be taken for something long gone (follow): one that was cut short has
-    been settled now, or can't be yet (`passed`), and one that still runs has had a moment, though not after `until`. Then
-    the places have to be looked at again. A single file that's filed or renamed waits for nobody: the disk says which of
-    two was first, and when that was into a folder that has gone elsewhere right after, the note says so (_others)."""
+    comes first, or what's kept about its files would be taken for something long gone (follow), and a file would be looked for
+    in a folder that has just gone elsewhere: one that was cut short has been settled now, or can't be yet (`passed`), and one
+    that still runs has had a moment, though not after `until`, nor when it has been at it for longer than that already. Then
+    the places have to be looked at again."""
     cut = mine = None
     try:
         with conn.transaction():
@@ -703,9 +703,7 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
                     continue
                 if _hold(conn, m["id"]):
                     cut = m["id"]
-                    break
-                if what != "file":
-                    break
+                break
             else:
                 mine = conn.execute("""INSERT INTO moving (what, from_path, to_path, item_id, suggestion_id, ref, batch, target, size)
                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
@@ -721,7 +719,7 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
     if mine:
         return dict(mine)
     if cut is None:
-        if time.monotonic() > until:
+        if time.monotonic() > until or (datetime.now(timezone.utc) - m["started_at"]).total_seconds() > TURN:
             raise MoveError(BUSY)
         time.sleep(0.1)
     elif not _settle_it(conn, cut, now=True):
@@ -851,9 +849,6 @@ def _call_off(conn, m: dict[str, Any]) -> None:
         with conn.transaction():
             if known and _kept_at(conn, dst):
                 follow(conn, dst, src)
-            if known and _trashed(dst):         # what was copied for this is in the index still, also when somebody else was first and the
-                # file is elsewhere by now. Left here, it would be given to the next one of that name
-                conn.execute("DELETE FROM trash_kept k USING items i WHERE i.id = k.item_id AND i.path <> k.path AND (k.path = %s OR k.path LIKE %s)", _at_or_in(src))
             _forget(conn, m)
         if known and _trashed(dst):
             put_back(conn, src)
@@ -873,10 +868,7 @@ def _record(conn, m: dict[str, Any], again: bool = False, part: bool = False) ->
     with conn.transaction():
         # Not noted any more? The database went away meanwhile, and recover() was first. It may have seen only some of what
         # there was to see, so it's done again, but not said twice in History
-        note = conn.execute("DELETE FROM moving WHERE id = %s RETURNING to_path", (m["id"],)).fetchone()
-        gone = not note
-        if note and note["to_path"] != dst and not os.path.lexists(_full(dst)):
-            m["to_path"] = dst = note["to_path"]                # the folder it was filed into has gone elsewhere right after, with it (_others)
+        gone = not conn.execute("DELETE FROM moving WHERE id = %s RETURNING id", (m["id"],)).fetchone()
         m.update(part=part, told=gone and bool(conn.execute("SELECT 1 FROM moves WHERE from_path = %s AND to_path = %s AND moved_at >= %s",
                                                             (src, dst, m["started_at"])).fetchone()))
         if _trashed(src) and _kept_moves(m["what"], src, dst) and _kept_at(conn, src):
@@ -889,11 +881,10 @@ def _record(conn, m: dict[str, Any], again: bool = False, part: bool = False) ->
 
 
 def _others(conn, old: str, new: str) -> None:
-    """A folder has gone elsewhere, and with it what somebody else has just filed into it and not recorded yet: their note says from
-    here on where that is. This comes before anything is read from the index: a record that's being written right now is
-    waited for, and one that comes later waits for this one, and reads that note (_record)."""
+    """A folder has gone elsewhere, and with it a file whose own move into it, or within it, was cut short and can't be settled yet (_begin):
+    its note says from here on where that is."""
     inside = _at_or_in(old)[1]
-    for n in conn.execute("SELECT * FROM moving WHERE from_path LIKE %s OR to_path LIKE %s OR target LIKE %s ORDER BY id FOR UPDATE", (inside,) * 3).fetchall():
+    for n in conn.execute("SELECT * FROM moving WHERE from_path LIKE %s OR to_path LIKE %s OR target LIKE %s", (inside,) * 3).fetchall():
         for col in ("from_path", "to_path", "target"):
             # Not what's still there, or there again. And a file's row doesn't go into the Trash, so where it was is as it was
             if (n[col] or "").startswith(old + "/") and not os.path.lexists(_full(n[col])) and not (col == "from_path" and _trashed(new)):
@@ -951,7 +942,7 @@ def _undone(conn, m: dict[str, Any]) -> None:
 
 
 def _did_file(conn, m: dict[str, Any]) -> None:
-    if _trashed(m["to_path"]):                  # with the folder it had just been filed into: what's known about it is kept there
+    if _trashed(m["to_path"]):                  # with the folder it was filed into, before this could be recorded (_others): what's known about it is kept there
         conn.execute("DELETE FROM items WHERE id = %s", (m["item_id"],))
     else:
         _item_at(conn, m["item_id"], m["to_path"])
@@ -960,40 +951,43 @@ def _did_file(conn, m: dict[str, Any]) -> None:
     _add_move(conn, m)
 
 
-def move_rows(conn, old: str, new: str, stay: Iterable[int] = ()) -> int:
-    """A folder has moved: its files do in the index too, keeping their ids (and everything linked), but for those that
-    `stay`. So do those only just back from the Trash that aren't in the index again yet. How many of those there are is
-    what this returns."""
+def _rows_follow(conn, old: str, new: str, went: list[int] | None = None) -> None:
+    """The files of a folder that's elsewhere now are there in the index too, keeping their ids (and everything linked): all, or those that `went`."""
+    conn.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now(), updated_at = now() WHERE path LIKE %s AND (%s::bigint[] IS NULL OR id = ANY(%s))",
+                 (new, len(old) + 1, _at_or_in(old)[1], went, went))
+
+
+def move_rows(conn, old: str, new: str) -> int:
+    """A folder has another name since a backup (movein.folder): its files go by that in the index. So do those only just back from the
+    Trash that aren't in there again yet, how many this returns, and what was being moved in the middle of that backup."""
     waiting = follow(conn, old, new)
-    conn.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now(), updated_at = now() WHERE path LIKE %s AND id <> ALL(%s)",
-                 (new, len(old) + 1, _at_or_in(old)[1], list(stay)))
+    _rows_follow(conn, old, new)
+    for col in ("from_path", "to_path", "target"):
+        conn.execute(f"UPDATE moving SET {col} = %s || substr({col}, %s) WHERE {col} = %s OR {col} LIKE %s", (new, len(old) + 1, *_at_or_in(old)))
     return waiting
 
 
-def notes_follow(conn, old: str, new: str) -> None:
-    """What was moved in the middle of a backup is noted by the names of the old NAS: those follow like the index's (movein.folder)."""
-    for col in ("from_path", "to_path", "target"):
-        conn.execute(f"UPDATE moving SET {col} = %s || substr({col}, %s) WHERE {col} = %s OR {col} LIKE %s", (new, len(old) + 1, *_at_or_in(old)))
-
-
-def _stay(conn, m: dict[str, Any]) -> list[int]:
-    """The rows of the files in a folder that are still where it was, although it went to another drive: what came into it
-    while it was copied. When only a `part` of the originals had gone, also those whose original is there."""
+def _went(conn, m: dict[str, Any]) -> list[int]:
+    """The rows of what went: of a file, or of those in a folder. Not of the files that are where the folder was: what came into it
+    while it was copied to another drive, or into one that was made by its name right after it had gone. When only a `part`
+    of the originals had gone, also not of those whose original is there. This is looked at once, and the record changes
+    these rows and no others."""
     old, new = m["from_path"], m["to_path"]
-    if not os.path.lexists(_full(old)):
-        return []
-    here, there = (lambda p: os.path.lexists(_full(p))), (lambda p: os.path.lexists(_full(new + p[len(old):])))
-    return [r["id"] for r in conn.execute("SELECT id, path FROM items WHERE path LIKE %s", (_at_or_in(old)[1],)).fetchall()
-            if here(r["path"]) and (m["part"] or not there(r["path"]))]
+    rows = conn.execute("SELECT id, path FROM items WHERE path = %s OR path LIKE %s", _at_or_in(old)).fetchall()
+    if os.path.lexists(_full(old)):
+        here, there = (lambda p: os.path.lexists(_full(p))), (lambda p: os.path.lexists(_full(new + p[len(old):])))
+        rows = [r for r in rows if r["path"] == old or not here(r["path"]) or there(r["path"]) and not m["part"]]
+    return [r["id"] for r in rows]
 
 
 def _did_folder(conn, m: dict[str, Any]) -> None:
     old, new = m["from_path"], m["to_path"]
-    stay = _stay(conn, m)
+    m["back"] = follow(conn, old, new)          # first: one that's being put back into the index right now is waited for with that
+    went = _went(conn, m)
     # A scan may have met the files at the new place already
-    conn.execute("DELETE FROM items d WHERE d.path LIKE %s AND EXISTS (SELECT 1 FROM items i WHERE i.path = %s || substr(d.path, %s) AND i.id <> ALL(%s))",
-                 (_at_or_in(new)[1], old, len(new) + 1, stay))
-    m["back"] = move_rows(conn, old, new, stay)
+    conn.execute("DELETE FROM items d WHERE d.path LIKE %s AND EXISTS (SELECT 1 FROM items i WHERE i.path = %s || substr(d.path, %s) AND i.id = ANY(%s))",
+                 (_at_or_in(new)[1], old, len(new) + 1, went))
+    _rows_follow(conn, old, new, went)
 
 
 def _did_home(conn, m: dict[str, Any]) -> None:
@@ -1009,16 +1003,15 @@ def _home_done(conn, m: dict[str, Any]) -> None:
 
 
 def _unlist(conn, m: dict[str, Any]) -> None:
-    """What was there, a file or a folder with all that's in it, is in the Trash now, where nothing is listed: its rows go.
-    What was known about it is kept (keep). Not those of files that stayed, nor of one that somebody else had just moved out
-    of there: that one's own record comes next."""
+    """What was there, a file or a folder with all that's in it, is in the Trash now, where nothing is listed: the rows of what
+    `_went` go, and what was known about it is kept (keep). But for a file whose own move out of the folder was cut short and can't
+    be settled yet: that's recorded then."""
     old, new = m["from_path"], m["to_path"]
     out = conn.execute("SELECT i.id, i.path FROM items i JOIN moving n ON n.from_path = i.path WHERE i.path = %s OR i.path LIKE %s", _at_or_in(old)).fetchall()
-    stay = _stay(conn, m) + [r["id"] for r in out if not os.path.lexists(_full(new + r["path"][len(old):]))]
-    conn.execute("DELETE FROM items WHERE (path = %s OR path LIKE %s) AND id <> ALL(%s)", (*_at_or_in(old), stay))
-    if stay:                                    # what's kept about those is about nothing in there
-        with suppress(psycopg.Error), conn.transaction():
-            conn.execute("DELETE FROM trash_kept WHERE item_id = ANY(%s) AND (path = %s OR path LIKE %s)", (stay, *_at_or_in(m["to_path"])))
+    went = list({*_went(conn, m)} - {r["id"] for r in out if not os.path.lexists(_full(new + r["path"][len(old):]))})
+    with suppress(psycopg.Error), conn.transaction():           # all of them were kept before it went: what's still on the list is about nothing in there
+        conn.execute("DELETE FROM trash_kept k USING items i WHERE i.id = k.item_id AND (k.path = %s OR k.path LIKE %s) AND i.id <> ALL(%s)", (*_at_or_in(new), went))
+    conn.execute("DELETE FROM items WHERE (path = %s OR path LIKE %s) AND id = ANY(%s)", (*_at_or_in(old), went))
 
 
 def _did_trash(conn, m: dict[str, Any]) -> None:
@@ -1368,8 +1361,9 @@ def _approve(conn, suggestion_id, to_path):
     try:
         return move(conn, s["from_path"], target, item_id=s["item_id"], suggestion_id=suggestion_id)
     except Exception as e:
-        conn.execute("UPDATE suggestions SET status='failed', error=%s, decided_at=now() WHERE id=%s AND status='pending'",
-                     (str(e)[:500], suggestion_id))
+        if str(e) != BUSY:                      # that's no reason not to be asked again
+            conn.execute("UPDATE suggestions SET status='failed', error=%s, decided_at=now() WHERE id=%s AND status='pending'",
+                         (str(e)[:500], suggestion_id))
         raise
 
 

@@ -299,9 +299,11 @@ def auto_file(conn):
     # there to be asked about ("Ask me first, in Review"), and with all its certainty it would be carried out unasked.
     rows = [r for r in rows if not (r["reason"] or "").startswith("Automation: ")]
     # One from before such places were left out waits for somebody's yes or no in Review. A rule's says in its reason
-    # that it's theirs. And one to a drive that isn't connected waits for that, without holding up the others.
+    # that it's theirs. And one to a drive that isn't connected waits for that, as one to a folder that's just going
+    # elsewhere does, without holding up the others.
+    moving = organize.noted(conn)
     rows = list(itertools.islice((r for r in rows if organize.allowed(
-        conn, r["from_path"], r["to_path"], by_rule=(r["reason"] or "").startswith("Rule: ")) and not storage.away(conn, r["to_path"])), 50))
+        conn, r["from_path"], r["to_path"], by_rule=(r["reason"] or "").startswith("Rule: ")) and not moving(r["to_path"]) and not storage.away(conn, r["to_path"])), 50))
     n = 0
     for r in rows:
         try:
