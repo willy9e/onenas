@@ -104,11 +104,19 @@ def passports(c, trip: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _seen() -> tuple[str, list[Any]]:
+    """SQL (over travel_bookings b) for the bookings there are for this account: not one of a document that is in
+    somebody else's private folder."""
+    sc, sp = accounts.scope_sql("i.path")
+    return (f" AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id = b.item_id AND NOT (true{sc}))", sp) if sc else ("", [])
+
+
 @router.get("/api/trips")
 def trips():
+    sc, sp = _seen()
     with db.connect() as c:
-        rows = c.execute("""SELECT t.*, count(b.id) AS bookings FROM travel_trips t LEFT JOIN travel_bookings b ON b.trip_id = t.id
-                            GROUP BY t.id ORDER BY (t.ends IS NOT NULL AND t.ends < current_date), t.starts NULLS LAST, t.id""").fetchall()
+        rows = c.execute(f"""SELECT t.*, count(b.id) AS bookings FROM travel_trips t LEFT JOIN travel_bookings b ON b.trip_id = t.id{sc}
+                             GROUP BY t.id ORDER BY (t.ends IS NOT NULL AND t.ends < current_date), t.starts NULLS LAST, t.id""", sp).fetchall()
         for t in rows:
             t["passport_problems"] = sum(1 for p in passports(c, t) if p["state"] in ("expired", "short"))
             t["past"] = bool(t["ends"] and t["ends"] < date.today())
@@ -144,11 +152,11 @@ def delete_trip(tid: int):
 
 @router.get("/api/trips/{tid}")
 def trip_page(tid: int):
+    sc, sp = _seen()
     with db.connect() as c:
         t = _trip(c, tid)
-        rows = c.execute("""SELECT b.*, i.path, i.name AS file_name FROM travel_bookings b LEFT JOIN items i ON i.id = b.item_id
-                            WHERE b.trip_id = %s ORDER BY b.on_date NULLS LAST, b.id""", (tid,)).fetchall()
-        rows = [r for r in rows if r["path"] is None or accounts.in_scope(r["path"])]
+        rows = c.execute(f"""SELECT b.*, d.path, d.name AS file_name FROM travel_bookings b LEFT JOIN items d ON d.id = b.item_id
+                             WHERE b.trip_id = %s{sc} ORDER BY b.on_date NULLS LAST, b.id""", (tid, *sp)).fetchall()
         groups = [{"kind": k, "label": lbl, "bookings": [r for r in rows if r["kind"] == k]} for k, lbl, _ in KINDS]
         return {"trip": t, "groups": [g for g in groups if g["bookings"]], "kinds": [{"kind": k, "label": lbl} for k, lbl, _ in KINDS],
                 "passports": passports(c, t), "family": _has(c, "family_people")}
@@ -218,8 +226,9 @@ def edit_booking(bid: int, body: dict = Body(...)):
     for k, n in (("title", 200), ("confirmation", 60), ("notes", 2000)):
         if k in body:
             v[k] = text(body.get(k), n)
+    sc, sp = _seen()
     with db.connect() as c:
-        r = c.execute(f"UPDATE travel_bookings SET {', '.join(f'{k} = %s' for k in v)} WHERE id = %s RETURNING *", (*v.values(), bid)).fetchone() if v else None
+        r = c.execute(f"UPDATE travel_bookings b SET {', '.join(f'{k} = %s' for k in v)} WHERE id = %s{sc} RETURNING *", (*v.values(), bid, *sp)).fetchone() if v else None
     if not r:
         raise HTTPException(404, "No such booking")
     return r
@@ -227,8 +236,9 @@ def edit_booking(bid: int, body: dict = Body(...)):
 
 @router.delete("/api/trip-bookings/{bid}")
 def delete_booking(bid: int):
+    sc, sp = _seen()
     with db.connect() as c:
-        c.execute("DELETE FROM travel_bookings WHERE id = %s", (bid,))
+        c.execute(f"DELETE FROM travel_bookings b WHERE id = %s{sc}", (bid, *sp))
     return {"ok": True}
 
 

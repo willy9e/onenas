@@ -199,3 +199,30 @@ def test_add_ons_hand_out_no_picture_the_account_hides(cl):
     assert "safe.jpg" not in hers.get("/api/inventory/export.csv").text
     # the thing keeps its files, whoever changes something else about it
     assert cl.get("/api/inventory").json()["items"][0]["files"] == [lamp, safe]
+
+
+# ---------------------------------------------------------------- by its number
+def test_a_trips_booking_of_a_private_document_is_its_owners_only(cl):
+    """The trip's page leaves it out for everybody else. The list of trips counted it all the same, and by its number
+    another account could change it, was told what it's called as it did, or take it off."""
+    client(addons=("travel",))
+    _account(cl, "Ann"), _account(cl, "Bob")
+    ann, bob = _signin("Ann"), _signin("Bob")
+    ticket = _file("Users/Ann/ticket.pdf", title="Surprise for Bob")
+    tid = ann.post("/api/trips", json={"name": "Lisbon"}).json()["id"]
+    hers = ann.post(f"/api/trips/{tid}/bookings", json={"kind": "flight", "item_id": ticket}).json()["id"]
+    both = bob.post(f"/api/trips/{tid}/bookings", json={"title": "Hotel"}).json()["id"]
+
+    def booked(who):
+        page = who.get(f"/api/trips/{tid}").json()
+        return who.get("/api/trips").json()[0]["bookings"], sorted(b["title"] for g in page["groups"] for b in g["bookings"])
+    assert booked(cl) == booked(ann) == (2, ["Hotel", "Surprise for Bob"]) and booked(bob) == (1, ["Hotel"])
+    never = bob.put("/api/trip-bookings/987654", json={"notes": "x"})
+    r = bob.put(f"/api/trip-bookings/{hers}", json={"notes": "x"})
+    assert (r.status_code, r.text) == (never.status_code, never.text) == (404, never.text)
+    assert bob.delete(f"/api/trip-bookings/{hers}").json() == bob.delete("/api/trip-bookings/987654").json()
+    assert booked(ann) == (2, ["Hotel", "Surprise for Bob"])
+    assert bob.put(f"/api/trip-bookings/{both}", json={"title": "Pension"}).json()["title"] == "Pension"
+    assert ann.put(f"/api/trip-bookings/{hers}", json={"title": "Flight"}).json()["title"] == "Flight"
+    assert ann.delete(f"/api/trip-bookings/{hers}").status_code == bob.delete(f"/api/trip-bookings/{both}").status_code == 200
+    assert booked(cl) == (0, [])
