@@ -14,6 +14,7 @@ from .. import (
     backups,
     config,
     db,
+    doctypes,
     addons,
     notify,
     thumbs,
@@ -135,7 +136,7 @@ def get_config():
         latest, waiting, held = "", False, None
     return {"update_available": bool(updates.ver(latest) and updates.ver(latest) > updates.ver(__version__)),
             "update_latest": latest,"version": __version__, "setup_done": config.SETUP_DONE, "has_password": bool(config.AUTH["hash"]),
-            "doc_types": config.DOC_TYPES, "vision_mode": config.VISION_MODE,
+            "doc_types": config.DOC_TYPES, "doc_type_groups": doctypes.grouped(), "vision_mode": config.VISION_MODE,
             "categories": config.CATEGORIES,
             "immich": immich.enabled(), "immich_url": config.IMMICH_PUBLIC_URL, "media_tabs": config.MEDIA_TABS, "music_menu": config.MUSIC_MENU, "library_menu": config.LIBRARY_MENU, "pictures": config.PICTURE_SEARCH,
             "move_waiting": waiting, "hold": bool(held),
@@ -207,7 +208,8 @@ def stats():
         missing = c.execute(only + "SELECT count(*) AS n FROM items WHERE status='done' AND doc_type IS NULL AND "
                             "kind IN ('pdf','document','spreadsheet','presentation','email')", sp
                             ).fetchone()["n"]
-    return {"due_30": due, "due_counts": {"month": dues["month"], "week": dues["week"], "overdue": dues["overdue"]}, "missing_details": missing, "status": status, "categories": cats, "kinds": kinds, "totals": totals, "pending": pending,
+        uncategorized = c.execute(only + "SELECT count(*) AS n FROM items WHERE status='done' AND NOT locked AND doc_type = 'other'", sp).fetchone()["n"]
+    return {"due_30": due, "due_counts": {"month": dues["month"], "week": dues["week"], "overdue": dues["overdue"]}, "missing_details": missing, "uncategorized": uncategorized, "status": status, "categories": cats, "kinds": kinds, "totals": totals, "pending": pending,
             "errors": errors, "state": st, "categories_all": config.CATEGORIES,
             "immich": immich.enabled()}
 

@@ -60,6 +60,7 @@ class _ItemFields(TypedDict, total=False):
     suggestion: Suggestion | None
     has_thumb: bool
     versions: int                   # earlier versions kept (a file's details)
+    shipping: "ShippingInfo | None"  # the package a label or paper is about (shipping.py)
     damaged: bool                   # the bit-rot check found it changed without being saved
     bucket: str                     # a property's page: which bucket it went in
     # music
@@ -101,6 +102,26 @@ class Due(_ItemFields):
     file_id: NotRequired[int | None]
     link: NotRequired[str]             # where an add-on's entry opens (#/inventory)
     icon: NotRequired[str]
+
+
+class Address(TypedDict, total=False):
+    """A postal address read off a label; what it doesn't say is left out."""
+    name: str
+    company: str
+    street: str
+    city: str
+    state: str
+    zip: str
+    country: str
+
+
+# The package a file is about: its label, or a paper that mentions its tracking number (shipping.py)
+ShippingInfo = TypedDict("ShippingInfo", {
+    "carrier": str, "carrier_name": str, "number": str, "url": str | None,      # url: the carrier's page for this number
+    "direct": bool,                 # false: the page is 17TRACK's, for a carrier without one that takes a number
+    "label": bool, "direction": str,                                            # direction: "sent", "received" or ""
+    "service": NotRequired[str], "weight": NotRequired[str], "postage": NotRequired[float], "shipped": NotRequired[ISODate],
+    "from": NotRequired[Address], "to": NotRequired[Address]})
 
 
 class Copy(TypedDict):
@@ -490,6 +511,7 @@ class Stats(TypedDict):
     due_30: int
     due_counts: dict[str, int]       # Coming up in the next month, week, and overdue
     missing_details: int
+    uncategorized: int               # read, but of no document type that's on the list
 
 
 class MailImport(TypedDict):

@@ -212,7 +212,7 @@ def receipt_candidates(conn, t, limit=8) -> list[dict[str, Any]]:
     rows = conn.execute(f"""SELECT id, path, name, title, correspondent, amount, doc_date, ext, kind FROM items
                            WHERE amount IS NOT NULL AND abs(amount - %s) < 0.005
                              AND doc_date BETWEEN %s::date - 10 AND %s::date + 5
-                             AND coalesce(doc_type, '') <> 'statement' AND coalesce(ext, '') <> ALL(%s)
+                             AND coalesce(doc_type, '') NOT IN ('statement', 'investment', 'payroll') AND coalesce(ext, '') <> ALL(%s)
                              AND NOT EXISTS (SELECT 1 FROM bank_txns o WHERE o.receipt_id = items.id AND o.id <> %s){sc}
                            LIMIT 40""", (amt, t["posted"], t["posted"], list(BANK_EXT) + [".csv"], t["id"], *sp)).fetchall()
     words = set(payee_key(t["payee"]).split())

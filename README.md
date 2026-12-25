@@ -39,7 +39,7 @@ notification service.
 
 **Add-ons** add pages for particular jobs, only if you want them (**Add-ons** in the menu, or
 during setup): Rentals, Taxes, Household, Vehicles, Subscriptions, Small business, Family & pets,
-Recipes, Emergency binder, Travel, Resumes, Remote access and AI. See [Add-ons](#add-ons).
+Recipes, Emergency binder, Travel, Resumes, Shipping, Remote access and AI. See [Add-ons](#add-ons).
 
 ## What you need
 
@@ -308,6 +308,7 @@ OneNAS's core is what everyone needs. Add-ons add pages for particular jobs; add
 | Recipes | Recipes read from documents and photos (by their Ingredients and Directions headings), searchable by ingredient, with a week's meal plan and one shopping list. |
 | Emergency binder | Who to call, where things are, which accounts exist and where their sign-ins are kept (it refuses passwords), insurance, medical and wishes, with the key documents (it suggests wills, policies, deeds and titles). Pulls in Family & pets and Household when you have them. Print it, or save it into an `Emergency binder` folder, with copies of its documents, to share with a share link. |
 | Resumes | Every resume, CV and cover letter on the NAS by person, newest first with the current one marked; what changed between two versions; a check of a resume against a pasted job posting (which of its key terms it has and misses); and your applications (company, role, status, what you sent), with follow-ups and interviews in Coming up. |
+| Shipping | Every package from the labels on the NAS: sent and received by year, a Track button that opens the carrier's own page with the number filled in, an address book made from the labels, and a spreadsheet. |
 | Travel | Trips with their bookings, found among the confirmations, tickets and itineraries on the NAS, and a check that each traveler's passport is valid for 6 months after the trip (from Family & pets, or a passport document). Trips and passport problems show in Coming up. |
 
 An add-on is downloaded from the same GitHub repository and version as OneNAS itself (the

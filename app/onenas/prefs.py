@@ -141,7 +141,7 @@ SPEC: dict[str, tuple[str, Any, Any]] = {
     "ui.shortcuts": ("bool", True, None),
     "ui.tips": ("bool", True, None),
     "tips.seen": ("list", [], 60),
-    # ---- your details, for filling in PDF forms
+    # ---- your details, for filling in PDF forms and telling packages you sent from ones you got
     "me.name": ("str", "", 120),
     "me.email": ("str", "", 120),
     "me.phone": ("str", "", 40),
@@ -149,6 +149,7 @@ SPEC: dict[str, tuple[str, Any, Any]] = {
     "me.city": ("str", "", 80),
     "me.state": ("str", "", 40),
     "me.zip": ("str", "", 20),
+    "me.addresses": ("list", [], 30),
 }
 # What the owner can lock for another account
 LOCKABLE = ("menu.hidden", "photos.sensitive")

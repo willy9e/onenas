@@ -25,6 +25,8 @@ WINDOWS_SYSTEM = {"Windows", "Program Files", "Program Files (x86)", "ProgramDat
 # Made by one kind of program, and never a name for one's own folder
 PROGRAM_DIRS = {"site-packages", "DerivedData", "bower_components", "__MACOSX", "GPUCache", "Code Cache", "CacheStorage", "ShaderCache", "GrShaderCache",
                 "IndexedDB", "blob_storage"}
+# What a NAS's own system keeps at the top of a drive (UGREEN's UGOS, Synology's DSM, QNAP). Never @home: that's people's
+NAS_SYSTEM = re.compile(r"ugos[-_.].+|@(?:docker|app\w*|tmp|database|config\w*|sys\w*|snapshots?|recently-snapshot|recycle|s2s|sharesnap|sharebin)|#snapshot|lost\+found", re.I)
 PERSONAL_DIRS = {"documents", "desktop", "downloads", "pictures", "photos", "movies", "music", "videos"}
 COMPOSE = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}
 # Half-finished copies and downloads, locks, databases' side files
@@ -54,8 +56,11 @@ def folder(name: str, dirs: set[str], files: list[str], top: bool = False) -> tu
     return "", ""
 
 
-def child(name: str, siblings: set[str]) -> str:
-    """Why the folder `name` is left out, going by its name and what's beside it, or ""."""
+def child(name: str, siblings: set[str], top: bool = False) -> str:
+    """Why the folder `name` is left out, going by its name and what's beside it, or "". top: it's at the top of
+    the main folder or of a volume."""
+    if top and NAS_SYSTEM.fullmatch(name):
+        return "The NAS's own system"
     if name.startswith("."):
         return "Hidden: programs' settings"
     if name in PROGRAM_DIRS:
@@ -102,9 +107,9 @@ class Sorter:
         the folders in it, also ones already left out for another reason (a .git says it's someone's code)."""
         if self._kept(rel):
             return dirs, files
-        how, beside = self._how.pop(rel, ""), there or set(dirs)
+        how, beside, top = self._how.pop(rel, ""), there or set(dirs), not rel or rel in self.volumes
         if not how:
-            why, how = folder(rel.rpartition("/")[2], beside, files, top=not rel or rel in self.volumes)
+            why, how = folder(rel.rpartition("/")[2], beside, files, top=top)
             if how:
                 self._note(rel, why)
         under = rel + "/" if rel else ""
@@ -119,7 +124,7 @@ class Sorter:
             return go, []
         go = []
         for d in dirs:
-            why = child(d, beside)
+            why = child(d, beside, top)
             if why and not self._kept(under + d):
                 self._note(under + d, why)
                 if not self._leads(under + d):

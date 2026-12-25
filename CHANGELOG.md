@@ -5,6 +5,22 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.25.0 - 2026-12-25
+
+### Added
+- 44 more document types, so far fewer files end up under "other": business filings, court papers, wills, deeds,
+  permits, loans, pay stubs, quotes, vital records, vehicle papers, travel, school, research, photos and
+  more. Search and a file's details list them under headings. The AI is told what belongs in each, and when it
+  can't say, OneNAS's own rules get a turn. "other" now reads "Uncategorized", as it never was about the file format.
+- Status → Key details can sort the files without a document type again. Nothing is sorted again until you press
+  it, and files you've edited keep what you gave them.
+
+### Changed
+- Files read from now on: pay stubs are "payroll" and brokerage and retirement statements "investment" (both were
+  "statement"); birth certificates are "vital record" and car titles "vehicle" (both were "id").
+
+## 0.24.0 - 2026-12-25
+
 ### Added
 - Install OneNAS by pasting one YAML file into your NAS's Docker app (UGREEN, Synology, Portainer…), without
   SSH: `onenas-install.yml`, explained in the README under Install.
@@ -13,8 +29,20 @@ to setup or data, MINOR for new features, PATCH for fixes.
   look through a whole recycle folder and open what's in it. Nothing can be put back or emptied from there.
   Only the owner sees it, and files that were in a locked folder aren't shown. The list fills in at the next
   measurement.
+- Shipping labels are recognized: UPS, FedEx, USPS, DHL, Amazon, Canada Post, Royal Mail, DPD, GLS and about
+  thirty more. A label gets a clear title, who it's from and to, its tracking number, and tags for the carrier
+  and the addresses. Labels already on the NAS are gone over once; details you edited yourself stay.
+- **Track package** in a file's panel opens the carrier's own tracking page with the number filled in, also for
+  numbers read from scans and photos. OneNAS itself doesn't contact the carrier.
+- A **Shipping** add-on: what you sent and received by year, an address book made from the labels, tracking
+  numbers you paste in, and a spreadsheet. Small business shows the year's packages too.
+- Settings → Pages → Your details and addresses takes more than one address, so OneNAS can tell what you sent
+  from what you received.
 
 ### Fixed
+- The NAS's own system folders at the top of a drive (`ugos-…`, `@docker`, `@appstore` and the like) stay out of
+  the index too. `@home`, where people's files are, stays in.
+- Pages scanned or printed sideways, and photos stored sideways, are turned before their text is read.
 - `install.sh` no longer ends with an error, after installing fine, on systems whose `hostname` can't list
   addresses.
 
