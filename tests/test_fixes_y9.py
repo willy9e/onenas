@@ -184,9 +184,9 @@ def test_undoing_a_put_back_shows_the_move_that_is(cl):
     now, _ = _history(cl)
     assert [m["id"] for m in now[1:]] == [m["id"] for m in had] and now[1]["undone_at"] and not now[0]["undone_at"]
     assert (now[0]["from_path"], now[0]["to_path"]) == ("Y9/Docs/a.txt", said["path"]) and said["path"].startswith("_to_delete/")
-    # and by where it went the page knows that there's a row it hasn't got
+    # and by where it went the page knows that there's a row it hasn't got: pathText has another name only for what's in the Trash
     one = _between(_page("status.ts"), "  undo: el =>", "\n  }),")
-    assert 'if (here() && r.path.startsWith("_to_delete/")) await viewHistory();' in one
+    assert "if (here() && pathText(r.path) !== r.path) await viewHistory();" in one
 
 
 # ---------------------------------------------------------------- Duplicates: the folders that never count

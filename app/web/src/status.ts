@@ -186,7 +186,7 @@ export const actions = {
     const here = onPage("history"), r = await api<{ path: string }>(`/api/moves/${el.dataset.id}/undo`, { method: "POST" });
     toast("Undone"); historyUndone(m => m.id === Number(el.dataset.id), here);
     // What had been put back from the Trash went there again, which is a move of its own with its own Undo: the newest row, and not on the page yet
-    if (here() && r.path.startsWith("_to_delete/")) await viewHistory();
+    if (here() && pathText(r.path) !== r.path) await viewHistory();
   }),
   historyOlder: el => guard(async () => { el.disabled = true; try { await historyPart(true); } finally { el.disabled = false; } }),
 } satisfies Actions;
