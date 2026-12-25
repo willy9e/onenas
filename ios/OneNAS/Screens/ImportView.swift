@@ -332,9 +332,9 @@ struct ImportView: View {
     private var whereItGoes: some View {
         TitledCard(title: "Where everything goes") {
             Upkeep.Lines {
-                place("photo.on.rectangle", "Photos and videos", "Photos/Imported/Google or …/iCloud, in a folder per year and month, with the date each was taken (from Google's and Apple's own records, then the photo itself).")
+                place("photo.on.rectangle", "Photos and videos", "Photos/Imported/Google or …/iCloud, in a folder per year and month, with the date each was taken (from Google's and Apple's own records, then the photo or video itself).")
                 place("folder", "Google Drive and iCloud Drive", "Imports, as they were organized there.")
-                place("tray.full", "Everything else", "Mail, Keep, Contacts and the rest go to Imports too, in a folder each.")
+                place("tray.full", "Everything else", "Imports too, in a folder each: Google Mail, Google Keep, Google Contacts and so on, and iCloud for Apple's. Google's own records of the photos and albums are left out.")
                 place("doc.on.doc", "What's already on the NAS", "Skipped. Importing again, or albums that repeat a photo, add nothing twice.")
                 place("shippingbox", "The exports themselves", "They stay where they are: delete them when you're happy.")
             }
