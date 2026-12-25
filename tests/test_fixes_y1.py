@@ -424,3 +424,36 @@ def test_live_photos_marked_before_get_their_video_marked_once(cl):
         c.execute("UPDATE items SET sensitive = false, sensitive_by = 'ai' WHERE id = %s", (by_hand[1],))
     db.init()
     assert _marks(by_hand[1], by_ai[1]) == [(False, "ai"), (False, "you")]
+
+
+# ---------------------------------------------------------------- the list of rules
+def test_the_list_of_rules_leaves_out_one_that_files_from_a_folder_the_account_cant_see(cl):
+    """A rule that files INTO a folder an account can't see was left out of its list. One that files what is IN such a
+    folder was listed: Review's "Always file files like this" names it by that folder, "Users/Dad/Clinic letters →
+    Bills", and matches on the folder's path."""
+    _account(cl, "Mom")
+    _account(cl, "Dad")
+    _folder("Bills")
+    _folder("Vault/Papers")
+    assert cl.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    sid = _suggest(_file("Users/Dad/Clinic letters/result.pdf", b"%PDF-1.7"), "Bills/result.pdf")
+    made = cl.post(f"/api/suggestions/{sid}/rule", json={})
+    assert made.status_code == 200, made.text[:300]
+
+    def rule(name, pattern, field="path", how="contains"):
+        r = cl.post("/api/rules", json={"name": name, "field": field, "match_type": how, "pattern": pattern, "add_tags": ["seen"]})
+        assert r.status_code == 200, r.text[:300]
+    rule("Clinic", "Users/Dad/Clinic")                          # typed in Rules, without the / at its end
+    rule("Dad's", "^Users/Dad/", how="regex")
+    rule("Locked papers", "Vault/Papers/")
+    rule("Receipts", "receipts")                                # a word that's looked for in the path
+    rule("Mom's own", "Users/Mom/Scans/")
+    rule("Acme", "Acme", field="any")                           # rules on words
+    rule("Letters", "Users/Dad/Clinic letters", field="text")   # the words in a file, whatever they look like
+    rule("PDFs", "pdf", how="ext")
+    names = lambda who: sorted(r["name"] for r in who.get("/api/rules").json())
+    plain = ["Acme", "Letters", "PDFs", "Receipts"]
+    private = ["Clinic", "Dad's", "Users/Dad/Clinic letters → Bills"]
+    assert names(_signin("Mom")) == sorted([*plain, "Mom's own"])
+    assert names(_signin("Dad")) == sorted([*plain, *private])
+    assert names(cl) == sorted([*plain, *private, "Locked papers", "Mom's own"])

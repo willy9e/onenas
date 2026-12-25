@@ -69,13 +69,21 @@ def check_folder(folder):
     files._not_ours(posixpath.join(folder, "x"))            # a file in it
 
 
+def _from(r):
+    """The folder a rule files from, when it matches on one: "Users/Dad/Clinic letters/", as Review's "Always file files
+    like this" writes it, or as it was typed in Rules, a regex's ^ before it. "" for a rule on words."""
+    on_folder = r["field"] == "path" and r["match_type"] != "ext"
+    return r["pattern"].lstrip("^").strip("/") if on_folder else ""
+
+
 @router.get("/api/rules")
 def list_rules():
     with conn() as c:
         # A rule names the folder it files into. One that isn't there for this account, being locked or somebody
-        # else's own, isn't told by this list either.
+        # else's own, isn't told by this list either. Nor is the folder a rule files from: it's the rule's pattern,
+        # and the one made from Review has it in its name too.
         sees = accounts.sight(c)
-        return [r for r in c.execute("SELECT * FROM rules ORDER BY priority, id") if sees(r["target_folder"])]
+        return [r for r in c.execute("SELECT * FROM rules ORDER BY priority, id") if sees(r["target_folder"], _from(r))]
 
 
 @router.post("/api/rules")
