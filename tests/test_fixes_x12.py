@@ -659,6 +659,58 @@ def test_a_database_thats_away_for_a_moment_ends_no_loop(restarting, monkeypatch
     assert len(began) == 2 and began[0].closed
 
 
+def _cut_everybody_off():
+    from onenas import db
+    with db._open() as c:
+        c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database()")
+
+
+def _until_the_second_wait(monkeypatch, mod, seconds):
+    waits = []
+
+    def sleep(s):
+        waits.append(s)
+        if waits.count(seconds) == 2:
+            raise _Enough
+    monkeypatch.setattr(mod.time, "sleep", sleep)
+
+
+def test_a_cloud_copy_the_database_cut_short_isnt_shown_as_running(restarting, nas, monkeypatch):
+    """A first copy takes hours, and OneNAS's database can be restarted in the middle of it. The page said "Copying…" until
+    the next copy was through, with Copy now dimmed all that time."""
+    from onenas import cloud, intake
+    _add(nas, "Photos", "p")
+    shown = lambda: nas.get("/api/connections").json()["cloud_running"]
+
+    def rclone(args, conf, timeout):
+        assert shown() is True
+        _cut_everybody_off()
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(cloud, "_rclone", rclone)
+    _until_the_second_wait(monkeypatch, intake, 60)
+    with pytest.raises(_Enough):
+        intake.cloud_loop()
+    assert shown() is False
+
+
+def test_nor_a_measurement_of_the_whole_volume(restarting, nas, monkeypatch):
+    """One that was asked for on the Analytics page: the next one by itself can be a day away."""
+    from onenas import analytics, config, db, worker
+    shown = lambda: nas.get("/api/analytics").json()["running"]
+
+    def walk(self, in_home):
+        assert shown() is True
+        _cut_everybody_off()
+    monkeypatch.setattr(config, "VOLUME_SCAN", False)
+    monkeypatch.setattr(analytics.Walk, "walk", walk)
+    with db._open() as c:
+        db.set_state(c, "analytics_requested", "1")
+    _until_the_second_wait(monkeypatch, worker, 30)
+    with pytest.raises(_Enough):
+        worker.analytics_loop()
+    assert shown() is False
+
+
 @pytest.mark.parametrize("name", ["connections_loop", "long_loop", "ai_loop"])
 def test_nor_one_that_has_nothing_to_do(restarting, monkeypatch, name):
     """As they are most of the day: then they ask the database every ten seconds whether there's something new."""

@@ -47,6 +47,7 @@ def analytics_loop():
     last = 0.0
     while True:
         try:
+            db.set_state(conn, "analytics_running", "0")   # one that was under way when the database was restarted isn't any more
             config.refresh(conn)
             asked = db.get_state(conn, "analytics_requested") == "1"
             if asked or (config.VOLUME_SCAN and time.time() - last > 24 * 3600 and not tasks.why_not("measure")):
