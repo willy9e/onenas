@@ -3,6 +3,7 @@ import os
 import time
 from typing import Any
 
+import psycopg
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from psycopg.types.json import Jsonb
 
@@ -26,6 +27,19 @@ router = APIRouter()
 # Every file that was read is near to what's asked to some degree, so "Smart only" has no end of its own: it lists
 # the nearest this many, and says that many
 CLOSEST = 200
+
+
+def _reads_on(c) -> None:
+    """Tells Postgres, for the search by meaning this connection is about to make, to read on past the nearest files
+    its index hands over until it has as many as were asked for that the filters let through. Handed 400 and no more,
+    a search inside one folder found nothing of it when 400 files elsewhere were nearer, and so did an account whose
+    own files lay behind 400 of somebody else's. A pgvector from before its version 0.8 can't: there it stays at 400."""
+    try:
+        with c.transaction():           # a step of its own within the search's: refused, it alone is undone
+            c.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+    except psycopg.Error:
+        pass
+
 
 @router.get("/api/search")
 def search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "", tag: str = "",
@@ -94,9 +108,10 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
                 vec = str(reading.embed(q, kind="query"))
                 # Postgres's index for nearness hands over the 40 nearest files and stops unless it's told to look
                 # further, and the search's filters are laid over those alone: the list ended at 40, and a search in
-                # one folder could find nothing of it. So it's told, as for photos (pictures.py)
+                # one folder could find nothing of it. So it's told, as for photos (pictures.py), and to read on from there
                 with c.transaction():
                     c.execute("SET LOCAL hnsw.ef_search = 400")
+                    _reads_on(c)
                     sem = c.execute(
                         f"""SELECT {ITEM_COLS}, NULL AS snippet FROM items
                             WHERE embedding IS NOT NULL {where}

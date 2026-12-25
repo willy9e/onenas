@@ -157,6 +157,7 @@ def test_search_by_meaning_looks_past_the_forty_nearest(cl, monkeypatch):
         finally:
             c.close()
     monkeypatch.setattr(search, "conn", by_index)
+    monkeypatch.setattr(search, "_reads_on", lambda c: None)           # and a pgvector that can't be told to read on (before 0.8)
     smart = lambda **more: cl.get("/api/search", params={"q": "power", "mode": "semantic", "exact": "1", "limit": 100, **more}).json()
     r = smart()
     assert [x["name"] for x in r["results"]] == [f"f{g}.txt" for g in range(1, 101)]          # it was f1 to f40
@@ -172,6 +173,50 @@ def test_search_by_meaning_looks_past_the_forty_nearest(cl, monkeypatch):
     assert [x["name"] for x in late["results"]] == [f"f{g}.txt" for g in range(150, 300, 10)] and late["total"] == 15
     both = smart(mode="hybrid", limit=60)                               # "Smart + keyword": nothing has the word, so these are by meaning
     assert [x["name"] for x in both["results"]] == [f"f{g}.txt" for g in range(1, 61)]
+
+
+def test_search_by_meaning_reads_on_past_what_is_nearer_elsewhere(cl, monkeypatch):
+    """Told to look through 400 files, the index still handed over the 400 nearest and stopped, and the filters were
+    laid over those: a search by meaning inside one folder found nothing of it when 400 files elsewhere were nearer,
+    and said nothing there had been read. So did the search of an account whose own files lay behind 400 of somebody
+    else's. Where pgvector can read on (from its version 0.8) it's told to."""
+    from contextlib import contextmanager
+    import psycopg
+    from onenas import config, db
+    from onenas.routes import search
+    homes = config.HOMES_FOLDER
+    _meant(monkeypatch)
+    _accounts(cl, "Mom", "Dad")
+    _read_files(f"{homes}/Dad/Read", 600)
+    with db.connect() as c:             # 15 in a folder of their own, each of them further from what's asked than all of Dad's
+        c.execute("""INSERT INTO items (path, name, ext, status, size, embedding)
+                     SELECT 'X5/Far/g' || g || '.txt', 'g' || g || '.txt', '.txt', 'done', 1,
+                            ('[1,' || (10 + g * 0.01)::text || repeat(',0', %s) || ']')::vector
+                     FROM generate_series(1, 15) g""", (config.EMBED_DIM - 2,))
+
+    @contextmanager
+    def by_index():
+        c = db._open()
+        try:
+            for way in ("seqscan", "sort", "bitmapscan"):
+                c.execute(f"SET enable_{way} = off")
+            try:
+                c.execute("SET hnsw.iterative_scan = off")              # as pgvector is by itself before its version 1.0
+            except psycopg.Error:
+                pytest.skip("this pgvector can't read on")
+            yield c
+        finally:
+            c.close()
+    monkeypatch.setattr(search, "conn", by_index)
+    far = [f"g{g}.txt" for g in range(1, 16)]
+    look = lambda who, **how: who.get("/api/search", params={"q": "power", "exact": "1", "limit": 100, **how}).json()
+    for mode in ("semantic", "hybrid"):
+        got = look(cl, mode=mode, folder="X5/Far")
+        # it was nothing, under "Nothing here has been read for its meaning yet, so these are matches by words."
+        assert ([r["name"] for r in got["results"]], got["total"], got["note"]) == (far, 15, None), mode
+    got = look(_signin("Mom"), mode="semantic")                         # all she may see, and none of it was found
+    assert ([r["name"] for r in got["results"]], got["total"], got["note"]) == (far, 15, None)
+    assert look(cl, mode="semantic")["total"] == 200                    # the owner's list is the closest 200, as it was
 
 
 def test_smart_only_in_another_order_says_these_are_matches_by_words(cl, monkeypatch):
