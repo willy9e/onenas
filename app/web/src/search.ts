@@ -8,6 +8,10 @@ import { go, setParams } from "./router";
 import { S, onPage, view } from "./state";
 
 export const FILTER_KEYS = ["person", "kind", "doc_type", "correspondent", "category", "tag", "folder", "ext", "date_from", "date_to", "size_min", "size_max"];
+/** A size as it goes to the NAS, which reads megabytes with a point: a phone's number keys have a comma where its language
+ *  writes one, so "0,5" is a half. Not where the comma could as well part the thousands ("1,024") or stands beside a point
+ *  ("1.024,5"): what's meant there is a guess, so it goes as it was typed and the NAS says that it can't read it */
+export const megabytes = (typed: string) => /^[+-]?\d*,\d+$/.test(typed) && !/^[+-]?[1-9]\d{0,2},\d{3}$/.test(typed) ? typed.replace(",", ".") : typed;
 
 export const CSV_KEYS = ["person", "kind", "category", "tag", "doc_type", "correspondent"];
 /** The values of one of those, which go with commas between them. A sender or tag can have a comma of its own

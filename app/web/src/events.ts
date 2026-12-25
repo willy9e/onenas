@@ -54,7 +54,7 @@ import { rvhBar, viewReview, viewReviewHistory } from "./review";
 import { go, hrefOf, meRole, more, parseHash, setParams } from "./router";
 import { XA, addonChange } from "./addons";
 import { scanUpload } from "./scan";
-import { closeFacets, usualMode, usualSort } from "./search";
+import { closeFacets, megabytes, usualMode, usualSort } from "./search";
 import { actReload, cfgPreview, offsiteHTML } from "./security";
 import { S } from "./state";
 import { pref } from "./prefs";
@@ -93,7 +93,7 @@ document.addEventListener("change", e => {
   // a choice is kept in the address unless it is what this account's Search options give anyway
   if (act === "sort") setParams({ sort: el.value === usualSort(S.params) ? "" : el.value });
   if (act === "mode") setParams({ mode: el.value === usualMode(S.params) ? "" : el.value });
-  if (act === "fin" && el.dataset.k) setParams({ [el.dataset.k]: el.value.trim() });
+  if (act === "fin" && el.dataset.k) setParams({ [el.dataset.k]: el.dataset.k.startsWith("size_") ? megabytes(el.value.trim()) : el.value.trim() });
   if (act === "ddays") go("deadlines", { days: el.value });
   if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; viewReview(); }
   if (act === "accentPick") refreshAppearance();

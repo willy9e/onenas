@@ -432,3 +432,30 @@ def test_keeping_one_of_similar_photos_says_how_many_were_gone_already(cl):
     assert 'const done = `Kept one; ${r.trashed} in the Trash${r.gone ? ` · ${r.gone} ${r.gone === 1 ? "was" : "were"} already gone` : ""}`;' in keep
     assert "if (!stuck.length) { toast(done); card?.remove(); return; }" in keep
     assert "toast(`${done} · ${stuck.length} couldn't be moved: ${stuck[0]?.error}`, 9000);" in keep
+
+
+def test_a_size_typed_with_a_comma_is_searched_for(cl):
+    """Search's size boxes ask a phone for its number keys, and where the language writes 0,5 those have no point: the
+    half megabyte went to the NAS as typed, which reads a point only ("size_min isn't a number of megabytes")."""
+    _file("Y9/Sizes/small.txt", b"x" * 10)
+    _file("Y9/Sizes/large.bin", b"x" * (1024 * 1024))
+    found = lambda q: cl.get(f"/api/search?folder=Y9/Sizes&{q}")
+    assert found("size_min=0,5").status_code == 400                         # the NAS has it with a point, from the iPhone app too
+    # the page makes it one, where there's no doubt what's meant
+    js = _page("search.ts")
+    rule = _between(js, "export const megabytes = (typed: string) =>", ";\n")
+    is_decimal, could_be_thousands = (re.compile(x) for x in re.findall(r"/(\^[^/]+\$)/\.test\(typed\)", rule))
+    assert rule.endswith('.test(typed) && !/^[+-]?[1-9]\\d{0,2},\\d{3}$/.test(typed) ? typed.replace(",", ".") : typed')
+    megabytes = lambda typed: typed.replace(",", ".") if is_decimal.search(typed) and not could_be_thousands.search(typed) else typed
+    assert [megabytes(t) for t in ("0,5", "1,5", ",5", "12,25", "0,125", "1000,5", "1,0245", "-0,5")] == \
+        ["0.5", "1.5", ".5", "12.25", "0.125", "1000.5", "1.0245", "-0.5"]
+    assert [megabytes(t) for t in ("0.5", "3", "1e3", "")] == ["0.5", "3", "1e3", ""]              # what was right stays
+    # A comma that could as well part the thousands, or one beside a point, is anybody's guess: those go as they
+    # were typed, and the NAS goes on saying that it can't read them
+    for unsure in ("1,024", "12,345", "100,000", "1.024,5", "1,024.5", "1,024,000", "5,", "1 024,5"):
+        assert megabytes(unsure) == unsure and found("size_min=" + unsure).status_code == 400, unsure
+    assert 'if (act === "fin" && el.dataset.k) setParams({ [el.dataset.k]: el.dataset.k.startsWith("size_") ? megabytes(el.value.trim()) : el.value.trim() });' in _page("events.ts")
+    # and what the page sends then finds what it should
+    for typed, names in (("0,5", ["large.bin"]), ("1,5", []), (",5", ["large.bin"])):
+        r = found("size_min=" + megabytes(typed))
+        assert r.status_code == 200 and [x["name"] for x in r.json()["results"]] == names, typed
