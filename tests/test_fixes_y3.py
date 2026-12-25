@@ -1341,6 +1341,26 @@ def test_the_page_words_going_back_by_where_it_leads(own, tmp_path, monkeypatch)
         assert own.get("/api/activity").json()["rows"][0]["detail"] == said
 
 
+def test_the_page_says_whose_password_opens_what_it_goes_back_to(own, tmp_path, monkeypatch):
+    """While OneNAS went back to what was here before a restore, the page said to sign in with the password from the backup: the
+    other one. It goes by what's said of the restore, by OneNAS first and then by the backup service."""
+    import re
+    from onenas import movein
+    js, script = _page("movein.ts"), open(BACKUP, encoding="utf-8").read()
+    older = re.search(r"const older = /(.+?)/\.test\(st\?\.message", js)
+    assert older and """sign in with the password from ${older ? "before the restore" : "the backup"}.""" in js
+    st = _service(tmp_path, monkeypatch)
+    said = {}
+    for kept in ("before", "backup"):
+        monkeypatch.setattr(movein, "_kept", lambda conn, kept=kept: kept)
+        assert own.post("/api/move/restore", json={"file": "undo", "password": TEST_PASSWORD}).json() == {"ok": True}
+        said[kept] = json.loads((st / "restore-status.json").read_text())["message"]
+        os.unlink(st / "restore-status.json")
+    service = re.findall(r'rstatus (?:running|swapped) "([^"]+)"', script)
+    assert len(service) == 7
+    assert {m for m in [*said.values(), *service] if re.search(older[1], m)} == {said["before"], "Putting back what was here before", "Back to how it was before the restore"}
+
+
 # ---------------------------------------------------------------- the backup service
 def _turn(env):
     """One turn of the backup service (backup/backup.sh). What it says of the backup, what's in the backup folder then (name:

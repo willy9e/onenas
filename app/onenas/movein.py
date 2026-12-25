@@ -316,10 +316,13 @@ def restore(request: Request, body: dict = Body(...)):
             raise HTTPException(409, "Pick the backup file first")
     elif what != "undo" and what not in {b["file"] for b in bk["files"]}:
         raise HTTPException(404, "That backup isn't there any more")
-    doing = "Started restoring a backup"
+    doing, waits = "Started restoring a backup", "Waiting for the backup service"
     if what == "undo":
         with db.connect() as c:
-            doing = "Went to the restored backup again" if _kept(c) == "backup" else "Undid a restore"
+            if _kept(c) == "backup":
+                doing = "Went to the restored backup again"
+            else:           # worded like what the backup service says of it then: the page goes by that for whose password it will be (movein.ts)
+                doing, waits = "Undid a restore", "Waiting to put back what was here before"
     with _turn:
         if (status() or {}).get("state") == "running":
             raise HTTPException(409, "A restore is already running")
@@ -327,7 +330,7 @@ def restore(request: Request, body: dict = Body(...)):
             _finish()               # the one before, if it's only just in place: when this one fails, that's what OneNAS goes on with
         except Exception as e:      # but never in the way of going back from a backup that can't be used here
             log.warning("finishing the restore before this one: %s", e)
-        _say({"state": "running", "message": "Waiting for the backup service", "items": 0, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        _say({"state": "running", "message": waits, "items": 0, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
         # Under another name first, like the status: the backup service looks every few seconds and takes what it finds
         # for the whole request. One it met in the instant before the name was in it was no backup's, and was dropped
         tmp = _p("restore-request.tmp2")

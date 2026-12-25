@@ -35,7 +35,9 @@ export function moveHTML(wizard = false): string {
   // "swapped": the backup is in place, and OneNAS is bringing it up to this version, for a few seconds. That's busy for everything but the way
   // back: one that can't be brought up would never offer it (pressed in those seconds, the NAS finishes that step first)
   const st = d.status, busy = st?.state === "running", settling = st?.state === "swapped";
-  return `<div id="mvbox">${st?.state === "failed" ? `<div class="note err">${esc(st.message)}</div>` : busy || settling ? `<div class="note">${icon("spin")} ${esc(st?.message)}… When it's done, sign in with the password from the backup.</div>` : ""}
+  // Going back to what was here before a restore, it's the password from then: told by the words of who's at it (movein.py, backup/backup.sh)
+  const older = /what was here before|before the restore/.test(st?.message ?? "");
+  return `<div id="mvbox">${st?.state === "failed" ? `<div class="note err">${esc(st.message)}</div>` : busy || settling ? `<div class="note">${icon("spin")} ${esc(st?.message)}… When it's done, sign in with the password from ${older ? "before the restore" : "the backup"}.</div>` : ""}
     ${d.waiting ? waitingHTML(d) : ""}
     ${wizard ? "" : `<div class="card"><h3 style="margin-top:0">1. On the old NAS</h3><p class="small muted">Download one file with everything OneNAS knows: tags, albums, people, accounts, reminders and settings. It holds private details, so keep it somewhere safe. Your own files aren't in it: copy those to the new NAS yourself, in the same folders.</p>
       ${d.backups.length ? `<button class="primary sm" data-act="mvGet">${icon("download")} Download the backup from ${esc(d.backups[0].day)} ${esc(d.backups[0].time)} (${fmtBytes(d.backups[0].bytes)})</button>` : `<p class="small">There's no backup yet. Press Back up now above first.</p>`}</div>`}
