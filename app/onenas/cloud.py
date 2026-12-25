@@ -77,7 +77,7 @@ def public(r, status=None):
 
 def parse_token(text):
     """The JSON rclone authorize prints (people often paste the surrounding lines too)."""
-    m = re.search(r"\{.*\}", text or "", re.S)
+    m = re.search(r"\{.*\}", text, re.S) if isinstance(text, str) else None
     if not m:
         raise CloudError("Paste the token rclone printed: it starts with { and ends with }")
     try:
@@ -104,15 +104,24 @@ def onedrive_ids(tok):
     return j["id"], j.get("driveType", "personal")
 
 
+def _typed(body, key):
+    """What was typed for this, "" for nothing. None when it isn't text: both apps send text, and anything else is refused
+    with the words that a wrong one gets."""
+    v = body.get(key) or ""
+    return v if isinstance(v, str) else None
+
+
 def add(conn, body):
-    name = (body.get("name") or "").strip()
-    typ = body.get("type")
+    name, typ, folder, dest = (_typed(body, k) for k in ("name", "type", "folder", "dest"))
+    name = (name or "").strip()
     if not NAME.match(name):
         raise CloudError("Name: letters, numbers, spaces, - and _ (up to 31)")
     if typ not in TYPES:
         raise CloudError("Pick Google Drive, Dropbox or OneDrive")
+    if folder is None:
+        raise CloudError("The folder in the cloud must be a path like Photos/2024, or nothing for all of it")
     _not_taken(remotes(conn), name)
-    dest = organize.safe_rel(body.get("dest") or f"Cloud/{name}")
+    dest = organize.safe_rel(f"Cloud/{name}" if dest == "" else dest)
     if not dest:
         raise CloudError("The NAS folder must be inside your OneNAS folder")
     # Nor a folder that OneNAS or the NAS keeps for itself (the Trash, the originals of scans), a locked one or a file's
@@ -125,7 +134,7 @@ def add(conn, body):
     except HTTPException as e:
         raise CloudError(f"The NAS folder can't be {dest}. {e.detail}")
     tok = parse_token(body.get("token"))
-    r = {"name": name, "type": typ, "token": tok, "folder": (body.get("folder") or "").strip().strip("/"), "dest": dest,
+    r = {"name": name, "type": typ, "token": tok, "folder": folder.strip().strip("/"), "dest": dest,
          "id": secrets.token_hex(4)}     # tells it from another one of its name: the token changes, and the rest can be the same
     if typ == "onedrive":
         r["drive_id"], r["drive_type"] = onedrive_ids(tok)

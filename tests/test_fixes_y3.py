@@ -975,3 +975,24 @@ def test_a_cloud_drive_is_still_added_where_its_files_are_seen(own, monkeypatch)
     _copied(monkeypatch, lambda folder: _put(folder, "a.txt"))
     assert os.path.exists(_full("_originals/Old/a.txt"))
     assert [(d["name"], d["dest"], d["status"]["ok"]) for d in own.get("/api/connections").json()["cloud"]] == [("Old", "_originals/Old", True)]
+
+
+@pytest.mark.parametrize("field, sent, why", [
+    ("token", {"access_token": "a made-up token"}, "Paste the token rclone printed: it starts with { and ends with }"),
+    ("token", 12345, "Paste the token rclone printed: it starts with { and ends with }"), ("token", ["x"], "Paste the token rclone printed: it starts with { and ends with }"),
+    ("name", 7, "Name: letters, numbers, spaces, - and _ (up to 31)"), ("type", ["drive"], "Pick Google Drive, Dropbox or OneDrive"),
+    ("dest", 7, "The NAS folder must be inside your OneNAS folder"), ("dest", ["Cloud"], "The NAS folder must be inside your OneNAS folder"),
+    ("folder", {"a": 1}, "The folder in the cloud must be a path like Photos/2024, or nothing for all of it")])
+def test_a_cloud_drive_with_something_that_isnt_text_is_refused_with_a_sentence(own, field, sent, why):
+    """Both apps send text. A token sent as what it is, and not as the text that was pasted, was an Internal Server Error."""
+    from fastapi.testclient import TestClient
+    from onenas import api, cloud, db
+    quiet = TestClient(api.app, raise_server_exceptions=False)
+    assert quiet.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+    r = _add(quiet, **{field: sent})
+    assert r.status_code == 400 and r.json() == {"detail": why}, r.text
+    with db.connect() as c:
+        assert cloud.remotes(c) == []
+    # and what a pasted one does is as it was, with the lines around it too
+    r = _add(quiet, token=f"Paste the following into your remote machine --->\n{TOKEN}\n<---End paste", folder="/Photos/2024/")
+    assert r.status_code == 200 and (r.json()["folder"], r.json()["dest"]) == ("Photos/2024", "Cloud/GDrive"), r.text
