@@ -54,6 +54,17 @@ extension SuggestionGroups {
     }
 }
 
+extension Filing {
+    /// Where files go that were given another place by hand, by the number of the suggestion. Each with what the
+    /// list said of its file: not every list that is approved from has it.
+    typealias Places = [Int: Placed]
+
+    struct Placed: Equatable {
+        var row: QueueRow
+        var to: String
+    }
+}
+
 extension Filing.Lot {
     /// Whether a suggestion on a list can be one of them. What the list doesn't say, whether a file counts
     /// as a document, isn't held against it.
@@ -266,10 +277,11 @@ extension Filing {
 
     /// Approves or rejects many. Those that `paths` has another place for go there first, each by
     /// itself: the NAS sends what it's asked for together where it suggested. Then the rest. `old` is
-    /// where those files are now.
+    /// where those files are now. `byNumber` asks for each one that's listed, for a NAS that takes "all of
+    /// them" to be other people's files as well.
     @MainActor
     static func decide(_ which: Underway.Many, approve: Bool, sendingTo paths: [Int: String], from old: [Int: String] = [:],
-                       on client: OneNASClient) async throws -> Outcome {
+                       byNumber: Bool = false, on client: OneNASClient) async throws -> Outcome {
         var all = BulkResult(done: [], failed: [])
         if approve, !paths.isEmpty {
             let some = try await inTurn(paths.keys.sorted()) { id in
@@ -285,7 +297,7 @@ extension Filing {
         do {
             // One that couldn't go to its own place still waits. Asked for all of them, the NAS would
             // send it where it was suggested after all: so it's asked for the others by number
-            let which = try await all.failed.isEmpty ? which : which.byNumber(on: client)
+            let which = try await all.failed.isEmpty && !byNumber ? which : which.byNumber(on: client)
             switch which {
             case .these(let ids):
                 let left = approve ? ids.filter { paths[$0] == nil } : ids

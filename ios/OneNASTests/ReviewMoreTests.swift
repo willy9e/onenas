@@ -213,6 +213,16 @@ final class ReviewMoreTests: XCTestCase {
         XCTAssertEqual(asked(1, "(no category)", category), .these([2]))
     }
 
+    /// A group's own page lists files that the page it was opened from has no room for. What was typed for one
+    /// there counts when the group, or everything, is approved from here.
+    func testAPlaceGivenOnAGroupsPageCountsOnTheMainOneToo() {
+        let here = [waiting(1), waiting(2, to: "Taxes/b.pdf")], there = waiting(80, to: "Bills/z.pdf"), other = waiting(70, to: "Autos/y.pdf")
+        let places: Filing.Places = [80: .init(row: there, to: "Taxes/2024/z.pdf"), 2: .init(row: here[1], to: "Bills/b.pdf"), 70: .init(row: other, to: "Autos/VW/y.pdf")]
+        XCTAssertEqual(ReviewScreen.listed(here, and: places).map(\.id), [1, 2, 70, 80])
+        XCTAssertEqual(ReviewScreen.listed(here, and: places).filter(Filing.Underway.Many.folder("Bills").has).map(\.id), [1, 80])
+        XCTAssertEqual(ReviewScreen.listed(here, and: [:]), here)
+    }
+
     /// The NAS says which was the newest it counted, and gets it back: what has come in since then isn't
     /// decided with the rest, as nobody has seen it.
     func testManyAreDecidedAsTheyWereCounted() throws {
@@ -270,24 +280,41 @@ final class ReviewMoreTests: XCTestCase {
         }
         let groups = #""groups": ["# + [("Clinic", 3), ("Bills", 2), ("Autos", 2)].map { #"{"key": "\#($0)", "n": \#($1), "avg_conf": 0.9, "examples": []}"# }
             .joined(separator: ", ") + "]"
-        func counted(_ total: String, _ rows: [String]) async throws -> SuggestionGroups {
+        func counted(_ total: Int, _ rows: [String], on version: String = "0.23.17", owner: Bool = false) async throws -> SuggestionGroups {
             let list = "[\(rows.joined(separator: ", "))]"
-            return try await HomeView.waiting(from: nas { $0.contains("/groups") ? (200, "{\(total), \(groups)}") : (200, list) })
+            let config: ServerConfig = try OneNASClient.decode(Data(#"{"version": "\#(version)", "me": {"name": "Ben", "role": "\#(owner ? "owner" : "editor")", "owner": \#(owner)}, "immich": false, "inbox": "", "categories": [], "thumb_exts": []}"#.utf8))
+            return try await HomeView.waiting(from: nas { $0.contains("/groups") ? (200, #"{"total": \#(total), \#(groups)}"#) : (200, list) }, config)
         }
-        let mine = try await counted(#""total": 7"#, [row(1, "Bills"), row(2, "Autos"), row(3, "Autos")])
+        let mine = try await counted(7, [row(1, "Bills"), row(2, "Autos"), row(3, "Autos")])
         XCTAssertEqual(mine.total, 3)
         XCTAssertEqual(mine.groups.map(\.key), ["Autos", "Bills"])
         XCTAssertEqual(mine.groups.map(\.n), [2, 1])
-        let none = try await counted(#""total": 7"#, [])
+        let none = try await counted(7, [])
         XCTAssertEqual(none.total, 0)
-        // More than the list has room for: then it's the NAS's count
-        let many = try await counted(#""total": 900"#, (1...200).map { row($0, "Bills") })
+        // The NAS cuts the list to its length and then leaves theirs out: with more waiting than that it's its count
+        let many = try await counted(900, (1...160).map { row($0, "Bills") })
         XCTAssertEqual(many.total, 900)
         XCTAssertEqual(many.groups.count, 3)
-        // A newer one counts what this account is shown, and says how many match. It isn't asked for the list
-        let newer = try await counted(#""total": 7, "matching": 7"#, [])
-        XCTAssertEqual(newer.total, 7)
+        // A newer one counts what this account is shown, and the owner is shown all: the list isn't asked for
+        let newer = try await counted(7, [], on: "0.23.18"), all = try await counted(7, [], owner: true)
+        XCTAssertEqual([newer.total, all.total], [7, 7])
         XCTAssertEqual(asked.count, 1)
+    }
+
+    /// On such a NAS "all of them" moved files out of somebody else's own folder. What's listed is asked for one
+    /// by one there.
+    @MainActor
+    func testAllMeansWhatThisAccountIsShown() async throws {
+        let nas = nas { what in
+            what.hasPrefix("GET") ? (200, #"[{"id": 4, "item_id": 4, "from_path": "Inbox/a.pdf", "to_path": "Bills/a.pdf", "confidence": 0.9, "status": "pending"}]"#)
+                : (200, #"{"done": [4], "failed": []}"#)
+        }
+        let came = try await Filing.decide(.everything, approve: true, sendingTo: [:], byNumber: true, on: nas)
+        XCTAssertEqual(came.result.done, [4])
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(try sent(1), .named(["action": .text("approve"), "ids": .list([.number(4)])]))
+        _ = try await Filing.decide(.these([1, 2]), approve: true, sendingTo: [:], byNumber: true, on: nas)
+        XCTAssertEqual(asked.count, 3, "those are numbers already")
     }
 
     func testQuestionsSayHowManyAndWhich() {

@@ -519,7 +519,7 @@ struct HomeView: View {
             let me = me
             async let recent = c.recent(limit: 30)
             async let due = Self.unless(!Page.due.isOpen(to: me)) { try await c.deadlines(days: days, past: 0) }
-            async let groups = Self.unless(!Page.review.isOpen(to: me)) { try await Self.waiting(from: c) }
+            async let groups = Self.unless(!Page.review.isOpen(to: me)) { try await Self.waiting(from: c, session.config) }
             async let side = Self.unless(me?.isLimited == true) { try await c.sidebar() }
             async let drives = Self.unless(me?.owner == false) { try await c.drives() }
             async let integrity = Self.unless(me?.owner == false) { try await c.integrity() }
@@ -542,14 +542,13 @@ struct HomeView: View {
         skip ? nil : try? await ask()
     }
 
-    /// What waits for a yes, as far as this account is shown it. Up to 0.23.17 the NAS counts the files in other
-    /// people's own folders too, and names where they'd go, while its list leaves them out: then Review has nothing
-    /// for what Home says is waiting. It's counted from the list there, when that has all of it.
-    nonisolated static func waiting(from c: OneNASClient) async throws -> SuggestionGroups {
-        let counted = try await c.suggestionGroups(), most = 200
-        // Only a newer one says how many match
-        guard counted.matching == nil, counted.total > 0, let rows = try? await c.suggestions(limit: most), rows.count < most else { return counted }
-        return counted.kept(to: rows.filter { $0.status == "pending" })
+    /// What waits for a yes, as far as this account is shown it. Where the NAS counts other people's files with it,
+    /// Review has nothing for what Home says is waiting: there it's counted from the list. The NAS cuts that to the
+    /// most it's asked for before it leaves those files out, so a short list by itself isn't all there is.
+    nonisolated static func waiting(from c: OneNASClient, _ config: ServerConfig?) async throws -> SuggestionGroups {
+        let counted = try await c.suggestionGroups(), most = 500
+        guard config?.countsOthersFiles == true, (1...most).contains(counted.total), let rows = try? await c.suggestions(limit: most) else { return counted }
+        return counted.kept(to: rows)
     }
 
     /// The newest photos, asked for as Photos asks for its first page, so no picture stands here that

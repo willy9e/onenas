@@ -67,6 +67,10 @@ struct ServerConfig: Codable, Sendable {
     /// Whether an add-on is on. A NAS from before there were add-ons had what's in them built in.
     func has(addon id: String) -> Bool { addons?.contains { $0.id == id } ?? true }
 
+    /// Up to 0.23.17 the NAS counts the files in other people's own folders among those that wait for this account,
+    /// and "all of them" takes those along. Only its list leaves them out.
+    var countsOthersFiles: Bool { !me.owner && !isAtLeast("0.23.18") }
+
     /// Whether the NAS runs this OneNAS or a later one ("0.23.18"). One whose version isn't a number (made
     /// from the source by hand) is taken for the newest.
     func isAtLeast(_ wanted: String) -> Bool {

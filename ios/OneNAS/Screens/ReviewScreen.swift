@@ -43,8 +43,8 @@ struct ReviewScreen: View {
 
     /// Where files go that were given another place here, by suggestion. A group's page shares those of
     /// the page it was opened from: the same cards stand on both.
-    @State private var ownPlaces: [Int: String] = [:]
-    private let sharedPlaces: Binding<[Int: String]>?
+    @State private var ownPlaces: Filing.Places = [:]
+    private let sharedPlaces: Binding<Filing.Places>?
     @State private var offers: [Filing.Offered] = []
     /// Suggestions whose rule the NAS is thinking about.
     @State private var wondering: Set<Int> = []
@@ -64,13 +64,13 @@ struct ReviewScreen: View {
     /// The list hasn't been scrolled to yet: its heading is on the screen or below it.
     @State private var aboveList = true
 
-    init(group: String? = nil, within: Filing.Filter = .init(), places: Binding<[Int: String]>? = nil) {
+    init(group: String? = nil, within: Filing.Filter = .init(), places: Binding<Filing.Places>? = nil) {
         self.group = group
         self.within = within
         sharedPlaces = places
     }
 
-    private var places: [Int: String] {
+    private var places: Filing.Places {
         get { sharedPlaces?.wrappedValue ?? ownPlaces }
         nonmutating set { if let sharedPlaces { sharedPlaces.wrappedValue = newValue } else { ownPlaces = newValue } }
     }
@@ -322,7 +322,7 @@ struct ReviewScreen: View {
         case .elsewhere(let row):
             FolderPicker(title: "Move to", action: "Move here") { approve(row, to: $0 + "/" + Upkeep.name(path(of: row))) }
         case .place(let row):
-            FolderPicker { places[row.id] = $0 + "/" + Upkeep.name(path(of: row)) }
+            FolderPicker { places[row.id] = .init(row: row, to: $0 + "/" + Upkeep.name(path(of: row))) }
         case .several(let n):
             FolderPicker(title: "Move \(Upkeep.count(n, "file", "files")) to", action: "Move here") { decidePicked(approve: true, into: $0) }
         }
@@ -635,10 +635,10 @@ struct ReviewScreen: View {
     /// Has the NAS decide many at once. Files that were given another place here go there, or all of
     /// them to `folder`.
     private func decide(_ which: Filing.Underway.Many, approve: Bool, into folder: String? = nil, closes: Bool = false) {
-        let underway = underway, me = session.config?.me
+        let underway = underway, me = session.config?.me, byNumber = session.config?.countsOthersFiles == true
         var given: [Int: String] = [:], old: [Int: String] = [:]
         if approve {
-            for row in review.value?.rows ?? [] where which.has(row) {
+            for row in Self.listed(review.value?.rows ?? [], and: places) where which.has(row) {
                 let to = folder.map { $0 + "/" + Upkeep.name(path(of: row)) } ?? path(of: row)
                 // A rule that's made here can have a file wait to go where it is: that one isn't for the NAS either
                 if folder != nil || isChanged(row) || to.onDisk == row.fromPath.onDisk { given[row.id] = to }
@@ -648,7 +648,7 @@ struct ReviewScreen: View {
         Task { [given, old] in
             var done: [Int] = []
             let went = await underway.many(which) { c in
-                let (result, stopped) = try await Filing.decide(which, approve: approve, sendingTo: given, from: old, on: c)
+                let (result, stopped) = try await Filing.decide(which, approve: approve, sendingTo: given, from: old, byNumber: byNumber, on: c)
                 done = result.done
                 let trouble = Self.trouble(result, approve: approve, stopped: stopped)
                 return (result.done, result.done.isEmpty ? trouble : trouble.map { Problem.titled("Not all of them", $0) })
@@ -679,9 +679,16 @@ struct ReviewScreen: View {
         return [done, not, stopped].compactMap { $0 }.joined(separator: not != nil && stopped != nil ? "\n" : " ")
     }
 
+    /// What's on the page, and the files that were given another place on a group's own page. Of a long list
+    /// this one has only the first, and those may not be among them.
+    nonisolated static func listed(_ rows: [QueueRow], and places: Filing.Places) -> [QueueRow] {
+        let here = Set(rows.map(\.id))
+        return rows + places.values.map(\.row).filter { !here.contains($0.id) }.sorted { $0.id < $1.id }
+    }
+
     /// The web's question says they go where OneNAS suggested. Some may have been given another place.
     private func goElsewhere(_ which: Filing.Underway.Many) -> String? {
-        let some = (review.value?.rows ?? []).contains { isChanged($0) && which.has($0) }
+        let some = Self.listed(review.value?.rows ?? [], and: places).contains { isChanged($0) && which.has($0) }
         return some ? "Files you gave another place here go there." : nil
     }
 
@@ -700,11 +707,11 @@ struct ReviewScreen: View {
 
     /// What stands on a suggestion's card as its file's place, for the field there.
     private func place(of row: QueueRow) -> Binding<String> {
-        Binding(get: { places[row.id] ?? row.toPath }, set: { places[row.id] = $0 == row.toPath ? nil : $0 })
+        Binding(get: { places[row.id]?.to ?? row.toPath }, set: { places[row.id] = $0 == row.toPath ? nil : .init(row: row, to: $0) })
     }
 
     /// Where a file goes: what was put on its card, or what OneNAS suggested.
-    private func path(of row: QueueRow) -> String { places[row.id].map { Filing.path($0, insteadOf: row.toPath) } ?? row.toPath }
+    private func path(of row: QueueRow) -> String { places[row.id].map { Filing.path($0.to, insteadOf: row.toPath) } ?? row.toPath }
     private func isChanged(_ row: QueueRow) -> Bool { path(of: row) != row.toPath }
 
     /// How far down the list a suggestion's card is, for what may stand there after it.
