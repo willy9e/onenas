@@ -29,7 +29,7 @@ import tarfile
 import threading
 import time
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from datetime import datetime, timezone
 from typing import IO, Any
 
@@ -42,11 +42,16 @@ router = APIRouter()
 _lock = threading.Lock()
 VIDEO = {".mp4", ".mov", ".m4v", ".avi", ".3gp", ".mkv", ".webm", ".mts"}
 MEDIA = VIDEO | {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".avif", ".jxl", ".dng", ".raw", ".cr2", ".nef", ".arw"}
+# What Google calls the folder of Google Photos in its export, in the languages OneNAS knows that in: it's named in the
+# account's own. In any other language the folder is known by the records in it (_named).
+PHOTOS = r"google (?:photos|fotos|foto|фото|снимки)|fotky google|zdjęcia google"
 # What Google adds to its export for itself: in Google Photos a .json beside each photo (google_dates reads those),
 # one for each album and a few for all of them, and at the top a page that lists what's in the archive. Only there.
 # Every .json used to be left out, and who deleted the export had lost those in Drive, which are somebody's own
 # (also in a folder of theirs that's called Google Photos), and the chats, tasks and places Google gives in no other form.
-OWN = re.compile(r"^(?:(?!(?:icloud ?)?drive/)[^/]*/)*(?:google (?:photos|fotos)/.*\.json|takeout(?: \d+)?/archive_browser\.html)$", re.I)
+OWN = re.compile(rf"^(?:(?!(?:icloud ?)?drive/)[^/]*/)*(?:(?:{PHOTOS})/.*\.json|takeout(?: \d+)?/archive_browser\.html)$", re.I)
+IN_PHOTOS = re.compile(rf"(^|/)(?:{PHOTOS})/", re.I)             # in a folder of one of those names
+TOP = re.compile(rf"(?:takeout|{PHOTOS})/", re.I)                # what the paths of Google's export begin with (kind_of)
 LITTER = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db)$", re.I)      # what a Mac and Windows leave in the folders they've shown
 DRIVE = re.compile(r"(^|/)(icloud ?)?drive(/|$)", re.I)           # in somebody's Google Drive or iCloud Drive
 THEIR_DRIVE = re.compile(r"(google |icloud ?)?drive$", re.I)      # a folder that is one, or that an import made of one
@@ -184,7 +189,7 @@ def kind_of(paths: list[str]) -> str:
     """Whose export this is. Google's has Takeout at its top (in an unpacked one _folder sees to that), or is the folder
     Google Photos by itself. A folder of one of those names further in used to make it Google's as well: Apple's
     export, with an old Takeout that somebody keeps in their iCloud Drive, went to "Imports/Google iCloud Drive"."""
-    if any(p.replace("\\", "/").lstrip("/")[:14].lower().startswith(("takeout/", "google photos/")) for p in paths):
+    if any(TOP.match(p.replace("\\", "/").lstrip("/")) for p in paths):
         return "google"
     joined = "\n".join(paths[:2000]).lower()
     if "icloud" in joined or "photo details.csv" in joined:
@@ -192,14 +197,37 @@ def kind_of(paths: list[str]) -> str:
     return "other"
 
 
-def _own(path: str, kind: str, dates: dict[str, float] | None = None) -> bool:
+def _product(path: str) -> str:
+    """Which of Google's products a file of its export is from: the name of the folder right under Takeout, in lower case."""
+    parts = path.replace("\\", "/").lstrip("/").split("/", 2)
+    return parts[1].lower() if len(parts) > 2 and parts[0].lower() == "takeout" else ""
+
+
+def _named(dates: dict[str, float]) -> set[str]:
+    """What the folder of Google Photos is called in this export, in lower case, going by what's in it: the folder right
+    under Takeout that has albums with Google's records of their photos (google_dates). Google names it in the
+    account's language, and OneNAS knew it as Google Photos and Google Fotos: from an export in Italian or Polish
+    ("Google Foto", "Zdjęcia Google") the photos went to Imports as files, not to Photos/Imported by year and month.
+    Never Drive: somebody may keep an album of an old export there, records and all."""
+    out = set()
+    for name in dates:
+        parts = name.replace("\\", "/").lstrip("/").split("/")
+        if len(parts) == 4 and parts[0].lower() == "takeout":
+            out.add(parts[1].lower())
+    return out - {"drive"}
+
+
+def _own(path: str, kind: str, dates: dict[str, float] | None = None, named: Collection[str] = ()) -> bool:
     """Is this one of the files Google adds to its export for itself (OWN)? The folder of Google Photos has another
-    name in some languages ("Google Foto", "Zdjęcia Google"), and none when only one year's folder in it was picked:
-    there a photo's record is one google_dates found a date in."""
+    name in some languages ("Google Foto", "Zdjęcia Google"): there it's every .json in the folder the records are
+    in (named). And it has none when only one year's folder in it was picked: there a photo's record is one
+    google_dates found a date in."""
     if kind == "icloud":
         return False
     p = path.replace("\\", "/").lstrip("/")
-    return kind == "google" and bool(OWN.match(p)) or bool(dates and _photo_of(path) in dates and not DRIVE.search(posixpath.dirname(p)))
+    if kind == "google" and (OWN.match(p) or p.lower().endswith(".json") and _product(p) in named):
+        return True
+    return bool(dates and _photo_of(path) in dates and not DRIVE.search(posixpath.dirname(p)))
 
 
 def _drive(path: str) -> list[str] | None:
@@ -209,10 +237,11 @@ def _drive(path: str) -> list[str] | None:
     return None if i is None else parts[i + 1:]
 
 
-def target(path: str, kind: str, when: float | None) -> str | None:
-    """Where a file in the export goes on the NAS, or None to leave it out (the export's own records)."""
+def target(path: str, kind: str, when: float | None, named: Collection[str] = ()) -> str | None:
+    """Where a file in the export goes on the NAS, or None to leave it out (the export's own records). `named`: what
+    the folder of Google Photos is called in this export, where its records tell (_named)."""
     p = path.replace("\\", "/").lstrip("/")
-    if LITTER.search(p) or _own(path, kind):
+    if LITTER.search(p) or _own(path, kind, None, named):
         return None
     name = posixpath.basename(p)
     ext = os.path.splitext(name)[1].lower()
@@ -222,7 +251,7 @@ def target(path: str, kind: str, when: float | None) -> str | None:
     theirs = _drive(p) if kind == "icloud" else None
     if theirs is not None:
         return "/".join(["Imports", "iCloud Drive", *theirs])
-    if ext in MEDIA and (kind != "google" or "/google photos/" in f"/{p.lower()}" or "/google fotos/" in f"/{p.lower()}"):
+    if ext in MEDIA and (kind != "google" or IN_PHOTOS.search(p) or _product(p) in named):
         d = datetime.fromtimestamp(when) if when else None
         sub = f"{d:%Y}/{d:%m}" if d else "Undated"
         return f"Photos/Imported/{src}/{sub}/{name}"
@@ -250,9 +279,9 @@ def _stays(path: str, dest_rel: str) -> bool:
     return ".." not in dest_rel.split("/") and dest_rel.startswith(INTO)
 
 
-def _place(path: str, kind: str, when: float | None) -> str:
+def _place(path: str, kind: str, when: float | None, named: Collection[str] = ()) -> str:
     """Where a file of an export goes (target()), refused when that isn't inside the import's folders."""
-    dest_rel = target(path, kind, when) or ""
+    dest_rel = target(path, kind, when, named) or ""
     if not _stays(path, dest_rel):
         raise ValueError("its name leads out of the folders an import fills")
     return dest_rel
@@ -535,6 +564,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 parts.setdefault(key, []).append(src)
         own: dict[str, dict[str, float]] = {}            # each part's records
         shared: dict[str, dict[str, float]] = {}         # and those of all the parts of its export
+        called: dict[str, set[str]] = {}                 # and what they show the folder of Google Photos to be called (_named)
         for key, group in parts.items():
             if len(group) < 2:
                 continue                                 # only one part of it was picked: read when its turn comes
@@ -549,6 +579,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         own[src] = _dates(entries, kind_of([e.path for e in entries]))
                     finally:
                         close()
+                    called.setdefault(key, set()).update(_named(own[src]))
                     all_parts = shared.setdefault(key, {})
                     for name, at in own[src].items():
                         if all_parts.setdefault(name, at) != at:
@@ -573,8 +604,9 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 if dates is None:
                     dates = _dates(entries, kind)
                 others = shared.get(_export(src) or "", {})
-                todo = [(e, t) for e in entries if not _own(e.path, kind, dates) and (t := target(e.path, kind, None))]
-                left_out += sum(_own(e.path, kind, dates) for e in entries)
+                named = _named(dates) | called.get(_export(src) or "", set()) if kind == "google" else set()
+                todo = [(e, t) for e in entries if not _own(e.path, kind, dates, named) and (t := target(e.path, kind, None, named))]
+                left_out += sum(_own(e.path, kind, dates, named) for e in entries)
                 # A folder that's no export of Google's or Apple's, nor a part of one: its files are on the NAS as they
                 # are. They aren't copied, and the page says that they are only in there.
                 there: set[str] = set()
@@ -608,7 +640,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                     media = ext in MEDIA
                     tmp = ""
                     try:
-                        dest_rel = _place(e.path, kind, when or e.when)
+                        dest_rel = _place(e.path, kind, when or e.when, named)
                         # Unpacked in the folder it's bound for, under a name that scans leave out. Except a photo
                         # or video with no record of its date: the date inside it says which year and month it belongs
                         # in, so it's unpacked beside the year folders and read before one is chosen. (The folder
@@ -629,7 +661,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             inside = None if stem in live and ext in VIDEO else _inside(tmp, ext)
                             when = inside or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" and undated else None)
                             if undated:
-                                dest_rel = _place(e.path, kind, when or e.when)
+                                dest_rel = _place(e.path, kind, when or e.when, named)
                         if stem in live and _half(plain, STILL):
                             live[stem] = when or live[stem]
                         dest, known = os.path.join(root, dest_rel), elsewhere or h in there

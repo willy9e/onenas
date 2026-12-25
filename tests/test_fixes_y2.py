@@ -285,3 +285,38 @@ def test_a_picture_in_icloud_drive_stays_as_it_was_organized(imp):
 def test_googles_drive_keeps_its_pictures_in_place_as_before(imp):
     st = _run(imp, [_pack("takeout-20261201T000000Z-001.zip", {"Takeout/Drive/House/Boiler/receipt.jpg": _jpeg()})])
     assert st["state"] == "done" and _tree("Photos", "Imports") == ["Imports/Google Drive/House/Boiler/receipt.jpg"], st
+
+
+# ---------------------------------------------------------------- Google Photos in another language
+@pytest.mark.parametrize("folder, album", [("Google Foto", "Foto da 2019"), ("Zdjęcia Google", "Zdjęcia z 2019"), ("Google Kuvat", "Kuvat vuodelta 2019")])
+def test_google_photos_under_its_name_in_another_language(imp, folder, album):
+    """Google names the folder of Google Photos in the account's language, and OneNAS knew it as Google Photos and
+    Google Fotos. From an export in any other the photos went to "Imports/Google Foto" as files, not to
+    Photos/Imported by year and month."""
+    c, year = imp, f"Takeout/{folder}/{album}"
+    files = {f"{year}/IMG_1.jpg": _jpeg(), f"{year}/IMG_1.jpg.supplemental-metadata.json": _record(), f"{year}/metadati.json": "{}",
+             f"Takeout/{folder}/shared_album_comments.json": "[]", "Takeout/Keep/sketch.png": _jpeg((4, 5, 6)),
+             # Drive's stay as they were organized: also an album of an old export that somebody keeps there, records and all
+             "Takeout/Drive/Trip/IMG_3.jpg": _jpeg((1, 2, 3)), "Takeout/Drive/Trip/IMG_3.jpg.json": _record()}
+    st = _run(c, [_pack("takeout-20261201T000000Z-001.zip", files)])
+    assert st["state"] == "done" and not st["errors"], st
+    got = _tree("Photos", "Imports")
+    assert got == ["Imports/Google Drive/Trip/IMG_3.jpg", "Imports/Google Drive/Trip/IMG_3.jpg.json", "Imports/Google Keep/sketch.png",
+                   "Photos/Imported/Google/2019/07/IMG_1.jpg"], f"{folder}: they went to {got}"
+    # and the records in that folder are Google's own, the albums' too
+    assert st["message"] == "Imported 4 files; 0 were already on the NAS; 3 of Google's own records (of the photos, the albums and the export) were left out"
+
+
+def test_a_part_with_no_records_in_it_knows_that_folder_by_the_other_parts(imp):
+    c, year, now = imp, "Takeout/Google Kuvat/Kuvat vuodelta 2019", f"Photos/Imported/Google/{datetime.now():%Y/%m}"
+    parts = [_pack("takeout-20261201T000000Z-001.zip", {f"{year}/IMG_1.jpg": _jpeg(), f"{year}/IMG_1.jpg.supplemental-metadata.json": _record(),
+                                                        f"{year}/IMG_2.jpg.supplemental-metadata.json": _record()}),
+             _pack("takeout-20261201T000000Z-002.zip", {f"{year}/IMG_2.jpg": _jpeg((1, 2, 3)), f"{year}/IMG_8.jpg": _jpeg((7, 7, 7)), f"{year}/metatiedot.json": "{}"})]
+    st = _run(c, parts)
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree("Photos", "Imports") == sorted(["Photos/Imported/Google/2019/07/IMG_1.jpg", "Photos/Imported/Google/2019/07/IMG_2.jpg", f"{now}/IMG_8.jpg"]), _tree("Photos", "Imports")
+    # in a language whose name for it OneNAS knows, also when there's no record at all; and when that folder is picked by itself
+    st = _run(c, [_pack("takeout-20261202T000000Z-001.zip", {"Takeout/Google Foto/Foto da 2019/IMG_9.jpg": _jpeg((9, 9, 9))}),
+                  _unpack("Takeout/Google Снимки", {"2019/IMG_10.jpg": _jpeg((10, 10, 10)), "2019/метаданни.json": "{}"})])
+    assert (st["state"], st["imported"], st["errors"]) == ("done", 2, []) and _tree("Imports") == [], (st, _tree("Imports"))
+    assert {f"{now}/IMG_9.jpg", f"{now}/IMG_10.jpg"} < set(_tree("Photos")), _tree("Photos")
