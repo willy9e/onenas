@@ -53,6 +53,10 @@ def get_analytics():
         fc = analytics.forecast(c)
     vol = json.loads(raw) if raw else None
     if vol:
+        if not accounts.is_owner():                         # not what's in someone else's home folder
+            homes, mine = f"/{config.HOMES_FOLDER}/", f"/{accounts.home_of()}/"
+            vol["folders"] = accounts.visible(vol.get("folders") or [])
+            vol["backups"] = [b for b in vol.get("backups") or [] if homes not in f"{b.get('path')}/" or mine in f"{b.get('path')}/"]
         for b in vol.get("backups", []):
             b["status"] = analytics.backup_status(b)
     return {"index": idx, "volume": vol, "running": running, "backup_warn_days": config.BACKUP_WARN_DAYS,
@@ -145,14 +149,15 @@ def _counts(c) -> tuple:
     (items_counts_idx) instead of four over the table, kept for 20 seconds (every open page
     asks each minute)."""
     global _COUNTS
-    if _COUNTS[1] and time.monotonic() - _COUNTS[0] < 20 and not os.environ.get("ONENAS_TESTS"):
+    only, sp = accounts.scope_items()
+    if not only and _COUNTS[1] and time.monotonic() - _COUNTS[0] < 20 and not os.environ.get("ONENAS_TESTS"):
         return _COUNTS[1]
     st: dict[str, int] = {}
     cat: dict[str, int] = {}
     kind: dict[str | None, list[int]] = {}
     total = [0, 0]
-    for r in c.execute("SELECT kind, coalesce(category,'(untagged)') AS category, status, count(*) AS n, "
-                       "coalesce(sum(size),0)::bigint AS bytes FROM items GROUP BY 1,2,3"):
+    for r in c.execute(only + "SELECT kind, coalesce(category,'(untagged)') AS category, status, count(*) AS n, "
+                       "coalesce(sum(size),0)::bigint AS bytes FROM items GROUP BY 1,2,3", sp):
         n, b = r["n"], int(r["bytes"])
         st[r["status"]] = st.get(r["status"], 0) + n
         cat[r["category"]] = cat.get(r["category"], 0) + n
@@ -165,7 +170,8 @@ def _counts(c) -> tuple:
            [{"category": k, "n": v} for k, v in sorted(cat.items(), key=lambda kv: -kv[1])],
            [{"kind": k, "n": v[0], "bytes": v[1]} for k, v in sorted(kind.items(), key=lambda kv: -kv[1][1])],
            {"n": total[0], "bytes": total[1]})
-    _COUNTS = (time.monotonic(), out)
+    if not only:
+        _COUNTS = (time.monotonic(), out)
     return out
 
 
@@ -173,17 +179,19 @@ def _counts(c) -> tuple:
 def stats():
     with conn() as c:
         status, cats, kinds, totals = _counts(c)
-        pending = c.execute("SELECT count(*) AS n FROM suggestions WHERE status='pending'").fetchone()["n"]
-        errors = c.execute("SELECT path, error FROM items WHERE status='error' "
-                           "ORDER BY updated_at DESC LIMIT 20").fetchall()
+        only, sp = accounts.scope_items()
+        sc, scp = accounts.scope_sql("from_path")
+        pending = c.execute(f"SELECT count(*) AS n FROM suggestions WHERE status='pending'{sc}", scp).fetchone()["n"]
+        errors = c.execute(only + "SELECT path, error FROM items WHERE status='error' "
+                           "ORDER BY updated_at DESC LIMIT 20", sp).fetchall()
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}
-        dues = c.execute("""SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
+        dues = c.execute(only + """SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
                                    count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,
                                    count(*) FILTER (WHERE expires BETWEEN current_date - 60 AND current_date - 1) AS overdue
-                            FROM items WHERE expires BETWEEN current_date - 60 AND current_date + 30""").fetchone()
+                            FROM items WHERE expires BETWEEN current_date - 60 AND current_date + 30""", sp).fetchone()
         due = dues["month"]
-        missing = c.execute("SELECT count(*) AS n FROM items WHERE status='done' AND doc_type IS NULL AND "
-                            "kind IN ('pdf','document','spreadsheet','presentation','email')"
+        missing = c.execute(only + "SELECT count(*) AS n FROM items WHERE status='done' AND doc_type IS NULL AND "
+                            "kind IN ('pdf','document','spreadsheet','presentation','email')", sp
                             ).fetchone()["n"]
     return {"due_30": due, "due_counts": {"month": dues["month"], "week": dues["week"], "overdue": dues["overdue"]}, "missing_details": missing, "status": status, "categories": cats, "kinds": kinds, "totals": totals, "pending": pending,
             "errors": errors, "state": st, "categories_all": config.CATEGORIES,

@@ -244,9 +244,10 @@ def fix_face(fid: int, body: dict = Body(...)):
     """Correct one face: give it to a person (by id or a name), or say it isn't anyone we know
     (person None) or isn't a face at all (rejected)."""
     with db.connect() as c:
-        f = c.execute("SELECT id, person_id FROM faces WHERE id = %s", (fid,)).fetchone()
+        f = c.execute("SELECT f.id, f.person_id, i.path FROM faces f JOIN items i ON i.id = f.item_id WHERE f.id = %s", (fid,)).fetchone()
         if not f:
             raise HTTPException(404, "not found")
+        accounts.check_path(f["path"])
         if body.get("rejected"):
             c.execute("UPDATE faces SET rejected = true, person_id = NULL, manual = true WHERE id = %s", (fid,))
             return {"ok": True}

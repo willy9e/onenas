@@ -11,6 +11,9 @@ import re
 import secrets
 import threading
 import time
+from collections.abc import Iterator
+
+from fastapi import HTTPException, Request
 
 from . import config
 
@@ -154,6 +157,7 @@ def has_password():
 
 # ---------------------------------------------------------------- sign-in limits
 _fails: dict[str, list[float]] = {}
+_trying: dict[str, int] = {}                     # being checked right now
 _lock = threading.Lock()
 
 
@@ -166,6 +170,24 @@ def locked_for(addr):
         if len(recent) >= FAIL_LIMIT:
             return int(FAIL_WINDOW - (now - recent[0])) + 1
     return 0
+
+
+def one_try(request: Request) -> Iterator[None]:
+    """For anything that checks a password or a code before a session exists: a try counts from when it starts.
+    Sent all at once, they'd otherwise all be checked before the first wrong one had counted."""
+    addr = request.client.host if request.client else "?"
+    wait = locked_for(addr)
+    with _lock:
+        if wait or len(_fails.get(addr, [])) + _trying.get(addr, 0) >= FAIL_LIMIT:
+            raise HTTPException(429, f"Too many tries. Try again in {max(1, wait // 60)} minute(s).")
+        _trying[addr] = _trying.get(addr, 0) + 1
+    try:
+        yield
+    finally:
+        with _lock:
+            _trying[addr] -= 1
+            if not _trying[addr]:
+                del _trying[addr]
 
 
 def failed(addr):

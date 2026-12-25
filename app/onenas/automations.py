@@ -140,7 +140,7 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
         d = it["doc_date"] or it["added_at"] or datetime.now()
         target = act["folder"].replace("{year}", f"{d:%Y}").replace("{month}", f"{d:%m}")
         conn.execute("DELETE FROM suggestions WHERE item_id = %s AND status = 'pending'", (it["id"],))
-        sid = organize.propose(conn, it, {"confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}"})
+        sid = organize.propose(conn, it, {"by_rule": True, "confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}"})
         if sid and not act.get("review"):
             final = organize.approve(conn, sid)
             said.append(f"moved to {final.rsplit('/', 1)[0]}")

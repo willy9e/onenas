@@ -694,3 +694,6 @@ DO $$ BEGIN
 END $$;
 -- They were errors before ("Command '['pdftoppm', ..."): done once more
 UPDATE items SET status = 'extracted', error = NULL, tries = 0 WHERE status = 'error' AND error LIKE 'ai: Command%pdftoppm%';
+
+-- 0.23.18: who put a file in an album (empty: the album's owner), so it leaves when they may no longer see it
+ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;

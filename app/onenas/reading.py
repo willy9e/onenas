@@ -15,7 +15,7 @@ import threading
 import time
 from typing import Any
 
-from . import addons, automations, config, db, facts, meaning, organize, rules, tasks, tidy
+from . import accounts, addons, automations, config, db, facts, meaning, organize, rules, scanner, tasks, tidy
 
 log = logging.getLogger("onenas.reading")
 DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
@@ -276,6 +276,15 @@ def _nothing(item: dict[str, Any], locked: bool) -> bool:
     return (locked or item.get("kind") == "image") and len(re.findall(r"\w{2,}", item.get("text_content") or "")) < 3
 
 
+def _folders_for(item: dict[str, Any], folders) -> list[str]:
+    """The folders the AI may choose from: a private file's own home folder, and nobody's home for the rest."""
+    home = accounts.home_in(item["path"])
+    if not home:
+        homes = config.HOMES_FOLDER + "/"
+        return [f for f in folders if not (f + "/").startswith(homes)]
+    return [home, *(f"{home}/{f}" for f in scanner.list_folders(os.path.join(config.DATA_ROOT, home), limit=100))]
+
+
 def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
     """What the AI says of one file: only the asking, nothing written, so several can be asked at once."""
     out: dict[str, Any] = {}
@@ -285,7 +294,7 @@ def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
             item = {**item, "text_content": out["vision"]}
         if _nothing(item, out["locked"]):
             return out
-    out["result"] = a.classify(item, folders)
+    out["result"] = a.classify(item, _folders_for(item, folders))
     return out
 
 
@@ -336,7 +345,7 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
     plain = facts.read(item, _senders(conn))
     if item.get("pdf_lock") in ("ask", "skip") and not a:
         plain["summary"] = "This PDF needs a password to open, so it's filed by its name."
-    result = _filled(asked["result"] if asked is not None else a.classify(item, folders), plain) if a else plain
+    result = _filled(asked["result"] if asked is not None else a.classify(item, _folders_for(item, folders)), plain) if a else plain
     if not a and not result["category"]:
         result["category"] = item["category"]           # what its reader said (a RAW photo is Media)
     if not a:

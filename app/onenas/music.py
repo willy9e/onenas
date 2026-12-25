@@ -10,7 +10,7 @@ import re
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from . import config, db, formats, organize
+from . import accounts, config, db, formats, organize
 
 router = APIRouter()
 LIBRARY_HINTS = ("/itunes/", "/itunes media/", "/music/media.localized/", "/music library/", "/apple music/")
@@ -109,23 +109,25 @@ def albums(q: str = Query("", max_length=100), artist: str = Query("", max_lengt
     if artist:
         w += f" AND {ART} = %s"
         p.append(artist)
+    mine, mp = accounts.scope_items()
     with db.connect() as c:
-        rows = c.execute(f"""SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
+        rows = c.execute(f"""{mine}SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
                                     (array_agg(id ORDER BY (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name))[1] AS cover
                              FROM items WHERE {AUDIO}{w} GROUP BY 1, 2 ORDER BY 1, 2 LIMIT 2000""",
-                         [sorted(formats.AUDIO_EXT), *p]).fetchall()
-        total = c.execute(f"SELECT count(*) AS n, count(DISTINCT {ART}) AS artists FROM items WHERE {AUDIO}",
-                          [sorted(formats.AUDIO_EXT)]).fetchone()
+                         [*mp, sorted(formats.AUDIO_EXT), *p]).fetchall()
+        total = c.execute(f"{mine}SELECT count(*) AS n, count(DISTINCT {ART}) AS artists FROM items WHERE {AUDIO}",
+                          [*mp, sorted(formats.AUDIO_EXT)]).fetchone()
     return {"albums": rows, "tracks": total["n"], "artists": total["artists"]}
 
 
 @router.get("/api/music/artists")
 def artists(q: str = Query("", max_length=100)):
     w, p = _q(q)
+    mine, mp = accounts.scope_items()
     with db.connect() as c:
-        return c.execute(f"""SELECT {ART} AS artist, count(*) AS n, count(DISTINCT {ALB}) AS albums, min(id) AS cover
+        return c.execute(f"""{mine}SELECT {ART} AS artist, count(*) AS n, count(DISTINCT {ALB}) AS albums, min(id) AS cover
                              FROM items WHERE {AUDIO}{w} GROUP BY 1 ORDER BY 1 LIMIT 2000""",
-                         [sorted(formats.AUDIO_EXT), *p]).fetchall()
+                         [*mp, sorted(formats.AUDIO_EXT), *p]).fetchall()
 
 
 @router.get("/api/music/tracks")
@@ -138,13 +140,14 @@ def tracks(q: str = Query("", max_length=100), artist: str | None = Query(None, 
     if album is not None:
         w += f" AND {ALB} = %s"
         p.append(album)
+    mine, mp = accounts.scope_items()
     with db.connect() as c:
-        rows = c.execute(f"""SELECT id, path, name, ext, {ART} AS artist, {ALB} AS album, meta->>'Title' AS title,
+        rows = c.execute(f"""{mine}SELECT id, path, name, ext, {ART} AS artist, {ALB} AS album, meta->>'Title' AS title,
                                     meta->>'Artist' AS track_artist, meta->>'Track' AS track, meta->>'Length' AS length,
                                     meta->>'Year' AS year, meta->>'Genre' AS genre
                              FROM items WHERE {AUDIO}{w}
                              ORDER BY 5, 6, (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name LIMIT %s""",
-                         [sorted(formats.AUDIO_EXT), *p, limit]).fetchall()
+                         [*mp, sorted(formats.AUDIO_EXT), *p, limit]).fetchall()
     return rows
 
 
@@ -171,12 +174,13 @@ TRACK_COLS = f"""i.id, i.path, i.name, i.ext, {ART.replace('meta', 'i.meta')} AS
 @router.get("/api/music/recent")
 def recent(limit: int = Query(24, ge=1, le=100)):
     """Albums with the newest songs first."""
+    mine, mp = accounts.scope_items()
     with db.connect() as c:
-        return c.execute(f"""SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
+        return c.execute(f"""{mine}SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
                                     (array_agg(id ORDER BY (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name))[1] AS cover,
                                     max(id) AS newest
                              FROM items WHERE {AUDIO} GROUP BY 1, 2 ORDER BY newest DESC LIMIT %s""",
-                         [sorted(formats.AUDIO_EXT), limit]).fetchall()
+                         [*mp, sorted(formats.AUDIO_EXT), limit]).fetchall()
 
 
 def _name(v):
@@ -194,10 +198,11 @@ def _ids(v, n=2000):
 
 @router.get("/api/music/playlists")
 def playlists():
+    mine, mp = accounts.scope_items()
     with db.connect() as c:
-        return c.execute("""SELECT p.id, p.name, count(pi.item_id) AS n, (array_agg(pi.item_id ORDER BY pi.pos))[1] AS cover
-                            FROM playlists p LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
-                            GROUP BY p.id ORDER BY lower(p.name)""").fetchall()
+        return c.execute(f"""{mine}SELECT p.id, p.name, count(i.id) AS n, (array_agg(i.id ORDER BY pi.pos) FILTER (WHERE i.id IS NOT NULL))[1] AS cover
+                            FROM playlists p LEFT JOIN playlist_items pi ON pi.playlist_id = p.id LEFT JOIN items i ON i.id = pi.item_id
+                            GROUP BY p.id ORDER BY lower(p.name)""", mp).fetchall()
 
 
 @router.post("/api/music/playlists")
@@ -213,6 +218,7 @@ def new_playlist(body: dict = Body(...)):
 
 def _add(c, pid, ids):
     top = c.execute("SELECT coalesce(max(pos), 0) AS m FROM playlist_items WHERE playlist_id=%s", (pid,)).fetchone()["m"]
+    ids = accounts.own_ids(c, ids)
     real = {r["id"] for r in c.execute(f"SELECT id FROM items WHERE id = ANY(%s) AND {AUDIO}", (ids, sorted(formats.AUDIO_EXT)))}
     n = 0
     for i in ids:
@@ -231,10 +237,11 @@ def _pl(c, pid):
 
 @router.get("/api/music/playlists/{pid}")
 def playlist(pid: int):
+    mine, mp = accounts.scope_items()
     with db.connect() as c:
         p = _pl(c, pid)
-        p["tracks"] = c.execute(f"""SELECT {TRACK_COLS} FROM playlist_items pi JOIN items i ON i.id = pi.item_id
-                                    WHERE pi.playlist_id = %s ORDER BY pi.pos""", (pid,)).fetchall()
+        p["tracks"] = c.execute(f"""{mine}SELECT {TRACK_COLS} FROM playlist_items pi JOIN items i ON i.id = pi.item_id
+                                    WHERE pi.playlist_id = %s ORDER BY pi.pos""", (*mp, pid)).fetchall()
     return p
 
 
@@ -247,7 +254,9 @@ def edit_playlist(pid: int, body: dict = Body(...)):
             c.execute("UPDATE playlists SET name=%s WHERE id=%s", (_name(body["name"]), pid))
         if "ids" in body:
             ids = _ids(body["ids"])
-            c.execute("DELETE FROM playlist_items WHERE playlist_id=%s AND NOT (item_id = ANY(%s))", (pid, ids))
+            sc, sp = accounts.scope_sql()        # someone else's private songs aren't shown here, so they aren't left out on purpose
+            c.execute(f"""DELETE FROM playlist_items WHERE playlist_id=%s AND NOT (item_id = ANY(%s))
+                          AND item_id IN (SELECT id FROM items WHERE true{sc})""", (pid, ids, *sp))
             for n, i in enumerate(ids, 1):
                 c.execute("UPDATE playlist_items SET pos=%s WHERE playlist_id=%s AND item_id=%s", (n, pid, i))
     return playlist(pid)
@@ -276,6 +285,8 @@ def save_position(item_id: int, body: dict = Body(...)):
     except (TypeError, ValueError):
         raise HTTPException(400, "bad position")
     with db.connect() as c:
+        if not accounts.own_ids(c, [item_id]):
+            raise HTTPException(404, "no such file")
         if dur and pos >= dur - 30:                   # finished: start from the top next time
             c.execute("DELETE FROM play_positions WHERE item_id=%s", (item_id,))
         else:
@@ -288,12 +299,13 @@ def save_position(item_id: int, body: dict = Body(...)):
 @router.get("/api/music/position/{item_id}")
 def get_position(item_id: int):
     with db.connect() as c:
-        r = c.execute("SELECT position, duration FROM play_positions WHERE item_id=%s", (item_id,)).fetchone()
+        r = c.execute("SELECT position, duration FROM play_positions WHERE item_id=%s", (item_id,)).fetchone() if accounts.own_ids(c, [item_id]) else None
     return r or {"position": 0, "duration": None}
 
 
 @router.get("/api/music/continue")
 def continue_listening():
+    mine, mp = accounts.scope_items()
     with db.connect() as c:
-        return c.execute(f"""SELECT {TRACK_COLS}, pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id
-                             WHERE pp.position > 30 ORDER BY pp.updated_at DESC LIMIT 12""").fetchall()
+        return c.execute(f"""{mine}SELECT {TRACK_COLS}, pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id
+                             WHERE pp.position > 30 ORDER BY pp.updated_at DESC LIMIT 12""", mp).fetchall()

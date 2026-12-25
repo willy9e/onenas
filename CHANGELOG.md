@@ -5,9 +5,34 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Security
+- Accounts are properly kept apart. An account that may file things could rename, tag, undo, restore from the
+  Trash or approve moves of files in someone else's private folder, and Review's groups, History, the Trash,
+  Status, Analytics and a few add-ons gave away names from it. They now check whose file it is. If only you
+  sign in to OneNAS, nothing was exposed.
+- A tricked file can't act as OneNAS. A few uncommon kinds of file (.xht, .xsl, .rdf and others), and earlier
+  versions of any web page, opened as a live page inside OneNAS, so one sent through an upload link could have
+  used your sign-in once you opened it. Only pictures, video, sound, PDFs and plain text open in the page now;
+  the rest downloads.
+- The folder that holds everyone's private folders can't be moved, renamed, shared or put in the Trash by
+  another account, nor can a folder with a locked folder inside it, which would have unlocked it.
+- Music shows an account only its own and shared files, in playlists and Continue listening too.
+- Taking access back takes all of it back. Someone you'd stopped sharing with could still open the files in an
+  album of theirs, through a link they'd made, or through another account they'd passed the folder on to. Links
+  also stop when the account that made them is turned off, deleted or may no longer see the files, and only
+  whose folder it is can share it further.
+- A preview shows only the file it's of. A drawing, a "video" that is really a playlist, or an office document
+  could be made to pull someone else's private picture, video or words into its own preview.
+- Coming up leaves out what's due in Business, Resumes, Family and Subscriptions for accounts other than the
+  owner's: those pages were already only the owner's. The vehicle log, home upkeep and Recipes no longer say
+  where a private file is, or what's in it, and a file can only be attached by someone who can open it.
+- Many wrong passwords sent at the same moment count one by one. A burst got more than five tries.
+
 ### Changed
 - Status says why PDFs couldn't be made searchable. "7 failed" is now "7 need a password", with the files
   listed: click one to type its password or skip it. Anything else that went wrong is listed with its reason.
+- Filing never takes a file out of someone's private folder, and doesn't guess one as the place for a shared
+  file. Only a rule or automation you made can put files into one.
 
 ## 0.23.17 - 2026-12-24
 
