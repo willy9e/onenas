@@ -230,9 +230,9 @@ def rename(request: Request, body: dict = Body(...)):
             c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (it["id"], rel, final))
         else:
             rel, full = _abs(body.get("path"))
+            _guard(c, rel)          # first: the next answer says whether the folder is there
             if not rel or not os.path.isdir(full):
                 raise HTTPException(400, "Pick a folder")
-            _guard(c, rel)
             accounts.check_whole(rel)
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
@@ -250,13 +250,13 @@ def rename(request: Request, body: dict = Body(...)):
 def move(request: Request, body: dict = Body(...)):
     """{"item_ids": [...], "folders": [...], "to": folder}."""
     to, to_full = _abs(body.get("to"))
-    if not os.path.isdir(to_full):
-        raise HTTPException(400, "Move into an existing folder")
     ids = [int(i) for i in (body.get("item_ids") or [])][:5000]
     folders = [str(f) for f in (body.get("folders") or [])][:200]
     done, errors = 0, []
     with db.connect() as c:
         _guard(c, to)
+        if not os.path.isdir(to_full):
+            raise HTTPException(400, "Move into an existing folder")
         seen, kept = accounts.sight(c), sensitive.made_to_hide(c)
         for i in ids:
             it = c.execute("SELECT id, path, sensitive FROM items WHERE id = %s", (i,)).fetchone()
@@ -353,10 +353,10 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
     rel, full = _abs(path)
     fname = _name(name)
     _not_ours(posixpath.join(rel, fname))
-    if not os.path.isdir(full):
-        raise HTTPException(400, "Upload into an existing folder")
     with db.connect() as c:
         _guard(c, posixpath.join(rel, fname))
+    if not os.path.isdir(full):
+        raise HTTPException(400, "Upload into an existing folder")
     _fits(full, fname)          # said now, not after all of the file has been sent
     size = 0
     with _disk():

@@ -49,7 +49,7 @@ def make(request: Request, body: dict = Body(...)):
             path, is_dir = row["path"], False
         else:
             path = organize.safe_rel(str(body.get("path") or "").strip("/"), exact=True)
-            if not path or not os.path.isdir(os.path.join(config.DATA_ROOT, path)):
+            if not path:
                 raise HTTPException(400, "Pick a folder inside OneNAS")
             is_dir = True
         accounts.check_path(path)
@@ -58,6 +58,8 @@ def make(request: Request, body: dict = Body(...)):
         from . import locked
         if locked.is_locked(c, path):
             raise HTTPException(400, "Locked folders can't be shared")
+        if is_dir and not os.path.isdir(os.path.join(config.DATA_ROOT, path)):       # last: it would tell of folders this account may not see
+            raise HTTPException(400, "Pick a folder inside OneNAS")
         days = body.get("days", 7)
         if days is not None:
             try:

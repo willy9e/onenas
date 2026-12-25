@@ -40,9 +40,11 @@ def _live(conn, token: str) -> dict[str, Any] | None:
 @router.post("/api/upload-links")
 def make(request: Request, body: dict = Body(...)):
     folder = organize.safe_rel(str(body.get("folder") or "").strip("/"), exact=True)
-    if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder)):
+    if not folder:
         raise HTTPException(400, "Pick a folder inside OneNAS")
-    files._abs(folder)
+    # Before anything is said of whether it's there: that alone would give away what's in somebody's private folder.
+    # The /x: Users itself may be seen by all, what's right in it may not
+    files._abs(posixpath.join(folder, "x"))
     try:
         days, mb = int(body.get("days") or 14), int(body.get("max_mb") or 5120)
     except (TypeError, ValueError):
@@ -52,7 +54,8 @@ def make(request: Request, body: dict = Body(...)):
     title = (str(body.get("title") or "").strip() or "Send files")[:120]
     token = secrets.token_urlsafe(32)
     with db.connect() as c:
-        files._into(c, folder)
+        if not os.path.isdir(files._into(c, folder)):
+            raise HTTPException(400, "Pick a folder inside OneNAS")
         r = c.execute("""INSERT INTO upload_links (token, folder, title, note, ask_name, max_bytes, expires_at, created_by)
                          VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, folder, title, expires_at""",
                       (token, folder, title, str(body.get("note") or "")[:500], body.get("ask_name", True) is not False, mb << 20,
@@ -126,6 +129,16 @@ def _theirs(folder: str, who: str) -> str:
     return rel
 
 
+def _reaches(conn, link, rel: str) -> bool:
+    """Whether the account that made this link may itself put files into this folder: not into somebody else's private
+    one. A link into a folder that was shared with the account ends when that does."""
+    if not link["created_by"]:
+        return True
+    shared = conn.execute("SELECT f.path FROM folder_shares f JOIN users u ON u.id = f.user_id WHERE u.name = %s", (link["created_by"],)).fetchall()
+    maker = {"role": "editor", "name": link["created_by"], "shared": [r["path"] for r in shared]}
+    return not any(accounts._others_home(posixpath.join(at, "x"), maker) for at in (rel, files._leads(rel)))
+
+
 @router.put("/u/{token}/file")
 async def receive(token: str, request: Request, name: str = Query(..., max_length=200), who: str = Query("", max_length=60)):
     from starlette.concurrency import run_in_threadpool as pool
@@ -139,9 +152,10 @@ async def receive(token: str, request: Request, name: str = Query(..., max_lengt
                     raise HTTPException(404, "This link has ended")
                 if link["files"] >= MAX_FILES:
                     raise HTTPException(413, "This link has taken as many files as it can")
-                if not os.path.isdir(os.path.join(config.DATA_ROOT, link["folder"])):
+                rel = _theirs(link["folder"], who) if link["ask_name"] and who.strip() else link["folder"]
+                if not os.path.isdir(os.path.join(config.DATA_ROOT, link["folder"])) or not _reaches(c, link, rel):
                     raise HTTPException(409, "The folder this link points to isn't there any more")
-                full = files._into(c, _theirs(link["folder"], who) if link["ask_name"] and who.strip() else link["folder"])
+                full = files._into(c, rel)
             os.makedirs(full, exist_ok=True)
             return link, full, max(0, min(link["max_bytes"] - link["bytes"], shutil.disk_usage(full).free - KEEP_FREE))
         link, full, room = await pool(begin)

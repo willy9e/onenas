@@ -614,3 +614,53 @@ def test_a_link_leads_where_it_leads(cl, monkeypatch, tmp_path_factory):
     for way, r in _ways_in(cl, "In/Pics", page, doc, pdf).items():
         assert r.status_code == 200, (way, r.text)
     assert _names("Photos") == ["2025.lrdata", "Lease.pdf", "New", "Out.pdf", "a.txt", "b.txt"]
+
+
+# ---------------------------------------------------------------- what an answer gives away
+def test_no_answer_says_which_folders_are_in_a_private_or_a_locked_one(cl):
+    """Making an upload link for a folder in somebody else's private folder was answered "not found" when that folder
+    exists and "pick a folder" when it doesn't, so an account could find out which are there. It was the same with a
+    share link, and in a locked folder with everything that asks for a folder that has to be there."""
+    ed, _ = _account(cl, "Ed"), _account(cl, "Ann")
+    _write("Users/Ann/Diary/may.txt")
+    _write("Vault/Taxes/2025.pdf")
+    assert cl.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    doc = _file("In/a.txt")
+    for real, made_up in (("Users/Ann/Diary", "Users/Ann/Nothing"), ("Users/Ann", "Users/Nobody"), ("Vault/Taxes", "Vault/Nothing"), ("Vault/Taxes/2025.pdf", "Vault/Taxes/2026.pdf")):
+        for way, ask in {"upload link": lambda f: ed.post("/api/upload-links", json={"folder": f}),
+                         "share link": lambda f: ed.post("/api/shares", json={"path": f}),
+                         "phone": lambda f: ed.post("/api/phone", json={"name": "p", "folder": f}),
+                         "upload": lambda f: ed.post("/api/fs/upload", params={"path": f, "name": "b.txt"}, content=b"b"),
+                         "new folder": lambda f: ed.post("/api/fs/folder", json={"path": f, "name": "New"}),
+                         "rename": lambda f: ed.post("/api/fs/rename", json={"path": f, "name": "New"}),
+                         "move there": lambda f: ed.post("/api/fs/move", json={"item_ids": [doc], "to": f}),
+                         "PDF": lambda f: ed.post("/api/pdf/save", json={"pages": [], "name": "Out", "folder": f})}.items():
+            a, b = ask(real), ask(made_up)
+            assert a.status_code in (400, 404) and (a.status_code, a.json()) == (b.status_code, b.json()), (way, real, a.text, b.text)
+    # a folder one may know of is still said not to be there
+    for r in (ed.post("/api/upload-links", json={"folder": "In/Nothing"}), ed.post("/api/shares", json={"path": "In/Nothing"})):
+        assert (r.status_code, r.json()) == (400, {"detail": "Pick a folder inside OneNAS"})
+
+
+def test_an_upload_link_reaches_no_further_than_who_made_it(cl):
+    """An account could make an upload link for Users, the folder all private ones are in, and with a name typed on the
+    link's page put files into anybody's."""
+    ed, ann = _account(cl, "Ed"), _account(cl, "Ann")
+    os.makedirs(_full("Users/Ann/Trip"))
+    r = ed.post("/api/upload-links", json={"folder": "Users"})
+    assert (r.status_code, r.json()) == (404, {"detail": "not found"})
+    send = lambda link, name, who="": _anon().put(link, params={"name": name, "who": who}, content=b"x")
+    gone = (409, {"detail": "The folder this link points to isn't there any more"})
+    link = _link(ed, ask_name=True)                 # one from before it was refused
+    _moved_there("Users")
+    assert (send(link, "a.txt", "Ann").status_code, send(link, "a.txt", "Ann").json()) == gone and _names("Users/Ann") == ["Trip"]
+    assert send(link, "a.txt", "Ed").status_code == 200 and _names("Users/Ed") == ["a.txt"]
+    # a folder Ann shared with Ed takes files through Ed's link, for as long as she shares it
+    me = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Ed")
+    assert ann.post("/api/shared/folders", json={"path": "Users/Ann/Trip", "users": [me]}).status_code == 200
+    trip = _link(ed, "Users/Ann/Trip")
+    assert send(trip, "b.txt").status_code == 200 and _names("Users/Ann/Trip") == ["b.txt"]
+    assert ann.delete(f"/api/shared/folders/{ann.get('/api/shared').json()['mine'][0]['id']}").status_code == 200
+    assert (send(trip, "c.txt").status_code, send(trip, "c.txt").json()) == gone and _names("Users/Ann/Trip") == ["b.txt"]
+    # the owner's goes wherever the owner says
+    assert send(_link(cl, "Users/Ann/Trip"), "d.txt").status_code == 200 and _names("Users/Ann/Trip") == ["b.txt", "d.txt"]
