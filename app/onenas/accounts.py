@@ -669,9 +669,12 @@ def list_accounts():
         rows = c.execute(f"SELECT {COLS} FROM users ORDER BY lower(name)").fetchall()
         live = {r["user_id"]: r["n"] for r in c.execute(
             "SELECT user_id, count(*) AS n FROM sessions WHERE user_id IS NOT NULL AND expires_at > now() GROUP BY 1")}
+        home = lambda name: f"{config.HOMES_FOLDER}/{home_name(name)}"
         for r in rows:
             r["signed_in"] = live.get(r["id"], 0)
-            if same := _same_home(c, r["name"], r["id"]):       # two from before such a name was refused: each can open the other's files
+            # Two from before such a name was refused: each can open the other's files. (Ann and ann. only where the disk takes
+            # their folders for one: on most, each has its own)
+            if same := [n for n in _same_home(c, r["name"], r["id"]) if organize._same_file(home(n), home(r["name"]))]:
                 r["same_folder"] = same
     return rows
 

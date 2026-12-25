@@ -739,6 +739,19 @@ def test_the_owner_is_told_of_two_accounts_with_one_private_folder(cl):
     assert [_signin(n).get(f"/api/items/{diary}").status_code for n in ("Ann", "Bob")] == [200, 404] and os.listdir(_full("Users/Bob")) == []
 
 
+def test_two_whose_folders_only_nearly_have_one_name_are_told_nothing(cl, monkeypatch):
+    """Ann and "ann." have one folder on a disk that doesn't tell capitals from small letters. On most disks each has its own,
+    and the owner was told of a danger that isn't there."""
+    _account(cl, "Ann")
+    _rows("UPDATE users SET name = 'ann.' WHERE id = %s RETURNING id", _account(cl, "Bob"))
+    told = lambda: {a["name"]: a.get("same_folder") for a in cl.get("/api/accounts").json()}
+    assert told() == ({"Ann": ["ann."], "ann.": ["Ann"]} if _one_for_both() else {"Ann": None, "ann.": None})
+    # whatever this disk is like: each of the two is there, and the disk says that they're two
+    _folder("Users/ann")
+    monkeypatch.setattr(os.path, "samefile", lambda a, b: os.path.normpath(a) == os.path.normpath(b))
+    assert told() == {"Ann": None, "ann.": None}
+
+
 # ---------------------------------------------------------------- a disk that takes users for Users
 def test_private_files_are_private_on_a_disk_that_calls_the_folder_users(cl):
     """Some disks take users for Users (a TrueNAS dataset made for SMB, an exFAT or NTFS drive, a Mac's). Where the folder was
