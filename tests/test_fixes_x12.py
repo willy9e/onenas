@@ -71,6 +71,57 @@ def test_another_disk_under_a_volumes_name_sets_off_no_alarm(nas, updater, drive
     assert said.startswith("2 files changed or disappeared") and held
 
 
+@pytest.mark.parametrize("why", ["the updater hasn't come to it", "Docker refuses the new one"])
+def test_the_old_disk_is_watched_for_as_long_as_its_the_one_thats_there(nas, updater, drive, monkeypatch, why):
+    """Another disk was chosen, and OneNAS still runs with the one before: what's deleted from that is news as ever. It can
+    stay that way for weeks, when nobody looks at Drives & folders again."""
+    from onenas import changes, db
+    updater()
+    _mounted(T7, SDD)
+    assert _choose(nas, (SDD, "T7")).status_code == 200
+    if why.startswith("Docker"):
+        updater("Error response from daemon: invalid argument", SDD)
+        assert nas.get("/api/storage").json()["error"].endswith("invalid argument")
+    drive.scan()
+    for name in ("a.txt", "b.txt"):
+        os.unlink(os.path.join(drive.top, name))
+    drive.scan()
+    assert drive.told() == [("deleted", "T7/a.txt"), ("deleted", "T7/b.txt")]
+    said, held = _alarm(monkeypatch)
+    assert said.startswith("2 files changed or disappeared") and held
+    # and once the new one is there, after all, what isn't on it was deleted by nobody
+    with db.connect() as c:
+        changes.release(c)
+    assert _choose(nas, (SDD, "T7")).status_code == 200
+    updater()
+    _holds(drive, {"new.txt": "x"})
+    drive.scan()
+    assert drive.known() == ["T7/new.txt", "keep.txt"] and ("deleted", "T7/more/c.txt") not in drive.told() and _alarm(monkeypatch, 1)[0] is None
+
+
+def test_a_volume_docker_refuses_doesnt_keep_the_watch_off_another_new_one(nas, updater, drive):
+    """T7 is another disk, and before a scan had read it OneNAS was started without Films, which had been pulled out."""
+    updater()
+    _mounted(T7, SDD, FILMS)
+    assert _choose(nas, (SDD, "T7"), (FILMS, "Films")).status_code == 200
+    updater()
+    with open(_state("drives.compose.yml")) as f:
+        had = json.load(f)
+    for service in had["services"].values():
+        service["volumes"].pop()
+    with open(_state("drives.compose.yml"), "w") as f:
+        json.dump(had, f)
+    os.unlink(_state("drives-applied"))
+    with open(_state("drives-error"), "w") as f:
+        f.write(REFUSED)
+    _holds(drive, {"new.txt": "x", "other.txt": "x"})
+    drive.scan()
+    assert {kind for kind, _ in drive.told()} == {"added"}
+    os.unlink(os.path.join(drive.top, "new.txt"))
+    drive.scan()
+    assert drive.told()[-1] == ("deleted", "T7/new.txt")
+
+
 def test_two_volumes_that_trade_names_set_off_no_alarm(nas, updater, drive, monkeypatch):
     from onenas import config, db
     mounted, real = [drive.top, os.path.join(config.DATA_ROOT, "Films")], os.path.ismount

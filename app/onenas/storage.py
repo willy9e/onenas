@@ -399,15 +399,31 @@ def swapped(conn) -> list[str]:
     return [n for n in v if isinstance(n, str) and n in on] if isinstance(v, list) else []
 
 
+def swapped_in(conn) -> list[str]:
+    """Those of them that OneNAS has been started with by now, going by the file the updater starts it with. As long as the
+    updater hasn't come to it, or when Docker refused the new one and the one before is back, that's the one a scan reads:
+    what's gone from it was deleted by somebody, and that's news as ever."""
+    names = swapped(conn)
+    try:
+        with open(os.path.join(STATE_DIR, "drives.compose.yml"), encoding="utf-8") as f:
+            has = {os.path.basename(v["target"]): v["source"] for v in json.load(f)["services"]["worker"]["volumes"]}
+    except (OSError, ValueError, LookupError, TypeError):
+        return names                       # the inbox's container can't see that folder
+    on = {(d["name"], d["path"]) for d in configured(conn)}
+    return [n for n in names if (n, has.get(n)) in on]
+
+
 def read_in(conn, away: list[str]) -> None:
     """A full scan is done, with all volumes but `away` there: what's gone from them after this was deleted by somebody.
-    Not before OneNAS has started again with the last choice, though: until then the scan read what was there before."""
+    Not before OneNAS has started again with the last choice, though: until then the scan read what was there before. (Or
+    with a part of it, when Docker refused another volume that's on the list too.)"""
     if not swapped(conn):
         return
     with conn.transaction():
         conn.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")          # a choice made this moment waits for this
-        if applied() == _digest(configured(conn)):
-            db.set_state(conn, "drives_swapped", json.dumps([n for n in swapped(conn) if n in away]))
+        if applied() == _digest(configured(conn)) or why_not():
+            read = set(swapped_in(conn)) - set(away)
+            db.set_state(conn, "drives_swapped", json.dumps([n for n in swapped(conn) if n not in read]))
 
 
 def _still_its_folder(name: str) -> bool:

@@ -31,7 +31,7 @@ ODD_NAMES = "files got names ransomware uses"        # in what's said of such a 
 
 def record_scan(conn, start, gone, swapped=()) -> None:
     """After a scan: what it added, changed and found gone. `swapped`: volumes that are another one than before under the
-    same name (storage.swapped), where what's gone or different isn't anybody's doing."""
+    same name (storage.swapped_in), where what's gone or different isn't anybody's doing."""
     first = not db.get_state(conn, "changes_since")
     if first:              # the very first scan (or the first since this came in) "adds" everything: not news
         db.set_state(conn, "changes_since", start.isoformat())
