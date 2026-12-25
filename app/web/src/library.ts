@@ -92,7 +92,7 @@ async function viewOne(tab: Tab, id: number) {
   if (nxt) {
     if (tab === "movies") btns.push(...d.files.map((f, i) => `<button class="${i ? "" : "primary"}" data-act="libPlay" data-id="${f.id}">${icon("play")} ${f.position ? `Resume · ${hms((f.duration ?? 0) - f.position)} left` : "Play"}${d.files.length > 1 ? ` <span class="small">${esc(f.resolution || f.name)}</span>` : ""}</button>`),
       started ? `<button data-act="libPlay" data-id="${nxt.id}" data-at="0">From the start</button>` : "");
-    if (tab === "shows") btns.push(`<button class="primary" data-act="libPlay" data-id="${nxt.id}">${icon("play")} ${started ? "Resume" : "Play"} ${esc(code(nxt))}</button>`);
+    if (tab === "shows") btns.push(`<button class="primary" data-act="libPlay" data-id="${nxt.id}" data-next="1">${icon("play")} ${started ? "Resume" : "Play"} ${esc(code(nxt))}</button>`);
     if (tab === "audiobooks") btns.push(`<button class="primary" data-act="libListen" data-id="${nxt.id}" data-next="1">${icon("play")} ${started || d.seen ? "Carry on" : "Listen"}</button>`, started || d.seen ? `<button data-act="libListen" data-id="${d.files[0].id}" data-at="0">From the start</button>` : "");
     if (tab === "books") btns.push(...d.files.map(f => readable(f.ext) ? `<button class="primary" data-act="libRead" data-id="${f.id}">${icon("book")} ${f.position && !f.done ? `Carry on · ${Math.round(f.position * 100)}%` : "Read"}</button>` : ""));
     if (tab !== "shows") btns.push(`<a class="btn" href="/api/file/${nxt.id}?download=true">${icon("download")} Download</a>`);
@@ -131,15 +131,16 @@ const partsHTML = (fs: LibFile[]) => fs.length < 2 ? "" : `<h3>Parts</h3><div cl
     <span class="muted small">${f.position && f.duration ? `${hms(f.duration - f.position)} left` : f.duration ? hms(f.duration) : ""}</span>${f.done ? icon("check") : ""}</a>`).join("")}</div>`;
 
 // ---------------------------------------------------------------- starting something
-/** Play a movie or an episode; the rest of its show comes after it */
-export async function playVideo(id: number, at?: number) {
-  let d = one;
-  if (!d || !d.files.some(f => f.id === id)) {
-    d = await api<LibOne>(`/api/library/movies/one?id=${id}`).catch(() => null) ?? await api<LibOne>(`/api/library/shows/one?id=${id}`).catch(() => null);
-  }
-  const f = d?.files.find(x => x.id === id), show = d?.kind === "show";
-  await openPlayer({ id, title: show && f ? `${d?.title} · ${code(f)} ${f.title}` : d?.title ?? "", at: at ?? (f && !f.done ? f.position : 0),
-    queue: show && d ? d.files.filter(x => x.episode != null || x.id === id).map(x => ({ id: x.id, title: `${d?.title} · ${code(x)} ${x.title}` })) : [], onClose: () => { if (parseHash().route === "library") { one = null; render(); } } });
+/** Play a movie or an episode, from `at` or else where it was left; with `next`, the episode that's to go on with by now. The
+ *  rest of its show comes after it. The place is asked for as it's pressed: somebody may have watched on on the phone since the
+ *  page was drawn, and playing from the old place would have the NAS keep that one again */
+export async function playVideo(id: number, at?: number, next = false) {
+  const shown = one?.files.some(f => f.id === id) ? one : null, ask = (tab: Tab) => api<LibOne>(`/api/library/${tab}/one?id=${id}`);
+  const d = at != null && shown ? shown : (shown?.kind === "show" ? null : await ask("movies").catch(() => null)) ?? await ask("shows");
+  if (next) id = d.next ?? id;
+  const f = d.files.find(x => x.id === id), show = d.kind === "show";
+  await openPlayer({ id, title: show && f ? `${d.title} · ${code(f)} ${f.title}` : d.title ?? "", at: at ?? (f && !f.done ? f.position : 0),
+    queue: show ? d.files.filter(x => x.episode != null || x.id === id).map(x => ({ id: x.id, title: `${d.title} · ${code(x)} ${x.title}` })) : [], onClose: () => { if (parseHash().route === "library") { one = null; render(); } } });
 }
 
 /** Listen to one part of a book, from `at` or else where it was left; with `next`, to the part that's to go on with by now.
@@ -153,19 +154,20 @@ async function listen(id: number, at?: number, next = false) {
   playQueue(q, i, { book: true, at: at ?? left });
 }
 
-function read(id: number) {
-  const f = one?.files.find(x => x.id === id);
-  return openReader(id, f?.ext ?? "", one?.title ?? f?.title ?? "", f?.done ? "" : f?.place ?? "", () => { if (parseHash().route === "library") { one = null; render(); } });
+/** Read a book where it was left, by now too */
+async function read(id: number) {
+  const d = await api<LibOne>(`/api/library/books/one?id=${id}`), f = d.files.find(x => x.id === id);
+  return openReader(id, f?.ext ?? "", d.title ?? f?.title ?? "", f?.done ? "" : f?.place ?? "", () => { if (parseHash().route === "library") { one = null; render(); } });
 }
 
 const seen = (ids: number[], done: boolean) => guard(async () => { await api("/api/library/seen", { method: "POST", body: { ids, done } }); one = null; render(); });
 
 export const actions = {
-  libPlay: el => guard(() => playVideo(Number(el.dataset.id), el.dataset.at == null ? undefined : Number(el.dataset.at))),
+  libPlay: el => guard(() => playVideo(Number(el.dataset.id), el.dataset.at == null ? undefined : Number(el.dataset.at), !!el.dataset.next)),
   libListen: el => guard(() => listen(Number(el.dataset.id), el.dataset.at == null ? undefined : Number(el.dataset.at), !!el.dataset.next)),
   libRead: el => guard(() => read(Number(el.dataset.id))),
   libGo: el => guard(async () => { const g = going[Number(el.dataset.i)]; if (!g) return; one = null;
-    if (g.kind === "book") { one = await api<LibOne>(`/api/library/books/one?id=${g.id}`); await read(g.id); } else if (g.kind === "audiobook") await listen(g.id, undefined, true); else await playVideo(g.id, g.position); }),
+    if (g.kind === "book") await read(g.id); else if (g.kind === "audiobook") await listen(g.id, undefined, true); else await playVideo(g.id, undefined, g.kind === "episode"); }),
   libSeen: el => { if (one) seen(one.files.map(f => f.id), !!el.dataset.done); },
   libSeenOne: el => seen([Number(el.dataset.id)], !!el.dataset.done),
   libSeenSeason: (el, e) => { e.preventDefault(); if (one) seen(one.files.filter(f => (f.season ?? 1) === Number(el.dataset.s)).map(f => f.id), !!el.dataset.done); },

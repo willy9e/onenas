@@ -352,6 +352,31 @@ def test_the_other_ways_to_go_on_ask_where_it_is_by_now_too(cl):
     assert ask < resume.index("if (playOn(x.id, position, false)) return;") < resume.index("playQueue([x], 0)")
 
 
+def test_a_film_an_episode_or_a_book_goes_on_where_it_is_by_now(cl):
+    """The same for what's watched and read: with the page left open and the film watched on on the phone, "Resume" went back to
+    the place from when the page was drawn, and the NAS had that one again from then on."""
+    from onenas import db
+    parts = [_file(f"X10/TV/Tides/S01E0{n}.mp4") for n in (1, 2)]
+    with db.connect() as c:
+        for n, i in enumerate(parts, 1):
+            c.execute("INSERT INTO library (item_id, kind, path, title, series, season, episode, grp) SELECT id, 'episode', path, name, 'Tides', 1, %s, 'x10/tides show' FROM items WHERE id = %s", (n, i))
+    put = lambda i, **body: cl.put(f"/api/library/progress/{i}", json=body)
+    put(parts[0], position=30, duration=900)
+    assert parts[0] in [g["id"] for g in cl.get("/api/library").json()["going"]]
+    put(parts[0], done=True); put(parts[1], position=20, duration=900)
+    show = cl.get("/api/library/shows/one", params={"id": parts[0]}).json()
+    assert show["next"] == parts[1] and show["kind"] == "show"                        # asked with the old episode, it names the new one
+    js = _page("library.ts")
+    play = _between(js, "export async function playVideo(", "\n}\n")
+    assert "at != null && shown ? shown : " in play and "if (next) id = d.next ?? id;" in play
+    assert '?? await ask("shows");' in play                       # it can't be asked: said, not started at 0:00, which would be kept
+    read = _between(js, "async function read(", "\n}\n")
+    assert "await api<LibOne>(`/api/library/books/one?id=${id}`)" in read and "one?." not in read
+    go = js[js.index("  libGo: "):js.index("  libSeen: ")]
+    assert 'await playVideo(g.id, undefined, g.kind === "episode")' in go and "await read(g.id)" in go
+    assert 'data-act="libPlay" data-id="${nxt.id}" data-next="1">' in js and "!!el.dataset.next)" in _between(js, "  libPlay: ", "\n")   # a show's own page
+
+
 # ---------------------------------------------------------------- Ask: the conversation this browser keeps
 def test_ask_keeps_a_changes_card_as_it_is_now():
     """The conversation was kept only when an answer had come: after a reload a change's card was gone, or back to "not done
