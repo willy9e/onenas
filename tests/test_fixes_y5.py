@@ -378,3 +378,52 @@ def test_what_isnt_a_stretch_of_days_is_still_looked_for_as_words(ai):
                          ("how much is past due for The Week?", ["past", "due", "week"])):
             t = ask.totals(c, q)
             assert (t["sum"], t["words"], t["days"]) == (7, words, []), q
+
+
+# ---------------------------------------------------------------- the folder a move is asked into
+def _dirs(*rels):
+    for rel in rels:
+        os.makedirs(_full(rel), exist_ok=True)
+
+
+def _plan(c, text, **more):
+    return _ok(c.post("/api/ask/plan", json={"text": text, **more}))["action"]
+
+
+def _refused(c, text):
+    """Why a change that was asked for can't be made."""
+    r = c.post("/api/ask/plan", json={"text": text})
+    assert r.status_code in (400, 403), r.text
+    return r.json()["detail"]
+
+
+def test_a_folder_called_my_documents_is_meant_by_its_whole_name(ai):
+    """ "Move the Duke bills to My Documents": the My was taken for a word of the sentence. Ask said that there was no
+    folder called Documents, or offered to put the bills into Documents where there was such a folder as well."""
+    bill = _file("In/duke.pdf", title="Duke bill", text_content="Duke bill")
+    _dirs("My Documents", "The Beatles", "Taxes", "Music/The Beatles", "The Vault")
+    for said, there in (("to My Documents", "My Documents"), ("to my documents", "My Documents"), ("into The Beatles", "The Beatles"),
+                        ("in the beatles folder", "The Beatles"), ("to My Documents/Bills", "My Documents/Bills"), ("under my documents/bills/2026", "My Documents/bills/2026"),
+                        ("to My Documents, please", "My Documents"), ("to The Beatles. Thank you!", "The Beatles"),
+                        # "my" and "the" are words of the sentence where the folder is called without them, as they were
+                        ("to the Taxes folder", "Taxes"), ("to my Taxes", "Taxes"), ("into the taxes/2024", "Taxes/2024"), ("to the folder My Documents", "My Documents"),
+                        ("to the My Documents folder", "My Documents"), ("to Music/The Beatles", "Music/The Beatles"), ("to the folder Taxes", "Taxes"),
+                        # and a name in quotes is the name
+                        ('to "My Documents"', "My Documents"), ("to my “Taxes”", "Taxes"), ("to the 'Taxes' folder", "Taxes"), ("to 'The Beatles'", "The Beatles")):
+        assert _plan(ai, f"move the Duke bills {said}")["target"] == there, said
+    # with a folder of the shorter name beside it, each is meant by its own
+    _dirs("Documents", "Beatles")
+    for said, there in (("to My Documents", "My Documents"), ("to Documents", "Documents"), ("into the Beatles", "The Beatles"), ("to Beatles", "Beatles"),
+                        ('to the "Beatles" folder', "Beatles"), ("to the folder Beatles", "Beatles")):
+        assert _plan(ai, f"move the Duke bills {said}")["target"] == there, said
+    # neither of them is there: said as it was
+    assert _refused(ai, "move the Duke bills to My Stuff") == "There's no folder called “Stuff” at the top of the NAS. Use a folder that's there, like Documents/Stuff."
+    # a folder that files can't go to isn't swapped for its neighbour
+    _dirs("Vault")
+    assert _ok(ai.post("/api/locked", json={"path": "The Vault"}))["folders"] == ["The Vault"]
+    assert "locked folder" in _refused(ai, "move the Duke bills to The Vault") and _plan(ai, "move the Duke bills to Vault")["target"] == "Vault"
+    # and the files go where the list said
+    done = _ok(ai.post("/api/ask/apply", json={"text": "move the Duke bills to My Documents", "ids": [bill]}))
+    assert done["message"] == "Moved 1 file into My Documents" and _rows("SELECT path FROM items WHERE id = %s", bill) == [{"path": "My Documents/duke.pdf"}]
+    assert _tree("My Documents") == ["duke.pdf"] and _tree("Documents") == []
+

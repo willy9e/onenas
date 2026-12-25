@@ -26,19 +26,20 @@ SHOW = 50
 LEAD = r"^(?:please |can you |could you |ok |okay )*"
 ALL = r"(?:all (?:of )?(?:the |my )?|every |each |my |the )?"
 PUT = r"(?:put(?! together\b)|file) "       # "put together a list of what I paid to Duke" is a question
-# Where they go. A name in quotes stands in the sentence as one mark (see parse)
-FOLDER = r"(?P<target>[\w ./&'()+,-]+?|\")"
+# Where they go. A name in quotes stands in the sentence as one mark (see parse). "The" or "my" before the name may be
+# a word of the sentence ("to the Taxes folder") or the name's own first word (My Documents, The Beatles): see _target
+FOLDER = r"(?P<the>the |my )?(?P<folder>folder )?(?P<target>[\w ./&'()+,-]+?|\")"
 NAME = r"(?P<target>[\w &'+-]{1,40}?|\")"
 PATTERNS = [
     # The first that fits is taken. Categories come before moves: "put the receipts in the category Home"
     # fits a move as well, into a folder called "category Home".
     ("category", re.compile(LEAD + r"(?:set|change|make) (?:the )?category (?:of|for) " + ALL + r"(?P<what>.+?) (?:to|as) " + NAME + r"[.!]?$", re.I)),
     ("category", re.compile(LEAD + PUT + ALL + r"(?P<what>.+?) (?:in|under) (?:the )?category " + NAME + r"[.!]?$", re.I)),
-    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+?) (?:in ?to|under|in) (?:the |my )?(?:folder )?" + FOLDER + r"(?: folder)?[.!]?$", re.I)),
+    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+?) (?:in ?to|under|in) " + FOLDER + r"(?: folder)?[.!]?$", re.I)),
     ("tag", re.compile(LEAD + r"(?:tag|label|mark) " + ALL + r"(?P<what>.+?) (?:as|with)(?: a tag| the tag)? " + NAME + r"[.!]?$", re.I)),
     # "move all 2024 bills to Taxes". Last, so it only gets what none of the others took, and the
     # folder is what follows the last "to": the files may have one too ("the letters to grandma").
-    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+) to (?:the |my )?(?:folder )?" + FOLDER + r"(?: folder)?[.!]?$", re.I)),
+    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+) to " + FOLDER + r"(?: folder)?[.!]?$", re.I)),
 ]
 QUOTES = str.maketrans("“”„‟«»″‘’‚‛′", '"' * 7 + "'" * 5)          # the ones a phone types, as a keyboard has them
 QUOTED = re.compile(r'"([^"]+)"(?=(?: folder)?[.!]?$)', re.I)       # a name in quotes, at the end
@@ -60,6 +61,13 @@ ONWARDS = re.compile(r"(?:\bfrom )?" + YEAR.pattern + r" (?:onwards?|(?:up )?(?:
 
 def parse(text: str) -> dict[str, str] | None:
     """{"kind", "what", "target"} for a request to change files, or None for an ordinary question."""
+    p = _asked(text)
+    return {k: p[k] for k in ("kind", "what", "target")} if p else None
+
+
+def _asked(text: str) -> dict[str, str] | None:
+    """What parse() says, and "whole": a folder's name with the "the" or "my" that stands right before it ("My Documents"),
+    or "" where that can only be a word of the sentence: before "folder", before a name in quotes, and for a tag."""
     said = " ".join(unicodedata.normalize("NFC", str(text or "")).split())      # é copied from a Mac is an e and an accent, which is no letter
     plain = said.translate(QUOTES)                      # as long as what was said, letter by letter
     if plain.endswith("?"):
@@ -74,12 +82,13 @@ def parse(text: str) -> dict[str, str] | None:
                 continue
             a, b = quoted.span(1) if quoted else m.span("target")
             what, target = said[m.start("what"):m.end("what")].strip(), said[a:b].strip()
+            whole = said[m.start("the"):b].strip() if kind == "move" and m["the"] and not m["folder"] and not quoted else ""
             if not quoted and len(target) > 1 and target[0].translate(QUOTES) == target[-1].translate(QUOTES) == "'":
-                target = target[1:-1].strip()           # in single quotes. One by itself belongs to the name: '90s music, Our Parents’
+                target, whole = target[1:-1].strip(), ""        # in single quotes. One by itself belongs to the name: '90s music, Our Parents’
             if quoted and kind == "tag" and not re.fullmatch(r"[\w &'+-]{1,40}", target.translate(QUOTES)):
                 continue                                # a tag is made of the same letters with quotes round it
             if what and target:
-                return {"kind": kind, "what": what, "target": target}
+                return {"kind": kind, "what": what, "target": target, "whole": whole}
     return None
 
 
@@ -225,11 +234,16 @@ def _open_to_moves(c, folder: str) -> None:
         files._guard(c, at)
 
 
-def _target(c, kind: str, target: str) -> str:
+def _target(c, kind: str, target: str, whole: str = "") -> str:
+    """The folder, tag or category a change is to. `whole`: the folder's name with the "the" or "my" before it."""
     if kind == "move":
         folder = organize.safe_rel(target.strip().strip("/"))
         if not folder:
             raise HTTPException(400, f"“{target}” isn't a folder OneNAS can use")
+        # "To My Documents", "to The Beatles": the folder called so when there is one. "To my Taxes" is Taxes when there isn't
+        named = organize.safe_rel(whole.strip().strip("/")) if whole else None
+        if named and os.path.isdir(os.path.join(config.DATA_ROOT, _there(named).split("/")[0])):
+            folder = named
         folder = _there(folder)
         if not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
             raise HTTPException(400, f"There's no folder called “{folder.split('/')[0]}” at the top of the NAS. Use a folder that's there, like Documents/{folder}.")
@@ -297,12 +311,12 @@ def plan(body: dict = Body(...)):
     with db.connect() as c:
         if prefs.effective(c)["ask.changes"] == "off":
             return {"action": None}
-    p = parse(str(body.get("text") or "")[:500])
+    p = _asked(str(body.get("text") or "")[:500])
     if not p:
         return {"action": None}
     folder = _folder(body)
     with db.connect() as c:
-        target = _target(c, p["kind"], p["target"])
+        target = _target(c, p["kind"], p["target"], p["whole"])
         rows = _match(c, p["what"], p["kind"], target, folder)
     more = len(rows) > LIMIT
     changes = _preview(p["kind"], target, rows[:LIMIT])
@@ -316,13 +330,13 @@ def apply(request: Request, body: dict = Body(...)):
     (with the folder its plan was kept to, if it was). "errors" names the first 20 files that
     couldn't be changed, or aren't what they were when the list was made; "failed" counts them all."""
     _allowed()
-    p = parse(str(body.get("text") or "")[:500])
+    p = _asked(str(body.get("text") or "")[:500])
     if not p:
         raise HTTPException(400, "That isn't a request OneNAS can carry out")
     want = _ids(body.get("ids") or [])
     folder = _folder(body)
     with db.connect() as c:
-        target = _target(c, p["kind"], p["target"])
+        target = _target(c, p["kind"], p["target"], p["whole"])
         changes = _preview(p["kind"], target, _match(c, p["what"], p["kind"], target, folder, want))
         errors = _left_alone(c, p["kind"], target, want - {x["id"] for x in changes})
         done, before = 0, []
