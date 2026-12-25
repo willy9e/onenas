@@ -166,13 +166,15 @@ async def receive(token: str, request: Request, name: str = Query(...), who: str
             raise HTTPException(413, "That's more than this link has room for")
         size, (fd, tmp) = 0, await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
         try:
-            with os.fdopen(fd, "wb") as out:
+            out = os.fdopen(fd, "wb")
+            try:
                 async for chunk in request.stream():
                     size += len(chunk)
                     if size > room:
                         raise HTTPException(413, "That's more than this link has room for")
                     await pool(out.write, chunk)
-                await pool(out.flush)
+            finally:
+                await pool(out.close)           # on a thread too (files.upload)
             def finish():
                 with db.connect() as c:
                     # counted before it's put in place, in one step, so uploads side by side can't go over the limit

@@ -1078,9 +1078,17 @@ def test_nothing_of_what_comes_in_is_done_by_the_loop_itself(cl, monkeypatch, tm
         monkeypatch.setattr(where, name, call)
     for step in steps:
         noted(*step)
+    opened = os.fdopen
+
+    class Stored(io.FileIO):            # to a network drive, closing a file sends what's still on its way there, and waits
+        def close(self):
+            if not self.closed:
+                seen["close"] = seen.get("close", False) or _on_the_loop()
+            super().close()
+    monkeypatch.setattr(os, "fdopen", lambda fd, mode="r", *a, **k: Stored(fd, mode) if mode == "wb" else opened(fd, mode, *a, **k))
     r = send()
     assert way == "a scan" or r.status_code == 200, r.text
-    assert seen == {name: False for _, name in steps}
+    assert seen == {name: False for name in [name for _, name in steps] + ["close"] * (way != "a scan")}
     if way == "a scan":
         return
     assert _names("In") == ["a.txt"] and _read("In/a.txt") == b"mine"
@@ -1088,7 +1096,7 @@ def test_nothing_of_what_comes_in_is_done_by_the_loop_itself(cl, monkeypatch, tm
     noted(os, "unlink")
     _stops_half_way(*{"Browse": ("POST", "/api/fs/upload", b"path=In&name=b.txt"), "an upload link": ("PUT", link, b"name=b.txt"),
                       "a phone": ("POST", "/api/send", b"name=b.txt")}[way], Cookie=f"{auth.COOKIE}={cl.cookies[auth.COOKIE]}", **key)
-    assert seen["unlink"] is False and _names("In") == ["a.txt"]
+    assert seen["unlink"] is seen["close"] is False and _names("In") == ["a.txt"]
 
 
 # ---------------------------------------------------------------- names

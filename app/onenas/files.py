@@ -395,13 +395,15 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
         folder, tmp = await pool(os.open, full, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY)), ""
         try:
             fd, tmp = await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
-            with os.fdopen(fd, "wb") as out:
+            out = os.fdopen(fd, "wb")
+            try:
                 async for chunk in request.stream():
                     size += len(chunk)
                     if size > MAX_UPLOAD:
                         raise HTTPException(413, "That file is bigger than 20 GB")
                     await pool(out.write, chunk)
-                await pool(out.flush)
+            finally:
+                await pool(out.close)       # on a thread too: a network drive has everything written before it's closed
             # The temporary file was made for the user OneNAS runs as and nobody else. It gets its folder's owner
             # and permissions, so it opens over the NAS's own file sharing and in other apps too.
             await pool(organize.match_owner, tmp, full)

@@ -261,10 +261,12 @@ async def send(request: Request, name: str = ""):
     size, head, (fd, tmp) = 0, b"", await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
     whole, placed = hashlib.sha256(), False     # a hash of every byte; whether the temporary file became the stored one
     try:
-        with os.fdopen(fd, "wb") as out:
-            def put(chunk: bytes) -> None:
-                out.write(chunk)
-                whole.update(chunk)
+        out = os.fdopen(fd, "wb")
+
+        def put(chunk: bytes) -> None:
+            out.write(chunk)
+            whole.update(chunk)
+        try:
             async for chunk in body:
                 size += len(chunk)
                 if size > MAX_BYTES:
@@ -272,7 +274,8 @@ async def send(request: Request, name: str = ""):
                 if len(head) < 16:              # the first bytes can come a few at a time
                     head += chunk[:16 - len(head)]
                 await pool(put, chunk)
-            await pool(out.flush)
+        finally:
+            await pool(out.close)               # on a thread too (files.upload)
         if not size:
             raise HTTPException(400, "Nothing was sent. In the Shortcut, check that the form's file field has the Repeat Item in it.")
         if not said and bare and (end := _ending(head)):
