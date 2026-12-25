@@ -99,7 +99,11 @@ def suggest(conn, item, meta):
     if to == item["path"]:
         return None
     if conn.execute("SELECT 1 FROM suggestions WHERE item_id=%s AND (status='pending' OR (status='rejected' AND to_path=%s))",
-                    (item["id"], to)).fetchone() or not organize.allowed(conn, item["path"], to):
+                    (item["id"], to)).fetchone():
+        return None
+    # The folders for music and for recordings are named by the owner, in Settings: everybody's audio may go there also
+    # when that's in somebody's private folder. What is in a private folder stays in it.
+    if not organize.allowed(conn, item["path"], to, named=accounts.home_in(item["path"]) is None):
         return None
     return conn.execute("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) VALUES (%s, %s, %s, %s, %s) RETURNING id",
                         (item["id"], item["path"], to, reason, conf)).fetchone()["id"]

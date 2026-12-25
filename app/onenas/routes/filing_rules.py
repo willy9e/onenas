@@ -5,7 +5,7 @@ import re
 import psycopg
 from fastapi import APIRouter, Body, HTTPException
 
-from .. import config, organize, rules
+from .. import accounts, config, organize, rules
 from .common import conn
 
 router = APIRouter()
@@ -61,7 +61,10 @@ def _rule_body(body, kept=""):        # kept: the folder it has already
 @router.get("/api/rules")
 def list_rules():
     with conn() as c:
-        return c.execute("SELECT * FROM rules ORDER BY priority, id").fetchall()
+        # A rule names the folder it files into. One that isn't there for this account, being locked or somebody
+        # else's own, isn't told by this list either.
+        sees = accounts.sight(c)
+        return [r for r in c.execute("SELECT * FROM rules ORDER BY priority, id") if sees(r["target_folder"])]
 
 
 @router.post("/api/rules")

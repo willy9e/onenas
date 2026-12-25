@@ -303,6 +303,22 @@ def test_a_rule_or_an_automation_may_still_name_a_private_folder(cl):
     assert _waiting()["X6/Post/phone bill.pdf"] == "Users/Dad/Bills/phone bill.pdf"
 
 
+def test_the_list_of_rules_names_no_folder_that_isnt_there_for_the_account(cl):
+    """Every account that isn't kept to some folders may read the rules, a look-only one too. By the folders they file
+    into it learned what the locked ones are called, and the ones in everybody's private folder."""
+    folders = ("X6/Bills", "X6Vault/Inner", "Users/Dad/Bills", "Users/Mom/Taxes")
+    for rel in folders:
+        _folder(rel)
+    _account(cl, "Dad", "viewer"); _account(cl, "Mom")
+    for n, folder in enumerate((*folders, "")):
+        assert cl.post("/api/rules", json={"name": f"rule {n}", "pattern": f"number {n}", "add_tags": ["x6"], "target_folder": folder}).status_code == 200
+    assert cl.post("/api/locked", json={"path": "X6Vault"}).status_code == 200
+    told = lambda who: [r["target_folder"] or "" for r in who.get("/api/rules").json()]
+    assert told(cl) == [*folders, ""]
+    assert told(_signin("Dad")) == ["X6/Bills", "Users/Dad/Bills", ""] and told(_signin("Mom")) == ["X6/Bills", "Users/Mom/Taxes", ""]
+    assert not any(word in _signin("Dad").get("/api/rules").text for word in ("X6Vault", "Inner", "Taxes"))
+
+
 def test_nothing_is_filed_by_itself_into_a_folder_since_locked(cl, monkeypatch):
     from onenas import config, db, intake, organize
     monkeypatch.setattr(config, "AUTO_FILE", True)
@@ -357,6 +373,25 @@ def test_without_an_ai_private_folders_are_left_out_too(cl, monkeypatch):
         row = lambda i: c.execute("SELECT id, path, name, mtime FROM items WHERE id = %s", (i,)).fetchone()
         assert music.suggest(c, row(memo), {}) is None and music.suggest(c, row(memo), tags) is None
         assert music.suggest(c, row(song), tags) and _waiting()["X6/Downloads/song.mp3"] == "Music/The Band/First/01 Song.mp3"
+
+
+def test_the_music_folder_in_settings_may_be_a_private_one(cl, monkeypatch):
+    """The owner named it, as a rule names its folder: everybody's music may go there, but no one else's private music."""
+    from onenas import config, db, music
+    _account(cl, "Dad"); _account(cl, "Mom")
+    _folder("Users/Dad/Music")
+    monkeypatch.setattr(config, "MUSIC_FOLDER", "Users/Dad/Music")
+    ids = [_file(rel) for rel in ("X6/Downloads/a.mp3", "Users/Dad/New/b.mp3", "Users/Mom/New/c.mp3")]
+
+    def suggest():
+        with db.connect() as c:
+            c.execute("DELETE FROM suggestions")
+            for r in c.execute("SELECT id, path, name, mtime FROM items WHERE id = ANY(%s) ORDER BY id", (ids,)).fetchall():
+                music.suggest(c, r, {"Artist": "The Band", "Album": "First", "Title": r["name"][0].upper(), "Track": "1"})
+        return _waiting()
+    assert suggest() == {"X6/Downloads/a.mp3": "Users/Dad/Music/The Band/First/01 A.mp3", "Users/Dad/New/b.mp3": "Users/Dad/Music/The Band/First/01 B.mp3"}
+    assert cl.post("/api/locked", json={"path": "Users/Dad/Music"}).status_code == 200
+    assert suggest() == {}
 
 
 # ---------------------------------------------------------------- imported emails
