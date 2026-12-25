@@ -633,8 +633,10 @@ def list_accounts():
         rows = c.execute(f"SELECT {COLS} FROM users ORDER BY lower(name)").fetchall()
         live = {r["user_id"]: r["n"] for r in c.execute(
             "SELECT user_id, count(*) AS n FROM sessions WHERE user_id IS NOT NULL AND expires_at > now() GROUP BY 1")}
-    for r in rows:
-        r["signed_in"] = live.get(r["id"], 0)
+        for r in rows:
+            r["signed_in"] = live.get(r["id"], 0)
+            if same := _same_home(c, r["name"], r["id"]):       # two from before such a name was refused: each can open the other's files
+                r["same_folder"] = same
     return rows
 
 

@@ -721,3 +721,19 @@ def test_the_folder_that_has_the_main_folder_in_it_stays_where_it_is(cl, road):
         assert who.post("/api/fs/trash", json={"folders": ["Volume2/@home"]}).json() == {"trashed": 0, "errors": [f"Volume2/@home: {said}"]}
         assert _all_there() == was
     assert _signin("Ed").post("/api/fs/rename", json={"path": "Volume2/Films", "name": "Movies"}).json() == {"path": "Volume2/Movies"}
+
+
+# ---------------------------------------------------------------- accounts from before a name was refused
+def test_the_owner_is_told_of_two_accounts_with_one_private_folder(cl):
+    """Ann and "Ann." are both Users/Ann. Such a name is refused since, but nothing said that two accounts from before have
+    one private folder between them, where each opens what the other keeps."""
+    ann, bob, cleo = _account(cl, "Ann"), _account(cl, "Bob"), _account(cl, "Cleo")
+    _rows("UPDATE users SET name = 'Ann.' WHERE id = %s RETURNING id", bob)
+    diary = _file("Users/Ann/diary.txt")
+    assert _signin("Ann.").get(f"/api/items/{diary}").status_code == 200
+    told = lambda: {a["name"]: a.get("same_folder") for a in cl.get("/api/accounts").json()}
+    assert told() == {"Ann": ["Ann."], "Ann.": ["Ann"], "Cleo": None}
+    # with another name for one of them it's over, and what's in the folder stays with the other
+    assert cl.put(f"/api/accounts/{bob}", json={"name": "Bob"}).status_code == 200
+    assert told() == {"Ann": None, "Bob": None, "Cleo": None}
+    assert [_signin(n).get(f"/api/items/{diary}").status_code for n in ("Ann", "Bob")] == [200, 404] and os.listdir(_full("Users/Bob")) == []

@@ -147,7 +147,8 @@ export function accountsHTML() {
   const a = S.accts || [];
   return `<div id="acctbox"><p class="small muted">Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.</p>
     ${a.length ? `<div class="list">${a.map(u => `<div class="it"><div class="tn">${icon("users")}</div><div class="grow"><div class="name">${esc(u.name)}${u.disabled ? ' <span class="chip">off</span>' : ""}</div>
-      <div class="path">${ROLE_LABEL[u.role]}${u.folders.length ? ` · only ${u.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : " · every folder"}${u.last_login ? ` · last signed in ${fmtDate(u.last_login)}` : " · hasn't signed in yet"}</div></div>
+      <div class="path">${ROLE_LABEL[u.role]}${u.folders.length ? ` · only ${u.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : " · every folder"}${u.last_login ? ` · last signed in ${fmtDate(u.last_login)}` : " · hasn't signed in yet"}</div>
+      ${u.same_folder ? `<div class="small warnt">Has the same private folder as ${esc(u.same_folder.join(", "))}, so each can open what the other keeps there. Give one of them another name: that one gets a new folder, and all that's in this one stays with the other.</div>` : ""}</div>
       <a class="btn sm" href="#/settings/menu?account=${u.id}">Menu &amp; options</a><button class="sm" data-act="acctEdit" data-id="${u.id}">Edit</button></div>`).join("")}</div>` : ""}
     <div id="acctform"></div>
     <button class="primary sm" data-act="acctNew" style="margin-top:10px">Add an account</button></div>`;
