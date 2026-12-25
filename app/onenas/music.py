@@ -9,6 +9,7 @@ import json
 import os
 import posixpath
 import re
+from contextlib import suppress
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
@@ -77,9 +78,12 @@ def leave_audiobooks(conn) -> int:
     if db.get_state(conn, "music_audiobooks") == sig:
         return 0
     where, args = library._where()
-    n = conn.execute(f"""DELETE FROM suggestions s USING items i
-                         WHERE i.id = s.item_id AND s.status = 'pending' AND (s.reason LIKE %s OR s.reason = %s) AND ({where}) = 'audiobook'""",
-                     (TAGS + "%", UNTAGGED, *args)).rowcount
+    n = 0
+    for s in conn.execute(f"""SELECT s.id FROM suggestions s JOIN items i ON i.id = s.item_id
+                              WHERE s.status = 'pending' AND (s.reason LIKE %s OR s.reason = %s) AND ({where}) = 'audiobook'""",
+                          (TAGS + "%", UNTAGGED, *args)).fetchall():
+        with suppress(organize.MoveError), organize._deciding(conn, s["id"]):         # one that's being approved at this moment is left to that
+            n += conn.execute("DELETE FROM suggestions WHERE id = %s AND status = 'pending'", (s["id"],)).rowcount
     db.set_state(conn, "music_audiobooks", sig)
     return n
 

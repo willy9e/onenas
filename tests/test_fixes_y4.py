@@ -826,6 +826,62 @@ def test_an_automation_still_puts_its_own_suggestion_in_the_place_of_the_ais(cl,
     assert _rows("SELECT path, tags FROM items WHERE id = %s", item) == [{"path": "Y4/Bills/duke in may.pdf", "tags": ["duke"]}]
 
 
+@pytest.mark.parametrize("review", [True, False], ids=["asks in Review", "moves it itself"])
+def test_an_automation_looks_again_for_a_file_that_was_approved_meanwhile(cl, monkeypatch, review):
+    """A round reads its files at the start and takes them one by one, which is a while with a slow drive or many files. When
+    somebody approved the second one's suggestion while it was at the first, the automation still took it to be where it
+    was: it left a move in Review that nobody could approve ("file has moved since..."), and was done with the file."""
+    from onenas import organize
+    does = {"folder": "Y4/Filed", "review": review}
+    one, _ = _duke(cl, "duke 1.pdf", **does)
+    _rows("DELETE FROM automations RETURNING id")
+    _, sid = _duke(cl, "duke 2.pdf", **does)
+    _rows("UPDATE items SET added_at = now() RETURNING id")                    # both came after the automation was made
+    real, met = organize.propose, []
+
+    def meanwhile(conn, it, result):
+        if not met:
+            met.append(_quiet(cl).post(f"/api/suggestions/{sid}/approve", json={}).json())
+        return real(conn, it, result)
+    monkeypatch.setattr(organize, "propose", meanwhile)
+    assert _batch() == 1 and met == [{"to_path": "Y4/Bills/duke 2.pdf"}]
+    assert "Y4/In/duke 2.pdf" not in _in_review() and _rows("SELECT item_id FROM automation_runs") == [{"item_id": one}]
+    # at its next round it moves the file from where that is now
+    assert _batch() == 1 and _batch() == 0
+    here = [r["path"] for r in _rows("SELECT path FROM items ORDER BY id")]
+    if review:
+        assert here == ["Y4/In/duke 1.pdf", "Y4/Bills/duke 2.pdf"] and _in_review() == {
+            here[0]: ("Y4/Filed/duke 1.pdf", "Automation: Duke"), here[1]: ("Y4/Filed/duke 2.pdf", "Automation: Duke")}
+    else:
+        assert here == ["Y4/Filed/duke 1.pdf", "Y4/Filed/duke 2.pdf"] and _in_review() == {}
+
+
+def test_nor_does_a_scan_take_one_away_that_is_being_approved(cl, monkeypatch):
+    """An audiobook stays where it is. When its folder becomes one of the Library's, the next scan takes what had been
+    suggested for it, a place under Music, out of Review, also while somebody was approving that: the same server error."""
+    from onenas import db, music, organize
+    _put_back(monkeypatch, "AUDIOBOOK_FOLDERS")
+    os.makedirs(f"{NAS}/Y4/Heard")
+    sids = []
+    for n in (1, 2):
+        with open(f"{NAS}/Y4/Heard/part {n}.mp3", "wb") as f:
+            f.write(b"a chapter")
+        sids.append(_rows("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) VALUES (%s, %s, %s, %s, 0.95) RETURNING id",
+                          _file(f"Y4/Heard/part {n}.mp3"), f"Y4/Heard/part {n}.mp3", f"Y4/Music/part {n}.mp3", music.TAGS + "artist Ann Reader")[0]["id"])
+    assert cl.put("/api/settings", json={"audiobook_folders": ["Y4/Heard"]}).status_code == 200
+    real, met = organize._move, []
+
+    def slow(src, dst):                               # the copy is under way, and the scan is here now
+        with db.connect() as c:
+            met.append(music.leave_audiobooks(c))
+        return real(src, dst)
+    monkeypatch.setattr(organize, "_move", slow)
+    r = _quiet(cl).post(f"/api/suggestions/{sids[0]}/approve", json={})
+    assert r.status_code == 200 and r.json() == {"to_path": "Y4/Music/part 1.mp3"}, (r.status_code, r.text[:200])
+    assert _rows("SELECT suggestion_id, from_path, to_path FROM moves") == [{"suggestion_id": sids[0], "from_path": "Y4/Heard/part 1.mp3", "to_path": "Y4/Music/part 1.mp3"}]
+    assert met == [1] and _in_review() == {}                                   # the other one has gone from Review
+
+
 # ---------------------------------------------------------------- watched searches and Search's options
 def test_a_watched_search_counts_what_the_search_page_lists(cl):
     """Search's options say "Never show these kinds", or categories, and the search page leaves them out unless the search

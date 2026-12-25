@@ -134,25 +134,29 @@ def next_batch(conn) -> int:
 
 
 class Later(Exception):
-    """Not now: somebody is deciding on this file's suggestion in Review at this moment."""
+    """Not now: somebody is deciding on this file's suggestion in Review at this moment, or has since this round began."""
 
 
-def _make_way(conn, item_id: int) -> None:
+def _make_way(conn, it: dict[str, Any]) -> None:
     """Take away what waits in Review for a file, for the automation's own move. Each under the suggestion's own lock
     (organize._deciding): one that somebody is approving at this moment, a long copy to another drive, was taken away
     under them. Their approval ended in a server error although the file had moved, with no line in History to undo it."""
-    for s in conn.execute("SELECT id FROM suggestions WHERE item_id = %s AND status = 'pending'", (item_id,)).fetchall():
+    for s in conn.execute("SELECT id FROM suggestions WHERE item_id = %s AND status = 'pending'", (it["id"],)).fetchall():
         try:
             with organize._deciding(conn, s["id"]):
                 conn.execute("DELETE FROM suggestions WHERE id = %s AND status = 'pending'", (s["id"],))
         except organize.MoveError:                # it is being approved or rejected right now
             raise Later() from None
+    # A round reads up to two hundred files at its start. One that was approved while it was at those before it isn't where it
+    # was then: a move from there can't be made, and stayed in Review, where nobody could approve it
+    if not conn.execute("SELECT 1 FROM items WHERE id = %s AND path = %s", (it["id"], it["path"])).fetchone():
+        raise Later()
 
 
 def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
     act, said = a["actions"], []
     if act.get("folder"):
-        _make_way(conn, it["id"])                 # first of all: when the file has to wait, nothing has been done to it yet
+        _make_way(conn, it)                       # first of all: when the file has to wait, nothing has been done to it yet
     if act.get("category") or act.get("add_tags"):
         conn.execute("""UPDATE items SET category = coalesce(%s, category), tags = (SELECT array(SELECT DISTINCT unnest(tags || %s::text[]))),
                         updated_at = now() WHERE id = %s""", (act.get("category"), act.get("add_tags") or [], it["id"]))
