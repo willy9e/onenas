@@ -530,6 +530,8 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
         raise HTTPException(400, "nothing to change")
     with db.connect() as c, contextlib.ExitStack() as turn:
         old = c.execute("SELECT name, role, folders FROM users WHERE id = %s", (uid,)).fetchone()
+        r: dict[str, Any] = {}
+        was = now = ""
         if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):
             # Its home folder will have another name: in its turn, and before anything is changed. What's being put back
             # from the Trash at this very moment would go into the one of the old name, which is nobody's then.
@@ -541,33 +543,44 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
         if old and "name" in v and v["name"] != old["name"]:      # the form sends the name with every change: only a new one is looked at
             _home_free(c, v["name"], uid)
         sets = ", ".join(f"{k} = %s" for k in v)
-        try:
-            r = c.execute(f"UPDATE users SET {sets} WHERE id = %s RETURNING {COLS}", (*v.values(), uid)).fetchone()
-        except Exception as e:
-            if "users_name_key" in str(e):
-                raise HTTPException(409, "There's already an account with that name")
-            raise
-        if not r:
-            raise HTTPException(404, "no such account")
-        if old and r["name"] != old["name"]:           # the links it made are known by its name
-            for t in ("shares", "upload_links"):
-                c.execute(f"UPDATE {t} SET created_by = %s WHERE created_by = %s", (r["name"], old["name"]))
         # The forms send what the account can do and its folders with every Save, so being sent isn't
         # being changed: a new name alone, or nothing new at all, leaves the person signed in.
         same = bool(old) and v.get("role", old["role"]) == old["role"] and set(v.get("folders", old["folders"])) == set(old["folders"])
-        if "pw_hash" in v or v.get("disabled") or not same:
-            c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
-        if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):    # the home folder follows the name
+
+        def save():
+            with c.transaction():
+                try:
+                    it = c.execute(f"UPDATE users SET {sets} WHERE id = %s RETURNING {COLS}", (*v.values(), uid)).fetchone()
+                except Exception as e:
+                    if "users_name_key" in str(e):
+                        raise HTTPException(409, "There's already an account with that name")
+                    raise
+                if not it:
+                    raise HTTPException(404, "no such account")
+                if old and it["name"] != old["name"]:          # the links it made are known by its name
+                    for t in ("shares", "upload_links"):
+                        c.execute(f"UPDATE {t} SET created_by = %s WHERE created_by = %s", (it["name"], old["name"]))
+                if "pw_hash" in v or v.get("disabled") or not same:
+                    c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
+            r.update(it)
+        if was:                                                # the home folder follows the name
             a, b, *others = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n))
                              for n in (old["name"], v["name"], *_same_home(c, old["name"], uid)))
-            try:
-                # (two accounts made before a shared folder was refused may still have one between them:
-                # it stays with the other, and this one gets a new, empty folder. One that's there under
-                # the new name already may be this very folder, where only the spelling of the name is new)
-                if os.path.isdir(a) and (not os.path.exists(b) or _one_folder(a, b)) and not any(_one_folder(a, o) for o in others):
-                    organize.move(c, was, now, "home", unique=False)            # and all that goes by its name follows (_home_renamed)
-            except (organize.MoveError, OSError) as e:
-                log.warning("couldn't rename the home folder: %s", e)
+            # (two accounts made before a shared folder was refused may still have one between them:
+            # it stays with the other, and this one gets a new, empty folder. One that's there under
+            # the new name already may be this very folder, where only the spelling of the name is new)
+            if os.path.isdir(a) and (not os.path.exists(b) or _one_folder(a, b)) and not any(_one_folder(a, o) for o in others):
+                try:
+                    # The new name is there with the note that says that the folder gets it too, whatever happens next, and all that goes by its
+                    # name follows (_home_renamed). Neither is while the other container has something on its way there
+                    organize.move(c, was, now, "home", unique=False, along=save)
+                except (organize.MoveError, OSError) as e:
+                    if not r:
+                        raise HTTPException(409, str(e)) from None
+                    log.warning("couldn't rename the home folder: %s", e)
+        if not r:
+            save()
+        if was:
             ensure_home(v["name"])
     what = ", ".join({"pw_hash": "password", "disabled": "turned " + ("off" if v.get("disabled") else "on")}.get(k, k) for k in v)
     activity.log("security", f"Changed the account {r['name']} ({what})", request)

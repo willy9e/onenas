@@ -686,12 +686,14 @@ def _release(conn, note: int) -> None:
         conn.execute("SELECT pg_advisory_unlock(%s, %s)", (LOCK, note))
 
 
-def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], more: dict[str, Any]) -> dict[str, Any] | None:
+def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], more: dict[str, Any],
+           along: Callable[[], Any] | None = None) -> dict[str, Any] | None:
     """Write a move down, on the disk, before anything moves. Into the Trash or out of it, what's kept goes ahead of it in the
     same moment: a note says that too, whatever happens next. None when another note spoke of one of these places. That one
     comes first, or what's kept about its files would be taken for something long gone (follow), and a file would be looked for
     in a folder that has just gone elsewhere: one that was cut short has been settled now, or can't be yet (`passed`), and one
-    that still runs has had a moment, though not after `until`. Then the places have to be looked at again."""
+    that still runs has had a moment, though not after `until`. Then the places have to be looked at again. `along` is what
+    this move comes from: that's true from the same moment on, or neither is."""
     cut = mine = None
     try:
         with conn.transaction():
@@ -709,6 +711,8 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
                                     (what, src, dst, *(more.get(k) for k in ("item_id", "suggestion_id", "ref", "batch", "target", "size")))).fetchone()
                 if _kept_moves(what, src, dst):
                     follow(conn, src, dst)
+                if along:
+                    along()
                 conn.execute("SELECT pg_advisory_lock(%s, %s)", (LOCK, mine["id"]))
                 _running[mine["id"]] = threading.get_ident()
     except BaseException:                       # nothing is noted then, and nothing held
@@ -739,7 +743,7 @@ def _drive_there(conn, src: str, dst: str) -> None:
 
 @contextmanager
 def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool = True, check: Callable[[], Any] | None = None,
-           **more: Any) -> Iterator[dict[str, Any]]:
+           along: Callable[[], Any] | None = None, **more: Any) -> Iterator[dict[str, Any]]:
     """Around a move: its turn, its place, and its note, which is gone by the end unless what it says isn't recorded."""
     passed: set[int] = set()
     until = time.monotonic() + TURN
@@ -761,7 +765,7 @@ def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool 
                 check()
             if not folder:
                 more.setdefault("size", os.lstat(_full(src)).st_size)           # tells it from the next one of its name (_settle)
-            m = _begin(conn, what, src, place, until, passed, more)
+            m = _begin(conn, what, src, place, until, passed, more, along)
             if m:
                 try:
                     yield m
@@ -771,13 +775,13 @@ def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool 
 
 
 def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, unique: bool = True, check: Callable[[], Any] | None = None,
-         look: Callable[[str], Any] | None = None, **more: Any) -> str:
+         look: Callable[[str], Any] | None = None, along: Callable[[], Any] | None = None, **more: Any) -> str:
     """Move a file or a folder (paths in the main folder) and record it as `what` (DID). `to` is its new place, or a
     function that says it (on_its_way). When that's taken it gets (2), or with unique=False it's refused: Taken. `check` is
     asked in its turn, right before: it raises when this mustn't be done any more. So does `look` right after, with the new
-    place: then it goes straight back. More that goes into the note: item_id, suggestion_id, batch, `ref` (the move this
+    place: then it goes straight back. `along`: see _begin. More that goes into the note: item_id, suggestion_id, batch, `ref` (the move this
     undoes), `target` (the file that is to stay when this one is set aside because of it). Returns where it is now."""
-    with _noted(conn, what, src, to, unique, check, **more) as m:
+    with _noted(conn, what, src, to, unique, check, along, **more) as m:
         began, failed = time.monotonic(), None
         try:
             # What's known goes first. Into the Trash: a scan that finds a file gone takes it off the index, and all that hangs on

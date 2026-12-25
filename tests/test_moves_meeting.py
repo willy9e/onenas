@@ -241,13 +241,14 @@ def test_what_files_by_itself_has_its_turn_again(nas, monkeypatch, why):
 
 
 @contextlib.contextmanager
-def _on_its_way(src, to):
-    """The folder is just going there, for somebody else, and stays where it was in the end."""
+def _on_its_way(src, to, what="folder"):
+    """The folder is just going there, for somebody else, and stays where it was in the end. (What's a file is on its way as if for the
+    other container: only the note says so.)"""
     from onenas import db, organize
     came, on = threading.Event(), threading.Event()
 
     def goes():
-        with db.connect() as c, organize._noted(c, "folder", src, to) as m:
+        with db.connect() as c, organize._noted(c, what, src, to) as m:
             came.set()
             on.wait(60)
             organize._call_off(c, m)
@@ -539,6 +540,40 @@ def test_a_private_folder_gets_its_own_name_and_no_other(nas, other, monkeypatch
         assert organize.recover(c) == 0
     _settle(monkeypatch)
     assert os.listdir(_full("Users")) == ["Anna"] and _at("Users/Anna/Letters/a.jpg") == i and _knows(i) == known
+
+
+def _account(nas, name):
+    return nas.post("/api/accounts", json={"name": name, "password": "Another-Strong-Pass-88", "role": "editor"}).json()["id"]
+
+
+@pytest.mark.parametrize("at", ["_noted", "_begin", "_begin+"])
+def test_an_account_and_its_folder_have_the_new_name_or_neither(nas, other, monkeypatch, at):
+    """OneNAS was stopped when Ben was Benno already, and it wasn't written down yet that his folder is to have that name too. He had an
+    empty one from then on, and all that was his was in a folder that's nobody's."""
+    uid = _account(nas, "Ben")
+    i = _known("Users/Ben/Letters/a.jpg")
+    known = _knows(i)
+    stops(other, nas, at, f"cl.put('/api/accounts/{uid}', json={{'name': 'Benno'}})")
+    _settle(monkeypatch)
+    [u] = _rows("SELECT name FROM users WHERE id = %s", uid)
+    assert u["name"] == ("Benno" if at == "_begin+" else "Ben") and _at(f"Users/{u['name']}/Letters/a.jpg") == i
+    assert _knows(i) == (_renamed(known, "Ben", "Benno") if at == "_begin+" else known)
+    assert nas.put(f"/api/accounts/{uid}", json={"name": "Bennie"}).json()["name"] == "Bennie" and _at("Users/Bennie/Letters/a.jpg") == i
+
+
+def test_an_account_keeps_its_name_while_something_is_on_its_way_out_of_its_folder(nas, monkeypatch):
+    """The other container files a film from there onto another drive, which takes a while. The account got its new name all the same, and
+    its folder didn't."""
+    from onenas import organize
+    uid = _account(nas, "Cleo")
+    film, i = _known("Users/Cleo/film.jpg"), _known("Users/Cleo/Letters/a.jpg")
+    monkeypatch.setattr(organize, "TURN", 0)
+    with _on_its_way("Users/Cleo/film.jpg", f"{DISK}/film.jpg", "file"):
+        r = nas.put(f"/api/accounts/{uid}", json={"name": "Clea", "password": "A-Third-Strong-Pass-77"})
+        assert (r.status_code, r.json()["detail"]) == (409, organize.BUSY)
+        assert _rows("SELECT name FROM users WHERE id = %s", uid) == [{"name": "Cleo"}] and not os.path.exists(_full("Users/Clea"))
+    assert nas.put(f"/api/accounts/{uid}", json={"name": "Clea"}).json()["name"] == "Clea" and not os.path.exists(_full("Users/Cleo"))
+    assert (_at("Users/Clea/film.jpg"), _at("Users/Clea/Letters/a.jpg")) == (film, i)
 
 
 # ---------------------------------------------------------------- the disk has it before the database does
