@@ -632,6 +632,19 @@ def _was_in(c, rel: str) -> str:
     return (organize.safe_rel(m["from_path"] + rel[len(m["to_path"]):], exact=True) if m else None) or rel[len(TRASH) + 1:]
 
 
+def _back_to(c, rel: str) -> str:
+    """Where something is put back: where it was. But an account's private folder can be there again by then, and so can the one
+    they're all in, since OneNAS makes them at each start. Beside that it would be nobody's, or open to everybody. So a folder
+    goes into the new one: the account has all of its own there, and what's everybody's is where only the owner sees it."""
+    was = _was_in(c, rel)
+    if os.path.isdir(os.path.join(_root(), rel)) and os.path.isdir(os.path.join(_root(), was)):
+        if accounts.whose_home(c, was):
+            return posixpath.join(was, posixpath.basename(was))
+        if accounts.has_homes(c) and accounts._in(config.HOMES_FOLDER, [was]):
+            return posixpath.join(config.HOMES_FOLDER, posixpath.basename(was))
+    return was
+
+
 def _was_seen(rel: str) -> None:
     """Refuse something in the Trash that this account couldn't see where it was: for it, it isn't there, as it isn't
     in the list it gets either (trash_newest). The same for a folder that holds such a thing: one that didn't go in
@@ -697,7 +710,7 @@ def restore(request: Request, body: dict = Body(...)):
                 rel, _ = _in_trash(p)
                 # Where it was is asked in its turn, and again after a wait, as is whether it's still in there: what went
                 # first may have been this very thing, put back, and something else at its place in here by now
-                now = organize.move(c, rel, partial(_was_in, c, rel), "restored", check=partial(_in_trash, rel))
+                now = organize.move(c, rel, partial(_back_to, c, rel), "restored", check=partial(_in_trash, rel))
                 back.append(now)
                 if left > 0:
                     began = time.monotonic()

@@ -984,6 +984,38 @@ def test_a_private_folder_keeps_its_place_and_its_accounts_name(cl):
     assert cl.post("/api/fs/move", json={"folders": ["Users/Ed's old files"], "to": "Family"}).json() == {"moved": 1, "errors": []}
 
 
+def test_a_private_folder_from_the_trash_stays_private_when_theres_a_new_one(cl):
+    """Whose private folder went to the Trash gets a new one at the next start. The one from the Trash then came back beside it, as
+    "Users/Ed (2)": nobody's, and Ed saw nothing of it. The one they're all in came back as "Users (2)", open to everybody."""
+    from onenas import accounts, config
+    _account(cl, "Ed"), _account(cl, "Bob")
+    ed, bob = _signin("Ed"), _signin("Bob")
+    diary = _file("Users/Ed/diary.txt")
+    assert cl.patch(f"/api/items/{diary}", json={"tags": ["mine"]}).status_code == 200
+
+    def there_and_back(who, folder):
+        assert cl.post("/api/fs/trash", json={"folders": [folder]}).json() == {"trashed": 1, "errors": []}
+        accounts.ensure_homes()                             # a start
+        assert sorted(os.listdir(_full(config.HOMES_FOLDER))) == ["Bob", "Ed"]
+        return who.post("/api/trash/restore", json={"paths": [f"_to_delete/{folder}"]}).json()
+    assert there_and_back(ed, "Users/Ed") == {"restored": 1, "paths": ["Users/Ed/Ed"], "errors": []}
+    assert _finds(ed) == ["Users/Ed/Ed/diary.txt"] and _finds(bob) == [] and _known()["Users/Ed/Ed/diary.txt"][1] == ["mine"]
+    # All of them: only the owner sees what came back, and gives it to whose it is
+    assert there_and_back(cl, "Users")["paths"] == ["Users/Users"]
+    assert _finds(cl) == ["Users/Users/Ed/Ed/diary.txt"] and _finds(ed) == _finds(bob) == []
+    assert cl.post("/api/fs/move", json={"folders": ["Users/Users/Ed/Ed"], "to": "Users/Ed"}).json() == {"moved": 1, "errors": []}
+    assert _finds(ed) == ["Users/Ed/Ed/diary.txt"] and _known()["Users/Ed/Ed/diary.txt"][1] == ["mine"]
+    # and when they're in a folder that has other things in it, too
+    _file("Family/x.txt")
+    assert cl.post("/api/fs/move", json={"folders": ["Users"], "to": "Family"}).json()["moved"] == 1 and config.HOMES_FOLDER == "Family/Users"
+    assert there_and_back(cl, "Family")["paths"] == ["Family/Users/Family"] and _finds(ed) == _finds(bob) == []
+    # Any other folder that's there again is one of its own, as before
+    _file("Docs/a.txt")
+    assert cl.post("/api/fs/trash", json={"folders": ["Docs"]}).json()["trashed"] == 1
+    _folder("Docs")
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/Docs"]}).json()["paths"] == ["Docs (2)"]
+
+
 # ---------------------------------------------------------------- the original of a scan
 def test_the_note_about_an_original_follows_an_account_to_its_new_name(cl):
     """A scan that was made searchable has its original kept, and the file's page says so to who may know where the file was then.
