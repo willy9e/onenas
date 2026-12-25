@@ -229,11 +229,20 @@ def seen(conn, ids) -> list[int]:
     return [i for i in dict.fromkeys(ids) if i in ok]
 
 
+def put_away(path: str) -> bool:
+    """In a folder that scans leave out and no page shows, for all but the owner: the Trash, the originals of scans,
+    earlier versions, the NAS's recycle bin. What's in there was in some folder before, maybe a private or a locked one."""
+    from . import scanner
+    return not is_owner() and any(scanner.excluded(p) for p in path.split("/"))
+
+
 def check_whole(path):
     """For what's done to a folder with all that's in it: sharing, renaming, moving, deleting it. Every account
     may open the folder all private folders are in, to get to its own, but the others in there aren't its to
-    take along: renamed or moved they'd be private no more."""
+    take along: renamed or moved they'd be private no more. Nor would what's put away (put_away)."""
     check_path(path)
+    if put_away(path):
+        raise HTTPException(404, "not found")
     if not is_owner() and (config.HOMES_FOLDER + "/").startswith(path + "/"):
         raise HTTPException(400, f"Everybody's private folders are in {path}, so only the owner can do that")
 

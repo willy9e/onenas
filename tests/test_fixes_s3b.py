@@ -13,8 +13,9 @@ def _sweep():
     """What these tests put under the data folder (and the home folders and Trash other tests left there)."""
     from onenas import config
     for n in os.listdir(config.DATA_ROOT) if os.path.isdir(config.DATA_ROOT) else []:
-        if n.startswith(("S3b", "Users", "_to_delete")):
+        if n.startswith(("S3b", "Users", "_to_delete", "_originals", "@Recycle")):
             shutil.rmtree(os.path.join(config.DATA_ROOT, n), ignore_errors=True)
+    shutil.rmtree(os.path.join(config.DATA_ROOT, ".onenas-versions", "S3b"), ignore_errors=True)
 
 
 @pytest.fixture()
@@ -486,6 +487,34 @@ def test_the_private_folders_may_be_in_a_folder_of_a_folder(cl, monkeypatch):
     assert mom.post("/api/fs/move", json={"item_ids": [i], "to": "S3b"}).json() == {"moved": 1, "errors": []}      # into it is another matter
     assert mom.post("/api/fs/rename", json={"path": "S3b other", "name": "S3b more"}).status_code == 200
     assert _there("S3b/a.pdf") and _there("S3b/Private/Dad/diary.txt")
+
+
+def test_folders_no_page_shows_arent_there_for_other_accounts(cl):
+    """The originals of scans are kept in _originals under the path they had, earlier versions in .onenas-versions, and
+    a NAS has a recycle bin. An editor could rename these or move a folder out: with the next scan, what's from other
+    people's private folders was open to everybody."""
+    mom_id = _account(cl, "Mom"); _account(cl, "Dad")
+    mom = _signin("Mom")
+    _folder("S3b/In")
+    kept = ["_originals/Users/Dad/Divorce/scan.pdf", ".onenas-versions/S3b/ab12.pdf", "@Recycle/Users/Dad/diary.txt", "_to_delete/Users/Dad/Divorce/note.txt"]
+    for rel in kept:                                                    # on the disk only: scans leave them out
+        _folder(os.path.dirname(rel))
+        open(os.path.join(_root(), rel), "wb").close()
+    for path in ("_originals", "_originals/Users/Dad/Divorce", ".onenas-versions", ".onenas-versions/S3b", "@Recycle/Users/Dad"):
+        r = mom.post("/api/fs/rename", json={"path": path, "name": "S3b mine"})
+        assert r.status_code == 404 and r.json()["detail"] == "not found", (path, r.text)
+        assert mom.post("/api/fs/move", json={"folders": [path], "to": "S3b/In"}).json() == {"moved": 0, "errors": [f"{path}: not found"]}
+        assert mom.post("/api/fs/trash", json={"folders": [path]}).json() == {"trashed": 0, "errors": [f"{path}: not found"]}
+        assert mom.post("/api/shares", json={"path": path}).status_code == 404
+        assert mom.post("/api/shared/folders", json={"path": path, "users": [mom_id]}).status_code == 404
+    # Browse doesn't tell what the folders in them are called either, nor those in the Trash
+    for path in ("_originals/Users/Dad", ".onenas-versions", "@Recycle/Users/Dad", "_to_delete/Users/Dad"):
+        r = mom.get("/api/browse", params={"path": path})
+        assert r.status_code == 404 and "Divorce" not in r.text, (path, r.text)
+    assert all(_there(rel) for rel in kept)
+    # the owner gets at them as before
+    assert [f["name"] for f in cl.get("/api/browse", params={"path": "_originals/Users/Dad"}).json()["folders"]] == ["Divorce"]
+    assert cl.post("/api/fs/rename", json={"path": "_originals/Users/Dad/Divorce", "name": "Papers"}).status_code == 200
 
 
 def test_what_was_shared_of_everybodys_private_folders_ends_with_the_update(cl):
