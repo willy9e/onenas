@@ -253,3 +253,39 @@ def test_a_name_the_ai_gives_has_no_character_in_it_that_nobody_sees(cl):
     for name in ("Water\nbill 2024.pdf", "Water\tbill\x002024", "\nWater bill 2024\n"):
         assert organize.build_target(asked, {"suggested_folder": "Bills", "suggested_name": name}) == "Bills/Water bill 2024.pdf", name
     assert organize.build_target(asked, {"suggested_folder": "Bills", "suggested_name": "\n"}) == "Bills/scan.pdf"
+
+
+def test_a_zero_byte_is_refused_in_words_wherever_its_sent(cl):
+    """No text in the database can hold one. A name or a search with one in it was "Internal Server Error", nearly
+    wherever it was sent; nothing was kept of it."""
+    i, n = _file("Docs/a.txt"), "a\x00b"
+    for how, where, sent in (("GET", "/api/browse", {"params": {"path": n}}),
+                             ("GET", "/api/photos/nas", {"params": {"exclude": n}}),
+                             ("GET", "/api/activity", {"params": {"q": n}}),
+                             ("POST", "/api/saved", {"json": {"name": n, "params": {"q": "tax"}}}),
+                             ("POST", "/api/saved", {"json": {"name": "Taxes", "params": {"q": n}}}),
+                             ("POST", "/api/albums", {"json": {"name": n}}),
+                             ("POST", "/api/albums", {"json": {"name": "Rome", "smart": {"q": n}}}),
+                             ("PATCH", f"/api/items/{i}", {"json": {"tags": [n]}}),
+                             ("PUT", "/api/prefs", {"json": {"me.name": n}}),
+                             ("PUT", "/api/settings", {"json": {"about": n}}),
+                             ("POST", "/api/fs/folder", {"json": {"path": n, "name": "New"}}),
+                             ("POST", "/api/fs/upload", {"params": {"path": n, "name": "b.txt"}, "content": b"b"}),
+                             ("POST", "/api/fs/move", {"json": {"item_ids": [i], "to": n}}),
+                             ("POST", "/api/fs/rename", {"json": {"path": n, "name": "New"}}),
+                             ("POST", "/api/upload-links", {"json": {"folder": n}})):
+        r = cl.request(how, where, **sent)
+        assert r.status_code == 400 and isinstance(r.json()["detail"], str), (how, where, sent, r.text)
+    assert (cl.get("/api/saved").json(), cl.get("/api/albums").json(), _here("Docs")) == ([], [], ["a.txt"])
+    assert _rows("SELECT tags FROM items") == [{"tags": []}] and cl.get("/api/prefs").json()["prefs"]["me.name"] == ""
+
+
+def test_any_other_fault_the_database_finds_is_still_a_server_error(cl, monkeypatch):
+    import psycopg
+    from onenas.routes import search
+
+    def refused(*a, **k):
+        raise psycopg.errors.InvalidTextRepresentation('invalid input syntax for type integer: "NUL (0x00)"')
+    monkeypatch.setattr(search, "conn", refused)
+    with pytest.raises(psycopg.errors.InvalidTextRepresentation):
+        cl.get("/api/saved")

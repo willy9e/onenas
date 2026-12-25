@@ -5,6 +5,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -363,6 +364,18 @@ class Guard:
 
 app.add_middleware(Guard)
 FileResponse.chunk_size = 1 << 20          # big files in 1 MB pieces (Starlette's 64 KB costs a thread hop each)
+
+
+@app.exception_handler(psycopg.DataError)
+async def zero_byte(request: Request, e: psycopg.DataError) -> JSONResponse:
+    """A zero byte (NUL) in what was sent, in a name or a search, say: no text in the database can hold one. psycopg refuses it
+    in a text, the database in JSON, and here that's said in words, whatever was asked for. Anything else the database finds
+    wrong with a value is still a server error."""
+    if not isinstance(e, psycopg.errors.UntranslatableCharacter) and (e.sqlstate or "NUL (0x00)" not in str(e)):
+        raise e
+    # should it ever have come from somewhere else (a file, a model's answer), this is what's left to find that by
+    log.warning("%s %s: %s", request.method, getattr(request.scope.get("route"), "path", ""), str(e).split("\n")[0])
+    return JSONResponse({"detail": "There's a character in it that no text can hold (NUL)"}, status_code=400)
 
 
 @app.get("/api/health")
