@@ -1199,6 +1199,25 @@ def test_onenas_stopped_right_after_a_folder_went_in_or_came_out(cl, monkeypatch
     assert _at("T1/Box/a.jpg") == a and _at("T1/Box/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before and _kept() == []
 
 
+def test_onenas_stopped_right_after_a_folder_went_in_and_its_name_is_taken_since(cl, monkeypatch):
+    """The folder is in the Trash, and OneNAS was stopped before its files were taken off the index. Started again, the
+    folder is put back before a scan has come round, and gets another name, since there's a new folder of its name.
+    Its files' own rows, still at the old place, were in the way of those that were kept: every file came back as one
+    that OneNAS had never seen, a picture without the mark that says it's sensitive."""
+    from onenas import files
+    a, b = _known("T1/Box/a.jpg"), _known("T1/Box/Deep/b.jpg")
+    before = {i: _knows(i) for i in (a, b)}
+    with monkeypatch.context() as m:
+        _stops_after(m, files)
+        with pytest.raises(RuntimeError):
+            cl.post("/api/fs/trash", json={"folders": ["T1/Box"]})
+    assert _at("T1/Box/a.jpg") == a and _kept() == ["_to_delete/T1/Box/Deep/b.jpg", "_to_delete/T1/Box/a.jpg"]
+    _write("T1/Box/new.txt")
+    assert _restore(cl, "_to_delete/T1/Box") == ["T1/Box (2)"]
+    assert _at("T1/Box (2)/a.jpg") == a and _at("T1/Box (2)/Deep/b.jpg") == b and {i: _knows(i) for i in (a, b)} == before and _kept() == []
+    assert _at("T1/Box/a.jpg") is None
+
+
 def _after_a_wait(monkeypatch, place, *meanwhile):
     """Whoever asks for a turn at this place in the Trash next gets it after `meanwhile`: it had to wait for others."""
     from onenas import organize

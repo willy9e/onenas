@@ -990,7 +990,8 @@ def waiting(conn, place: str | None = None) -> bool:
 def _put_back(conn, path, tables, links) -> bool:
     from . import files, locked
     k = conn.execute("""SELECT item_id > (SELECT last_value FROM items_id_seq) AS ahead, ARRAY(SELECT jsonb_object_keys(item)) AS item,
-                               (SELECT jsonb_object_agg(t.key, (SELECT jsonb_agg(c) FROM jsonb_object_keys(t.value->0) c)) FROM jsonb_each(linked) t) AS linked
+                               (SELECT jsonb_object_agg(t.key, (SELECT jsonb_agg(c) FROM jsonb_object_keys(t.value->0) c)) FROM jsonb_each(linked) t) AS linked,
+                               (SELECT i.path FROM items i WHERE i.id = item_id AND i.path = item->>'path') AS still
                         FROM trash_kept WHERE path = %s FOR UPDATE""", (path,)).fetchone()
     # One look at the disk says both whether it's there and what it is. Between two, a folder that is renamed or moved
     # right now takes the file away: it would pass for something that's no file, and what's kept would be dropped.
@@ -1007,8 +1008,11 @@ def _put_back(conn, path, tables, links) -> bool:
     if not k["ahead"] and stat.S_ISREG(there.st_mode) and not locked.is_locked(conn, path) and files._scans_keep(conn, path):
         # No waiting for the disk after each file of a big folder: what's written after them waits for all of it
         conn.execute("SET LOCAL synchronous_commit TO off")
-        # What the index has at this path is about a file that's gone, or is this very file, met by a scan a moment ago
-        conn.execute("DELETE FROM items WHERE path = %s", (path,))
+        # What the index has at this path is about a file that's gone, or is this very file, met by a scan a moment ago.
+        # And its own row is still in there, at the place it had before the Trash, when OneNAS was stopped right after it
+        # went and no scan has come round since
+        at = [path, k["still"]] if k["still"] and files._gone(k["still"]) else [path]
+        conn.execute("DELETE FROM items WHERE path = ANY(%s)", (at,))
         _insert(conn, "items", tables["items"], k["item"],
                 "jsonb_populate_record(NULL::items, k.item || jsonb_build_object('path', k.path, 'name', %s::text, 'seen_at', now(), 'updated_at', now()))",
                 (os.path.basename(path), path))
