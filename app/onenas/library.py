@@ -15,7 +15,6 @@ import hashlib
 import html
 import json
 import logging
-import math
 import mimetypes
 import os
 import posixpath
@@ -666,14 +665,14 @@ def cover(item_id: int):
 def how_far(body: dict[str, Any]) -> tuple[float, float | None]:
     """Where somebody is in a film, a recording or a book, and how long that is, as the apps send them. 400 for what
     isn't a number that can be kept: 1e999 is one to whoever sends it and infinity here, and a list with that in it
-    can't be sent to anybody."""
+    can't be sent to anybody. The database doesn't take 1e300 or 1e-300 either."""
     try:
         pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0)
     except (TypeError, ValueError, OverflowError):      # OverflowError: a whole number of hundreds of digits
         raise HTTPException(400, "bad position")
-    if not (math.isfinite(pos) and math.isfinite(dur)):
+    if not (abs(pos) < 1e9 and abs(dur) < 1e9):         # as for a settings file's: no recording is thirty years long
         raise HTTPException(400, "bad position")
-    return pos, dur or None
+    return round(pos, 6), round(dur, 6) or None
 
 
 @router.put("/api/library/progress/{item_id}")

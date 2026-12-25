@@ -1043,7 +1043,7 @@ def test_a_book_of_text_is_finished_near_its_end_and_marking_by_hand_is_as_it_wa
 
 # ---------------------------------------------------------------- a place that isn't a number
 NO_PLACES = ['{"position": 1e999}', '{"position": 40, "duration": 1e999}', '{"position": -1e999}', '{"position": NaN}', '{"position": 40, "duration": NaN}',
-             '{"position": Infinity, "duration": 4200}', '{"position": 1%s}' % ("0" * 400)]
+             '{"position": Infinity, "duration": 4200}', '{"position": 1%s}' % ("0" * 400), '{"position": 1e39}', '{"position": 40, "duration": 1e300}']
 
 
 @pytest.mark.parametrize("body", NO_PLACES)
@@ -1054,7 +1054,8 @@ def test_a_place_in_a_recording_that_isnt_a_number_is_refused(cl, body):
     r = cl.put(f"/api/music/position/{talk}", content=body, headers={"Content-Type": "application/json"})
     assert (r.status_code, r.json()) == (400, {"detail": "bad position"}) and _rows("SELECT 1 FROM listen_progress") == []
     assert cl.get("/api/music/continue").json() == []
-    # a place that is one is kept as ever
+    # a place that is one is kept as ever, also the very first of the recording
+    assert cl.put(f"/api/music/position/{talk}", json={"position": 1e-300, "duration": 4200}).json() == {"ok": True} and cl.get("/api/music/continue").json() == []
     assert cl.put(f"/api/music/position/{talk}", json={"position": 65.5, "duration": 4200}).json() == {"ok": True}
     assert [(t["id"], t["position"], t["duration"]) for t in cl.get("/api/music/continue").json()] == [(talk, 65.5, 4200)]
 
