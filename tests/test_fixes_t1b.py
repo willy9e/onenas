@@ -2,7 +2,6 @@
 there, and for where a thing goes when it comes back: each test here needs both."""
 import os
 import stat
-import threading
 import time
 from contextlib import contextmanager
 
@@ -73,7 +72,7 @@ def test_what_waited_for_its_turn_goes_where_it_was_itself(cl, monkeypatch):
     assert _kept() == ["_to_delete/T1/Box/k.jpg"]
 
 
-def test_everybodys_private_folders_dont_go_to_the_trash_after_a_wait_either(cl):
+def test_everybodys_private_folders_dont_go_to_the_trash_after_a_wait_either(cl, monkeypatch):
     """Only the owner may delete the folder all private ones are in, also when it's asked for through a link
     (files._whole). That's looked at before the folder waits for its turn, at the moment the path is followed to the
     folder that will go. Looked at after the wait, a link that led somewhere harmless by then let Users go."""
@@ -81,16 +80,17 @@ def test_everybodys_private_folders_dont_go_to_the_trash_after_a_wait_either(cl)
     ed = _signin(cl, "Ed")
     _write("Users/Ann/Diary/may.txt"), _write("T1/Stuff/x.txt")
     os.symlink("../Users", _full("T1/People"))
-    said = []
-    ask = threading.Thread(target=lambda: said.append(ed.post("/api/fs/trash", json={"folders": ["T1/People"]}).json()), daemon=True)
-    with organize.on_its_way("T1/People"):                  # something else is on its way there
-        ask.start()
-        ask.join(1)
+    turn = organize.on_its_way
+
+    @contextmanager
+    def later(rel, to=None, folder=False):                  # as if it had waited for its turn, and the link was changed meanwhile
         os.unlink(_full("T1/People"))
         os.symlink("Stuff", _full("T1/People"))
-    ask.join(20)
-    assert not ask.is_alive()
-    assert said == [{"trashed": 0, "errors": ["T1/People: Everybody's private folders are in Users, so only the owner can do that"]}]
+        with turn(rel, to, folder) as place:
+            yield place
+    monkeypatch.setattr(organize, "on_its_way", later)
+    said = ed.post("/api/fs/trash", json={"folders": ["T1/People"]}).json()
+    assert said == {"trashed": 0, "errors": ["T1/People: Everybody's private folders are in Users, so only the owner can do that"]}
     assert os.path.isfile(_full("Users/Ann/Diary/may.txt")) and os.path.isfile(_full("T1/Stuff/x.txt"))
     assert not os.path.exists(_full("_to_delete"))
 
@@ -118,7 +118,7 @@ def test_what_people_do_while_a_big_folder_is_put_aside_counts_too(cl, monkeypat
     _restore(cl, "_to_delete/T1/Box")
     assert len(before) == 2 and {i: _knows(i) for i in before} == before
 
-    # one file's way to the Trash is no longer for it: what's known about it is put aside once
+    # a single file's way to the Trash takes no longer for this: what's known about it is put aside once
     again = []
     monkeypatch.setattr(organize, "keep", lambda *args, **more: (again.append(more.get("again", False)), real(*args, **more))[1])
     began = time.monotonic()
