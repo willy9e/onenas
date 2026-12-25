@@ -64,6 +64,16 @@ final class PdfFixTests: XCTestCase {
         return form
     }
 
+    /// Locking closes the boxes that aren't listed as well, so the NAS refuses it, and it isn't offered.
+    @MainActor func testAFormWithMoreBoxesThanAreListedIsntLocked() throws {
+        var form = try form(name: "", state: "a")
+        XCTAssertTrue(PdfTools.FormSaveSheet.canLock(form))         // an older NAS doesn't say
+        form.more = false
+        XCTAssertTrue(PdfTools.FormSaveSheet.canLock(form))
+        form.more = true
+        XCTAssertFalse(PdfTools.FormSaveSheet.canLock(form))
+    }
+
     /// What the PDF holds by now is no change to it, and a signature stays on the PDF it was put on.
     func testAnswersGoOnWithTheFormAsItIsNow() throws {
         let empty = try form(name: "", state: "a")

@@ -1160,8 +1160,11 @@ extension PdfTools {
             _copies = State(initialValue: !form.folder.isEmpty)
             _name = State(initialValue: PdfTools.stem(of: form.name) + " (filled in)")
             // A signed form is a finished one
-            _locked = State(initialValue: signed)
+            _locked = State(initialValue: signed && Self.canLock(form))
         }
+
+        /// Locking closes every box of the form, those that aren't listed here as well: the NAS doesn't do it then.
+        static func canLock(_ form: Form) -> Bool { form.more != true }
 
         private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -1203,10 +1206,17 @@ extension PdfTools {
                             Text("In \(form.folder)")
                         }
                     }
-                    Section {
-                        Toggle("Lock the answers, so nobody can change them in the form", isOn: $locked)
-                            .tint(Theme.shared.fill)
-                            .accessibilityIdentifier("pdfFormSaveLock")
+                    if Self.canLock(form) {
+                        Section {
+                            Toggle("Lock the answers, so nobody can change them in the form", isOn: $locked)
+                                .tint(Theme.shared.fill)
+                                .accessibilityIdentifier("pdfFormSaveLock")
+                        }
+                    } else {
+                        Text("The answers can't be locked here: this form has more boxes than are shown, and locking would close those too.")
+                            .font(.subheadline).foregroundStyle(Theme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .listRowBackground(Color.clear)
                     }
                 }
                 .navigationTitle("Save the form")
