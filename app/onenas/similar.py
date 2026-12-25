@@ -109,14 +109,15 @@ def _excluded_sql(folders: Sequence[str]) -> str:
 def groups(conn, limit: int | None = 200, strict: str = "normal", exclude: Sequence[str] = (), without: Collection[int] = ()):
     """The groups of photos that are alike, the most space to save first, and how many there are. A photo the bit-rot
     check found damaged is in none: it was looked at before that, and could be the one that's called the best.
-    `without`: photos (by id) that aren't looked at."""
+    `without`: photos (by id) that aren't looked at. Nor are those the account that asks may not see: its groups, the
+    best of each and the count are made of its own photos, as if the others weren't on the NAS."""
     from .routes.duplicates import undamaged
     rows = conn.execute(r"""SELECT id, path, name, phash, sharp, px, size, hash, coalesce(sensitive, false) AS sensitive,
                                   extract(epoch FROM coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
                                        THEN (meta->>'DateTimeOriginal')::timestamp AT TIME ZONE 'UTC' END, mtime, now())) AS t
                            FROM items WHERE kind = 'image' AND phash IS NOT NULL AND phash <> 0 AND sharp >= 0
                              AND path NOT LIKE '\_to\_delete/%%'""" + _hide() + undamaged() + _excluded_sql(exclude) + " ORDER BY t", ()).fetchall()
-    rows = [r for r in rows if r["id"] not in without]
+    rows = [r for r in accounts.visible(rows) if r["id"] not in without]
     max_bits = STRICT_BITS.get(strict) or MAX_BITS
     parent = {r["id"]: r["id"] for r in rows}
 
@@ -173,10 +174,6 @@ def similar(limit: int = Query(60, ge=1, le=500)):
     with db.connect() as c:
         p = prefs.effective(c)
         g, total = groups(c, limit, p["dupes.strict"], p["dupes.exclude"])
-        if not accounts.is_owner():
-            for x in g:
-                x["photos"] = accounts.visible(x["photos"])
-            g = [x for x in g if len(x["photos"]) > 1 and x["best"] in {p["id"] for p in x["photos"]}]
         left = c.execute("SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL").fetchone()["n"]
     return {"groups": g, "total": total, "still_checking": left}
 

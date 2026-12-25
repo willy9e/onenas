@@ -172,3 +172,51 @@ def test_search_by_meaning_looks_past_the_forty_nearest(cl, monkeypatch):
     assert [x["name"] for x in late["results"]] == [f"f{g}.txt" for g in range(150, 300, 10)] and late["total"] == 15
     both = smart(mode="hybrid", limit=60)                               # "Smart + keyword": nothing has the word, so these are by meaning
     assert [x["name"] for x in both["results"]] == [f"f{g}.txt" for g in range(1, 61)]
+
+
+# ---------------------------------------------------------------- Similar photos and Duplicates, for an account that isn't the owner
+def _photo(rel, look, sharp=10.0, size=1000, **cols):
+    """A photo as the index has it once its fingerprint was taken. `look` is what it looks like: photos with the same
+    number are alike, and each look was taken on a day of its own, so no two looks are a burst."""
+    from onenas import db
+    cols = {"path": rel, "name": os.path.basename(rel), "ext": ".jpg", "status": "done", "size": size, "phash": look,
+            "sharp": sharp, "px": 12_000_000, "hash": "h-" + rel, "mtime": f"2026-05-{look % 28 + 1:02d}T10:00:00+00:00", **cols}
+    with db.connect() as c:
+        return c.execute(f"INSERT INTO items ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", list(cols.values())).fetchone()["id"]
+
+
+def _accounts(cl, *names):
+    for n in names:
+        assert cl.post("/api/accounts", json={"name": n, "password": OTHER, "role": "editor"}).status_code == 200
+
+
+def test_similar_photos_are_another_accounts_own_groups(cl):
+    """The list was cut to its length over everybody's photos before another account's were picked out of it: with
+    enough big bursts in somebody's private folder it came out empty, under "5 groups". And a group whose best photo
+    is in a private folder was gone altogether, though the rest of it was this account's to see."""
+    from onenas import config
+    homes = config.HOMES_FOLDER
+    _accounts(cl, "Mom", "Dad")
+    for g in range(1, 4):               # Dad's own: three bursts of big photos, which come first in the list
+        for n in "ab":
+            _photo(f"{homes}/Dad/Trip/burst{g}{n}.jpg", look=10 + g, size=9_000_000)
+    hers = [_photo(f"X5/Pics/garden {n}.jpg", look=7, sharp=s, size=2000) for n, s in (("one", 5.0), ("two", 9.0))]
+    # the same shot three times: twice where everybody sees it, and the sharpest of them in Dad's folder
+    shared = [_photo(f"X5/Pics/cake {n}.jpg", look=8, sharp=s, size=3000) for n, s in (("one", 20.0), ("two", 4.0))]
+    his = _photo(f"{homes}/Dad/cake best.jpg", look=8, sharp=99.0, size=5000)
+
+    everything = cl.get("/api/similar?limit=3").json()
+    assert everything["total"] == 5 and len(everything["groups"]) == 3                       # the owner: as it was
+    assert {p["id"] for g in cl.get("/api/similar").json()["groups"] for p in g["photos"]} >= {his, *hers, *shared}
+    mom = _signin("Mom")
+    for limit in (3, 60):
+        got = mom.get(f"/api/similar?limit={limit}").json()
+        assert got["total"] == 2, got["total"]                                                # it said 5
+        groups = {g["best"]: g for g in got["groups"]}
+        assert set(groups) == {hers[1], shared[0]}, (limit, got["groups"])                    # with limit=3 there was none
+        assert [p["id"] for p in groups[shared[0]]["photos"]] == shared and groups[shared[0]]["bytes_saved"] == 3000
+        assert [p["id"] for p in groups[hers[1]]["photos"]] == hers[::-1] and groups[hers[1]]["bytes_saved"] == 2000
+    one = mom.get("/api/similar?limit=1").json()
+    assert one["total"] == 2 and [g["best"] for g in one["groups"]] == [shared[0]]          # the one that frees most, of hers
+    dad = _signin("Dad").get("/api/similar").json()
+    assert dad["total"] == 5 and {his} < {p["id"] for g in dad["groups"] for p in g["photos"]}
