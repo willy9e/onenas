@@ -663,20 +663,42 @@ def _mount_on(full: str) -> dict[str, str] | None:
 
 
 def filesystem(name: str) -> list[str | None]:
-    """Which filesystem an added volume is now, to tell it from another disk's at the same place, in two ways. Its UUID, by the NAS's
-    list of devices. And the number that the kernel has for it, which it makes from the UUID for ext4 and btrfs, and ZFS has one of
-    its own: so that tells them apart also where lsblk can't look into a volume (one on LVM, on a Synology). For the others it's the
-    device's number, and the same stick can be another device tomorrow. None for what isn't known."""
+    """Which filesystem an added volume is now ("": the one the main folder is on), to tell it from another disk's at the same place
+    (apart). First what a filesystem has of its own. Its UUID, by the NAS's list of devices. And the number that the kernel has for it,
+    which it makes from the UUID for ext4 and btrfs, and ZFS has one of its own: so that tells them apart also where lsblk can't look
+    into a volume (one on LVM, on a Synology). Then what can be said of any disk, for a stick with exFAT, NTFS or XFS whose UUID the
+    NAS doesn't tell: the kernel's number is the device's there, so every stick in that socket has the same one, and the same stick
+    can have another one tomorrow. The size, the label, and the disk's serial number. None for what isn't known."""
     full = os.path.join(config.DATA_ROOT, name)
     here = _mount_on(full) or {}
-    is_it = (("path", here.get("source")), ("maj:min", here.get("majmin")), ("name", os.path.basename(here.get("source", ""))))          # as overview() finds it
+    source = here.get("source", "")
+    is_it = (("path", source), ("maj:min", here.get("majmin")), ("name", os.path.basename(source)))          # as overview() finds it
     blocks = _blocks()
     b = next((b for key, v in is_it if v for b in blocks if b.get(key) == v), {})
     try:
-        number = os.statvfs(full).f_fsid
+        st = os.statvfs(full)
+        number, size = st.f_fsid, st.f_blocks * st.f_frsize
     except OSError:
-        number = 0                       # as from a filesystem that has none
-    return [b.get("uuid") or None, str(number) if number else None]
+        number = size = 0                # as from a filesystem that has no number
+    major, _, minor = here.get("majmin", "").partition(":")
+    device = int(major) << 8 | int(minor) & 0xff | (int(minor) & ~0xff) << 12 if major.isdigit() and minor.isdigit() else None       # as the kernel writes it
+    own = str(number) if number and number != device else None
+    if not source.startswith("/dev/"):   # a pool, or a share on another computer, whose size changes with whatever else is on it
+        return [b.get("uuid") or None, own]
+    disk = next((d for d in blocks if d.get("serial") and str(d.get("kname") or d.get("name")) in b.get("parents", ())), {})
+    return [b.get("uuid") or None, own, str(number) if number and not own else None, str(size) if size else None,
+            b.get("label") or None, b.get("serial") or disk.get("serial") or None]
+
+
+def apart(was: list[str | None], now: list[str | None]) -> bool:
+    """Whether those are two filesystems, by what's known of both (filesystem): by the first of the two that are its own, or else by any
+    of the rest."""
+    for a, b in list(zip(was, now))[:2]:
+        if a and b:
+            return a != b
+    if any(x[1] and len(y) > 2 and y[2] for x, y in ((was, now), (now, was))):          # one has a number of its own, and the other only the device's
+        return True
+    return any(a and b and a != b for a, b in list(zip(was, now))[2:])
 
 
 def _is_mounted(full: str) -> bool:

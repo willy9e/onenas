@@ -31,6 +31,7 @@ OWNER: dict[str, Any] = {"id": None, "name": "", "role": "owner", "folders": []}
 CURRENT = contextvars.ContextVar("onenas_user", default=OWNER)
 ROLES = ("viewer", "editor")
 NAME_OK = re.compile(r"^[\w .'-]{1,40}$", re.UNICODE)
+RESTORED = "_restored"          # where folders are put back to from off-site (offsite_files.restore)
 
 # Reads every signed-in account may make (unless limited to folders)
 READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analytics|intake|addons|changes|suggest)$",
@@ -315,8 +316,10 @@ def link_stands(conn, made_by: str, path: str, making: str) -> bool:
 
 def shut_to(u) -> list[str]:
     """The other roads to a drive that's locked, where files may still be listed (scanner.locked_roads; loaded with the
-    session). What's locked is the owner's alone, also what was shared with this account, or its own folder, before."""
-    return u.get("shut") or []
+    session). What's locked is the owner's alone, also what was shared with this account, or its own folder, before.
+    And so is what was put back from off-site: it can be from any folder, somebody's private one too, and lies where
+    nothing tells whose it is."""
+    return [] if u["role"] == "owner" else [*(u.get("shut") or []), RESTORED]
 
 
 def scope_sql(col="path", u=None):

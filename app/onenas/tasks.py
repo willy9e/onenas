@@ -593,7 +593,7 @@ def all_tasks():
         last_scan = db.get_state(c, "last_scan")
         imp = importer.status(c) or {}
         off = _json(db.get_state(c, "offsite_status"))
-        off_files = _json(db.get_state(c, "files_offsite_status")) if offsite_files.configured() else {}
+        off_files = (offsite_files.status(c) or {}) if offsite_files.configured() else {}
         off_on = offsite.configured()
     t = time.time()
     worker_at = float((procs.get("worker") or {}).get("at") or 0)
@@ -634,6 +634,9 @@ def all_tasks():
         elif key == "offsite":
             if not off_on:
                 r["state"] = "off"
+            elif on_hold and j:              # the newest backup is on its way, which goes there all the same
+                r["why"] = changes.waits(on_hold)
+                r["detail"] = " · ".join(filter(None, [r["detail"], f"Your chosen folders: {r['why']}" if offsite_files.configured() else ""]))
             elif on_hold and (on_hold.get("by") == "move" or off.get("state") != "failed"):
                 r["state"], r["why"] = "paused", changes.waits(on_hold)
             elif on_hold:                    # your folders wait, but the newest backup still goes there (not after a restore): one that failed isn't behind the hold

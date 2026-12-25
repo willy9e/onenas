@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
+from contextlib import suppress
 from datetime import date, datetime
 from types import SimpleNamespace
 
@@ -58,6 +59,8 @@ class Rclone:
                 opts[a].append(self._rule(rest.pop(0)))
             elif a in ("--backup-dir", "--files-from", "--retries"):
                 opts[a] = rest.pop(0)
+            elif a == "--format=sp":             # how big each is, too: a folder is as big as nothing
+                opts["sizes"] = True
             elif not a.startswith("--"):
                 plain.append(a)
         return getattr(self, f"_{what}")(plain, opts) or ""
@@ -87,6 +90,8 @@ class Rclone:
         for rel in filter(wanted, here):
             os.makedirs(os.path.dirname(os.path.join(dst, rel)), exist_ok=True)
             shutil.copyfile(os.path.join(src, rel), os.path.join(dst, rel))
+            with suppress(OSError):              # it knows there when the file was saved (unless a test kept it from coming)
+                os.utime(os.path.join(dst, rel), ns=(0, os.stat(os.path.join(src, rel)).st_mtime_ns))
 
     def _copy(self, plain, opts):
         if "--backup-dir" in opts:               # one of your folders
@@ -110,7 +115,20 @@ class Rclone:
     def _lsf(self, plain, opts):
         if not os.path.isdir(p := self.path(plain[0])):
             raise self._not_there()
-        return "".join(n + ("/" if os.path.isdir(os.path.join(p, n)) else "") + "\n" for n in sorted(os.listdir(p)))
+        return self._lines(p, [n + ("/" if os.path.isdir(os.path.join(p, n)) else "") for n in sorted(os.listdir(p))], opts)
+
+    @staticmethod
+    def _lines(top, names, opts):
+        size = lambda n: -1 if n.endswith("/") else os.path.getsize(os.path.join(top, n))
+        return "".join((f"{size(n)};" if "sizes" in opts else "") + n + "\n" for n in names)
+
+    def _lsjson(self, plain, opts):
+        """One file, with the time it was saved as rclone writes it: to the billionth of a second, and with the place's time zone."""
+        if not os.path.isfile(p := self.path(plain[0])):
+            raise self._not_there()
+        s, ns = divmod(os.stat(p).st_mtime_ns, 10 ** 9)
+        at = datetime.fromtimestamp(s).astimezone().isoformat()
+        return json.dumps([{"Path": os.path.basename(p), "Name": os.path.basename(p), "Size": os.path.getsize(p), "ModTime": f"{at[:19]}.{ns:09}{at[19:]}", "IsDir": False}])
 
     def _purge(self, plain, opts):
         shutil.rmtree(self.path(plain[0]))
@@ -332,6 +350,9 @@ def test_a_drive_thats_taken_off_the_list_keeps_its_copy(cl, there, monkeypatch,
     with db.connect() as c:
         db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": "X15Disk"}]))
     starts_again()
+    # (once the owner says that what isn't on it may go: a phone sent something to its folder meanwhile, and that's nowhere else)
+    assert _night(cl)[1]["other_disk"] == ["X15Disk"] and set(all_of_it) | set(new) <= set(there.has())
+    assert cl.post("/api/offsite/files/follow", json={"volumes": ["X15Disk"]}).status_code == 200
     assert _night(cl)[0] and there.has() == all_of_it
 
 

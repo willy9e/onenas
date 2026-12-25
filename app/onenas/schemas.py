@@ -1363,7 +1363,8 @@ class FilesOffsite(TypedDict):
     status: FilesOffsiteStatus | None
     putting_back: list[FilesOffsitePuttingBack]
     put_back: list[FilesOffsiteRestored]     # how the folders put back lately went, the newest first: status.restored is the first of them
-    other_disk: list[str]           # added volumes whose copies are only added to: they may be another disk now, as not all of what was copied of them was on them
+    other_disk: list[str]           # added volumes, and top folders of the main folder, whose copies are only added to: what's in them may be another
+                                    # disk's now, as not all of what was copied of them was in them (what follow() takes)
 
 
 # ---------------------------------------------------------------- clean-up

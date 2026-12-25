@@ -8,7 +8,8 @@ deleted by mistake, or one ransomware encrypted, can be got back as it was. Afte
 files are read back and compared with the ones here (the restore test). The copy of a folder that
 isn't on the NAS right now (renamed, or on a drive that's unplugged) stays there as it is, and that
 of a drive that was taken off the list is never cleared out: see _how(). Nor is that of a drive whose
-folder name another disk may have got, until the owner says that the old files may go: see _others().
+folder name another disk may have got, or of a folder on a NAS that was set up anew, until the owner
+says that the old files may go: see _others().
 
 "Put back" copies a folder from there into _restored/<date>/ on the NAS; nothing of yours is
 overwritten. By hand, on any computer with rclone, see README.md → Off-site backup.
@@ -24,6 +25,7 @@ import threading
 import time
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
+from itertools import zip_longest
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -41,6 +43,13 @@ CHECK_MAX = 20 * 1024 * 1024
 _began = float("inf")                       # when the round that's under way began to copy (run, which holds _lock all through it)
 PUT_BACKS = 5                               # of how many folders that were put back the page tells
 FEW = 5                                     # files of a copy that may be gone from the disk without it being taken for another one (_elsewhere)
+ASK = 30                                    # of how many files at most the storage is asked when they were saved (_Look)
+A_DAY = 26 * 3600                           # as far as all of a stick's dates can be off: exFAT keeps the time of day, and not where that is
+# What says why a file couldn't be read or written, as the NAS has it: all that's told of one in a locked folder (_words)
+REASON = re.compile(r": (permission denied|operation not permitted|input/output error|no such file or directory|no such device|file name too long|"
+                    r"no space left on device|disk quota exceeded|read-only file system|structure needs cleaning|stale (?:nfs )?file handle|(?:is a|not a) directory)\b", re.I)
+# Characters that rclone writes its own way (a carriage return as ␍, a byte that's no text as ‛ and a number): such a file has another name there
+OWN_WAY = re.compile("[\x00-\x1f\x7f\ud800-\udfff\u201b\u2400-\u2426\uff0e\uff0f]")
 
 
 def _real(f: str) -> str:
@@ -135,10 +144,40 @@ def configured() -> bool:
 
 
 def status(conn):
+    """How the last copy went. An older OneNAS could write a name down in it that's no text (an old computer's letters), and no page, answer
+    or mail can be sent with one in it: it's made fit for that here."""
     try:
-        return json.loads(db.get_state(conn, "files_offsite_status") or "null")
+        return json.loads(json.dumps(json.loads(db.get_state(conn, "files_offsite_status") or "null"), ensure_ascii=False).encode("utf-8", "replace"))
     except ValueError:
         return None
+
+
+def _told(name: str, where: str, shut: list[str]) -> str:
+    """What a file is called in what's said of a copy: one in a locked folder (by where it really is) as that folder, for what's in
+    those isn't told, nor written down. And a name that an old computer wrote in its own letters is no text that a page can be sent."""
+    return os.fsencode(next((x for x in shut if accounts._in(where, [x])), name)).decode("utf-8", "replace")
+
+
+def _words(said: str, f: str, to: str = "") -> str:
+    """rclone's words on a folder it couldn't copy (or put back into `to`), without the name of anything in a locked folder. rclone has a
+    file's whole path in them, or where it is in the folder that it copies: from the locked folder on, only the reason is left."""
+    from . import locked
+    with db.connect() as c:
+        shut = locked.folders(c)
+    place, at = _place(f) or _name(f), []
+    for x in shut:
+        if accounts._in(place, [x]) or (accounts._in(x, [place]) and OWN_WAY.search(x)):         # all of the folder is in there, so any name can be one of those; or
+            at.append((0, x))                                                                    # it's called what rclone writes its own way, which isn't looked for
+        elif accounts._in(x, [place]):
+            inside = "/".join(x.split("/")[place.count("/") + 1:])
+            for whole in (os.path.join(config.DATA_ROOT, x), os.path.join(config.DATA_ROOT, to or place, inside)):
+                at += [(m.start(), x) for m in re.finditer(re.escape(whole) + "/", said, re.I)]
+            at += [(m.start(), x) for m in re.finditer(r"(?:(?<=[\s\"'(:])|^)" + re.escape(inside) + "/", said, re.I)]
+    if not at:
+        return said
+    here, x = min(at)
+    why = REASON.findall(said)
+    return f"{said[:here]}{'something' if here else 'Something'} in {x}, which is locked{': ' + why[-1] if why else ''}"
 
 
 def _now() -> str:
@@ -183,12 +222,15 @@ def _moved(folder: str, top: str) -> bool:
 
 def restore_check(fs: list[str]) -> dict:
     """Read a few files back from there and compare them with the ones here. Not a link: rclone doesn't follow those. Nor one in
-    a folder that's the NAS's own: those aren't copied (_own). Nor a file that was saved again, renamed or put here since the copy
-    began, itself or with its folder, or is while it's read back: it differs from its copy, or has none yet, and nothing is wrong
-    with either. Another one is read back in its place, a few times: where every file changes all the time, the storage isn't
-    read all night."""
-    from . import scanner
+    a folder that's the NAS's own: those aren't copied (_own). Nor one whose name rclone writes its own way (OWN_WAY): under the name
+    it has here there's none. Nor a file that was saved again, renamed or put here since the copy began, itself or with its folder, or
+    is while it's read back: it differs from its copy, or has none yet, and nothing is wrong with either. Another one is read back in
+    its place, a few times: where every file changes all the time, the storage isn't read all night. "bad" names what differs, and of
+    one in a locked folder only that folder (_told)."""
+    from . import locked, scanner
     root = config.DATA_ROOT
+    with db.connect() as c:
+        shut = locked.folders(c)
     pool = []
     for f in fs:
         top = os.path.join(root, f)
@@ -203,15 +245,19 @@ def restore_check(fs: list[str]) -> dict:
     for p, top in pool:
         if checked >= CHECK_FILES or not tries:
             break
-        was = _as_it_is(p)
-        if not was or not 0 < was[0] <= CHECK_MAX or max(was[1:]) > _began * 1e9:
+        was, rel = _as_it_is(p), os.path.relpath(p, root)
+        if not was or not 0 < was[0] <= CHECK_MAX or max(was[1:]) > _began * 1e9 or OWN_WAY.search(rel):
             continue
         tries -= 1
-        rel = os.path.relpath(p, root)
+        told = _told(rel, os.path.relpath(os.path.join(os.path.realpath(top), os.path.relpath(p, top)), os.path.realpath(root)), shut)
         try:
             got = offsite._rclone(["hashsum", "sha256", "--download", f"files:current/{rel}"], timeout=1800).split()
         except offsite.NotThere:             # storage by buckets knows no folders, so it has none to miss: there it just says nothing
             got = []
+        except RuntimeError as e:
+            if told not in shut:
+                raise
+            raise RuntimeError(f"Something in {told}, which is locked, couldn't be read back" + "".join(f": {why}" for why in REASON.findall(str(e))[-1:])) from None
         try:
             same = bool(got) and got[0] == _sha(p)
         except OSError:                      # it went while it was read back
@@ -220,7 +266,7 @@ def restore_check(fs: list[str]) -> dict:
             continue
         checked += 1
         if not same:
-            bad.append(rel)
+            bad.append(told)
     return {"ok": not bad, "checked": checked, "bad": bad}
 
 
@@ -263,15 +309,13 @@ def _links(done: list[str]) -> list[str]:
                         if e.is_symlink():
                             to = _leads(e.path, places)
                             if to is None or (os.path.exists(to) and not copied(to)):
-                                name = os.path.join(_name(f), os.path.relpath(e.path, top))
-                                out[e.path] = next((x for x in shut if accounts._in(os.path.relpath(e.path, root), [x])), name)
+                                out[e.path] = _told(os.path.join(_name(f), os.path.relpath(e.path, top)), os.path.relpath(e.path, root), shut)
                         elif (e.is_dir(follow_symlinks=False) and not e.name.startswith(".onenas-") and e.name not in scanner.SYSTEM_DIRS
                               and not (d == top and e.name in at_top)):
                             folders.append(e.path)
             except OSError:                      # a folder that can't be read, or that went meanwhile: the copy went well all the same
                 continue
-    # a name that an old computer wrote in its own letters is no text that the page can be sent
-    return sorted(os.fsencode(n).decode("utf-8", "replace") for n in out.values())
+    return sorted(out.values())
 
 
 def _held(conn) -> str | None:
@@ -292,23 +336,41 @@ def _tops(f: str) -> set[str]:
     return {p.split(os.sep)[0] for p in (_name(f), os.path.relpath(_real(f), os.path.realpath(config.DATA_ROOT)))}
 
 
+def _whose(f: str, volumes: set[str]) -> str:
+    """The name that a chosen folder's copy is asked about by (_others): the added volume it's on, also by a link, or else its top folder."""
+    where = os.path.relpath(_real(f), os.path.realpath(config.DATA_ROOT)).split(os.sep)[0]
+    return where if where in volumes else _name(f).split(os.sep)[0]
+
+
 def _others(conn) -> dict[str, Any]:
-    """The added volumes whose copies there may be another disk's. "asked": Drives & folders gave them their place on the NAS
-    (may_be_another) or another filesystem is at it (_another_here), and nobody has looked yet whether what's there now is the disk
-    that was copied; by name, with the moment. "kept": it was looked at, and not all of the copy is on it (_elsewhere); by name,
-    with the day of that moment. The disk from before may have broken, with its files nowhere else any more, so nothing is cleared
-    out of that copy, nor any of the nights since then (prune), until the owner says that they may go (follow). "disks": the
-    filesystem each volume was on the last night, by name. Only those that are on the list: the copy of one that's taken off
-    stays as it is anyway (_how), and it's asked about again when it comes back."""
+    """The copies there that may be another disk's, by the names that _whose gives. "asked": Drives & folders gave a volume its place on
+    the NAS (may_be_another), or another filesystem is there now (_another_here), and nobody has looked yet whether what's here now is
+    what was copied; with the moment. "first": the same for a volume that nothing was written down of yet, as an older OneNAS didn't.
+    "kept": it was looked at, and not all of the copy is here (_elsewhere); with the day of that moment. The disk from before may have
+    broken, with its files nowhere else any more, so nothing is cleared out of that copy, nor any of the nights since then (prune), until
+    the owner says that they may go (follow). "disks": the filesystem each volume was on the last night, and the main folder's under "".
+    "there": where copies went that night (_address). "known": the chosen folders whose copies there are this NAS's own. What's there of
+    another one is from a NAS before this, or from before OneNAS was set up anew or the folder was left out for a while: it's looked at
+    as well before the first night that it's copied. Only volumes that are on the list: the copy of one that's taken off stays as it is
+    anyway (_how), and it's asked about again when it comes back."""
     from . import storage
     try:
         v = json.loads(db.get_state(conn, "files_offsite_other") or "null")
     except ValueError:
         v = None
     v = v if isinstance(v, dict) else {}
-    on = {d["name"] for d in storage.configured(conn)}
+    volumes = {d["name"] for d in storage.configured(conn)}
+    on = {"", *volumes, *({_whose(f, volumes) for f in config.FILES_OFFSITE} - {*storage.former(conn), *storage.removed(conn)})}
     named = lambda k: {n: at for n, at in v[k].items() if n in on} if isinstance(v.get(k), dict) else {}
-    return {k: named(k) for k in ("asked", "kept", "disks")}
+    chosen = {_name(f) for f in config.FILES_OFFSITE}
+    return {**{k: named(k) for k in ("asked", "first", "kept", "disks")}, "there": v.get("there"), "known": [n for n in v.get("known") or [] if n in chosen]}
+
+
+def _address() -> str:
+    """Where copies go to, to tell whether it's another place than on the last night. Nobody has to read it, so it's only a digest."""
+    at = [config.OFFSITE_KIND, config.OFFSITE_PATH, *([config.OFFSITE_HOST, config.OFFSITE_PORT, config.OFFSITE_USER] if config.OFFSITE_KIND == "sftp" else
+                                                      [config.OFFSITE_ENDPOINT, config.OFFSITE_BUCKET])]
+    return hashlib.sha256(json.dumps(at).encode()).hexdigest()[:16]
 
 
 def may_be_another(conn, names: list[str]) -> None:
@@ -321,124 +383,202 @@ def may_be_another(conn, names: list[str]) -> None:
 
 def _another_here(conn, away: set[str]) -> None:
     """The disk that's put in for a broken one gets the same place from most NASes (/volume2 again), and then there's nothing to
-    choose in Drives & folders. But it's another filesystem than on the last night: that's asked about like another place. This only
-    ever asks. What tells is what's on it, so a NAS that says the wrong thing here, or nothing, does no harm."""
+    choose in Drives & folders. But it's another filesystem than on the last night: that's asked about like another place. So is the
+    main folder's, which moves to a new NAS together with OneNAS. This only ever asks. What tells is what's on the disk, so a NAS that
+    says the wrong thing here, or nothing, does no harm."""
     from . import storage
-    now = {d["name"]: storage.filesystem(d["name"]) for d in storage.configured(conn) if d["name"] not in away}
-    if not now:
-        return
+    volumes = {d["name"] for d in storage.configured(conn)}
+    now = {n: storage.filesystem(n) for n in {"", *volumes} - away}
     with conn.transaction():
         conn.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")               # a choice of volumes made this moment waits for this
-        other = _others(conn)
-        was = other["disks"]
-        # by the first of the two that's known of both nights: the UUID, or else the kernel's number
-        another = [n for n, fs in now.items() if next((a != b for a, b in zip(was.get(n, []), fs) if a and b), False)]
-        may_be_another(conn, [n for n in another if n not in other["asked"]])             # one that's asked already keeps its moment
-        db.set_state(conn, "files_offsite_other", json.dumps({**_others(conn), "disks": {**was, **now}}))
+        other, at = _others(conn), datetime.now(timezone.utc).isoformat()
+        was, theirs = other["disks"], {_whose(f, volumes) for f in config.FILES_OFFSITE}
+        another = {n for n, fs in now.items() if n in was and storage.apart(was[n], fs)}
+        ask = another - {""} | (theirs - volumes if "" in another else set())
+        known = other["known"] if other["there"] == _address() else []                    # anywhere else, nothing is this NAS's own
+        if other["there"] is None and (db.get_state(conn, "files_offsite_day") or (status(conn) or {}).get("state") in ("done", "failed", "running")):
+            known = sorted({_name(f) for f in config.FILES_OFFSITE})                      # an older OneNAS copied them, and wrote nothing down of it
+        db.set_state(conn, "files_offsite_other", json.dumps({
+            **other, "asked": {**dict.fromkeys(ask, at), **other["asked"]},               # one that's asked already keeps its moment
+            "first": {**dict.fromkeys(volumes & theirs & {*now} - {*was}, at), **other["first"]},
+            # what's known of a disk stays known on a night on which the NAS doesn't say it
+            "disks": {**was, **{n: [a or b for a, b in zip_longest(fs, was[n])] if n in was and n not in another else fs for n, fs in now.items()}},
+            "there": _address(), "known": known}))
 
 
-def _elsewhere(f: str) -> bool:
+def _listed(there: str, *how: str):
+    """What's in a folder there, one after the other: how big each thing is (as it's here, not as it's encrypted) and its name. A folder's
+    ends with a slash."""
+    for line in offsite._rclone(["lsf", "--format=sp", *how, there], timeout=24 * 3600 if how else 600).split("\n"):
+        size, _, name = line.partition(";")
+        if name:
+            yield int(size) if size.isdigit() else -1, name
+
+
+def _saved(there: str) -> float | None:
+    """When the file that this is the copy of was saved. Asked for one by one: storage by buckets keeps that with each file, not in its lists.
+    None: it isn't there any more, or the storage doesn't know."""
+    try:
+        return datetime.fromisoformat(json.loads(offsite._rclone(["lsjson", "--no-mimetype", there], timeout=600))[0]["ModTime"]).timestamp()
+    except (offsite.NotThere, ValueError, LookupError, TypeError):
+        return None
+
+
+class _Look:
+    """What comes of comparing the files there with the ones here (_elsewhere): how many there are, how many aren't here, and which are
+    here with another size or the same one. Of those a few, picked blindly, for the storage to be asked when they were saved."""
+
+    def __init__(self) -> None:
+        self.met = self.gone = self.other = self.same = 0
+        self.others: list[tuple[str, float]] = []
+        self.sames: list[tuple[str, float]] = []
+
+    def meet(self, rel: str, size: int, here: str) -> None:
+        self.met += 1
+        try:
+            st = os.stat(here, follow_symlinks=False)
+        except (OSError, ValueError):
+            self.gone += 1
+            return
+        if size < 0 or not stat.S_ISREG(st.st_mode):
+            return
+        alike = st.st_size == size
+        self.same, self.other = self.same + alike, self.other + (not alike)
+        some, n = (self.sames, self.same) if alike else (self.others, self.other)
+        if len(some) < ASK:
+            some.append((rel, st.st_mtime))
+        elif (i := random.randrange(n)) < ASK:
+            some[i] = rel, st.st_mtime
+
+    def older(self, there: str) -> float:
+        """How many files are here only as they were before they were copied, as far as the few that are asked about tell. One that was saved
+        since is the newer one here, and nothing is wrong with that. Where most of the others have a new date though they're as big as
+        ever, the disk was filled by something that doesn't keep dates: they tell nothing then, and each that's bigger or smaller may be an
+        older one. (An hour or two is what a stick with exFAT is off by when the clocks change, and up to a day when the NAS is told
+        where it is.)"""
+        since = lambda some: [at - then for rel, at in some if (then := _saved(f"{there}/{rel}")) is not None]
+        of_all = lambda by, than, n: sum(x < -than for x in by) * n / max(len(by), 1)
+        by = since(self.sames)
+        if len(by) > FEW and sum(x > A_DAY for x in by) * 2 > len(by):
+            return self.other
+        return of_all(by, A_DAY, self.same) + of_all(since(self.others), 2 * 3600, self.other)
+
+
+def _elsewhere(f: str, first: bool = False) -> bool:
     """Whether a part of what's there of a chosen folder isn't in it on the NAS: its copy is another disk's then, or this one's from
     before that part went. The same disk at another place has it all, but for the odd file that was deleted since the last copy.
-    A new one can have nearly all of it too, as much as could still be read from the old one, and it's the rest that's off-site
-    and nowhere else. So every file there is looked for, once (the copy lists them all each night anyway), and more than a few
-    that are missing are enough, or one in ten of a small copy: when it's the same disk after all, the owner can say so, and
-    nothing is lost meanwhile. One folder is listed after the other, for the memory's sake: there can be a million files."""
+    A new one can have nearly all of it too, as much as could still be read from the old one, or all of it as it was when an older
+    backup was made, and it's the rest that's off-site and nowhere else. So every file there is looked for, once (the copy lists them
+    all each night anyway), and more than a few that are missing or older here are enough, or one in ten of a small copy: when it's the
+    same disk after all, the owner can say so, and nothing is lost meanwhile. So is it when most files are bigger or smaller than there:
+    another stick from the same camera. first: nothing says that it is another disk, only that nothing is known of the one that was
+    copied, so what was deleted on an ordinary day has to pass: it takes more than one in ten that are missing, and more than a few, or
+    most of them. One folder is listed after the other, for the memory's sake: there can be a million files."""
     from . import scanner
     here, there, volume = os.path.join(config.DATA_ROOT, f), f"files:current/{_name(f)}", _is_volume(None, _place(f) or "")
     try:
-        tops = offsite._rclone(["lsf", there], timeout=600).split("\n")[:-1]
+        tops = list(_listed(there))
     except offsite.NotThere:
         return False                         # nothing of it was ever copied
     # What an older OneNAS sent there of the NAS's own (_own) tells nothing: a snapshot is gone after a week
-    at_top = [n[:-1] for n in tops if n.endswith("/") and volume and scanner.system_top(n[:-1])]
-    met, gone, hidden_met, hidden_gone = 0, 0, 0, 0
-    for top in tops:
-        inside = [""]                        # it's a file
+    at_top = [n[:-1] for _, n in tops if n.endswith("/") and volume and scanner.system_top(n[:-1])]
+    seen, hidden = _Look(), _Look()
+    for big, top in tops:
+        inside = [(big, "")]                 # it's a file
         if top.endswith("/"):
             if _is_own(top[:-1], at_top):
                 continue
-            inside = offsite._rclone(["lsf", "--recursive", "--files-only", f"{there}/{top[:-1]}"], timeout=24 * 3600).split("\n")[:-1]
-        for rel in (top + n for n in inside):
+            inside = _listed(f"{there}/{top[:-1]}", "--recursive", "--files-only")
+        for size, rel in ((size, top + n) for size, n in inside):
             name = rel.rpartition("/")[2]
-            # Nor does a .DS_Store, which is on every disk. And some have another name here: rclone writes ‛ and a number for what's
-            # no text, and a Mac's folder has its picture in "Icon" with a carriage return, which is lost on the way.
-            if name in (".DS_Store", "Icon") or name.startswith("._") or "‛" in rel or _is_own(rel, at_top):
+            # Nor does a .DS_Store, which is on every disk. And some have another name here, as rclone writes them its own way (a Mac's
+            # folder has its picture in "Icon" with a carriage return, which is lost on the way).
+            if name in (".DS_Store", "Icon") or name.startswith("._") or OWN_WAY.search(rel) or _is_own(rel, at_top):
                 continue
-            missing = not os.path.lexists(os.path.join(here, rel))
-            if rel.startswith(".") or "/." in rel:
-                hidden_met, hidden_gone = hidden_met + 1, hidden_gone + missing
-                continue
-            met, gone = met + 1, gone + missing
-            if gone > FEW:
+            (hidden if rel.startswith(".") or "/." in rel else seen).meet(rel, size, os.path.join(here, rel))
+            if seen.gone > FEW and not first:
                 return True
-    if not met:                              # hidden ones count only when they're all there is: caches and the like come and go
-        met, gone = hidden_met, hidden_gone
-    return gone > FEW or gone * 10 > met
+    if not seen.met:                         # hidden ones count only when they're all there is: caches and the like come and go
+        seen = hidden
+    many = lambda n: n > FEW or n * 10 > seen.met
+    if seen.gone * 2 > seen.met or (many(seen.gone) if not first else seen.gone > FEW and seen.gone * 10 > seen.met):
+        return True
+    if seen.other > FEW and seen.other * 2 > seen.met:
+        return True
+    old = seen.older(there)
+    return many(old if first else old + seen.gone)
 
 
 def _tell_apart(conn, fs: list[str]) -> None:
-    """Looks at the volumes that may be another disk now (_others): is the one that's there the one whose files are off-site? Not
-    before OneNAS has started with what was chosen in Drives & folders: until then the disk from before is what's mounted, and its
-    files would all be found. One that isn't connected waits as well. Where not all of what's there of a chosen folder is on the
-    volume, its copy is kept. That's decided once: after a night that only added to the copy, both disks' files are in it. fs: the
-    folders that are about to be copied, for the page: with a big volume the look takes a while."""
-    from . import storage
+    """Looks at the copies that may be another disk's (_others): is what's here now what is off-site? A volume that's asked about not
+    before OneNAS has started with what was chosen in Drives & folders: until then the disk from before may be what's mounted, and its
+    files would all be found. (Of the others nothing says that they'll be another one then.) One that isn't connected waits as well.
+    Where not all of what's there of a chosen folder is here, its copy is kept. That's decided once: after a night that only added to
+    the copy, both disks' files are in it. fs: the folders that are about to be copied, for the page: with a big volume the look takes a
+    while."""
+    from . import storage, tasks
     with offsite._connection(conn) as c:
-        away = {*storage.offline(c), *storage.removed(c)}
+        volumes, away = {d["name"] for d in storage.configured(c)}, {*storage.offline(c), *storage.removed(c)}
         _another_here(c, away)
-        asked = _others(c)["asked"]
-        if not asked or storage.applied() != storage._digest(storage.configured(c)):
-            return
-    for name, since in asked.items():
-        theirs = [f for f in config.FILES_OFFSITE if name in _tops(f)]
-        if name in away or not theirs:       # with nothing of it chosen there's no copy to tell it by: asked again when there is
-            continue
-        _status(conn, state="running", message=f"Looking whether {name} is still the disk that was copied", folders=fs)
-        from . import tasks
+        other = _others(c)
+        away |= {*storage.former(c), *(volumes & {*other["asked"]} if storage.applied() != storage._digest(storage.configured(c)) else ())}
+    look: dict[str, list[str]] = {}          # by whose copy it is, and with nothing of it chosen there's no copy to tell it by: asked again when there is
+    for f in config.FILES_OFFSITE:
+        name = _whose(f, volumes)
+        if name not in away and (name in other["asked"] or name in other["first"] or _name(f) not in other["known"]):
+            look.setdefault(name, []).append(f)
+    for name, theirs in look.items():
+        _status(conn, state="running", message=f"Looking whether what's in {name} is still what was copied", folders=fs)
+        since = other["asked"].get(name) or other["first"].get(name)
         try:
             with tasks.running("offsite", name):
-                other = any(_elsewhere(f) for f in theirs)
+                another = any(_elsewhere(f, first=name not in other["asked"] and _name(f) in other["known"]) for f in theirs)
         except (RuntimeError, offsite.Slow) as e:
+            why = str(e)
+            for f in theirs:
+                why = _words(why, f)
             if not _answers():
-                raise
-            log.info("couldn't look whether %s is still the disk that was copied: %s", name, e)
+                raise RuntimeError(why) from None
+            log.info("couldn't look whether what's in %s is still what was copied: %s", name, why)
             continue                         # till it can be told, its copy is only added to (_how), and the other folders are copied as ever
         with offsite._connection(conn) as c, c.transaction():
             c.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")          # a choice of volumes made this moment waits for this
             now = _others(c)
-            if now["asked"].get(name) != since:          # it was given yet another place meanwhile: that's looked at the next time
+            if now["asked"].get(name) != other["asked"].get(name):      # it was given yet another place meanwhile: that's looked at the next time
                 continue
-            day = datetime.fromisoformat(since).astimezone().date().isoformat()       # as the nights are called
-            db.set_state(c, "files_offsite_other", json.dumps({**now, "asked": {n: at for n, at in now["asked"].items() if n != name},
-                                                                "kept": {name: day, **now["kept"]} if other else now["kept"]}))
-        if other:
-            log.info("not all of what's off-site of %s is on it now: its copy is only added to", name)
-            activity.log("system", f"Off-site: not all of what was copied of {name} is on it now, so nothing is cleared out of its copy", who="")
+            day = (datetime.fromisoformat(since) if since else datetime.now()).astimezone().date().isoformat()       # as the nights are called
+            left = {k: {n: at for n, at in now[k].items() if n != name} for k in ("asked", "first")}
+            db.set_state(c, "files_offsite_other", json.dumps({**now, **left, "known": sorted({*now["known"], *map(_name, theirs)}),
+                                                                "kept": {name: day, **now["kept"]} if another else now["kept"]}))
+        if another:
+            log.info("not all of what's off-site of %s is in it now: its copy is only added to", name)
+            activity.log("system", f"Off-site: not all of what was copied of {name} is in it now, or only as an older version, so nothing is cleared out of its copy", who="")
 
 
 def _kept(conn) -> list[str]:
-    """The volumes with a chosen folder on them whose copies are kept as they are, and only added to (_others)."""
+    """What has a chosen folder in it whose copy is kept as it is, and only added to (_others): volumes, and top folders of the main folder."""
     return sorted(n for n in _others(conn)["kept"] if any(n in _tops(f) for f in config.FILES_OFFSITE))
 
 
 def _kept_says(names: list[str]) -> str:
     """For the page, in the words of the copy: the iPhone app shows those as they come, and an older one has no button for it."""
-    disk, it, copy = ("another disk", "it", "its copy") if len(names) == 1 else ("other disks", "them", "their copies")
-    return (f"{', '.join(names)} may be {disk} now: when OneNAS looked, not all of what was copied of {it} before was on {it}. So nothing is cleared out of {copy}, "
-            f"and what's there now is added to {it}, until you press “The old files may go” in the web app (Settings → Backups)")
+    disk, it, copy = ("another disk's", "it", "its copy") if len(names) == 1 else ("other disks'", "them", "their copies")
+    return (f"What's in {', '.join(names)} may be {disk} now: when OneNAS looked, not all of what was copied of {it} before was in {it}, or only as an older version. "
+            f"So nothing is cleared out of {copy}. What's there now is added to {it}, and files that this replaces are kept as earlier versions, until you press "
+            "“The old files may go” in the web app (Settings → Backups)")
 
 
 def _how(conn, f: str, place: str) -> str:
     """What rclone is to do: "sync", so that the copy is as the folder is now, without what's gone from it. Not where a volume was that's
     off the list now (storage.former): all of the volume's would go for the little that's in a folder of its name, and it may have
     broken, with its files nowhere else any more. That little is added to them. Nor on a volume that another disk may have taken
-    the place of (_others): what's there may be all that's left of the old one, and the new one's files are added to it."""
+    the place of, or for a folder whose copy may be from another NAS (_others): what's there may be all that's left of the old one, and
+    the new one's files are added to it."""
     from . import storage
     with offsite._connection(conn) as c:
         other = _others(c)
-        aside = {*storage.former(c), *other["asked"], *other["kept"]}
-    return "copy" if any(p.split(os.sep)[0] in aside for p in (_name(f), place)) else "sync"
+        aside = {*storage.former(c), *other["asked"], *other["first"], *other["kept"]}
+    return "copy" if _name(f) not in other["known"] or any(p.split(os.sep)[0] in aside for p in (_name(f), place)) else "sync"
 
 
 def _hold_came() -> bool:
@@ -481,10 +621,10 @@ def _copied(conn, f: str, today: str) -> bool | None:
         except offsite.Stopped:              # for a hold, which the top of the loop finds and says; if it's lifted again by then, once more
             continue
         except RuntimeError as e:
-            tries -= 1
+            tries, why = tries - 1, _words(str(e), f)
             if not tries:
-                raise
-            log.info("copying %s off-site: %s", f, e)
+                raise RuntimeError(why) from None
+            log.info("copying %s off-site: %s", f, why)
     return False
 
 
@@ -769,18 +909,19 @@ def follow(request: Request, body: dict = Body(...)):
     from . import storage
     with db.connect() as c, c.transaction():
         c.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")              # a choice of volumes made this moment waits for this
-        if not isinstance(names, list) or not names or not {*map(str, names)} <= {d["name"] for d in storage.configured(c)}:
-            raise HTTPException(400, "Name the volumes whose old files may go, as Drives & folders lists them")
         other = _others(c)
+        if not isinstance(names, list) or not names or not {*map(str, names)} <= {*other["kept"], *(d["name"] for d in storage.configured(c))}:
+            raise HTTPException(400, "Name what the old files of may go, as this page lists it")
         db.set_state(c, "files_offsite_other", json.dumps({**other, "kept": {n: day for n, day in other["kept"].items() if n not in names}}))
-    activity.log("system", f"Off-site: what isn't on {', '.join(map(str, names))} any more may go from the copy there", request)
+    activity.log("system", f"Off-site: what isn't in {', '.join(map(str, names))} any more may go from the copy there", request)
     return {"ok": True}
 
 
 @router.post("/api/offsite/files/restore")
 def restore(request: Request, body: dict = Body(...)):
     """Copy a folder back from there into _restored/<when>/<folder>: the current copy, or a night's
-    earlier versions and deleted files."""
+    earlier versions and deleted files. What's locked in it is locked there too, and all of it is the
+    owner's alone (accounts.shut_to)."""
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can do that")
     if not configured():
@@ -791,12 +932,14 @@ def restore(request: Request, body: dict = Body(...)):
         raise HTTPException(400, "Choose one of the folders copied off-site")
     src = f"files:current/{_name(folder)}" if night == "current" else f"files:versions/{night}/{_name(folder)}"
     stamp = datetime.now().strftime("%Y-%m-%d %H%M%S")         # to the second: each try has a place of its own
-    dest = os.path.join(config.DATA_ROOT, "_restored", f"{stamp} {night}", folder)
+    dest = os.path.join(config.DATA_ROOT, accounts.RESTORED, f"{stamp} {night}", folder)
     one = {"folder": folder, "night": night, "to": os.path.relpath(dest, config.DATA_ROOT), "at": _now()}
+    from . import locked
     with db.connect() as c:
         at_it = _begun(c, one)
-    if at_it is not one:
-        return {"ok": True, "to": at_it["to"]}
+        if at_it is not one:
+            return {"ok": True, "to": at_it["to"]}
+        shut = locked.as_there(c, _place(folder) or _name(folder), one["to"])
 
     def go():
         error, around = "", os.path.dirname(dest)
@@ -826,10 +969,11 @@ def restore(request: Request, body: dict = Body(...)):
             error = ("there's nothing of it in the off-site copy" if night == "current" else
                      "nothing of it was changed or deleted that night, so there's nothing to put back")
         except Exception as e:
-            error = str(e)[:300] or "the copy stopped"
+            error = _words(str(e), folder, one["to"])[:300] or "the copy stopped"
             log.warning("putting back %s failed: %s", folder, error)
         try:
             with db.connect() as c:                # not before: it takes hours, and the pages need the connections
+                locked.not_there(c, shut)
                 _ended(c, one, error)
         finally:
             _at_it.discard(one["to"])

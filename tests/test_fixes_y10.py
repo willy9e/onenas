@@ -24,7 +24,7 @@ class Storage(Rclone):
 
     def _lsf(self, plain, opts):
         listed = super()._lsf(plain, opts)
-        return "".join(f"{rel}\n" for rel in self.has(plain[0])) if self.all_the_way_down else listed          # only ever asked with --files-only
+        return self._lines(self.path(plain[0]), self.has(plain[0]), opts) if self.all_the_way_down else listed          # only ever asked with --files-only
 
     buckets = False                 # storage by buckets (S3), which knows no folders: it says nothing of what isn't there, and that's no error
 
@@ -120,9 +120,11 @@ def test_another_disk_under_a_volumes_name_keeps_the_copy_of_the_one_before(cl, 
     # the page says so, in the words of the copy for the iPhone app, and names the volume for the web app's button
     assert page["other_disk"] == ["X15Disk"] and page["status"]["state"] == "done" and page["status"]["check"]["ok"]
     assert page["status"]["message"].startswith("Copied 2 folders in ") and page["status"]["message"].endswith(
-        ". X15Disk may be another disk now: when OneNAS looked, not all of what was copied of it before was on it. So nothing is cleared out of its "
-        "copy, and what's there now is added to it, until you press “The old files may go” in the web app (Settings → Backups)")
-    assert _history(cl, "Off-site:") == ["Off-site: not all of what was copied of X15Disk is on it now, so nothing is cleared out of its copy"]
+        ". What's in X15Disk may be another disk's now: when OneNAS looked, not all of what was copied of it before was in it, or only as an older "
+        "version. So nothing is cleared out of its copy. What's there now is added to it, and files that this replaces are kept as earlier versions, "
+        "until you press “The old files may go” in the web app (Settings → Backups)")
+    assert _history(cl, "Off-site:") == [
+        "Off-site: not all of what was copied of X15Disk is in it now, or only as an older version, so nothing is cleared out of its copy"]
 
     # it stays that way, whatever comes onto the new disk and goes from it, until the owner says the old one's files may go
     for i in range(40):
@@ -136,7 +138,7 @@ def test_another_disk_under_a_volumes_name_keeps_the_copy_of_the_one_before(cl, 
     assert cl.post("/api/offsite/files/follow", json={"volumes": ["X15Disk"]}).json() == {"ok": True}
     page = cl.get("/api/offsite/files").json()
     assert page["other_disk"] == [] and page["status"]["message"].startswith("Copied 2 folders in ") and page["status"]["message"].endswith(" s")
-    assert _history(cl, "Off-site: what")[0] == "Off-site: what isn't on X15Disk any more may go from the copy there"
+    assert _history(cl, "Off-site: what")[0] == "Off-site: what isn't in X15Disk any more may go from the copy there"
     went, page = _night(cl)
     today = f"files:versions/{os.listdir(there.path('files:versions'))[0]}"
     assert went and _of_the_disk(there) == sorted(["New/the first file on the new disk.txt", *(f"New/{i:02}.txt" for i in range(1, 40))])
@@ -151,6 +153,7 @@ def test_until_onenas_has_started_with_the_other_place_nothing_is_decided(cl, th
     _choose(cl, "X15Disk")
     assert _night(cl)[0]
     old = _of_the_disk(there)
+    there.asked.clear()                              # (on its first night it's looked once whether something of a folder is there already)
     _goes_to(cl, tmp_path, "/volume3", started=False)
     os.unlink(f"{NAS}/X15Disk/Film/a.mkv")
     went, page = _night(cl)                          # only added to meanwhile, and the storage isn't asked what it has
@@ -172,6 +175,7 @@ def test_the_same_stick_at_another_place_is_copied_as_ever(cl, there, monkeypatc
     _choose(cl, "X15Disk")
     assert _night(cl)[0]
     old = _of_the_disk(there)
+    there.asked.clear()
     _goes_to(cl, tmp_path, "/volume3")
     os.unlink(f"{NAS}/X15Disk/Photos/00.jpg")
     _file("X15Disk/Photos/new.jpg")
@@ -194,6 +198,7 @@ def test_a_stick_with_its_files_deep_down_is_told_to_be_the_same(cl, there, monk
                 _file(f"X15Disk/Photos/{year}/{month:02}/{day:02}/b.jpg")
     _choose(cl, "X15Disk/Photos")
     assert _night(cl)[0]
+    there.asked.clear()
     _goes_to(cl, tmp_path, "/volume3")
     os.unlink(f"{NAS}/X15Disk/Photos/2019/01/03/a.jpg")
     went, page = _night(cl)
@@ -359,7 +364,7 @@ def test_while_it_looks_whose_copy_it_is_the_page_says_so(cl, there, monkeypatch
             st = cl.get("/api/offsite/files").json()["status"]
             said.append((st["state"], st["message"], st["folders"]))
     there.meanwhile = looks
-    assert _night(cl)[0] and set(map(str, said)) == {str(("running", "Looking whether X15Disk is still the disk that was copied", ["X15Disk"]))}
+    assert _night(cl)[0] and set(map(str, said)) == {str(("running", "Looking whether what's in X15Disk is still what was copied", ["X15Disk"]))}
 
 
 def test_a_copy_that_cant_be_looked_at_is_only_added_to_and_the_others_are_copied(cl, there, monkeypatch, tmp_path):
@@ -439,7 +444,7 @@ def test_another_disk_at_the_very_same_place_is_told_by_its_filesystem(cl, there
         now = _of_the_disk(there)
         assert went and set(old) <= set(now), f"{len(set(old) - set(now))} of the old disk's {len(old)} files left the copy, for that night's deleted files"
         assert now == sorted([*old, "New/a.txt"]) and there.has("files:versions") == [] and page["other_disk"] == ["X15Disk"]
-    assert "X15Disk may be another disk now: when OneNAS looked, " in page["status"]["message"]
+    assert "What's in X15Disk may be another disk's now: when OneNAS looked, " in page["status"]["message"]
     # and as with one that came to another place, the owner can say that they may go: then it's looked at no more
     assert cl.post("/api/offsite/files/follow", json={"volumes": ["X15Disk"]}).status_code == 200
     there.asked.clear()
@@ -503,6 +508,8 @@ def test_the_same_disk_at_its_place_is_copied_as_ever(cl, there, monkeypatch, tm
         went, page = _night(cl)
         assert went and page["other_disk"] == [] and _of_the_disk(there) == sorted(
             os.path.relpath(os.path.join(d, f), disk.top) for d, _, fs in os.walk(disk.top) for f in fs)
+        if not i:
+            there.asked.clear()
     assert not [a for a, _ in there.asked if a[0] == "lsf" and a[-1].startswith("files:current/")]          # never looked at, night after night
     # formatted anew, with everything put back: another filesystem, so it's looked at, once; it's all there
     _at_its_place(monkeypatch, tmp_path, "a new one")
@@ -535,13 +542,15 @@ def test_a_disk_thats_asked_about_already_keeps_the_day_it_came(cl, there, monke
     went, page = _night(cl)
     assert went and page["other_disk"] == ["X15Disk"] and _of_the_disk(there) == sorted([*old, "New/a.txt"]) and os.path.isdir(there.path(night))
     with db.connect() as c:
-        assert state(c) == {"asked": {}, "kept": {"X15Disk": came}, "disks": {"X15Disk": ["the new one's", None]}}
+        now = state(c)
+    assert (now["asked"], now["kept"], now["disks"]["X15Disk"][:2]) == ({}, {"X15Disk": came}, ["the new one's", None])
 
 
 def test_which_filesystem_a_volume_is(cl, monkeypatch, tmp_path):
+    """By what it has of its own. (What else is told of it is in test_fixes_z2.)"""
     from onenas import storage
     _file("X15Disk/Film/a.mkv")
-    is_now = lambda *a, **k: _at_its_place(monkeypatch, tmp_path, *a, **k) or storage.filesystem("X15Disk")
+    is_now = lambda *a, **k: _at_its_place(monkeypatch, tmp_path, *a, **k) or storage.filesystem("X15Disk")[:2]
     assert is_now("0c1d", 7) == ["0c1d", "7"]
     assert is_now("0c1d", source="/dev/root") == ["0c1d", None]                     # by the device's number, where that goes by another name
     assert is_now("0c1d", source="/dev/mapper/vg2-volume_2", majmin="0:45", fstype="btrfs") == ["0c1d", None]          # and by its name
@@ -734,12 +743,26 @@ def test_a_storage_that_has_gone_away_ends_the_round_at_the_first_folder(cl, the
     """Each folder after it would only wait for the storage in its turn, three times over: with fifty folders that's the night."""
     alerts = _three_folders(cl, there, monkeypatch)
 
+    away: list[bool] = []
+
     def gone(args):
-        raise RuntimeError("Couldn't reach the storage (dial tcp: lookup b: no such host)")
+        if args[0] == "sync":               # it was there still when OneNAS looked whether something of these folders is in it already
+            away.append(True)
+        if away:
+            raise RuntimeError("Couldn't reach the storage (dial tcp: lookup b: no such host)")
     there.meanwhile = gone
     went, page = _night(cl)
     assert went is False and page["status"]["message"] == "Couldn't reach the storage (dial tcp: lookup b: no such host)"
     assert [a[2] for a in _args(there)] == ["files:current/X15/A first"] * 3 and len(alerts) == 1
+    # when it was away already at that look, which would wait for it in the same way, that's the end of the round too
+    there.asked.clear()
+    from onenas import db
+    with db.connect() as c:
+        db.set_state(c, "files_offsite_other", None)
+        db.set_state(c, "files_offsite_status", None)
+    went, page = _night(cl)
+    assert went is False and page["status"]["message"] == "Couldn't reach the storage (dial tcp: lookup b: no such host)" and len(alerts) == 2
+    assert {a[-1] for a, _ in there.asked if a[0] == "lsf" and a[-1].startswith("files:current/")} == {"files:current/X15/A first"} and not _args(there)
 
 
 def test_a_hold_still_ends_the_round_after_a_folder_that_couldnt_be_copied(cl, there, monkeypatch):
@@ -785,7 +808,7 @@ def _read_back(cl, there, monkeypatch, meanwhile, files=("a.txt", "b.txt", "c.tx
     listed: list[int] = []
 
     def then(args):
-        if args[0] == "lsf" and not listed:                 # the nights kept there are listed between the copy and the reading back
+        if args[:2] == ["lsf", "files:versions"] and not listed:                 # the nights kept there are listed between the copy and the reading back
             listed.append(1)
             meanwhile("copied")
         elif args[0] == "hashsum":
@@ -1211,7 +1234,7 @@ def test_a_hold_that_comes_while_a_folder_is_copied_ends_the_copying(cl, program
         assert went == [None] and program.told_to_end()             # told, not killed: rclone gives up the upload it's in the middle of
         st = cl.get("/api/offsite/files").json()["status"]
         assert (st["state"], st["message"]) == ("held", "On hold: a lot of files changed at once. Say it's fine on What changed, and it carries on.")
-        assert program.asked() == ["obscure", "sync"]               # and nothing after it: the nights kept there stay
+        assert program.asked() == ["obscure", "lsf", "obscure", "sync"]               # and nothing after it: the nights kept there stay
         with db.connect() as c:
             assert db.get_state(c, "files_offsite_day") is None
         # once it's lifted, the folder is copied from where it was, and the night ends as any other
@@ -1220,7 +1243,7 @@ def test_a_hold_that_comes_while_a_folder_is_copied_ends_the_copying(cl, program
         t, went = _copy_in_the_background()
         t.join(10)
         assert went == [True] and cl.get("/api/offsite/files").json()["status"]["message"].startswith("Copied 1 folder in ")
-        assert program.asked()[2:] == ["obscure", "sync", "obscure", "lsf"]
+        assert program.asked()[4:] == ["obscure", "sync", "obscure", "lsf"]
     finally:
         t.join(15)
 
@@ -1262,7 +1285,7 @@ def test_over_sftp_the_folder_under_way_is_copied_to_its_end(cl, program, monkey
         _hold()
         t.join(8)
         assert not t.is_alive() and went == [None] and not program.told_to_end()
-        assert program.asked() == ["obscure", "obscure", "sync"]    # the old nights stay, here too
+        assert program.asked() == ["obscure", "obscure", "lsf", "obscure", "obscure", "sync"]    # the old nights stay, here too
         assert cl.get("/api/offsite/files").json()["status"]["state"] == "held"
     finally:
         t.join(15)

@@ -63,7 +63,10 @@ def test_a_storage_that_doesnt_answer_is_said_to_be_silent(cl, monkeypatch):
     with db.connect() as c:
         assert offsite.send(c) is False and offsite_files.run(c, force=True) is False
         said = [offsite.status(c)["message"], offsite_files.status(c)["message"]]
-    assert said == ["It took longer than 24 hours, so OneNAS stopped it"] * 2
+        # (your folders: silent already when it's looked whether something of them is there; and then during the copy itself)
+        assert said == ["It took longer than 24 hours, so OneNAS stopped it", "The storage didn't answer in 10 minutes, so OneNAS stopped waiting"]
+        monkeypatch.setattr(offsite_files, "_tell_apart", lambda conn, fs: None)
+        assert offsite_files.run(c, force=True) is False and offsite_files.status(c)["message"] == said[0]
 
 
 def test_a_nas_too_busy_to_begin_says_so(cl, monkeypatch):

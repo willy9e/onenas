@@ -105,6 +105,32 @@ def _like(f):
     return f.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
 
 
+def _change(conn, new) -> None:
+    """Changes the list of locked folders by what it is at that moment."""
+    with conn.transaction():
+        conn.execute("INSERT INTO state(key, value) VALUES ('locked_folders', '[]') ON CONFLICT (key) DO NOTHING")
+        conn.execute("SELECT 1 FROM state WHERE key = 'locked_folders' FOR UPDATE")
+        db.set_state(conn, "locked_folders", json.dumps(sorted(new(folders(conn)))))
+
+
+def as_there(conn, place: str, to: str) -> list[str]:
+    """A folder is about to be put back into another one (`to`) from a copy of what was at `place`: what's locked there is locked
+    in `to` as well, before anything of it comes, or it would lie open beside the locked one, be read and turn up in searches.
+    Gives back what was locked for it, for not_there() once all has come."""
+    lst = folders(conn)
+    here = [to] if is_locked(conn, place, lst) else [os.path.join(to, *f.split("/")[place.count("/") + 1:]) for f in lst if accounts._in(f, [place])]
+    if here:
+        _change(conn, lambda now: {*now, *here})
+    return here
+
+
+def not_there(conn, here: list[str]) -> None:
+    """Of what as_there locked, the folders that nothing has come for aren't on the list any more."""
+    gone = {f for f in here if not os.path.isdir(os.path.join(config.DATA_ROOT, f))}
+    if gone:
+        _change(conn, lambda now: set(now) - gone)
+
+
 def forget(conn, f):
     """Drop what was indexed inside a newly locked folder, and its thumbnails."""
     from . import thumbs

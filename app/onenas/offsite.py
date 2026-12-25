@@ -110,7 +110,7 @@ def _until(cmd, timeout, env, so):
     """What subprocess.run does for _rclone, for an rclone that may be stopped. It's told to end and given a minute for it, not
     killed at once: it gives up the upload it's in the middle of then, so that nothing of that one stays there."""
     ends = time.monotonic() + timeout
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as p:
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace", env=env) as p:
         try:
             while True:
                 try:
@@ -138,7 +138,7 @@ def _rclone(args, timeout=3600):
         if so := getattr(_stop, "when", None):
             r = _until(cmd, timeout, env, so)
         else:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+            r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)      # it names files in whatever letters they have
     except subprocess.TimeoutExpired:
         raise Slow(_too_long(timeout)) from None
     if r.returncode:
