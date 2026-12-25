@@ -247,6 +247,10 @@ final class ModelTests: XCTestCase {
         }
         XCTAssertEqual(Theme.accents.map(\.hex), web.prefix(9).map(\.0), "the web app's presets, in its order")
         XCTAssertEqual(Theme.mix(0xffffff, into: 0x000000, share: 0.5), 0x808080)
+        // the squid's arms: the fixed icons' green in light, the first accent in dark, and a gray one
+        XCTAssertEqual(Theme.arms(on: 0x2f5d50, dark: false), [0xc9dc7f, 0x71ebca, 0x92ddff])
+        XCTAssertEqual(Theme.arms(on: 0xa2b2fd, dark: true), [0x01758e, 0x4f5ac8, 0x9b3b97])
+        XCTAssertEqual(Theme.arms(on: 0x626269, dark: false), [0xb5d7e9, 0xcecded, 0xe6c6da])
         XCTAssertEqual(Theme.mix(0xa2b2fd, into: 0x161619, share: 0), 0x161619)
         XCTAssertEqual(Theme.hex(0x0d0d0f), "#0D0D0F")
     }

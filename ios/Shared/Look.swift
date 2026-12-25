@@ -78,6 +78,11 @@ final class Theme {
 
     /// The accent, right for whichever of dark and light is showing.
     var accent: Color { Color(light: Self.tame(pick, dark: false), dark: Self.tame(pick, dark: true)) }
+    /// The squid's three arms on the accent, left to right: see `arms(on:dark:)`.
+    var arms: [Color] {
+        let light = Self.arms(on: Self.tame(pick, dark: false), dark: false), dark = Self.arms(on: Self.tame(pick, dark: true), dark: true)
+        return zip(light, dark).map { Color(light: $0, dark: $1) }
+    }
     /// What reads on top of the accent: near-black in dark, white in light.
     var accentInk: Color { Color(light: 0xffffff, dark: 0x0d0d0f) }
     /// The accent, faint, on a card: selected rows and badges. The web app's --soft.
@@ -124,6 +129,24 @@ final class Theme {
     /// its strength (in OKLCH), stepping the strength down until the result is a real screen color.
     /// So a loud pick still reads as calm, in dark and in light. Line for line the web app's tameAccent.
     nonisolated static func tame(_ hex: UInt32, dark: Bool) -> UInt32 {
+        let (strength, hue) = strengthAndHue(of: hex)
+        return screen(lightness: dark ? 0.78 : 0.5, strength: min(strength, 0.12), hue: hue)
+    }
+
+    /// The colors of the squid's three arms on a tile of `accent` (an accent already tamed): the
+    /// accent's own hue for the middle arm and the hues 55 degrees to either side of it for the other
+    /// two, light on the tile in light and deeper in dark. A gray accent gives near-gray arms. The
+    /// web app's --arm1, --arm2 and --arm3 (app.css), which a browser works out for itself.
+    nonisolated static func arms(on accent: UInt32, dark: Bool) -> [UInt32] {
+        let (strength, hue) = strengthAndHue(of: accent)
+        return [-55.0, 0, 55].map {
+            screen(lightness: dark ? 0.52 : 0.86, strength: min(strength * (dark ? 6 : 4), dark ? 0.17 : 0.12),
+                   hue: hue + $0 * .pi / 180)
+        }
+    }
+
+    /// How strong a color is and its hue (in radians), in OKLCH.
+    private nonisolated static func strengthAndHue(of hex: UInt32) -> (Double, Double) {
         func linear(_ byte: UInt32) -> Double {
             let c = Double(byte & 255) / 255
             return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
@@ -134,8 +157,12 @@ final class Theme {
         let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
         let A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
         let B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
-        let L = dark ? 0.78 : 0.5, hue = atan2(B, A)
-        var C = min(hypot(A, B), 0.12)
+        return (hypot(A, B), atan2(B, A))
+    }
+
+    /// The screen color of that lightness and hue, its strength stepped down until there is one.
+    private nonisolated static func screen(lightness L: Double, strength: Double, hue: Double) -> UInt32 {
+        var C = strength
         while true {
             let a = C * cos(hue), bb = C * sin(hue)
             let l3 = cube(L + 0.3963377774 * a + 0.2158037573 * bb)
@@ -330,43 +357,60 @@ enum Words {
 // MARK: - The mark
 
 /// The squid on its tile, as the web app draws it beside its name: the tile in the accent, the squid
-/// in what reads on the accent. The shapes are app/onenas/static/brand/mark.svg, number for number.
+/// in what reads on the accent, and its three arms fading from the squid into colors made from the
+/// accent. The shapes are app/onenas/static/brand/mark.svg, number for number.
 struct Mark: View {
     var size: CGFloat = 28
 
     var body: some View {
         let theme = Theme.shared
-        let unit = size / 56
+        let unit = size / 512, arms = theme.arms
         ZStack {
-            RoundedRectangle(cornerRadius: 15 * unit, style: .continuous).fill(theme.accent)
-            MarkArms().stroke(theme.accentInk, style: StrokeStyle(lineWidth: 4.2 * 0.93 * unit, lineCap: .round))
+            RoundedRectangle(cornerRadius: size * 15 / 56, style: .continuous).fill(theme.accent)
+            ForEach(0..<3, id: \.self) { arm in
+                MarkArm(arm: arm)
+                    .stroke(LinearGradient(colors: [theme.accentInk, arms[arm]],
+                                           startPoint: UnitPoint(x: 0.5, y: 296.0 / 512),
+                                           endPoint: UnitPoint(x: 0.5, y: MarkArm.full[arm] / 512)),
+                            style: StrokeStyle(lineWidth: 26 * unit, lineCap: .round))
+                MarkArm(arm: arm, tip: true).fill(arms[arm])
+            }
             MarkBody().fill(theme.accentInk)
-            MarkBody().stroke(theme.accentInk, style: StrokeStyle(lineWidth: 1.4 * 0.93 * unit, lineJoin: .round))
             MarkEyes().fill(theme.accent)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 
-    /// From the drawing's 64-unit square, where the tile runs from 4 to 60, to a view the size of the tile.
+    /// From the drawing's 512-unit square, which is the tile, to a view the size of the tile.
     nonisolated static func place(in rect: CGRect) -> CGAffineTransform {
-        CGAffineTransform(translationX: -33.4, y: -32)
-            .concatenating(CGAffineTransform(scaleX: 0.93, y: 0.93))
-            .concatenating(CGAffineTransform(translationX: 32 - 4, y: 32 - 4))
-            .concatenating(CGAffineTransform(scaleX: rect.width / 56, y: rect.height / 56))
+        CGAffineTransform(scaleX: rect.width / 512, y: rect.height / 512)
             .concatenating(CGAffineTransform(translationX: rect.minX, y: rect.minY))
     }
 }
 
-private struct MarkArms: Shape {
+/// One arm, left to right: the line, or the dot it ends in.
+private struct MarkArm: Shape {
+    var arm: Int
+    var tip = false
+
+    /// How far down each arm has reached its own color.
+    static let full: [CGFloat] = [400, 430, 415]
+
     func path(in rect: CGRect) -> Path {
+        // Where the arm leaves the head, the lane it bends out to, and where it ends.
+        let from: CGFloat = [222, 256, 290][arm], lane: CGFloat = [154, 256, 358][arm], end: CGFloat = [410, 452, 432][arm]
         var p = Path()
-        p.move(to: CGPoint(x: 14, y: 20))
-        p.addCurve(to: CGPoint(x: 33, y: 32), control1: CGPoint(x: 22, y: 20), control2: CGPoint(x: 24, y: 32))
-        p.move(to: CGPoint(x: 13, y: 32))
-        p.addLine(to: CGPoint(x: 33, y: 32))
-        p.move(to: CGPoint(x: 14, y: 44))
-        p.addCurve(to: CGPoint(x: 33, y: 32), control1: CGPoint(x: 22, y: 44), control2: CGPoint(x: 24, y: 32))
+        if tip {
+            p.addEllipse(in: CGRect(x: lane - 25, y: end - 25, width: 50, height: 50))
+        } else {
+            p.move(to: CGPoint(x: from, y: 280))
+            if lane != from {
+                p.addArc(tangent1End: CGPoint(x: from, y: 338), tangent2End: CGPoint(x: (from + lane) / 2, y: 338), radius: 34)
+                p.addArc(tangent1End: CGPoint(x: lane, y: 338), tangent2End: CGPoint(x: lane, y: 372), radius: 34)
+            }
+            p.addLine(to: CGPoint(x: lane, y: end))
+        }
         return p.applying(Mark.place(in: rect))
     }
 }
@@ -374,19 +418,15 @@ private struct MarkArms: Shape {
 private struct MarkBody: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
-        p.move(to: CGPoint(x: 32, y: 32))
-        p.addCurve(to: CGPoint(x: 40.2, y: 24.4), control1: CGPoint(x: 32, y: 27.2), control2: CGPoint(x: 35.6, y: 24.4))
-        p.addCurve(to: CGPoint(x: 55.5, y: 32), control1: CGPoint(x: 45.4, y: 24.4), control2: CGPoint(x: 51.2, y: 27.8))
-        p.addCurve(to: CGPoint(x: 40.2, y: 39.6), control1: CGPoint(x: 51.2, y: 36.2), control2: CGPoint(x: 45.4, y: 39.6))
-        p.addCurve(to: CGPoint(x: 32, y: 32), control1: CGPoint(x: 35.6, y: 39.6), control2: CGPoint(x: 32, y: 36.8))
-        p.closeSubpath()
-        p.move(to: CGPoint(x: 45, y: 25.6))
-        p.addLine(to: CGPoint(x: 48.6, y: 20.2))
-        p.addCurve(to: CGPoint(x: 55.5, y: 32), control1: CGPoint(x: 51.4, y: 23), control2: CGPoint(x: 53.6, y: 27.2))
-        p.closeSubpath()
-        p.move(to: CGPoint(x: 45, y: 38.4))
-        p.addLine(to: CGPoint(x: 48.6, y: 43.8))
-        p.addCurve(to: CGPoint(x: 55.5, y: 32), control1: CGPoint(x: 51.4, y: 41), control2: CGPoint(x: 53.6, y: 36.8))
+        p.move(to: CGPoint(x: 256, y: 38))
+        p.addCurve(to: CGPoint(x: 344, y: 158), control1: CGPoint(x: 290, y: 68), control2: CGPoint(x: 340, y: 118))
+        p.addCurve(to: CGPoint(x: 308, y: 182), control1: CGPoint(x: 345, y: 172), control2: CGPoint(x: 330, y: 180))
+        p.addLine(to: CGPoint(x: 308, y: 250))
+        p.addCurve(to: CGPoint(x: 256, y: 304), control1: CGPoint(x: 308, y: 286), control2: CGPoint(x: 286, y: 304))
+        p.addCurve(to: CGPoint(x: 204, y: 250), control1: CGPoint(x: 226, y: 304), control2: CGPoint(x: 204, y: 286))
+        p.addLine(to: CGPoint(x: 204, y: 182))
+        p.addCurve(to: CGPoint(x: 168, y: 158), control1: CGPoint(x: 182, y: 180), control2: CGPoint(x: 167, y: 172))
+        p.addCurve(to: CGPoint(x: 256, y: 38), control1: CGPoint(x: 172, y: 118), control2: CGPoint(x: 222, y: 68))
         p.closeSubpath()
         return p.applying(Mark.place(in: rect))
     }
@@ -395,8 +435,8 @@ private struct MarkBody: Shape {
 private struct MarkEyes: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
-        for y in [28.9, 35.1] {
-            p.addEllipse(in: CGRect(x: 38.2 - 1.55, y: y - 1.55, width: 3.1, height: 3.1))
+        for x in [229.0, 283] {
+            p.addEllipse(in: CGRect(x: x - 15, y: 258 - 15, width: 30, height: 30))
         }
         return p.applying(Mark.place(in: rect))
     }

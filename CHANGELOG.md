@@ -5,6 +5,10 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Changed
+- **A new squid** for the logo, in the web app and the iPhone app: it points up, and its three arms fade
+  into colors made from your accent color. The app icons are the same squid on the green they had.
+
 ## 0.23.4 - 2026-12-23
 
 ### New
