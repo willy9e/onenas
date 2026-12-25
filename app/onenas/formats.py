@@ -463,7 +463,7 @@ def _iso6709(s):
 
 
 def _clock(moment, full, length):
-    """A video's creation_time as the time on this NAS's clock, as importer.video_date reads it. Phones other than an
+    """A video's creation_time as the time on this NAS's clock (importer.video_date asks here too). Phones other than an
     iPhone write the moment there, in UTC ("…Z"), and so do some cameras. Kept by its digits, a video from the evening
     of the 4th stood under the morning of the 5th, or the other way round east of London. Other cameras know of no
     zone: they write the time on their clock and call that UTC all the same. The file's date tells, as a file is saved

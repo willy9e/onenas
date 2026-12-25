@@ -372,7 +372,8 @@ def test_googles_drive_keeps_its_pictures_in_place_as_before(imp):
 
 
 # ---------------------------------------------------------------- Google Photos in another language
-@pytest.mark.parametrize("folder, album", [("Google Foto", "Foto da 2019"), ("Zdjęcia Google", "Zdjęcia z 2019"), ("Google Kuvat", "Kuvat vuodelta 2019")])
+@pytest.mark.parametrize("folder, album", [("Google Foto", "Foto da 2019"), ("Zdjęcia Google", "Zdjęcia z 2019"), ("Google Kuvat", "Kuvat vuodelta 2019"),
+                                           ("Google Nuotraukos", "Nuotraukos iš 2019")])
 def test_google_photos_under_its_name_in_another_language(imp, folder, album):
     """Google names the folder of Google Photos in the account's language, and OneNAS knew it as Google Photos and
     Google Fotos. From an export in any other the photos went to "Imports/Google Foto" as files, not to
@@ -384,12 +385,11 @@ def test_google_photos_under_its_name_in_another_language(imp, folder, album):
              "Takeout/Drive/Trip/IMG_3.jpg": _jpeg((1, 2, 3)), "Takeout/Drive/Trip/IMG_3.jpg.json": _record()}
     st = _run(c, [_pack("takeout-20261201T000000Z-001.zip", files)])
     assert st["state"] == "done" and not st["errors"], st
-    # and the records in that folder are Google's own, the albums' too. By a name that OneNAS doesn't know it's only sure of the ones in an album
-    unsure = ["Imports/Google Kuvat/shared_album_comments.json"] if folder == "Google Kuvat" else []
+    # and the records in that folder are Google's own, the albums' too: also by a name that OneNAS doesn't know
     got = _tree("Photos", "Imports")
-    assert got == ["Imports/Google Drive/Trip/IMG_3.jpg", "Imports/Google Drive/Trip/IMG_3.jpg.json", "Imports/Google Keep/sketch.png", *unsure,
+    assert got == ["Imports/Google Drive/Trip/IMG_3.jpg", "Imports/Google Drive/Trip/IMG_3.jpg.json", "Imports/Google Keep/sketch.png",
                    "Photos/Imported/Google/2019/07/IMG_1.jpg"], f"{folder}: they went to {got}"
-    assert st["message"] == (f"Imported {4 + len(unsure)} files; 0 were already on the NAS; {3 - len(unsure)} of Google's own records "
+    assert st["message"] == ("Imported 4 files; 0 were already on the NAS; 3 of Google's own records "
                              "(of the photos, the albums and the export) were left out")
 
 
@@ -422,8 +422,8 @@ def test_drive_under_another_name_isnt_taken_for_google_photos(imp, photos):
         assert st["state"] == "done" and not st["errors"], st
         got = _tree("Photos", "Imports")
         assert got == ["Imports/Google Диск/notes.json", "Imports/Google Диск/Документы/scan.jpg", "Imports/Google Диск/Отпуск/IMG_3.jpg",
-                       "Imports/Google Диск/Проекты/config.json", "Photos/Imported/Google/2019/07/IMG_1.jpg"], f"they went to {got}"
-        assert "; 2 of Google's own records" in st["message"], st             # the two that are of a photo
+                       "Imports/Google Диск/Отпуск/IMG_3.jpg.json", "Imports/Google Диск/Проекты/config.json", "Photos/Imported/Google/2019/07/IMG_1.jpg"], f"they went to {got}"
+        assert "; 1 of Google's own records" in st["message"], st             # the one in Google Photos: that in Drive is theirs
         shutil.rmtree(os.path.join(NAS, "Photos"))
         shutil.rmtree(os.path.join(NAS, "Imports"))
 
@@ -622,8 +622,8 @@ def test_the_part_can_be_got_again_and_imported_before_the_worker_has_read_the_p
         assert sorted(r["path"] for r in conn.execute("SELECT path FROM items WHERE path ~ '^Photos/'")) == want
 
 
-def test_the_part_is_to_be_imported_with_the_others_when_it_can_have_their_photos_dates(imp):
-    """"Get it again, and import that one" was all that was said. By itself it puts nothing right: the photos are in the others."""
+def test_the_part_that_couldnt_be_read_brings_their_dates_to_the_photos_of_the_others(imp):
+    """"Get it again, and import that one" was all that was said. By itself it put nothing right: the photos are in the others."""
     photos = {f"{YEAR}/IMG_{n}.jpg": _jpeg((n, n, n)) for n in range(1, 4)}
     parts = [_pack("takeout-20261201T000000Z-001.zip", {**photos, f"{YEAR}/IMG_1.jpg.json": _record()}),
              _pack("takeout-20261201T000000Z-002.zip", {f"{k}.json": _record() for k in photos}),
@@ -632,10 +632,13 @@ def test_the_part_is_to_be_imported_with_the_others_when_it_can_have_their_photo
     st = _run(imp, parts)
     assert st["state"] == "failed" and st["message"].endswith(
         "Get it again, and import that one. 2 photos went to the month of the export, since nothing says when they were taken: that can be in what couldn't "
-        "be read. Once you have it again, import it together with the other parts, and they go to their own month"), st["message"]
+        "be read. Once you have it again, import it, and they go to their own month. 1 photos went to the month of the export, since nothing says when they "
+        "were taken. If that's in another part of it, they go to their own month once you've imported that too"), st["message"]
     _put(parts[1], whole)
-    st = _run(imp, parts)
+    st = _run(imp, [parts[1]])
     assert st["state"] == "done" and st["dated"] == 2 and "couldn't be read" not in st["message"], st
+    g = "Photos/Imported/Google"
+    assert _tree("Photos") == [*(f"{g}/2019/07/IMG_{n}.jpg" for n in (1, 2, 3)), f"{g}/{datetime.now():%Y/%m}/IMG_9.jpg"]
 
 
 def test_a_photo_that_was_damaged_since_is_left_where_it_is_and_the_good_one_imported(imp):

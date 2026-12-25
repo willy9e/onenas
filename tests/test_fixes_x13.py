@@ -231,9 +231,12 @@ def test_an_export_thats_in_the_folder_imports_is_imported_too(imp):
     _read()
     offered = {x["path"]: x["folder"] for x in c.get("/api/import").json()["candidates"] if x["path"].startswith("Imports/")}
     assert offered == {"Imports/takeout-20261201T000000Z-001.zip": False, **dict.fromkeys([*unpacked, "Imports/Takeout/Drive/old/Takeout"], True)}
-    for paths in (list(offered), ["Imports/Google Drive"], ["Imports/iCloud Drive"], ["Imports"], ["Photos"]):
+    for paths in (list(offered), ["Imports"], ["Photos"]):
         st = _run(c, paths)
         assert st["imported"] == 0 and brought() == everything, st
+    for came in ("Imports/Google Drive", "Imports/iCloud Drive"):
+        r = c.post("/api/import", json={"paths": [came]})
+        assert r.status_code == 400 and "no export in it" in r.json()["detail"], r.text
     # one that has to be typed in: its name doesn't say that it's an export
     typed = put("iCloud Photos", {"Photos/IMG_2.PNG": _jpeg((2, 2, 13))})
     # and what did come of them is on the NAS: in the old Takeout that came along, and where somebody has put it since

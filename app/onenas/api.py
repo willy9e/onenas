@@ -102,6 +102,8 @@ async def lifespan(app):
         files.start()                        # empty the Trash of old things
         accounts.ensure_homes()              # a private folder for each account
         storage.start()                      # empty folders where a removed drive was mounted
+        with db.connect() as c:
+            importer.settle(c)               # an import that was cut off when OneNAS last stopped
         versions.start()                     # keep earlier versions of documents
         movein.start()                       # finish a restore: bring its database up to date
     yield

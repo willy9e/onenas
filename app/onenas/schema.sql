@@ -816,6 +816,19 @@ BEGIN
                     ON CONFLICT (item_id) DO NOTHING', tab);
 END $$;
 
+-- What an import couldn't bring together. The parts of a Google export can be imported one after another, and the record of
+-- when a photo was taken is often in another part than the photo. Kept for the import of that part (importer.py), for a year.
+CREATE TABLE IF NOT EXISTS import_left (
+    export   TEXT NOT NULL,                       -- which export it's from (importer._which)
+    path     TEXT NOT NULL,                       -- the photo's, in the export
+    taken    DOUBLE PRECISION,                    -- its record came without it: when it was taken
+    dest     TEXT,                                -- it came without a date: where it went, in the month of the export
+    given    DOUBLE PRECISION,                    -- and the date it got there
+    at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (export, path)
+);
+CREATE INDEX IF NOT EXISTS import_left_dest_idx ON import_left (path) WHERE dest IS NOT NULL;
+
 -- 0.23.18: who put a file in an album (empty: the album's owner), so it leaves when they may no longer see it
 ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;
 
