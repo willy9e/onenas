@@ -15,6 +15,7 @@ from .common import (
     _like_prefix,
     _like_within,
     _live_pairs,
+    _no_nul,
     _spellfix,
     build_where,
     conn,
@@ -46,7 +47,7 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
            size_min: str = "", size_max: str = "", sort: str = "relevance",
            limit: int = 60, offset: int = 0, exact: str = "", not_kind: str = "", not_category: str = "", sensitive: str = "",
            person: str = ""):
-    q = q.strip()
+    q = _no_nul("q", q).strip()
     original, corrected = q, None
     if q and not exact:
         with conn() as c:
@@ -141,7 +142,7 @@ def facets(q: str = "", kind: str = "", category: str = "", tag: str = "",
            folder: str = "", ext: str = "", date_from: str = "", date_to: str = "",
            size_min: str = "", size_max: str = "", exact: str = "",
            not_kind: str = "", not_category: str = "", sensitive: str = "", person: str = ""):
-    q = q.strip()
+    q = _no_nul("q", q).strip()
     if q and not exact:
         with conn() as c:
             q = _spellfix(c, q) or q
@@ -206,7 +207,7 @@ def _names(c, col: str, sc: str, sp: list) -> list[tuple[str, int]]:
 def suggest(q: str = "", limit: int = Query(5, ge=1, le=12)):
     """What the search box offers while you type: the best few files (fewer when only a few match
     well), and folders, categories and senders whose names match."""
-    q = q.strip()
+    q = _no_nul("q", q).strip()
     if len(q) < 2:
         return {"files": [], "folders": [], "categories": [], "senders": [], "people": []}
     from .. import sensitive as sens

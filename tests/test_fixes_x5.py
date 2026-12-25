@@ -522,3 +522,43 @@ def test_an_empty_files_page_lists_no_identical_copies(cl):
         assert cl.get(f"/api/items/{e}").json()["copies"] == []                          # the other two were listed
     assert [c["path"] for c in cl.get(f"/api/items/{letters[0]}").json()["copies"]] == ["X5/E/letter (1).pdf"]
     assert cl.get("/api/duplicates").json()["total_groups"] == 1
+
+
+# ---------------------------------------------------------------- Search: filters that neither app sends
+def test_odd_search_filters_are_answered_not_a_server_error(cl):
+    """Each of these was a bare "Internal Server Error": a superscript two where a person's number belongs (a digit
+    to isdigit(), no number to int()), a NUL character in the words or in a filter (no text in the database can hold
+    one), and a time of day with an offset past 15:59 (more than the database takes)."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    anna = _person("Anna", _photo("X5/O/anna.jpg", 5))
+    _file("X5/O/a.txt", mtime="2026-03-10T12:00:00+00:00")
+    quiet = TestClient(api.app, raise_server_exceptions=False, cookies=cl.cookies)       # a crash comes back as the 500 it is in real use
+    for route in ("search", "facets"):
+        ask = lambda **p: quiet.get(f"/api/{route}", params={"folder": "X5/O", **p})
+        found = lambda r: [x["name"] for x in r.json()["results"]] if route == "search" else sum(k["n"] for k in r.json()["kind"])
+        # somebody's number that is none: nobody, like a word there
+        for nobody in ("²", "x", "²,x", "１²"):
+            r = ask(person=nobody)
+            assert r.status_code == 200 and found(r) in ([], 0), (route, nobody, r.status_code)
+        r = ask(person=f"²,{anna}")
+        assert r.status_code == 200 and found(r) in (["anna.jpg"], 1), (route, r.text)
+        # a character nothing can be found by
+        for part in ("q", "folder", "tag", "ext", "kind", "category", "doc_type", "correspondent", "not_kind", "not_category"):
+            r = quiet.get(f"/api/{route}", params={part: "a\x00b"})
+            assert r.status_code == 400 and r.json()["detail"].startswith(f"{part} has a character in it"), (route, part, r.status_code, r.text)
+        # a time further from Greenwich than any place is
+        for part, far in (("date_from", "2026-01-01T00:00:00+16:00"), ("date_to", "2026-12-31T00:00:00-23:59"), ("date_to", "2026-12-31T00:00:00+16:00:01")):
+            r = ask(**{part: far})
+            assert r.status_code == 400 and r.json()["detail"].startswith(f"{part} isn't a date"), (route, far, r.status_code, r.text)
+        r = ask(date_from="2026-01-01T00:00:00+15:59", date_to="2026-12-31T00:00:00-15:59")      # as far as it goes
+        assert r.status_code == 200 and found(r) in (["anna.jpg", "a.txt"], ["a.txt", "anna.jpg"], 2), (route, r.text)
+    r = quiet.get("/api/suggest", params={"q": "an\x00"})                                # the search box, while typing
+    assert r.status_code == 400 and r.json()["detail"].startswith("q has a character in it")
+
+    # a smart album made of them: one could be saved, and never opened
+    aid = quiet.post("/api/albums", json={"name": "Nobody", "smart": {"person": "²"}}).json()["id"]
+    r = quiet.get(f"/api/albums/{aid}")
+    assert r.status_code == 200 and r.json()["total"] == 0
+    r = quiet.post("/api/albums", json={"name": "Far", "smart": {"folder": "X5/O", "date_from": "2026-01-01T00:00:00+16:00"}})
+    assert r.status_code == 400 and r.json()["detail"].startswith("date_from isn't a date")

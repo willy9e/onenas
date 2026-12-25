@@ -51,11 +51,15 @@ def _csv(v, names=False):
 
 
 def _day(f, k):
-    """The day a search asks from or to. One that can't be read is refused by its name: it was a crash."""
+    """The day a search asks from or to. One that can't be read is refused by its name: it was a crash. So was a
+    time of day sixteen hours or more from Greenwich, which Python reads and the database doesn't."""
     try:
-        return datetime.fromisoformat(str(f[k]).strip())
+        day = datetime.fromisoformat(str(f[k]).strip())
+        if abs(day.utcoffset() or timedelta()) >= timedelta(hours=16):
+            raise ValueError
     except ValueError:
         raise HTTPException(400, f"{k} isn't a date (YYYY-MM-DD)")
+    return day
 
 
 def _mb(f, k):
@@ -155,7 +159,7 @@ def build_where(f, skip=()):
         sql.append("NOT (coalesce(category, '') = ANY(%s))"); params.append(_csv(f["not_category"]))
     if f.get("person"):          # photos with these people in them (faces.py)
         sql.append("id IN (SELECT item_id FROM faces WHERE person_id = ANY(%s) AND NOT rejected)")
-        params.append([int(x) for x in _csv(f["person"]) if x.isdigit()])
+        params.append([int(x) for x in _csv(f["person"]) if x.isdecimal()])          # not isdigit(): to that a ² is a digit, and int() can't read it
     if f.get("sensitive") == "only":
         sql.append("sensitive")
     if f.get("q") and f.get("_kw_filter"):
@@ -166,8 +170,16 @@ def build_where(f, skip=()):
     return ("".join(" AND " + s for s in sql)) + sc + sensitive.sql(), params + sp
 
 
+def _no_nul(k, v):
+    """What a search asks for under `k`, refused by that name with a NUL character in it: no text in the database
+    can hold one, and asking it for one was a crash."""
+    if isinstance(v, str) and "\x00" in v:
+        raise HTTPException(400, f"{k} has a character in it that no text can hold (NUL)")
+    return v
+
+
 def _filters(**kw):
-    return {k: v for k, v in kw.items() if v not in (None, "")}
+    return {k: _no_nul(k, v) for k, v in kw.items() if v not in (None, "")}
 
 
 def _spellfix(c, q):
