@@ -300,6 +300,24 @@ def test_half_a_character_in_the_look_is_left_out_by_itself(cl):
     assert made.status_code == 200 and made.json()["browser"] == {"onenas.theme": "dark"}
 
 
+@pytest.mark.parametrize("much", ["NaN", "1e999", "-1e999", "[1, NaN]", '{"a": 1e999}'])
+def test_a_number_that_cant_be_kept_costs_only_itself(cl, monkeypatch, much):
+    """NaN, or a number beyond all bounds: reading a file takes both, and neither the database nor an answer can have one in
+    it. Where a setting is a whole number it was left out already. In the place of any other setting it ended loading the
+    file in a bare "Internal Server Error", and as the day the file was made even looking at it."""
+    _put_back(monkeypatch, "MUSIC_FOLDER")
+    q, f = _quiet(cl), '{"format": "onenas-settings", "version": 1, "made": %s, "onenas": %s, "settings": {"about": %s, "exclude_patterns": %s, "music_folder": "Tunes"}}' % ((much,) * 4)
+    r = q.post("/api/config-backup/preview", json={"file": f})
+    assert r.status_code == 200, r.text[:200]
+    assert (r.json()["made"], r.json()["onenas"], r.json()["settings"]) == (None, None, {"in_file": 1, "change": ["music_folder"], "skipped": ["about", "exclude_patterns"]})
+    r = q.post("/api/config-backup/restore", json={"file": f, "password": TEST_PASSWORD})
+    assert r.status_code == 200 and r.json()["done"]["settings"] == 1, (r.status_code, r.text[:200])
+    assert _rows("SELECT value FROM settings WHERE key = ANY(%s)", ["about", "exclude_patterns", "music_folder"]) == [{"value": "Tunes"}]
+    # what OneNAS writes there itself is passed on as before
+    plan = _preview(cl, _made(made="2026-12-20T10:00:00+00:00", onenas="0.24.0"))
+    assert (plan["made"], plan["onenas"]) == ("2026-12-20T10:00:00+00:00", "0.24.0")
+
+
 # ---------------------------------------------------------------- Settings: addresses
 ADDRESSES = ("OLLAMA_URL", "OLLAMA_MODEL", "IMMICH_URL", "IMMICH_PUBLIC_URL", "TRANSCRIBE_URL", "ONENAS_URL", "NOTIFY_PROVIDER", "NOTIFY_URL", "NTFY_URL")
 

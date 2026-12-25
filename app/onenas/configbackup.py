@@ -281,7 +281,10 @@ def _clean_settings(raw, allow_secret=False):
             continue
         try:
             config.SETTINGS[k][1](v)
-        except (TypeError, ValueError, OverflowError):          # the last: a number beyond all bounds (1e999), as only a file written by hand has
+            json.dumps(v, allow_nan=False)
+        except (TypeError, ValueError, OverflowError):
+            # Also a number beyond all bounds (1e999) or one that isn't any (NaN), as only a file written by hand has. The database
+            # can't keep it, whatever the setting would have made of it
             skipped.append(k)
             continue
         out[k] = v
@@ -325,8 +328,9 @@ def plan(conn, f, secret=None, replace=False):
     props = count("properties", names("SELECT name FROM properties") if _table(conn, "properties") else set())
     if _homeless(conn, f, "properties"):            # without the add-on they stay in the file, however many of them would be new
         props.update(needs=ADDON["properties"])
+    when, by = (x if isinstance(x, str) else None for x in (f.get("made"), f.get("onenas")))        # by hand, too, anything may stand there
     return {
-        "made": f.get("made"), "onenas": f.get("onenas"), "replace": replace,
+        "made": when, "onenas": by, "replace": replace,
         "has_secrets": isinstance(f.get("secrets"), dict), "secrets_opened": bool(secret),
         "settings": {"in_file": len(settings), "change": changed, "skipped": skipped},
         "rules": count("rules", rules_have, rule_key),
