@@ -277,6 +277,7 @@ def rename(request: Request, body: dict = Body(...)):
                 with organize.on_its_way(rel, final, folder=True) as free, _disk():
                     if not os.path.isdir(full):         # gone, while this waited for its turn
                         raise HTTPException(400, "Pick a folder")
+                    _guard(c, rel)                      # or locked
                     if free != final:
                         raise HTTPException(409, "There's already something with that name here")
                     os.rename(full, os.path.join(_root(), final))
@@ -332,6 +333,8 @@ def move(request: Request, body: dict = Body(...)):
                 with organize.on_its_way(rel, os.path.relpath(os.path.join(to_full, posixpath.basename(rel)), _root()), folder=True) as dst:
                     if not os.path.isdir(full):
                         continue
+                    _guard(c, rel)                      # it, or where it goes, may have been locked while this waited
+                    _guard(c, to)
                     _mv(full, os.path.join(_root(), dst))
                     _move_folder_rows(c, rel, dst)
                 done += 1
@@ -374,8 +377,9 @@ def to_trash(request: Request, body: dict = Body(...)):
                 with organize.on_its_way(rel, lambda: organize.trash_place(c, rel), folder=True) as into:
                     if not os.path.isdir(full):             # not any more, if this had to wait for somebody else
                         continue
-                    _whole(rel)                             # and once more: it may have become a drive of its own meanwhile,
-                    _not_drive(c, rel)                      # or one that's put away
+                    _guard(c, rel)                          # and once more: it may have been locked meanwhile,
+                    _whole(rel)                             # or be one that's put away,
+                    _not_drive(c, rel)                      # or a drive of its own
                     dst = os.path.join(_root(), into)
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
                     with organize.into_trash(c, rel, into):

@@ -7,6 +7,7 @@ import stat
 import time
 from contextlib import contextmanager
 
+import pytest
 from test_fixes_t1 import cl, _after_a_wait, _at, _full, _kept, _known, _knows, _restore, _rows, _run, _trash, _write  # noqa: F401 (cl is the fixture)
 
 OTHER = "Another-Strong-Pass-88"
@@ -347,3 +348,21 @@ def test_a_place_in_the_trash_that_was_somebody_elses_before(cl):
         assert os.listdir(_full("Users/Bea/Box")) == ["mine.jpg"]
         assert ann.post("/api/trash/restore", json={"paths": [place if "folders" in what else at]}).json()["paths"] == ["Users/Ann/Box/a.jpg"]
         assert _at("Users/Ann/Box/a.jpg") == a and _knows(a) == before
+
+
+@pytest.mark.parametrize("shut, way, body", [
+    ("Papers", "trash", {"folders": ["T1/Papers"]}),
+    ("Papers", "rename", {"path": "T1/Papers", "name": "Letters"}),
+    ("Papers", "move", {"folders": ["T1/Papers"], "to": "T1/Safe"}),
+    ("Safe", "move", {"folders": ["T1/Papers"], "to": "T1/Safe"}),
+])
+def test_a_folder_that_was_locked_while_it_waited_for_its_turn_stays_where_it_is(cl, monkeypatch, shut, way, body):
+    """Nothing in a locked folder is moved by OneNAS, and nothing goes into one (files._guard). A folder that has to wait
+    for its turn can be locked meanwhile, or the one it's to go into: that's asked once more when its turn has come,
+    as it is whether the folder is there still."""
+    _known("T1/Papers/a.jpg"), _write("T1/Safe/x.txt")
+    began = _after_a_wait(monkeypatch, "T1/Papers", lambda: cl.post("/api/locked", json={"path": f"T1/{shut}"}))
+    r = cl.post(f"/api/fs/{way}", json=body)
+    assert began and "That's in a locked folder" in r.text and (r.status_code == 400 or not (r.json().get("moved") or r.json().get("trashed"))), r.text
+    assert sorted(os.listdir(_full("T1"))) == ["Papers", "Safe"] and os.listdir(_full("T1/Papers")) == ["a.jpg"] and os.listdir(_full("T1/Safe")) == ["x.txt"]
+    assert _kept() == [] and _listed(cl) == [] and _rows("SELECT 1 FROM moves") == []
