@@ -603,6 +603,28 @@ def test_what_an_account_threw_away_and_moved_stays_its_own_under_another_name(c
     assert os.listdir(os.path.join(_root(), "Users/Ann_B")) == ["Notes"]
 
 
+def test_a_file_out_of_a_folder_in_the_trash_goes_back_into_that_folder(cl):
+    """Asked for by its path, a single file of a folder that went in whole was put back by the folder's name in the
+    Trash. After a new name for the account that was the private folder of whoever has the old name now."""
+    uid = _account(cl, "Ann")
+    ann = _signin("Ann")
+    _file("Users/Ann/Notes/diary.txt")
+    assert ann.post("/api/fs/trash", json={"folders": ["Users/Ann/Notes"]}).json()["trashed"] == 1
+    assert cl.put(f"/api/accounts/{uid}", json={"name": "Anna"}).status_code == 200
+    _account(cl, "Ann")
+    notes = ann.get("/api/trash").json()["items"][0]
+    assert notes["from"] == "Users/Anna/Notes"
+    r = ann.post("/api/trash/restore", json={"paths": [notes["path"] + "/diary.txt"]})
+    assert r.status_code == 200 and r.json()["paths"] == ["Users/Anna/Notes/diary.txt"], r.text
+    assert os.listdir(os.path.join(_root(), "Users/Ann")) == []
+    # a second folder of the same name has a number in the Trash, which the one it was never had
+    for name in ("a.txt", "b.txt"):
+        _file(f"S3b/Docs/{name}")
+        assert cl.post("/api/fs/trash", json={"folders": ["S3b/Docs"]}).json()["trashed"] == 1
+    second = next(e["path"] for e in cl.get("/api/trash").json()["items"] if _there(e["path"] + "/b.txt"))
+    assert cl.post("/api/trash/restore", json={"paths": [second + "/b.txt"]}).json()["paths"] == ["S3b/Docs/b.txt"]
+
+
 def test_the_warning_about_ransomware_names_a_private_file_to_the_owner_only(cl):
     from onenas import changes, db
     _account(cl, "Mom"); _account(cl, "Dad")

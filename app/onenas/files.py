@@ -498,15 +498,21 @@ def trash_size() -> tuple[int, int]:
     return n, size
 
 
+def _was_in(c, rel: str) -> str:
+    """Where something in the Trash was, and goes back to. A file in a folder that went in whole was in that folder,
+    whatever that is called in here: "Docs (2)", or by the name its account had then."""
+    ways = [rel[:i] for i, ch in enumerate(rel) if ch == "/"] + [rel]
+    m = c.execute("SELECT from_path, to_path FROM moves WHERE to_path = ANY(%s) ORDER BY length(to_path) DESC, id DESC LIMIT 1", (ways,)).fetchone()
+    return (organize.safe_rel(m["from_path"] + rel[len(m["to_path"]):], exact=True) if m else None) or rel[len(TRASH) + 1:]
+
+
 def _was_seen(rel: str) -> None:
     """Refuse something in the Trash that this account couldn't see where it was: for it, it isn't there, as it isn't
-    in the list it gets either (trash_newest). A file in a folder that went in whole was in that folder."""
+    in the list it gets either (trash_newest)."""
     if accounts.is_owner():
         return
-    ways = [rel[:i] for i, ch in enumerate(rel) if ch == "/"] + [rel]
     with db.connect() as c:
-        m = c.execute("SELECT from_path, to_path FROM moves WHERE to_path = ANY(%s) ORDER BY length(to_path) DESC, id DESC LIMIT 1", (ways,)).fetchone()
-        was = m["from_path"] + rel[len(m["to_path"]):] if m else rel[len(TRASH) + 1:]
+        was = _was_in(c, rel)
         if not accounts.in_view(c, was):
             raise HTTPException(404, "It's not in the Trash any more")
     accounts.check_whole(was)
@@ -553,9 +559,7 @@ def restore(request: Request, body: dict = Body(...)):
         for p in paths:
             try:
                 rel, full = _in_trash(p)
-                m = c.execute("SELECT from_path FROM moves WHERE to_path = %s ORDER BY id DESC LIMIT 1", (rel,)).fetchone()
-                orig = (organize.safe_rel(m["from_path"], exact=True) if m else None) or rel[len(TRASH) + 1:]
-                dst = organize._unique(os.path.join(_root(), orig), folder=os.path.isdir(full))
+                dst = organize._unique(os.path.join(_root(), _was_in(c, rel)), folder=os.path.isdir(full))
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 _mv(full, dst)
                 _drop_empty(full)
