@@ -164,7 +164,7 @@ export function acctForm(acct: Account | null | undefined) {
       <div class="small muted">One per line. With folders, they can only search, browse and open files inside them.</div></div>
     <div class="field"><label>${isNew ? "Password" : "New password (leave empty to keep it)"}</label><input id="acPw" type="password" autocomplete="new-password" maxlength="128">
       <div class="small muted">At least 12 characters. Give it to them in person or in a password manager; they can change it after signing in.</div></div>
-    ${isNew ? "" : `<label class="row" style="gap:8px"><input type="checkbox" id="acOff" ${u.disabled ? "checked" : ""}> Turned off (can't sign in)</label>`}
+    ${isNew ? "" : `<label class="row" style="gap:8px"><input type="checkbox" id="acOff" ${u.disabled ? "checked" : ""}> Turned off (can't sign in, and links they made don't open)</label>`}
     <div class="row" style="margin-top:12px">${isNew ? "" : `<button class="sm" data-act="acctDelete" data-id="${u.id}">Delete account</button>`}
       <span class="right row"><button class="sm" data-act="acctCancel">Cancel</button><button class="primary sm" data-act="acctSave" data-id="${isNew ? "" : u.id}">${isNew ? "Make account" : "Save"}</button></span></div></div>`;
   $("#acName").focus();
@@ -369,7 +369,7 @@ export const actions = {
     else await api("/api/accounts", { method: "POST", body });
     toast(el.dataset.id ? "Saved. They'll sign in again if their rights changed." : `Account made. ${body.name} signs in with their name and password.`, 4000); acctReload();
   }),
-  acctDelete: el => guard(async () => { if (!confirm("Delete this account? They're signed out everywhere. Their share links keep working until they end.")) return;
+  acctDelete: el => guard(async () => { if (!confirm("Delete this account? They're signed out everywhere, and the links they made stop working.")) return;
     await api(`/api/accounts/${el.dataset.id}`, { method: "DELETE" }); acctReload(); }),
   offTest: el => guard(async () => {
     // "Testing…" stays on the button, which is off meanwhile: the test is three steps of up to two minutes each when the storage is slow. The
