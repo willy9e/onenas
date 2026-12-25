@@ -35,6 +35,10 @@ class OcrError(Exception):
     pass
 
 
+class LockedPdf(OcrError):
+    """It only opens with a password (pdf_password.py asks for it)."""
+
+
 def inbox_rel():
     return organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else None
 
@@ -89,7 +93,9 @@ def _ocrmypdf(src, dst, image=False):
     except FileNotFoundError:
         raise OcrError("OCRmyPDF isn't installed in this container")
     if r.returncode not in (0, 10):   # 10 = PDF/A conversion warning; the PDF is fine
-        msg = {2: "not a valid PDF", 8: "the PDF is password protected"}.get(r.returncode)
+        if r.returncode == 8:
+            raise LockedPdf("the PDF is password protected")
+        msg = {2: "not a valid PDF"}.get(r.returncode)
         tail = (r.stderr or "").strip().splitlines()[-1:] or [""]
         raise OcrError(msg or f"OCRmyPDF failed ({r.returncode}): {tail[0][:200]}")
 
@@ -152,7 +158,8 @@ def convert_item(conn, item):
     try:
         new_rel, original = make_searchable(item["path"])
     except Exception as e:              # whatever it is (see process_inbox)
-        conn.execute("UPDATE items SET ocr_state='failed', ocr_error=%s WHERE id=%s", (str(e)[:300], item["id"]))
+        conn.execute("UPDATE items SET ocr_state='failed', ocr_error=%s, pdf_lock=CASE WHEN %s THEN coalesce(pdf_lock, 'ask') ELSE pdf_lock END WHERE id=%s",
+                     (str(e)[:300], isinstance(e, LockedPdf), item["id"]))
         log.warning("couldn't make %s searchable: %s", item["path"], e)
         return False
     if not new_rel:

@@ -5,6 +5,16 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Changed
+- Status says why PDFs couldn't be made searchable. "7 failed" is now "7 need a password", with the files
+  listed: click one to type its password or skip it. Anything else that went wrong is listed with its reason.
+
+## 0.23.17 - 2026-12-24
+
+### Fixed
+- System check's figure for the empty room in the database counts the indexes, where most of it can be. It no
+  longer takes long texts for empty room, so Compact goes away once there's nothing left to win back.
+
 ## 0.23.16 - 2026-12-24
 
 ### Changed

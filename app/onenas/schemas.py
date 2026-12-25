@@ -542,6 +542,15 @@ class MailImport(TypedDict):
     at: ISOTime
 
 
+class OcrFailed(TypedDict):
+    """A PDF that couldn't be made searchable, and why."""
+    id: int
+    name: str
+    path: str
+    lock: str | None                # it needs a password: "ask", or "skip" when you said not to ask
+    why: str
+
+
 class Intake(TypedDict):
     online: bool
     inbox: str
@@ -554,6 +563,7 @@ class Intake(TypedDict):
     mail_emails: int
     mail_files: int
     ocr: dict[str, int]
+    ocr_failed: list[OcrFailed]
     pdf_unchecked: int
 
 

@@ -687,6 +687,13 @@ CREATE INDEX IF NOT EXISTS log_lines_proc_idx ON log_lines (proc, id DESC);
 -- 0.23.14: PDFs that need a password (pdf_password.py): 'ask', 'skip' or 'open'. NULL: it doesn't need one.
 ALTER TABLE items ADD COLUMN IF NOT EXISTS pdf_lock TEXT;
 CREATE INDEX IF NOT EXISTS items_pdf_lock_idx ON items (id) WHERE pdf_lock = 'ask';
+-- PDFs found locked while being made searchable, before that asked for their password: ask now, once
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'ocr_locked_asked') THEN
+    UPDATE items SET pdf_lock = 'ask' WHERE ocr_state = 'failed' AND ocr_error = 'the PDF is password protected' AND pdf_lock IS NULL;
+    INSERT INTO state (key, value) VALUES ('ocr_locked_asked', '1') ON CONFLICT DO NOTHING;
+  END IF;
+END $$;
 -- They were errors before ("Command '['pdftoppm', ..."): done once more
 UPDATE items SET status = 'extracted', error = NULL, tries = 0 WHERE status = 'error' AND error LIKE 'ai: Command%pdftoppm%';
 
