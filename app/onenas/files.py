@@ -686,6 +686,8 @@ def _in_trash(rel):
     rel = organize.safe_rel(rel or "", exact=True)
     if not rel or not rel.startswith(TRASH + "/"):
         raise HTTPException(400, "That isn't in the Trash")
+    if "/" + organize.TMP in rel:                       # still being copied in: a file out of there, and the copy isn't whole
+        raise HTTPException(404, NOT_IN_TRASH)
     if "\\x" in rel and not os.path.lexists(os.path.join(_root(), rel)):
         rel = next((e["path"] for e in _entries() if _shown(e["path"]) == rel), rel)
     # (Not where a link leads to, when it is one: that's something else, or nothing)

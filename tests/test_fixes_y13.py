@@ -582,3 +582,30 @@ def test_what_has_such_a_name_can_be_deleted_for_good(cl, monkeypatch):
     assert cl.post("/api/trash/delete", json={"all": True}).json() == {"deleted": 1, "bytes": 1, "errors": [r"_to_delete/caf\xe8.txt: Permission denied"]}
     # and one that isn't there any more isn't
     assert cl.post("/api/trash/delete", json={"paths": [r"_to_delete/caf\xe9.txt"]}).json()["deleted"] == 0
+
+
+# ---------------------------------------------------------------- what may be asked for
+def test_a_copy_on_its_way_into_the_trash_isnt_in_there_yet(cl, monkeypatch):
+    """A folder from another drive is copied into the Trash, and that can take hours. The files of the half-made copy aren't
+    listed. Asked for by their path they were put back or deleted for good all the same, out of a copy that then wasn't whole."""
+    from onenas import organize
+    rename, copy, said = organize._rename, organize._copy_data, []
+
+    def _rename(src, dst):
+        if src == _full("Drive/Box"):
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+        return rename(src, dst)
+
+    def _copy_data(src, dst):
+        copy(src, dst)
+        at = os.path.relpath(dst, _full(""))
+        assert at.startswith("_to_delete/Drive/.onenas-moving-")
+        said.append((_listed(cl), cl.post("/api/trash/restore", json={"paths": [at]}).json(), cl.post("/api/trash/delete", json={"paths": [at]}).json()["deleted"], _here(at)))
+    monkeypatch.setattr(organize, "_rename", _rename)
+    monkeypatch.setattr(organize, "_copy_data", _copy_data)
+    _file("Drive/Box/a.txt")
+    _file("Drive/Box/b.txt")
+    _trash(cl, folders=["Drive/Box"])
+    assert said == [([], {"detail": "It's not in the Trash any more"}, 0, True)] * 2
+    assert _listed(cl) == [("_to_delete/Drive/Box", "Drive/Box", True)] and sorted(os.listdir(_full("_to_delete/Drive/Box"))) == ["a.txt", "b.txt"]
+    assert not _here("Drive/Box")
