@@ -497,7 +497,7 @@ def test(body: dict = Body(...)):
                 n = mail.test(body.get("host"), body.get("port") or 993, body.get("user"), pw, body.get("folder"))
             except mail.MailError as e:
                 return {"ok": False, "message": str(e)}
-            return {"ok": True, "message": f"Connected: {n:,} messages in {body.get('folder') or 'INBOX'}"}
+            return {"ok": True, "message": f"Connected: {n:,} message{'' if n == 1 else 's'} in {body.get('folder') or 'INBOX'}"}
     except requests.RequestException as e:
         return {"ok": False, "message": f"Couldn't reach {url or 'that address'}: {type(e).__name__}"}
     raise HTTPException(400, "unknown service")

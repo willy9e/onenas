@@ -433,6 +433,16 @@ def test_the_known_files_arent_asked_about_names_that_were_saved_before(cl, monk
     assert _line(cl, photo_folders=", ".join([*usual, "Scans"])) == [*usual, "Scans"] and sum(asked) == len(usual) < len(asked)
 
 
+# ---------------------------------------------------------------- Settings: the test of the email account
+@pytest.mark.parametrize("n, said", [(1, "1 message"), (0, "0 messages"), (2, "2 messages"), (1234, "1,234 messages")])
+def test_the_email_test_calls_one_message_one_message(cl, monkeypatch, n, said):
+    """With one email in the inbox it said "Connected: 1 messages in INBOX"."""
+    from onenas import mail
+    monkeypatch.setattr(mail, "test", lambda *a, **k: n)
+    r = cl.post("/api/setup/test", json={"service": "mail", "host": "127.0.0.1", "user": "me@example.com", "token": "x"})
+    assert r.status_code == 200 and r.json() == {"ok": True, "message": f"Connected: {said} in INBOX"}
+
+
 # ---------------------------------------------------------------- settings that are gone from the table
 def test_a_setting_the_restored_backup_doesnt_have_isnt_used_any_more(cl, monkeypatch, tmp_path):
     """A place for alerts and an inbox that were set up on this NAS went on being used after a backup from before them was

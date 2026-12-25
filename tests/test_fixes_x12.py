@@ -899,7 +899,7 @@ def _login(srv, **other):
 def test_email_comes_in_with_an_umlaut_in_the_password_and_in_the_folder(nas, mailbox):
     """The test was an Internal Server Error, and once it was saved every check failed without a word on the Status page."""
     r = nas.post("/api/setup/test", json=_login(mailbox))
-    assert r.json() == {"ok": True, "message": "Connected: 1 messages in Belege/Büro"}
+    assert r.json() == {"ok": True, "message": "Connected: 1 message in Belege/Büro"}
     r = nas.post("/api/setup/test", json=_login(mailbox, folder="Belege/März")).json()
     assert r == {"ok": False, "message": 'Logged in, but there is no folder called "Belege/März"'}
     r = nas.post("/api/setup/test", json=_login(mailbox, token="Käse & Bier")).json()
