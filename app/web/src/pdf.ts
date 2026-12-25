@@ -9,14 +9,17 @@ import { S, onPage, sameAddress, view } from "./state";
 interface Mark { kind: "black" | "stamp"; x: number; y: number; w: number; h: number; image?: string; label?: string }
 interface Page { item: number; page: number; turn: number; marks: Mark[]; w: number; h: number; key: number }
 /** The files as they were read. `total` is how many pages one really has (only the first 3,000 are listed), and `state` a word for the file as it was */
-let files: PdfInfo[] = [], pages: Page[] = [], sel = new Set<number>(), nextKey = 1, changed = false;
+let files: PdfInfo[] = [], pages: Page[] = [], sel = new Set<number>(), nextKey = 1, changed = false, opened = "";
 
 export async function viewPdf(_: Params, rest?: string) {
   const ids = (rest || "").split(",").map(Number).filter(Boolean);
   if (!ids.length) { view().innerHTML = `<div class="empty">Open a PDF's details and press <b>Edit pages</b>, or select several PDFs and pictures and press <b>Combine into a PDF</b>.</div>`; return; }
-  files = []; pages = []; sel = new Set(); changed = ids.length > 1;
+  // Drawn again because something else is done now, like a folder's move that took its time, or an option was changed: what was
+  // done to the pages here and isn't saved yet stays
+  if (changed && opened === rest && $maybe(".pdgrid")) { redraw(); return; }
+  opened = ""; files = []; pages = []; sel = new Set(); changed = ids.length > 1;
   for (const id of ids) if (!await addFile(id)) return;
-  draw();
+  opened = rest ?? ""; draw();
 }
 
 /** A file's pages, after those that are here. False when the page was left while they were read: the list is another PDF's by then. */
@@ -214,7 +217,7 @@ export const actions = {
   pdReplace: () => guard(async () => {
     const id = files[0].id, here = sameAddress(), black = pages.some(p => p.marks.some(m => m.kind === "black"));
     if (!confirm(`Replace ${files[0].name}? The one before is kept under its Earlier versions.${black ? " That earlier version still has what you blacked out." : ""}`)) return;
-    await saved({ pages: body(pages), replace: id, seen: seen(pages) }, "Replaced"); if (here()) await viewPdf({}, String(id)); }),
+    await saved({ pages: body(pages), replace: id, seen: seen(pages) }, "Replaced"); if (here()) { changed = false; await viewPdf({}, String(id)); } }),
   pdSplit: () => guard(async () => { const v = prompt("How many pages in each file?", "1"); if (!v) return;
     const r = await api<{ made: { path: string }[] }>("/api/pdf/split", { method: "POST", body: { item: files[0].id, every: Number(v) || 1 } }); toast(`Made ${r.made.length} files next to it`, 4000); }),
 } satisfies Actions;

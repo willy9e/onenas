@@ -200,7 +200,7 @@ def test_what_a_button_brings_late_isnt_put_over_the_page_opened_since():
             "if (!here()) return;", "await viewForm({}", "draw(); }", "if (here()) openPreview(r.id);")
     pdf = _src("pdf.ts")
     in_turn(_part(pdf, "  pdSave:", "  pdReplace:"), 'here = onPage("pdf")', "await saved(", "if (here()) { changed = false; redraw(); }")
-    in_turn(_part(pdf, "  pdReplace:", "  pdSplit:"), "here = sameAddress()", "await saved(", "if (here()) await viewPdf({}, String(id));")
+    in_turn(_part(pdf, "  pdReplace:", "  pdSplit:"), "here = sameAddress()", "await saved(", "if (here()) { changed = false; await viewPdf({}, String(id)); }")
     # the pages just saved are gone from Scan, also when it was left and opened again meanwhile
     in_turn(_part(_src("scan.ts"), "async function saveScan(", "\n}\n"), '"/api/capture/save"', "S.scan = null;", 'if (onPage("scan")()) viewScan();')
     browse = _src("browse.ts")
@@ -231,6 +231,17 @@ def test_a_button_doesnt_take_you_off_the_page_opened_since():
                 found.append(name)
                 assert after[:m.start()].endswith("if (here()) "), (name, act[:60])
     assert set(found) >= {"albums.ts", "music.ts", "people.ts", "security.ts"} and len(found) >= 10
+
+
+def test_pages_turned_in_a_pdf_stay_when_the_page_is_drawn_again():
+    """A folder was being moved, which can take minutes, and pages of a PDF were turned meanwhile. When the move was done the page that
+    was open was drawn again, from the file: what had been done to its pages was gone. (Tried in a browser.)"""
+    pdf = _src("pdf.ts")
+    part = _part(pdf, "export async function viewPdf(", "\n}\n")
+    at = [part.index(x) for x in ('if (changed && opened === rest && $maybe(".pdgrid")) { redraw(); return; }', 'opened = ""; files = []; pages = [];',
+                                  "if (!await addFile(id)) return;", 'opened = rest ?? ""; draw();')]       # never with a list that's only half read
+    assert at == sorted(at)
+    assert "from \"./router\"" in _src("browse.ts") and "render(); })," in _part(_src("browse.ts"), "  fsMoveFolder:", "  fsMoveSel:")
 
 
 def test_whats_typed_in_a_files_details_is_saved_to_that_file():
