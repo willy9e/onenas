@@ -304,3 +304,34 @@ def test_small_faults_of_the_web_apps_pages():
     with open(os.path.join(ROOT, "app", "onenas", "static", "drop.js"), encoding="utf-8") as h:
         drop = h.read()
     assert "x.onerror = () => (f.size ? f.slice(0, 1) : f).arrayBuffer().then(" in drop and "If it's a folder" in drop
+
+
+def test_a_hold_says_who_put_it_on(cl):
+    """What changed told everybody "You put it on hold." when the owner had: another account read that it had done so itself."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    assert cl.post("/api/accounts", json={"name": "Ed", "password": "editor-pass-1", "role": "editor"}).status_code == 200
+    assert cl.post("/api/changes/hold", json={"on": True}).json()["hold"]["text"] == "You put it on hold."
+    assert cl.get("/api/changes").json()["hold"]["text"] == "You put it on hold."
+    ed = TestClient(api.app)
+    assert ed.post("/api/login", json={"name": "Ed", "password": "editor-pass-1"}).status_code == 200
+    assert ed.get("/api/changes").json()["hold"]["text"] == "The owner put it on hold."
+
+
+def test_work_makes_way_as_long_as_one_of_the_two_loops_waits():
+    """Two of the worker's loops wait while somebody uses OneNAS, and went by one flag: the first to stop waiting took it down
+    for the other too, and jobs that should have stopped after one batch went on for a quarter of a minute."""
+    from onenas import tasks
+    with tasks.holding():
+        with tasks.holding():
+            assert tasks.snapshot()["paused"]
+        assert tasks.snapshot()["paused"], "the first to go on said for both that nobody waits"
+        done = []
+        tasks._idle.pop(("t", "batch"), None)
+
+        def batch():
+            done.append(1)
+            return 1
+        batch.__qualname__ = "batch"
+        assert tasks.run_for("thumbs", batch, seconds=5) == 1 and len(done) == 1
+    assert not tasks.snapshot()["paused"]

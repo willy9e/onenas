@@ -63,7 +63,7 @@ def waits(h: dict[str, Any]) -> str:
         return "On hold until you've said your files are here, after the restore: press Finish the move on Home."
     if h.get("by") == "main":
         return "On hold: the main folder came up empty, or nearly, at the last scan. It carries on when the files are back, or when you say on What changed that you took them out."
-    why = ("you put it on hold yourself" if h.get("by") == "owner" else
+    why = ("you put it on hold yourself" if h.get("by") == "owner" else       # (those pages are the owner's)
            "files got names that ransomware uses" if ODD_NAMES in (h.get("text") or "") else "a lot of files changed at once")
     return f"On hold: {why}. Say it's fine on What changed, and it carries on."
 
@@ -159,7 +159,7 @@ def get_changes(days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", 
         alert = alert.split(" ", 1)[1] if fresh and " " in alert else None
     if not accounts.is_owner():
         alert = _unnamed(alert) if alert else None
-        on_hold = {**on_hold, "text": _unnamed(on_hold["text"])} if on_hold else None
+        on_hold = {**on_hold, "text": "The owner put it on hold." if on_hold.get("by") == "owner" else _unnamed(on_hold["text"])} if on_hold else None
     return {"days": [{"day": d, **v} for d, v in sorted(by_day.items(), reverse=True)],
             "folders": [{"folder": f, **v} for f, v in sorted(by_folder.items(), key=lambda kv: -sum(kv[1].values()))][:20],
             "events": [{"at": r["at"].isoformat(), "kind": r["kind"], "path": r["path"], "to_path": r["to_path"], "size": r["size"]} for r in shown],

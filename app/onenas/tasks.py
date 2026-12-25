@@ -65,6 +65,7 @@ _did: dict[str, float] = {}                  # key -> when it last finished some
 _last_detail: dict[str, str] = {}
 _counts: dict[str, int] = {}                 # finished since the last write
 _paused = threading.Event()
+_holds = 0                                   # how many of the worker's loops wait for whoever is using OneNAS (holding)
 _local = threading.local()
 _started = False
 
@@ -267,12 +268,19 @@ def run_for(key: str, fn: Callable[..., Any], *args: Any, seconds: float = 15.0)
 
 @contextmanager
 def holding() -> Iterator[None]:
-    """The heavy jobs are waiting because someone is using OneNAS (background.wait_while_busy)."""
-    _paused.set()
+    """The heavy jobs are waiting because someone is using OneNAS (background.wait_while_busy). Two of the worker's loops
+    do: it's over when the last of them goes on."""
+    global _holds
+    with _lock:
+        _holds += 1
+        _paused.set()
     try:
         yield
     finally:
-        _paused.clear()
+        with _lock:
+            _holds -= 1
+            if not _holds:
+                _paused.clear()
 
 
 # ---------------------------------------------------------------- CPU and memory of this container
