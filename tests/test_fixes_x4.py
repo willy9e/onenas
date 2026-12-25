@@ -781,7 +781,8 @@ def test_what_is_moved_to_another_drive_stays_whose_it_was(cl, monkeypatch):
     given = _whose(monkeypatch)
     assert cl.post("/api/fs/move", json={"item_ids": [doc], "folders": ["In/Box"], "to": "Drive"}).json() == {"moved": 2, "errors": []}
     st = os.stat(_full("Drive/a.txt"))
-    assert {p.split("/", 2)[2]: w for p, w in given.items()} == dict.fromkeys(("a.txt", "Box", "Box/Sub", "Box/Sub/b.txt"), (st.st_uid, st.st_gid))
+    # the link in it as well: it's copied as the link it is
+    assert {p.split("/", 2)[2]: w for p, w in given.items()} == dict.fromkeys(("a.txt", "Box", "Box/Sub", "Box/Sub/b.txt", "Box/link"), (st.st_uid, st.st_gid))
     assert _names("In") == [] and _names("Drive/Box") == ["Sub", "link"] and os.readlink(_full("Drive/Box/link")) == "Sub/b.txt"
     # refused, as it is for any user but root: they're moved all the same
     _whose(monkeypatch, refused=True)
