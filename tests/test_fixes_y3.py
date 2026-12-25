@@ -1040,3 +1040,168 @@ esac""")
         cloud.sync_all(c)
     went = _last_copies(own)
     assert went["GDrive"]["ok"] and went["GDrive"]["copied"] == 3 and "more" not in went["GDrive"]
+
+
+class _Copying:
+    """A copy of the cloud drives under way, as the process does it that copies them (intake.cloud_loop)."""
+
+    def __init__(self, tmp_path):
+        import threading
+        from onenas import cloud, db
+
+        def copies():
+            with db.connect() as c:
+                cloud.sync_all(c)
+        self.enough, self.thread = tmp_path / "enough", threading.Thread(target=copies, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def ends(self, within=6.0):
+        self.thread.join(within)
+        return not self.thread.is_alive()
+
+    def __exit__(self, *exc):
+        self.enough.touch()                                     # the stand-in goes on until then, if nobody ends it
+        self.thread.join(20)
+
+
+def _brought(folder="Cloud/GDrive"):
+    return sorted(os.listdir(_full(folder))) if os.path.isdir(_full(folder)) else []
+
+
+@pytest.fixture()
+def many_files(own, tmp_path, monkeypatch):
+    """Two cloud drives, and a stand-in for rclone that brings the first one's files one after the other for half a minute."""
+    from onenas import cloud
+    for name in ("GDrive", "Work"):
+        assert _add(own, name=name).status_code == 200
+    _rclone_program(tmp_path, monkeypatch, f"""case $4 in
+r_GDrive:) sed -n 's/.*"access_token": "\\([^"]*\\)".*/\\1/p' "$2" >> '{tmp_path}/tokens'; n=0
+           while [ $n -lt 300 ] && [ ! -f '{tmp_path}/enough' ]; do n=$((n + 1)); echo x > "$5/$n.jpg"; said "$n.jpg: Copied (new)"; sleep 0.1; done;;
+r_Work:) echo x > "$5/c.txt"; said "c.txt: Copied (new)";;
+esac""")
+    monkeypatch.setattr(cloud, "LOOK_EVERY", 0.2, raising=False)
+    return own
+
+
+def test_a_cloud_drive_removed_during_its_copy_is_copied_no_further(many_files, tmp_path):
+    """"Stop copying GDrive?" took it off the list, and its copy went on to the end, for up to six hours: its files kept coming."""
+    with _Copying(tmp_path) as copy:
+        _wait(lambda: "3.jpg" in _brought(), "the copy never began")
+        assert many_files.delete("/api/cloud/GDrive").status_code == 200
+        assert copy.ends(), f"the drive is off the list, and its files keep coming: {len(_brought())} by now"
+    came = _brought()
+    time.sleep(0.5)
+    assert _brought() == came and {"1.jpg", "2.jpg", "3.jpg"} <= set(came) and len(came) < 300      # what had come stays, and that's all
+    # the drives after it are copied as ever, and nothing is said of one that isn't there
+    went = _last_copies(many_files)
+    assert list(went) == ["Work"] and went["Work"]["ok"] and _brought("Cloud/Work") == ["c.txt"]
+
+
+def test_a_cloud_drive_connected_again_during_its_copy_isnt_filled_from_the_old_one(many_files, tmp_path):
+    """The first try was the wrong account, say: the right one is connected under the same name while the wrong one's files come."""
+    from onenas import cloud, db
+    with _Copying(tmp_path) as copy:
+        _wait(lambda: "3.jpg" in _brought(), "the copy never began")
+        many_files.delete("/api/cloud/GDrive")
+        assert _add(many_files, token=json.dumps({"access_token": "the right one's"})).status_code == 200
+        assert copy.ends(), "the wrong account's files keep coming"
+    assert _last_copies(many_files)["GDrive"] is None                                        # it hasn't been copied yet
+    (tmp_path / "enough").touch()                                                            # and the next copy is of the right one
+    with db.connect() as c:
+        cloud.sync_all(c)
+        assert next(r for r in cloud.remotes(c) if r["name"] == "GDrive")["token"] == {"access_token": "the right one's"}
+    assert (tmp_path / "tokens").read_text().splitlines() == ["a made-up token", "the right one's"]
+    assert _last_copies(many_files)["GDrive"]["ok"] is True
+
+
+def test_a_cloud_copy_goes_on_while_the_database_is_away(many_files, tmp_path, monkeypatch):
+    """It's restarted in the middle of a copy, for an update of its own: that says nothing about the drive."""
+    import psycopg
+    from onenas import cloud
+    real, asked = cloud._on_the_list, []
+
+    def looked(conn, r):
+        asked.append(r["name"])
+        if r["name"] == "GDrive" and asked.count("GDrive") < 4:
+            raise psycopg.OperationalError("the connection is closed")
+        return real(conn, r)
+    monkeypatch.setattr(cloud, "_on_the_list", looked)
+    with _Copying(tmp_path) as copy:
+        _wait(lambda: asked.count("GDrive") >= 6, "it isn't looked at whether the drive is still there")
+        (tmp_path / "enough").touch()
+        assert copy.ends()
+    went = _last_copies(many_files)
+    assert went["GDrive"]["ok"] and "more" not in went["GDrive"] and went["GDrive"]["copied"] == len(_brought())
+
+
+def test_a_cloud_copy_still_has_its_six_hours_and_no_more(many_files, tmp_path, monkeypatch):
+    from onenas import cloud
+    monkeypatch.setattr(cloud, "COPY_FOR", 1)
+    with _Copying(tmp_path) as copy:
+        assert copy.ends(), "one drive holds up the others"
+    came, went = _brought(), _last_copies(many_files)
+    time.sleep(0.5)
+    assert _brought() == came and 0 < len(came) < 300
+    assert went["GDrive"]["more"] is True and went["GDrive"]["ok"] and went["GDrive"]["copied"] >= len(came) - 1 and went["Work"]["ok"]
+
+
+LINUX = os.path.isdir("/proc/self/fd")          # where the system tells which files a program has open: on the NAS it does
+
+
+@pytest.mark.parametrize("done", [True, False])
+def test_a_cloud_copy_is_ended_between_two_files(own, tmp_path, monkeypatch, caplog, done):
+    """rclone (1.60, which the image has) writes a file under its own name from the start. Ended in the middle of one, half of it
+    stayed there looking like all of it, for good: with the drive off the list no other copy puts it right."""
+    from onenas import cloud
+    assert _add(own).status_code == 200
+    _rclone_program(tmp_path, monkeypatch, f"""touch '{tmp_path}/writing'; exec 3> "$5/film.mkv"; printf 'the first half, ' >&3; touch '{tmp_path}/half'
+while [ ! -f '{tmp_path}/go-on' ] && [ ! -f '{tmp_path}/enough' ]; do sleep 0.05; done
+printf 'and the rest' >&3; exec 3>&-; rm '{tmp_path}/writing'; said "film.mkv: Copied (new)"
+while [ ! -f '{tmp_path}/enough' ]; do sleep 0.05; done""")
+    monkeypatch.setattr(cloud, "LOOK_EVERY", 0.2, raising=False)
+    monkeypatch.setattr(cloud, "END_WITHIN", 10 if done else 0.5, raising=False)
+    real = getattr(cloud, "_at_files", None)
+
+    def at_files(p):
+        at = real(p) if LINUX else ["Cloud/GDrive/film.mkv"] * (tmp_path / "writing").exists()
+        if at and done:                                             # it's asked in the middle of the film: now the rest of it comes
+            (tmp_path / "go-on").touch()
+        return at
+    monkeypatch.setattr(cloud, "_at_files", at_files, raising=False)
+    with _Copying(tmp_path) as copy:
+        _wait(lambda: (tmp_path / "half").exists(), "the copy never began")
+        assert own.delete("/api/cloud/GDrive").status_code == 200
+        assert copy.ends(), "the drive is off the list, and its copy goes on"
+        film = open(_full("Cloud/GDrive/film.mkv")).read()
+    assert film == ("the first half, and the rest" if done else "the first half, ")          # a file that takes too long is not waited for
+    assert ("in the middle of Cloud/GDrive/film.mkv. Only a part" in caplog.text) is not done         # but the log says which it was
+
+
+@pytest.mark.parametrize("under_way", [True, False])
+def test_copy_now_that_a_restart_cut_off_begins_again_by_itself(own, monkeypatch, under_way):
+    """An update, or another choice of volumes, restarts the process that copies. What was asked for with Copy now was forgotten
+    then, until the next round of copies, hours later."""
+    from types import SimpleNamespace
+    from onenas import cloud, db, intake
+    assert _add(own).status_code == 200
+    with db.connect() as c:                                         # the last round was a moment ago, and Copy now has been taken up
+        for key, value in (("cloud_last", str(int(time.time()))), ("cloud_requested", "0"), ("cloud_running", "1" if under_way else "0")):
+            db.set_state(c, key, value)
+    waits, copies = [], []
+
+    class Enough(Exception):
+        pass
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if waits.count(60) >= 3:
+            raise Enough
+    monkeypatch.setattr(intake, "time", SimpleNamespace(sleep=sleep, time=time.time))
+    monkeypatch.setattr(cloud, "sync_all", lambda conn: copies.append(len(waits)))
+    with pytest.raises(Enough):
+        intake.cloud_loop()
+    assert copies == ([1] if under_way else [])                     # once, after the first wait
+    assert own.get("/api/connections").json()["cloud_running"] is False

@@ -21,6 +21,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
+import psycopg
 import requests
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
@@ -31,6 +32,9 @@ log = logging.getLogger("onenas.cloud")
 
 TYPES = {"drive": "Google Drive", "dropbox": "Dropbox", "onedrive": "OneDrive"}
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,30}$")
+COPY_FOR = 6 * 3600     # the longest one drive is copied before it's the next one's turn (all of these in seconds)
+LOOK_EVERY = 30         # how often it's looked at meanwhile whether the drive is still on the list
+END_WITHIN = 30         # and how long rclone may take over the files it's in the middle of when it's to end
 
 
 class CloudError(Exception):
@@ -200,10 +204,49 @@ def _keep_refreshed(conn, path, r):
 
 
 def _rclone(args, conf, timeout):
+    """Runs rclone, for `timeout` seconds at the most. One that can take hours is given several waits, one after the other
+    (_while_its_there), and is ended when there are no more of them."""
     try:
-        return subprocess.run(["rclone", "--config", conf, *args], capture_output=True, text=True, timeout=timeout)
+        p = subprocess.Popen(["rclone", "--config", conf, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError:
         raise NoRclone("rclone isn't in this OneNAS yet. Update OneNAS, then test again.")
+    with p:
+        try:
+            for wait in [timeout] if isinstance(timeout, (int, float)) else timeout:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    out, err = p.communicate(timeout=wait)
+                    return subprocess.CompletedProcess(p.args, p.returncode, out.decode(errors="replace"), err.decode(errors="replace"))
+            raise subprocess.TimeoutExpired(p.args, timeout, stderr=_end(p))
+        finally:
+            if p.returncode is None:
+                p.kill()
+
+
+def _at_files(p):
+    """The files in the NAS's folders that rclone has open at this moment. (Linux tells; elsewhere none are known.)"""
+    top, at = os.path.realpath(config.DATA_ROOT) + os.sep, []
+    with contextlib.suppress(OSError):
+        for n in os.listdir(f"/proc/{p.pid}/fd"):
+            with contextlib.suppress(OSError):          # it has been closed since
+                at.append(os.readlink(f"/proc/{p.pid}/fd/{n}"))
+    return sorted(f.removeprefix(top) for f in at if f.startswith(top))
+
+
+def _end(p):
+    """Ends rclone before it's through, and gives what it had said by then. Between two files, if there's such a moment
+    soon: the one Debian has writes a file under its own name from the start, and half of it would stay there looking like
+    all of it, for good when its drive is off the list. (Newer ones tidy up what they were at when they're told to end.)"""
+    until = time.time() + END_WITHIN
+    while (at := _at_files(p)) and time.time() < until:
+        time.sleep(0.05)
+    if at:
+        log.warning("cloud: ended in the middle of %s. Only a part of that is on the NAS now", ", ".join(at))
+    p.terminate()
+    try:
+        return p.communicate(timeout=10)[1]
+    except subprocess.TimeoutExpired as e:
+        p.kill()
+        return e.stderr
 
 
 def test(conn, name):
@@ -227,6 +270,24 @@ def test(conn, name):
     except ValueError:
         n = 0
     return f"Connected: {n} item{'s' if n != 1 else ''} in {('/' + r['folder']) if r['folder'] else 'the top folder'}"
+
+
+def _on_the_list(conn, r):
+    """Whether a drive is still there, and is the one it was: not another one that has got its name since."""
+    return any(x["name"] == r["name"] and x.get("id") == r.get("id") for x in remotes(conn))
+
+
+def _while_its_there(conn, r):
+    """How long to wait for a drive's copy: a while at a time, for as long as the drive is on the list, and six hours in
+    all. One that's removed, or connected again with another account, is copied no further; what came stays."""
+    until = time.time() + COPY_FOR
+    while (left := until - time.time()) > 0:
+        yield min(left, LOOK_EVERY)
+        try:
+            if not _on_the_list(conn, r):
+                return
+        except psycopg.Error:           # the database is being restarted, which says nothing about the drive
+            pass
 
 
 def _failed(why):
@@ -261,7 +322,7 @@ def sync_all(conn):
                     was = organize.inside(dest)
                     try:
                         res = _rclone(["copy", f"{_rid(r['name'])}:{r['folder']}", dest, "--transfers", "4", "--checkers", "8",
-                                       "--stats-one-line", "--stats", "0", "-v", "--drive-acknowledge-abuse"], conf, 6 * 3600)
+                                       "--stats-one-line", "--stats", "0", "-v", "--drive-acknowledge-abuse"], conf, _while_its_there(conn, r))
                     finally:
                         organize.hand_over(dest, was)       # what it brought is whose the folder is, however the copy ended
                     out = res.stderr
@@ -278,9 +339,11 @@ def sync_all(conn):
                 except OSError as e:                  # one drive's folder says nothing about the next one's
                     st = _failed(f"the folder {r['dest']} couldn't be made on the NAS ({e.strerror})")
                 _keep_refreshed(conn, conf, r)
-            if any(x["name"] == name and x.get("id") == r.get("id") for x in remotes(conn)):    # still there, and not another one of that name
+            if _on_the_list(conn, r):
                 _note(conn, name, st)
-            log.info("cloud %s: %s", r["name"], st)
+                log.info("cloud %s: %s", name, st)
+            else:
+                log.info("cloud %s: removed during its copy, so it's copied no further", name)
     finally:
         db.set_state(conn, "cloud_running", "0")
         db.set_state(conn, "cloud_last", str(int(time.time())))

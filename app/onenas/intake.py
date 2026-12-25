@@ -367,7 +367,11 @@ def cloud_loop():
     conn, wait = db.reconnect(), 45
     while True:
         try:
-            db.set_state(conn, "cloud_running", "0")      # one that was under way when OneNAS, or its database, was restarted isn't any more
+            # One that was under way when OneNAS, or its database, was restarted isn't any more. It begins again: it may have
+            # been asked for with Copy now, and nothing else remembers that
+            if db.get_state(conn, "cloud_running") == "1":
+                db.set_state(conn, "cloud_requested", "1")
+            db.set_state(conn, "cloud_running", "0")
             time.sleep(wait)
             wait = 60
             config.refresh(conn)
