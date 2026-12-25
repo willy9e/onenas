@@ -432,3 +432,23 @@ def test_a_folder_guessed_at_in_the_trash_gives_out_nothing_from_out_of_sight(cl
     # what the account may see where it was goes back as before, and the owner puts back everything
     assert back(bob, "Apart/Papers/bill.txt") == ["Apart/Papers/bill.txt"] and back(bob, "Apart/Trip") == ["Apart/Trip"]
     assert back(cl, "Apart/Papers/IDs/passport.txt") == ["Apart/Papers/IDs/passport.txt"]
+
+
+# ---------------------------------------------------------------- told without being shown
+def test_a_show_says_nothing_of_episodes_in_somebody_elses_private_folder(cl):
+    """An episode in somebody's private folder isn't among those a show has for the others. But its page took the show's
+    genres from that one, when it had more of them, and what the show is about from the folder it is in."""
+    from onenas import db
+    _account(cl, "Ann"), _account(cl, "Bob")
+    hers, here = _file("Users/Ann/Tides/one.mkv"), _file("Apart/Tides/two.mkv")
+    _file("Users/Ann/Tides/tvshow.nfo", b"<tvshow><plot>Filmed by us</plot></tvshow>")
+    with db.connect() as c:
+        for n, item_id, genres in ((1, hers, ["Drama", "Family"]), (2, here, ["Drama"])):
+            c.execute("""INSERT INTO library (item_id, kind, path, title, series, season, episode, grp, genres)
+                         SELECT id, 'episode', path, name, 'Tides', 1, %s, 'tides', %s FROM items WHERE id = %s""", (n, genres, item_id))
+
+    def page(who):
+        d = who.get("/api/library/shows/one", params={"id": here}).json()
+        return [f["id"] for f in d["files"]], d["genres"], d["overview"]
+    assert page(_signin("Bob")) == ([here], ["Drama"], None)
+    assert page(_signin("Ann")) == page(cl) == ([hers, here], ["Drama", "Family"], "Filmed by us")

@@ -556,11 +556,11 @@ def one(tab: str, id: int = Query(...)):
                               FROM library l JOIN items i ON i.id = l.item_id LEFT JOIN library_progress p ON p.item_id = l.item_id AND p.who = %s
                               WHERE l.kind = %s AND l.grp = %s {sc} ORDER BY (l.season = 0), l.season, l.episode NULLS LAST, i.path""",
                           [me(), KIND[tab], g["grp"], *sp]).fetchall()
-        genres = c.execute("SELECT genres FROM library WHERE kind = %s AND grp = %s ORDER BY cardinality(genres) DESC LIMIT 1", (KIND[tab], g["grp"])).fetchone()
+        genres = c.execute(f"""SELECT l.genres FROM library l JOIN items i ON i.id = l.item_id WHERE l.kind = %s AND l.grp = %s {sc}
+                               ORDER BY cardinality(l.genres) DESC LIMIT 1""", [KIND[tab], g["grp"], *sp]).fetchone()
         show: dict[str, Any] = {}
-        if tab == "shows":
-            top = c.execute("SELECT i.path FROM library l JOIN items i ON i.id = l.item_id WHERE l.kind = 'episode' AND l.grp = %s LIMIT 1", (g["grp"],)).fetchone()
-            d = posixpath.dirname(top["path"])
+        if tab == "shows" and files:
+            d = posixpath.dirname(files[0]["path"])
             d = posixpath.dirname(d) if SEASON.match(posixpath.basename(d)) else d
             show = nfo(os.path.join(config.DATA_ROOT, d, "tvshow.nfo")) or json.loads(db.get_state(c, f"show:{g['grp']}"[:300]) or "{}")
         # where to carry on: the one last touched if it isn't finished, else the next one
