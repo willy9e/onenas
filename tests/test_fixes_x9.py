@@ -474,3 +474,19 @@ def test_a_recovery_code_can_be_typed_on_a_phone(cl):
     assert all('autocapitalize="off"' in tag(i) and int(re.search(r'maxlength="(\d+)"', tag(i))[1]) >= len(codes[0]) for i in ("code", "r2"))
     # as long as it takes to read, and never shorter than other messages stay
     assert "toast(text, Math.max(4000, UI.toast, text.length * 60));" in _part(_src("dom.ts"), "export async function guard<T>", "\n}")
+
+
+# ---------------------------------------------------------------- offline mode, installed while nobody is signed in
+def test_the_sign_in_page_isnt_kept_as_the_app(cl):
+    """What opens OneNAS without a connection (sw.js) keeps the app's page as it is installed, and a new version of it
+    installs by itself. With nobody signed in the NAS answers "go to the sign-in page" there; the browser did, and that
+    page was kept as the app: without a connection there was nothing else until OneNAS had been opened with one again."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    assert cl.get("/", follow_redirects=False).status_code == 200
+    out = TestClient(api.app).get("/", follow_redirects=False)
+    assert out.status_code == 307 and out.headers["location"] == "/login"           # what is asked for by hand (redirect: "manual") isn't ok, and isn't kept
+    sw = cl.get("/sw.js").text
+    install = _part(sw, 'self.addEventListener("install", ', "\n});")
+    assert "addAll" not in sw and 'fetch(new Request("/", { redirect: "manual" }))' in install
+    assert install.index("if (r.ok)") < install.index('.put("/", r)') < install.index("self.skipWaiting()")

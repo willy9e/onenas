@@ -9,7 +9,10 @@ const PAGES = "onenas-pages-v1";      // last good copy of a few replies
 const KEEP = [/^\/api\/config$/, /^\/api\/prefs$/, /^\/api\/binder(\/.*)?$/, /^\/api\/offline-ok$/];
 
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(SHELL).then(c => c.addAll(["/"]).catch(() => {})).then(() => self.skipWaiting()));
+  // The page, for a first time without a connection. A new version of this file can be installed while nobody is signed
+  // in: the NAS then answers "go to the sign-in page", which is asked for by hand here too (see fetch below) and not kept.
+  e.waitUntil(fetch(new Request("/", { redirect: "manual" })).then(async r => { if (r.ok) await (await caches.open(SHELL)).put("/", r); })
+    .catch(() => {}).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", e => {
