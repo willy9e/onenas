@@ -280,7 +280,8 @@ def check_whole(path):
     if put_away(path):
         raise HTTPException(404, "not found")
     if not is_owner() and _in(config.HOMES_FOLDER, [path]):
-        raise HTTPException(400, f"Everybody's private folders are in {path}, so only the owner can do that")
+        real = "/".join(config.HOMES_FOLDER.split("/")[:path.count("/") + 1])      # as it's spelled, however it was asked for
+        raise HTTPException(400, f"Everybody's private folders are in {real}, so only the owner can do that")
 
 
 # A suggestion or a move names two places: where a file was and where it goes. An account may know of it only
