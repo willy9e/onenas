@@ -1,7 +1,7 @@
 // Albums (picked by hand, or smart: a saved search that fills itself) and what's shared between
 // the accounts on this NAS (albums.py)
 import type { Actions, AlbumCard, AlbumPage, Item, SharedPage } from "./types";
-import { $maybe, api, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
+import { $maybe, api, errText, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
 import { pref } from "./prefs";
 import { parseHash } from "./router";
 import { S, onPage, sameAddress, view } from "./state";
@@ -46,9 +46,31 @@ function tileFor(a: AlbumPage["album"], it: Item) {
     <img loading="lazy" decoding="async" src="${src}" alt=""${blur && S.selecting ? ' class="blurred"' : ""} onerror="this.parentNode.classList.add('nothumb');this.remove()">${it.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}${live ? `<span class="livebadge">LIVE</span>` : ""}</a>`;
 }
 
+/** The page of a smart album that can't be opened: one kept with a day or a size the NAS can't read, from before it
+ *  refused those, answers every opening with the reason. Its name, the reason and the two buttons that are nowhere but
+ *  on an album's page: it could neither be put right nor be got rid of. */
+function unread(a: AlbumCard, why: string) {
+  // what Rename offers is this album's name, not the one of the album that was open before
+  A.page = { album: { id: a.id, name: a.name, smart: {}, mine: a.mine, others_add: a.others_add, cover: a.cover, shared_by: a.shared_by }, items: [], total: 0, shared_with: [] };
+  A.shown = 0;
+  view().innerHTML = `<div class="toolbar"><a href="#/albums"><button class="sm ghost">${icon("back")} Albums</button></a><h2 style="margin:0">${esc(a.name)}</h2>
+      <span class="muted small">Smart album${a.shared_by ? ` · shared by ${esc(a.shared_by)}` : ""}</span>
+      ${a.mine ? `<span class="right row"><button class="sm" data-act="albumRename" data-id="${a.id}">Rename</button><button class="sm ghost" data-act="albumDelete" data-id="${a.id}">Delete album</button></span>` : ""}</div>
+    <div class="empty">This smart album can't be opened: ${esc(why)}.<br>
+      ${a.mine ? "Delete it and make it again: search for what the album should hold, then choose Save as smart album." : `Only ${esc(a.shared_by ?? "whoever made it")} can delete it and make it again.`}</div>`;
+}
+
 async function viewAlbum(id: number, more = false) {
   const here = onPage("albums"), off = more ? A.shown : 0;
-  const d = await api<AlbumPage>(`/api/albums/${id}?offset=${off}&limit=200`);
+  let d: AlbumPage;
+  try { d = await api<AlbumPage>(`/api/albums/${id}?offset=${off}&limit=200`); }
+  catch (e) {
+    // The list of albums doesn't run their searches: a smart album that is on it, and can't be opened, gets a page from there
+    const a = more ? undefined : (await api<AlbumCard[]>("/api/albums").catch(() => [])).find(x => x.id === id && x.smart);
+    if (!a) throw e;
+    if (here()) unread(a, errText(e));
+    return;
+  }
   if (!here()) return;
   if (!more) { A.page = d; A.shown = 0; } else if (A.page) A.page.items.push(...d.items);
   A.shown += d.items.length;
