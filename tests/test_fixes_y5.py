@@ -142,8 +142,8 @@ def test_the_binder_replaces_the_copies_it_wrote_and_nobody_elses(bd):
 
 def test_a_document_taken_out_of_the_binder_leaves_its_folder_for_the_trash(bd):
     """The copy of a document that's no longer in the binder mustn't stay in the folder that gets shared. It was
-    deleted with the folder; it goes to the Trash now, where it can be put back from. And it stays where it is when
-    the document itself isn't on the NAS any more: it may be the last copy there is."""
+    deleted with the folder; it goes to the Trash now, where it can be put back from. And it stays where it is while
+    the document itself can't be found (the drive it's on is unplugged, say): it may be the last copy there is."""
     ids = {name: _file(f"Papers/{name}.pdf", f"%PDF the {name}".encode()) for name in ("will", "deed", "car title")}
     entries = {name: _entry(bd, "wishes" if name == "will" else "places", name, i) for name, i in ids.items()}
     assert _saved(bd)[0] == 3
@@ -157,7 +157,7 @@ def test_a_document_taken_out_of_the_binder_leaves_its_folder_for_the_trash(bd):
     assert _read(went) == b"%PDF the deed" and _rows("SELECT from_path, to_path FROM moves") == [{"from_path": gone, "to_path": went}]
     assert [(e["path"], e["from"]) for e in _ok(bd.get("/api/trash"))["items"]] == [(went, gone)]
     said = [a["detail"] for a in _ok(bd.get("/api/activity"))["rows"] if a["detail"].startswith("Saved the emergency binder")]
-    assert said[0] == "Saved the emergency binder with 1 documents into Emergency binder/. 1 copy of documents that aren't in it any more went to the Trash"
+    assert said[0] == "Saved the emergency binder with 1 document into Emergency binder/. 1 earlier copy went to the Trash"
     # put back from there it's somebody's own file, and the next save leaves it alone
     assert _ok(bd.post("/api/trash/restore", json={"paths": [went]}))["paths"] == [gone]
     assert _saved(bd)[0] == 1 and _read(gone) == b"%PDF the deed" and _tree("_to_delete") == []
@@ -165,6 +165,91 @@ def test_a_document_taken_out_of_the_binder_leaves_its_folder_for_the_trash(bd):
     _ok(bd.post("/api/locked", json={"path": BINDER}))
     _ok(bd.delete(f"/api/binder/{entries['will']}"))
     assert _saved(bd)[0] == 0 and _read(f"{COPIES}/Wishes - will.pdf") == b"%PDF the will" and _tree("_to_delete") == []
+
+
+@pytest.mark.parametrize("old, new, deleted", [("Papers/will.pdf", "Papers/will.pdf", True), ("Papers/will.pdf", "Papers/will 2026.pdf", True),
+                                               ("Papers/will.pdf", "New/will.pdf", False)], ids=["of the same name", "of another name", "the old one kept"])
+def test_the_old_will_leaves_the_binders_folder_when_a_new_one_takes_its_place(bd, old, new, deleted):
+    """The old will is deleted in Browse, a new one is uploaded and "The will" linked to that. The old one's copy stayed
+    in the folder that gets shared, for good: beside the new one's, and with the plain name when both are called will.pdf."""
+    was = _file(old, b"%PDF the old will")
+    entry = _entry(bd, "wishes", "The will", was)
+    assert _saved(bd)[0] == 1
+    if deleted:
+        _ok(bd.post("/api/fs/trash", json={"item_ids": [was]}))
+    now = _file(new, b"%PDF the will of 2026")
+    _ok(bd.put(f"/api/binder/{entry}", json={"item_id": now}))
+    copy = f"Wishes - {os.path.basename(new)}"
+    for again in range(2):
+        n, page = _saved(bd)
+        assert n == 1 and _tree(COPIES) == [copy] and _read(f"{COPIES}/{copy}") == b"%PDF the will of 2026" and f'href="Documents/{copy}"' in page
+        assert _read("_to_delete/Emergency binder/Documents/Wishes - will.pdf") == b"%PDF the old will"
+
+
+def test_a_document_that_was_renamed_has_one_copy_that_opens(bd):
+    """To a Mac's disk, and to a TrueNAS dataset made for Windows shares, will.pdf and Will.pdf are one file. With the
+    document's name changed to that, the save wrote its copy anew and then put it in the Trash, for the old name's: the
+    page opened nothing."""
+    will = _file("Papers/will.pdf", b"%PDF the will")
+    _entry(bd, "wishes", "The will", will)
+    assert _saved(bd)[0] == 1
+
+    def renamed(was, name):
+        os.rename(_full(f"Papers/{was}"), _full(f"Papers/{name}"))
+        _rows("UPDATE items SET path = %s, name = %s WHERE id = %s RETURNING id", f"Papers/{name}", name, will)
+    renamed("will.pdf", "Will.pdf")
+    for changed in (None, b"%PDF the will, with a codicil"):
+        if changed:
+            _write("Papers/Will.pdf", changed, LONG_AGO + 86400)
+        n, page = _saved(bd)
+        assert n == 1 and _tree(COPIES) == ["Wishes - will.pdf"] and 'href="Documents/Wishes - will.pdf"' in page
+        assert _read(f"{COPIES}/Wishes - will.pdf") == (changed or b"%PDF the will")
+    assert _tree("_to_delete") == []
+    # and a new name is a new copy, with the old one's out of the way
+    renamed("Will.pdf", "Last will and testament.pdf")
+    n, page = _saved(bd)
+    assert n == 1 and _tree(COPIES) == ["Wishes - Last will and testament.pdf"] and 'href="Documents/Wishes - Last will and testament.pdf"' in page
+    assert _tree("_to_delete") == ["Emergency binder/Documents/Wishes - will.pdf"]
+
+
+def test_a_document_that_is_in_the_binders_own_folder_stays_there(bd):
+    """The entry is linked to the binder's own copy, which a search finds as well as the document. As the copy of a
+    document that's not in the binder any more it would go to the Trash, and the binder would lose what it's linked to."""
+    will = _file("Papers/will.pdf", b"%PDF the will")
+    entry = _entry(bd, "wishes", "The will", will)
+    assert _saved(bd)[0] == 1
+    copy = _file(f"{COPIES}/Wishes - will.pdf", b"%PDF the will")            # as the scan after that save lists it
+    _ok(bd.put(f"/api/binder/{entry}", json={"item_id": copy}))
+    for again in range(2):
+        n, page = _saved(bd)
+        assert n == 1 and _read(f"{COPIES}/Wishes - will.pdf") == b"%PDF the will" and _tree("_to_delete") == []
+        assert _rows("SELECT path FROM items WHERE id = %s", copy) == [{"path": f"{COPIES}/Wishes - will.pdf"}]
+        assert 'href="Documents/Wishes - Wishes - will.pdf"' in page and _read(f"{COPIES}/Wishes - Wishes - will.pdf") == b"%PDF the will"
+
+
+def test_a_second_click_on_save_waits_for_the_first(bd, monkeypatch):
+    """Two saves at the same moment wrote every copy twice, the second with a number, and the binder knew of one of them:
+    the other stayed. Or one of them ended in a server error, its page taken away by the other."""
+    from addon_binder import binder
+    for name in ("will", "deed", "car title"):
+        _entry(bd, "places", name, _file(f"Papers/{name}.pdf", f"%PDF the {name}".encode()))
+    real, saving, together, said = binder.gather, [], [], []
+
+    def slow(c):
+        saving.append(1)
+        time.sleep(0.3)                 # long enough for the other one to come in, if it may
+        together.append(len(saving))
+        d = real(c)
+        saving.pop()
+        return d
+    monkeypatch.setattr(binder, "gather", slow)
+    clicks = [threading.Thread(target=lambda: said.append(bd.post("/api/binder/save").json())) for _ in range(2)]
+    for t in clicks:
+        t.start()
+    for t in clicks:
+        t.join()
+    assert together == [1, 1] and said == [{"ok": True, "folder": BINDER, "documents": 3}] * 2
+    assert _tree(COPIES) == ["Where things are - car title.pdf", "Where things are - deed.pdf", "Where things are - will.pdf"]
 
 
 def test_what_an_earlier_binder_left_in_its_folder_is_sorted_out_once(bd):
@@ -193,6 +278,40 @@ def test_what_an_earlier_binder_left_in_its_folder_is_sorted_out_once(bd):
     # from then on it goes by its list
     _write("Papers/will.pdf", b"%PDF the will, changed", LONG_AGO + 86400)
     assert _saved(bd)[0] == 3 and _read(f"{COPIES}/Wishes - will.pdf") == b"%PDF the will, changed" and len(_tree(COPIES)) == 5
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["every document is there", "one can't be found"])
+def test_a_document_that_changed_since_an_earlier_binder_was_saved(bd, found):
+    """A binder saved before the list was kept, and since then one of its documents has changed, one has another name and
+    one was taken out. What the page of that save opens and nobody has touched since is the binder's own: it goes to
+    the Trash, and doesn't stay for good beside the fresh copy, with the plain name. Unless a document of the binder
+    can't be found: any of them may be the last copy of that."""
+    names = ("what to do.txt", "claim form.pdf", "deed & map.pdf", "accounts.txt")
+    ids = {name: _file(f"Papers/{name}", f"{name}, as it was".encode()) for name in names}
+    entries = {name: _entry(bd, "other", name, i) for name, i in ids.items()}
+    _entry(bd, "other", "The boat", _file("USB drive/boat.txt", b"the boat"))
+    assert _saved(bd)[0] == 5
+    _rows("DELETE FROM state WHERE key = 'binder_copies' RETURNING key")
+    time.sleep(0.02)
+    _write(f"{COPIES}/Anything else - claim form.pdf", b"filled in")
+    for name in names:
+        _write(f"Papers/{name}", f"{name}, as it is now".encode(), LONG_AGO + 86400)
+    os.rename(_full("Papers/deed & map.pdf"), _full("Papers/deed.pdf"))
+    _rows("UPDATE items SET path = 'Papers/deed.pdf', name = 'deed.pdf' WHERE id = %s RETURNING id", ids["deed & map.pdf"])
+    _ok(bd.delete(f"/api/binder/{entries['accounts.txt']}"))
+    if not found:
+        os.rename(_full("USB drive"), _full("USB drive, unplugged"))
+    n, page = _saved(bd)
+    here = {name: _read(f"{COPIES}/{name}").decode() for name in _tree(COPIES)}
+    fresh = {"boat.txt": "the boat", "claim form.pdf": "filled in", "claim form (2).pdf": "claim form.pdf, as it is now", "deed.pdf": "deed & map.pdf, as it is now"}
+    if found:
+        assert n == 4 and here == {f"Anything else - {k}": v for k, v in {**fresh, "what to do.txt": "what to do.txt, as it is now"}.items()}
+        assert 'href="Documents/Anything else - what to do.txt"' in page
+        assert _tree("_to_delete/Emergency binder/Documents") == [f"Anything else - {k}" for k in ("accounts.txt", "deed & map.pdf", "what to do.txt")]
+    else:
+        assert n == 3 and here == {f"Anything else - {k}": v for k, v in {**fresh, "what to do (2).txt": "what to do.txt, as it is now", **{
+            k: f"{k}, as it was" for k in ("what to do.txt", "deed & map.pdf", "accounts.txt")}}.items()}
+        assert _tree("_to_delete") == []
 
 
 def test_two_documents_of_one_name_each_get_their_copy(bd):
