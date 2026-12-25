@@ -286,7 +286,8 @@ def test_starting_another_file_keeps_the_place_in_the_one_playing():
     # over the place it was left at
     loaded = _between(js, 'addEventListener("loadedmetadata"', "\n    });")
     ask = loaded.index("/api/music/position/")
-    assert loaded.rfind("p.long = false;", 0, ask) > loaded.index("p.long = p.book || ") and ".finally(() => { p.long = true; })" in loaded[ask:]
+    assert loaded.rfind("p.long = false;", 0, ask) > loaded.index("p.long = p.book || ")
+    assert "}`).then(r => { p.long = true; " in loaded[ask:] and "finally" not in loaded               # nor when it couldn't say
 
 
 def test_a_paused_books_place_isnt_told_again_when_the_player_is_left(cl):

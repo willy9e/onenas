@@ -139,8 +139,8 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
       p.long = p.book || isLong(p.cur, a0.duration);
       if (p.book) { if (p.resumeAt) a0.currentTime = p.resumeAt; p.resumeAt = null; a0.playbackRate = Number(ls("bookrate")) || 1; return; }
       if (p.long && p.resumeAt == null && pref("music.resume")) {
-        p.long = false;            // no place to keep until the NAS has said where it was left: 0:00 would go over that
-        api<{ position: number }>(`/api/music/position/${p.cur.id}`).then(r => { if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {}).finally(() => { p.long = true; });
+        p.long = false;            // no place to keep until the NAS has said where it was left: 0:00 would go over that, also when it couldn't say
+        api<{ position: number }>(`/api/music/position/${p.cur.id}`).then(r => { p.long = true; if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {});
       } else if (p.resumeAt) a0.currentTime = p.resumeAt;
       p.resumeAt = null;
     });
