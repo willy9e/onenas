@@ -1153,8 +1153,8 @@ def test_folders_that_changed_places_told_twice_before_their_files_are_here_chan
     # anything else is taken at its word as before, and so a wrong telling can be put right
     assert tell(**{"from": "P2", "to": "P3"}).status_code == 200 and set(_index()) == {"P3/a.txt", "P3/c.txt", "P1/b.txt"}
     assert tell(**{"from": "P3", "to": "P2"}).status_code == 200 and _index() == right
-    # only the last telling is remembered, and only until "They're here"
-    assert tell(pairs=swap).status_code == 200 and tell(pairs=swap).status_code == 409
+    # it's remembered until "They're here"
+    assert tell(pairs=swap).status_code == 409 and _index() == right
     assert own.post("/api/move/ready", json={"anyway": True}).json() == {"ok": True}
     with db.connect() as c:
         assert db.get_state(c, "move_told") is None
@@ -1188,6 +1188,37 @@ def test_two_folders_said_by_mistake_to_have_changed_places_can_be_put_right(own
     assert again("P2", "P3") == 200
     was = _index()
     assert set(was) == {"P2/x.txt", "P3/x.txt"} and again("P2", "P3") == 409 and _index() == was
+
+
+def test_folders_that_changed_places_told_again_among_others_change_once(own):
+    """Until their files are here the page shows the two as "not found" still, as before anything was said. So they're told once
+    more with another folder that isn't there either, or after that one was: that changed them back too."""
+    files = ("P1/a.txt", "one"), ("P2/b.txt", "two"), ("Music/m.txt", "song"), ("Books/k.txt", "book")
+    _restored(*files)
+    for d in ("P1", "P2", "P3", "Audio", "Shelf"):
+        os.makedirs(_full(d))
+
+    def tell(**pairs):
+        r = own.post("/api/move/folder", json={"pairs": [{"from": a, "to": b} for a, b in pairs.items()]})
+        assert r.status_code == 200 or r.status_code == 409 and "You've said already that P" in r.json()["detail"], r.text
+        return r.status_code
+    swap = {"P1": "P2", "P2": "P1"}
+    assert tell(**swap) == 200
+    told = {"P2/a.txt", "P1/b.txt", "Music/m.txt", "Books/k.txt"}
+    assert tell(Music="Audio", **swap) == 409 and set(_index()) == told             # nothing of it is done, so none of it is lost either
+    assert tell(Music="Audio") == 200                                               # and what's new in it can be told by itself
+    assert tell(**swap) == 409 and tell(**swap, Books="Shelf") == 409
+    assert set(_index()) == {"P2/a.txt", "P1/b.txt", "Audio/m.txt", "Books/k.txt"}
+    # a chain of new names is the same: what has come to P2 would go along to P3
+    _restored(*files)
+    chain = {"P1": "P2", "P2": "P3"}
+    assert tell(**chain) == 200 and tell(**chain, Music="Audio") == 409 and set(_index()) == {"P2/a.txt", "P3/b.txt", "Music/m.txt", "Books/k.txt"}
+    # The two that never changed places are put right by the same words, once their files are here: in company too, also of one
+    # whose files are still on their way
+    _restored(*files)
+    assert tell(**swap) == 200
+    _write("P1/a.txt", b"one"); _write("P2/b.txt", b"two")
+    assert tell(Music="Audio", **swap) == 200 and set(_index()) == {"P1/a.txt", "P2/b.txt", "Audio/m.txt", "Books/k.txt"}
 
 
 def test_a_backup_put_back_remembers_nothing_said_about_its_folders(nas):

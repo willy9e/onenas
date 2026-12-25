@@ -36,7 +36,7 @@ log = logging.getLogger("onenas.movein")
 router = APIRouter()
 _tickets: dict[str, tuple[str, float]] = {}
 SAMPLE = 60
-TOLD = "move_told"          # the folders said last to be somewhere else here (folder(), below), until the files are said to be here
+TOLD = "move_told"          # the folders said to be somewhere else here (folder(), below), until the files are said to be here
 
 
 def _p(name: str) -> str:
@@ -413,22 +413,26 @@ def folder(request: Request, body: dict = Body(...)):
                 moves.append(then > there)
                 if there > then and (old in taken or there * 2 >= len(got)):
                     raise HTTPException(409, f"On this NAS more of the files of {old} are in {old} than in {new}, so nothing was changed. You may have said already where your folders are now: look at the list again.")
-            # While the files are still being copied here, nothing on the disk says any of that. So the last telling is
-            # kept, with some of the files it moved, until "They're here": the very same folders told again while those
-            # files are still where it put them is that telling a second time. (Anything else is taken at its word, so
-            # a wrong one can be put right. When two folders never changed places, it's the same words that put that
-            # right: they count as soon as the files on the disk bear them out, for each of the folders.)
+            # While the files are still being copied here, nothing on the disk says any of that, and the pages show those
+            # folders as they did before it was told. So what's told is kept, with some of the files it moved, until "They're
+            # here": the very same folders told again while those files are still where that put them is the same telling a
+            # second time. So are folders that changed places, or a chain of new names, when they're told again among others,
+            # or after others were. (Anything else is taken at its word, so a wrong one can be put right. When two folders
+            # never changed places, it's the same words that put that right: they count as soon as the files on the disk bear
+            # them out, for each of the folders.)
             try:
-                last = [(str(old), str(new), [int(i) for i in some]) for old, new, some in json.loads(db.get_state(c, TOLD) or "[]")]
+                told = {(str(old), str(new)): [int(i) for i in some] for old, new, some in json.loads(db.get_state(c, TOLD) or "[]")}
             except (ValueError, TypeError):
-                last = []
-            if not all(moves) and sorted((old, new) for old, new, _ in last) == sorted(pairs):
-                for old, new, some in last:
-                    if c.execute("SELECT 1 FROM items WHERE id = ANY(%s) AND path LIKE %s LIMIT 1", (some, files._like(new) + "/%")).fetchone():
-                        raise HTTPException(409, f"You've said already that {old} is now {new}, so nothing was changed. Look at the list again.")
-            moved = [[old, new, [r["id"] for r in c.execute("SELECT id FROM items WHERE path LIKE %s ORDER BY id LIMIT 20", (files._like(old) + "/%",))]]
-                     for old, new in pairs]
-            db.set_state(c, TOLD, json.dumps(moved))
+                told = {}
+            done = [pair for pair, some in told.items() if pair in pairs
+                    and c.execute("SELECT 1 FROM items WHERE id = ANY(%s) AND path LIKE %s LIMIT 1", (some, files._like(pair[1]) + "/%")).fetchone()]
+            just_now = set(list(told)[-len(pairs):]) == set(pairs)          # the last ones told are at the end
+            if (just_now or any(old in taken for old, _ in done)) and not all(moves[pairs.index(pair)] for pair in done):
+                raise HTTPException(409, f"You've said already that {done[0][0]} is now {done[0][1]}, so nothing was changed. Look at the list again.")
+            for old, new in pairs:
+                told.pop((old, new), None)
+                told[old, new] = [r["id"] for r in c.execute("SELECT id FROM items WHERE path LIKE %s ORDER BY id LIMIT 20", (files._like(old) + "/%",))]
+            db.set_state(c, TOLD, json.dumps([[old, new, some] for (old, new), some in told.items()]))
             # A folder that another one moves into leaves first, for a place no file has. Told one after
             # the other, "Photos is now Pictures" put both folders' files under Pictures, and "Pictures is
             # now Old pictures" then took them all along: one folder's tags were gone after the scan.
