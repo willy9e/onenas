@@ -165,8 +165,15 @@ def _guard(conn, rel):
 def _into(conn, folder: str) -> str:
     """The real path of a folder that files are to come into by themselves: a phone's, an upload link's, a scan's. It
     may still have to be made. Whether the account may have that folder is for the caller to look at (_abs does)."""
+    from . import storage
     inside = posixpath.join(folder, "x")
     _not_ours(inside)
+    # Nor one of the NAS's own (its recycle bin, which it empties by itself). One that's only left out in Settings takes
+    # them: an app's folder that everything a phone sends is for. The index leaves them out there (_scans_keep)
+    vols = {d["name"] for d in storage.configured(conn)}
+    for parts in (folder.split("/"), _leads(folder).split("/")):
+        if any(scanner.system_here("/".join(parts[:n]), p, vols) for n, p in enumerate(parts)):
+            raise HTTPException(400, "The NAS keeps that folder for itself")
     _guard(conn, inside)
     full = there = os.path.normpath(os.path.join(_root(), _leads(folder)))
     if not full.startswith(_root() + os.sep):

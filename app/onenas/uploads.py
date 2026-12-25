@@ -185,7 +185,8 @@ async def receive(token: str, request: Request, name: str = Query(...), who: str
                     organize.match_owner(tmp, full)
                     dest = organize.place(tmp, os.path.join(full, fname))
                     rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
-                    scanner.index_one(c, rel)
+                    if files._scans_keep(c, rel):
+                        scanner.index_one(c, rel)
                     _tell(c, link, who.strip())
                     return rel
             rel = await pool(finish)

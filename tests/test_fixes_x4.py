@@ -561,6 +561,39 @@ def test_neither_an_upload_link_nor_a_scan_nor_browse_puts_anything_there(cl, mo
     assert {bad: _names(bad) for bad in OURS} == inside and cl.get(f"/api/items/{doc}").json()["path"] == "In/a.txt"
 
 
+def test_nor_into_a_folder_of_the_nas_itself(cl, monkeypatch, tmp_path_factory):
+    """A NAS's own recycle bin, which it empties by itself, or lost+found was taken as well: what came was on every list
+    until the next scan, and then on none."""
+    from onenas import config, db, scanner
+    said = (400, {"detail": "The NAS keeps that folder for itself"})
+    _set("INSERT INTO state (key, value) VALUES ('drives', %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", '[{"name": "USB", "path": "/volume2/USB"}]')
+    link, phone, page = _link(cl), _phone(cl), _page(cl, monkeypatch, tmp_path_factory)
+    for bad in ("@Recycle", "#recycle", "In/$RECYCLE.BIN/Phone", "lost+found", "@appdata/x", "USB/@kvm", "Way/lost+found"):
+        os.makedirs(_full(bad), exist_ok=True)
+        if bad == "Way/lost+found":
+            os.symlink(_full(bad), _full("In/Way"))
+            bad = "In/Way"
+        for r in (cl.post("/api/phone", json={"name": "p", "folder": bad}), cl.post("/api/upload-links", json={"folder": bad}),
+                  cl.post("/api/capture/save", json={"pages": [page], "name": "Lease", "folder": bad})):
+            assert (r.status_code, r.json()) == said, bad
+        _moved_there(bad)
+        for r in (_anon().post("/api/send", params={"name": "a.jpg"}, content=JPEG, headers=phone), _anon().put(link, params={"name": "a.jpg"}, content=JPEG)):
+            assert (r.status_code, r.json()) == said, bad
+        assert _names(bad) == []
+    # Folders that are only left out (docker, with an app in it that takes what comes; one named in Settings) do take
+    # files. They're on no list, neither now nor after a scan. One like the NAS's own, but not at the top, is anybody's.
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["Backups"])
+    for good, listed in (("docker/paperless/consume", []), ("Backups/Phone", []), ("In/@kvm", ["In/@kvm/a.jpg", "In/@kvm/b.jpg"])):
+        os.makedirs(_full(good))
+        assert _anon().post("/api/send", params={"name": "a.jpg"}, content=JPEG, headers=_phone(cl, good)).status_code == 200
+        assert _anon().put(_link(cl, good), params={"name": "b.jpg"}, content=JPEG + b"b").status_code == 200
+        assert _names(good) == ["a.jpg", "b.jpg"]
+        for _ in range(2):
+            with db.connect() as c:
+                assert [r["path"] for r in c.execute("SELECT path FROM items WHERE path LIKE %s ORDER BY path", (good + "/%",))] == listed, good
+                scanner.scan(c)
+
+
 def test_somebody_called_what_a_file_there_is_called_can_still_send(cl):
     """An upload link that asks for a name puts each person's files into a folder of that name. A file called Ann in the
     link's folder made every file Ann sent a server error."""

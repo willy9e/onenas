@@ -297,7 +297,8 @@ async def send(request: Request, name: str = ""):
                     _remember(dest, size, mtime, whole.hexdigest())
             rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
             with db.connect() as c:
-                scanner.index_one(c, rel)       # the earlier try's file as well: it may have been cut off before this
+                if files._scans_keep(c, rel):
+                    scanner.index_one(c, rel)       # the earlier try's file as well: it may have been cut off before this
                 c.execute("UPDATE device_keys SET last_used = now(), files = files + %s WHERE id = %s", (0 if again else 1, d["id"]))
             return rel, again
         rel, again = await pool(finish)
