@@ -594,6 +594,84 @@ def test_nothing_is_moved_onto_a_drive_that_isnt_there(nas, monkeypatch):
     assert [_at(f"{DISK}/{p}.jpg") for p in ("trashed", "moved", "x", "Box/a")] == [ids["trashed"], ids["moved"], x, box]
 
 
+def test_its_pulled_out_right_before_a_file_goes_to_it(nas, monkeypatch):
+    """OneNAS had just seen that it's there. The file was copied into the folder underneath then, and the original went."""
+    from onenas import organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    x, box = _known("C/x.jpg"), _known("C/Box/a.jpg")
+    known = {i: _about(i) for i in (x, box)}
+    go, away = organize._go, []
+    for body in ({"item_ids": [x], "to": f"{DISK}/Deep/er"}, {"folders": ["C/Box"], "to": f"{DISK}/Deep/er"}):
+        os.makedirs(_full(f"{DISK}/Deep/er"), exist_ok=True)
+        with monkeypatch.context() as m:
+            m.setattr(organize, "_go", lambda *a: (away.append(_pull_out()), go(*a))[1])
+            r = nas.post("/api/fs/move", json=body).json()
+        assert r["moved"] == 0 and "The drive it goes to isn't connected right now" in r["errors"][0], r
+        assert _back(away.pop()) == []
+    _settle(monkeypatch)
+    assert (_at("C/x.jpg"), _at("C/Box/a.jpg")) == (x, box) and {i: _about(i) for i in known} == known
+
+
+@pytest.mark.parametrize("act", ["the folder trashed", "moved", "renamed", "a file trashed", "a file moved", "a file renamed"])
+def test_whats_under_a_drive_isnt_taken_for_whats_on_it(nas, monkeypatch, act):
+    """While it isn't connected a phone goes on sending pictures: they're in a folder of the same name, on the NAS itself. Whoever moved that
+    folder then, or put it into the Trash, took along what's known about all the files on the drive, and when that was back they were new ones."""
+    ids = {n: _known(f"{DISK}/Phone/{n}.jpg") for n in "ab"}
+    known = {i: _about(i) for i in ids.values()}
+    os.makedirs(_full("C/To"))
+    away = _pull_out(["Phone/a.jpg", "Phone/new.jpg"])
+    folder, a = f"{DISK}/Phone", ids["a"]
+    url, body = {"the folder trashed": ("trash", {"folders": [folder]}), "moved": ("move", {"folders": [folder], "to": "C/To"}),
+                 "renamed": ("rename", {"path": folder, "name": "Pictures"}), "a file trashed": ("trash", {"item_ids": [a]}),
+                 "a file moved": ("move", {"item_ids": [a], "to": "C/To"}), "a file renamed": ("rename", {"item_id": a, "name": "z.jpg"})}[act]
+    r = nas.post(f"/api/fs/{url}", json=body)
+    assert "The drive it's on isn't connected right now" in r.text, r.text
+    _settle(monkeypatch)
+    assert sorted(_back(away)) == ["Phone/a.jpg", "Phone/new.jpg"]
+    _settle(monkeypatch)
+    assert {n: _at(f"{folder}/{n}.jpg") for n in "ab"} == ids and {i: _about(i) for i in known} == known and _kept() == []
+
+
+def test_its_pulled_out_right_before_a_folder_goes_from_it(nas, monkeypatch):
+    """As above, but OneNAS had just seen that it's there. What goes is what's underneath, and what's known about the files on the drive stays."""
+    from onenas import organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    ids = {n: _known(f"{DISK}/Phone/{n}.jpg") for n in "ab"}
+    known = {i: _about(i) for i in ids.values()}
+    os.makedirs(_full("C"))
+    go = organize._go
+    for url, body in (("move", {"folders": [f"{DISK}/Phone"], "to": "C"}), ("trash", {"folders": [f"{DISK}/Phone"]})):
+        away = []
+        with monkeypatch.context() as m:
+            m.setattr(organize, "_go", lambda *a: (away.append(_pull_out(["Phone/new.jpg"])), go(*a))[1])
+            nas.post(f"/api/fs/{url}", json=body)
+        _settle(monkeypatch)
+        assert _back(away[0]) == []
+        _settle(monkeypatch)
+        assert {n: _at(f"{DISK}/Phone/{n}.jpg") for n in "ab"} == ids and {i: _about(i) for i in known} == known and _kept() == []
+
+
+def test_its_pulled_out_as_a_scan_on_it_is_made_searchable(nas, monkeypatch):
+    """The original is in _originals already, on the NAS, and the searchable copy can't be saved. It went back to where it was then: to the folder
+    underneath, where nobody sees it once the drive is back. It waits for the drive."""
+    from onenas import db, intake, organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    i = _known(f"{DISK}/Scans/scan.pdf")
+    known, holds = _about(i), open(_full(f"{DISK}/Scans/scan.pdf"), "rb").read()
+    away = []
+
+    def pulled(*a):
+        away.append(_pull_out())
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    with monkeypatch.context() as m, db.connect() as c:
+        m.setattr(organize, "place", pulled)
+        assert intake.convert_item(c, {"id": i, "path": f"{DISK}/Scans/scan.pdf"}) is False
+        organize.recover(c)
+    assert _places()[0][holds] == [f"_originals/{DISK}/Scans/scan.pdf"] and _back(away[0]) == []
+    _settle(monkeypatch)
+    assert _places()[0][holds] == [f"{DISK}/Scans/scan.pdf"] and _at(f"{DISK}/Scans/scan.pdf") == i and _about(i)[1] == known[1]
+
+
 def test_a_new_drive_gets_its_first_file(nas, monkeypatch):
     """There's nothing on it, and that's how one that isn't connected looks. OneNAS knows of nothing on it either."""
     from onenas import db, storage
@@ -610,9 +688,33 @@ def test_a_new_drive_gets_its_first_file(nas, monkeypatch):
     assert (_at(f"{DISK}/x.jpg"), _at(f"{DISK}/Box/a.jpg")) == (x, box)
 
 
-def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch):
+def _pull_out(underneath=()):
+    """The other drive isn't connected any more, and OneNAS knows that. Where it was there's the empty folder that it leaves, or these
+    files are in it, which came there since. Gives where the drive is now."""
+    from onenas import db
+    away = _full(DISK) + "-away"
+    os.rename(_full(DISK), away)
+    os.makedirs(_full(DISK))
+    for rel in underneath:
+        _write(f"{DISK}/{rel}", b"new")
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": DISK}]))
+    return away
+
+
+def _back(away):
+    """Connected again. What was put into the folder underneath meanwhile, which nobody sees now."""
+    under = [os.path.relpath(os.path.join(d, n), _full(DISK)) for d, _, names in os.walk(_full(DISK)) for n in names]
+    shutil.rmtree(_full(DISK))
+    os.rename(away, _full(DISK))
+    return under
+
+
+@pytest.mark.parametrize("says", ["EIO", "ENOENT"])
+def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch, says):
     """The files are where they were. What was copied by then is on that drive, hidden, and in the way of nobody but whoever wonders
-    what the drive is full of: it goes when the drive is back. Not what a move that's still going on is copying there."""
+    what the drive is full of: it goes when the drive is back. Not what a move that's still going on is copying there. (When the disk said
+    that the folder it was copying to isn't there, OneNAS made it once more, underneath, and copied all of it there.)"""
     from onenas import organize
     ids = _box("C/Box")
     known = {i: _about(i) for i in ids}
@@ -624,7 +726,8 @@ def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch):
         if len(n) == 2:
             os.rename(_full(DISK), away)
             os.makedirs(_full(DISK))
-            raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
+            if says == "EIO":
+                raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
         data(src, dst)
     monkeypatch.setattr(organize, "_copy_data", pulled_out)
     r = nas.post("/api/fs/move", json={"folders": ["C/Box"], "to": f"{DISK}/To"}).json()
