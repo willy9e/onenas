@@ -101,6 +101,33 @@ def test_approve_selected_goes_by_the_place_typed_for_each_file():
     assert press.count("alert(") == 1 and "suggested locations" not in press
 
 
+def test_a_rule_is_offered_for_the_folder_that_was_picked(cl):
+    """Picking Bills/2024 from the list and pressing "Make a rule" offered to file such files in Bills: the last part of what
+    was in the box was always taken for a file's name. Approve asks the NAS whether it's a folder, and so does this now."""
+    s = _suggest("X10/In/duke.pdf", "X10/Bills/Duke/2024-01 Duke.pdf", correspondent="Duke Energy")
+    os.makedirs(_full("X10/Bills/2024"))
+    offer = lambda to: cl.get(f"/api/suggestions/{s}/rule", params={"to": to})
+    for typed, folder in (("X10/Bills/2024", "X10/Bills/2024"), ("X10/Bills/2024/", "X10/Bills/2024"), ("X10/Bills/2024/duke.pdf", "X10/Bills/2024"),
+                          ("X10/Bills/New/", "X10/Bills/New"), ("X10/Bills/Duke/2024-01 Duke.pdf", "X10/Bills/Duke")):
+        r = offer(typed)
+        assert r.status_code == 200 and r.json()["folder"] == folder, (typed, r.json())
+        assert r.json()["describe"] == "files from Duke Energy"
+    assert offer(" ").status_code == 400 and offer(" ").json()["detail"] == "Pick a folder for the rule first"
+    # where Approve wouldn't put the file, a rule isn't offered to either, for the same reason
+    refused = cl.post(f"/api/suggestions/{s}/approve", json={"to_path": "_to_delete/duke.pdf"})
+    assert refused.status_code >= 400 and (offer("_to_delete/duke.pdf").status_code, offer("_to_delete/duke.pdf").json()) == (refused.status_code, refused.json())
+    # and what the iPhone app asks with is taken as before: the folder itself
+    assert cl.get(f"/api/suggestions/{s}/rule", params={"folder": "X10/Bills/2024"}).json()["folder"] == "X10/Bills/2024"
+
+
+def test_make_a_rule_asks_with_all_that_is_in_the_box():
+    js = _page("review.ts")
+    act = next(line for line in js.splitlines() if line.startswith("  rvRule:"))
+    assert re.search(r"rvRulePrompt\(id, \{ to: \$<HTMLInputElement>\(`\.rvto\[data-id=\"\$\{id\}\"\]`\)\.value \}", act) and ".replace(" not in act
+    # after Approve the file is where it is: its folder is known
+    assert "rvRulePrompt(id, { folder: dir(went) }, row, true)" in js
+
+
 # ---------------------------------------------------------------- Search: within one person's photos, and out of them again
 def _account(cl, name, role, **more):
     """Somebody else on this NAS, signed in."""

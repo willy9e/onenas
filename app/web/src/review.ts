@@ -90,11 +90,12 @@ export function rvWhy(s: QueueRow) {
     <span class="rvconf ${s.confidence < 0.7 ? "low" : ""}">${(s.confidence * 100).toFixed(0)}% sure</span></div>`;
 }
 
-// "Always file files like this in <folder>?" shown in place of a Review row
-export async function rvRulePrompt(id: string, folder: string, row: HTMLElement | null, done: boolean) {
+// "Always file files like this in <folder>?" shown in place of a Review row: the folder a file went to, or the one that
+// what's in its box (`to`) stands for, which may name a folder or a file in one: the NAS knows
+export async function rvRulePrompt(id: string, where: { folder: string } | { to: string }, row: HTMLElement | null, done: boolean) {
   if (!row) return;
   let p: { describe: string; folder: string; waiting: number };
-  try { p = await api<typeof p>(`/api/suggestions/${id}/rule?folder=${encodeURIComponent(folder)}`); }
+  try { p = await api<typeof p>(`/api/suggestions/${id}/rule?${new URLSearchParams(where)}`); }
   catch (e) { if (done) row.remove(); else toast(errText(e)); return; }
   row.classList.add("rvlearn"); if (done) row.dataset.done = "1";
   row.innerHTML = `<div class="grow">${done ? "<b>Moved.</b> " : ""}Always file <b>${esc(p.describe)}</b> in <b>${esc(p.folder)}</b>?
@@ -339,11 +340,11 @@ export const actions = {
       toast(v === "approve" ? "Moved" : "Rejected");
       // a corrected folder: offer to make it a rule, so the next ones go there by themselves
       const row = $maybe(`[data-sid="${id}"]`);
-      if (v === "approve" && dir(went) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, dir(went), row, true);
+      if (v === "approve" && dir(went) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, { folder: dir(went) }, row, true);
       else row?.remove();
     });
   },
-  rvRule: el => { const id = el.dataset.id ?? ""; return guard(() => rvRulePrompt(id, $<HTMLInputElement>(`.rvto[data-id="${id}"]`).value.replace(/\/?[^/]*$/, ""), $maybe(`[data-sid="${id}"]`), false)); },
+  rvRule: el => { const id = el.dataset.id ?? ""; return guard(() => rvRulePrompt(id, { to: $<HTMLInputElement>(`.rvto[data-id="${id}"]`).value }, $maybe(`[data-sid="${id}"]`), false)); },
   rvMakeRule: el => guard(async () => {
     const r = await api<{ id: number; name: string; retargeted: number }>(`/api/suggestions/${el.dataset.id}/rule`, { method: "POST", body: { folder: el.dataset.folder } });
     toast(`Rule made: ${r.name}.${r.retargeted ? ` ${r.retargeted.toLocaleString()} waiting now go there too.` : ""}`, 5000);

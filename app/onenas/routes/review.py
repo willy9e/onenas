@@ -223,8 +223,15 @@ def _rule_from(c, sid, folder):
 
 
 @router.get("/api/suggestions/{sid}/rule")
-def rule_preview(sid: int, folder: str | None = Query(None, max_length=500)):
+def rule_preview(sid: int, folder: str | None = Query(None, max_length=500), to: str | None = Query(None, max_length=4096)):
+    """What a rule that files files like this one into `folder` would be. Or `to`, all that is in Review's box: the
+    folder Approve would put the file in then, as only the NAS knows whether that names a folder or a file."""
     with conn() as c:
+        if to is not None:
+            try:
+                folder = posixpath.dirname(_destination(c, sid, to) or "")
+            except (organize.MoveError, OSError) as e:
+                raise HTTPException(409, str(e))
         rule, describe = _rule_from(c, sid, folder)
         where, params = rules.sql_where(rule)
         sc, sp = _seen(c)
