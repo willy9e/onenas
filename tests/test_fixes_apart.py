@@ -472,3 +472,18 @@ def test_no_spelling_is_offered_that_only_somebody_elses_files_have(cl):
         return [who.get("/api/search", params={"q": q}).json().get("corrected") for q in ("chrysanthemun", "thermostaat", "harbourslde")]
     assert offered(cl) == offered(_signin("Ann")) == ["chrysanthemum", "thermostat", "harbourside"]
     assert offered(_signin("Bob")) == [None, "thermostat", "harbourside"] and offered(_signin("Teen")) == [None, "thermostat", None]
+
+
+def test_a_file_beside_the_private_folders_isnt_listed_for_those_who_cant_open_it(cl):
+    """Users is where everybody's private folder is, and a file the owner puts there, beside them, can't be opened by the
+    others. But Search and Browse listed it for them, with the words in it."""
+    _account(cl, "Bob")
+    bob = _signin("Bob")
+    note, own = _file("Users/who gets what.txt", text_content="the silver goes to Ann"), _file("Users/Bob/polish.txt", text_content="for the silver")
+
+    def listed(who):
+        found = who.get("/api/search", params={"q": "silver"}).json()
+        facets = who.get("/api/facets", params={"q": "silver"}).json()["category"]
+        return sorted(r["id"] for r in found["results"]), found["total"], [x["n"] for x in facets], [f["id"] for f in who.get("/api/browse", params={"path": "Users"}).json()["files"]]
+    assert bob.get(f"/api/items/{note}").status_code == 404 and bob.get(f"/api/items/{own}").status_code == 200
+    assert listed(bob) == ([own], 1, [1], []) and listed(cl) == ([note, own], 2, [2], [note])

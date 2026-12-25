@@ -264,7 +264,7 @@ def scope_sql(col="path", u=None):
         args += [_esc(x) + "/%" for x in f]
     sh = shared_with(u)
     sql += f" AND (NOT ({col} LIKE %s AND {col} NOT LIKE %s)" + "".join(f" OR {col} LIKE %s" for _ in sh) + ")"
-    args += [_esc(config.HOMES_FOLDER) + "/%/%", _esc(home_of(u) or "") + "/%"] + [_esc(x) + "/%" for x in sh]
+    args += [_esc(config.HOMES_FOLDER) + "/_%", _esc(home_of(u) or "") + "/%"] + [_esc(x) + "/%" for x in sh]
     return sql, args
 
 

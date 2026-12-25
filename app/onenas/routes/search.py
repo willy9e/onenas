@@ -311,11 +311,12 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
     with conn() as c:
         folders = _subfolders(c, start, like)
         from .. import sensitive
+        sc, sp = accounts.scope_sql()
         files = c.execute(
             f"""SELECT {ITEM_COLS} FROM items
-                WHERE {PARENT} = %s{sensitive.sql()}
+                WHERE {PARENT} = %s{sensitive.sql()}{sc}
                 ORDER BY {order} LIMIT %s""",
-            (folder, BROWSE_MAX + 1)).fetchall()          # one more than it lists, to know whether there are more
+            (folder, *sp, BROWSE_MAX + 1)).fetchall()     # one more than it lists, to know whether there are more
         _live_pairs(c, files)
         lockd = locked.folders(c)
         leads = (folder, _leads(folder, lockd)) if folder else ()
