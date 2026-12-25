@@ -359,3 +359,32 @@ def test_a_private_folder_gets_its_own_name_and_no_other(nas, other, monkeypatch
         assert organize.recover(c) == 0
     _settle(monkeypatch)
     assert os.listdir(_full("Users")) == ["Anna"] and _at("Users/Anna/Letters/a.jpg") == i and _knows(i) == known
+
+
+# ---------------------------------------------------------------- the disk has it before the database does
+@pytest.mark.parametrize("kind", ["filed", "renamed", "folder_renamed", "folder_trashed", "folder_put_back", "undone"])
+def test_a_move_is_on_the_disk_before_its_told(nas, monkeypatch, kind):
+    """A disk writes down a new name when it gets round to it, up to half a minute later, and the database at once. After a power cut
+    in between, the file was where it had been, and OneNAS looked for it at its new place, and forgot it."""
+    from onenas import organize
+    way = KINDS[kind][0](nas, "K0", "")
+    written, open_, real = [], {}, {n: getattr(os, n) for n in ("open", "rename", "fsync")}
+
+    def opens(path, *a, **k):
+        fd = real["open"](path, *a, **k)
+        open_[fd] = path
+        return fd
+
+    def renames(a, b, *x, **k):
+        real["rename"](a, b, *x, **k)
+        written.extend(["renamed", os.path.dirname(a), os.path.dirname(b)])
+
+    def flushes(fd):
+        written[:] = [w for w in written if w != open_.get(fd)]
+        return real["fsync"](fd)
+    record, left = organize._record, []
+    monkeypatch.setattr(organize, "_record", lambda *a, **k: (left.append(list(written)), record(*a, **k))[1])
+    for n, f in (("open", opens), ("rename", renames), ("fsync", flushes)):
+        monkeypatch.setattr(os, n, f)
+    carry_out(way.do, nas)
+    assert left == [["renamed"]]

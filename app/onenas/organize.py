@@ -422,7 +422,12 @@ def _transfer(src: str, dst: str, tmp: str) -> None:
     more with every try. (But for a network drive that stops answering, and may have done it all the same: _left.)"""
     folder = os.path.isdir(src) and not os.path.islink(src)
     try:
-        return _rename(src, dst)
+        _rename(src, dst)
+        # On the disk before the database is told, which writes down at once what it's told. Some disks take half a minute:
+        # after a power cut in between, the file would be where it was, and OneNAS would look for it at its new place
+        for d in {os.path.dirname(src), os.path.dirname(dst)}:
+            _sync_dir(d)
+        return
     except OSError as e:
         if isinstance(e, PermissionError) and not folder:
             raise MoveError(e.strerror or str(e)) from e
