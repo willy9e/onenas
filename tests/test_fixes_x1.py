@@ -341,6 +341,23 @@ def test_with_puid_the_backups_belong_to_the_user_that_onenas_runs_as(tmp_path):
     assert (told["PUID"], told["PGID"]) == ("${PUID:-}", "${PGID:-}")
 
 
+def test_with_puid_what_an_older_version_said_can_be_read_after_an_update(tmp_path):
+    """It was root's alone, and only written anew by the next backup, or the next check, up to a month later: until then
+    the page said that no backup had been checked, also when the last check had failed."""
+    env, st = _env(tmp_path), tmp_path / "st"
+    st.mkdir()
+    said = [st / name for name in ("backup-status.json", "backup-verify.json", "restore-status.json")]
+    for f in said:
+        f.write_text('{"state":"failed","ok":false}')
+        f.chmod(0o600)
+    (st / "backup-last-day").write_text(time.strftime("%Y-%m-%d"))            # none is due
+    for _ in range(2):
+        subprocess.run(["sh", SCRIPT], env=env, check=True, capture_output=True, timeout=30)
+        assert {f.name: oct(f.stat().st_mode & 0o777) for f in said if f.exists()} == {f.name: "0o644" for f in said if f.exists()}
+        (st / "backup-verify.json").unlink(missing_ok=True)                   # and one that isn't there keeps nothing from the others
+        said[0].chmod(0o600)
+
+
 def test_why_it_failed_can_be_read_whatever_postgres_said(tmp_path, monkeypatch):
     """There was a tab in it, or its end began in the middle of a letter. The pages couldn't read the file then, and
     said nothing of a backup, a check (which sends an alert) or a restore that had failed."""

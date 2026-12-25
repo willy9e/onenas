@@ -271,6 +271,9 @@ alive() {
 
 cut_short
 hand_over "$OUT"/onenas-????-??-??_????.*       # those from before PUID was set
+# What an older version of this script has said was its own alone. It isn't said again before the next night, and for
+# the check that can be a month.
+chmod 644 "$ST/backup-status.json" "$ST/backup-verify.json" "$ST/restore-status.json" 2>/dev/null
 # A backup, a check or a restore can take longer than those three minutes, and each runs inside one turn
 # of the loop below. So a helper says it too, for as long as this script is there.
 if [ -z "$ONCE" ]; then
