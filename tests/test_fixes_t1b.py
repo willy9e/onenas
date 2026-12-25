@@ -722,14 +722,19 @@ def test_the_same_things_put_back_by_several_at_the_same_moment(cl, monkeypatch)
     assert (_at("T1/Box/a.jpg"), _at("T1/Box/b.jpg"), _at("T1/pic.jpg")) == (a, b, i) and {x: _knows(x) for x in before} == before
 
 
-def test_a_folder_with_a_locked_one_in_it_goes_to_the_trash_and_back(cl):
-    """The owner may delete one, and what's in the locked folder stays unknown on the way: nothing about it is kept, and it
-    isn't in the index when it's back, while the files beside it are as they were."""
+def test_a_folder_with_a_locked_one_in_it_goes_to_the_trash_and_back(cl, monkeypatch):
+    """Browse takes none along: the locked folder would be open where it lands. One that went in while it still did comes
+    back, and what's in the locked folder stays unknown on the way: nothing about it is kept, and it isn't in the index
+    when it's back, while the files beside it are as they were."""
+    from onenas import files
     a, _ = _known("T1/Box/a.jpg"), _known("T1/Box/Private/p.jpg")
     before = _knows(a)
     assert cl.post("/api/locked", json={"path": "T1/Box/Private"}).status_code == 200
+    assert cl.post("/api/fs/trash", json={"folders": ["T1/Box"]}).json() == {"trashed": 0, "errors": [f"T1/Box: {files.LOCKED_INSIDE}"]}
     for way in ("the Trash page", "Undo"):
-        _trash(cl, folders=["T1/Box"])
+        with monkeypatch.context() as m:
+            m.setattr(files, "_whole", lambda c, rel: None)
+            _trash(cl, folders=["T1/Box"])
         _scan()
         assert _kept() == ["_to_delete/T1/Box/a.jpg"] and os.path.isfile(_full("_to_delete/T1/Box/Private/p.jpg"))
         if way == "Undo":

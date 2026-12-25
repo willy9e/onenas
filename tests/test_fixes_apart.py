@@ -324,10 +324,13 @@ def test_somebody_in_private_photos_alone_isnt_changed_by_their_number(cl):
     was, bob, ann = people(), _signin("Bob"), _signin("Ann")
     assert tried(doc) == tried(987654) and {s for s, _ in tried(doc)} == {404}
     assert people() == was == ([(doc, "Dora Doctor", False, None), (group, None, False, None)], {hers: doc, his: group})
-    # who has the photo changes them as before, and so does Bob by a name he knows himself: a name is one person's on the whole NAS
+    # who has the photo changes them as before. Bob isn't told that somebody he doesn't know goes by the name he gives: they stay two
     assert ann.put(f"/api/people/{doc}", json={"name": "Dora D"}).status_code == cl.put(f"/api/people/{doc}", json={"name": "Dora"}).status_code == 200
-    assert bob.put(f"/api/people/{group}", json={"name": "dora"}).status_code == 409
-    assert bob.put(f"/api/people/{group}", json={"name": "dora", "merge": True}).json() == {"ok": True, "id": doc}
+    assert bob.put(f"/api/people/{group}", json={"name": "dora", "merge": True}).json() == {"ok": True}
+    assert people() == ([(doc, "Dora", False, None), (group, "dora", False, None)], {hers: doc, his: group})
+    # until somebody who sees both says that they're one
+    assert cl.put(f"/api/people/{group}", json={"name": "Dora"}).status_code == 409
+    assert cl.put(f"/api/people/{group}", json={"name": "Dora", "merge": True}).json() == {"ok": True, "id": doc}
     assert people() == ([(doc, "Dora", False, None)], {hers: doc, his: doc})
     assert [who.get(f"/api/people/{doc}").json()["total"] for who in (bob, ann, cl)] == [1, 2, 2]
     assert bob.put(f"/api/people/{doc}", json={"hidden": True}).status_code == 200           # in a photo of his now
@@ -515,7 +518,8 @@ def test_whats_left_to_look_through_is_counted_of_what_the_account_may_see(cl, m
 
 def test_the_list_of_rules_names_no_private_folder_that_one_goes_by(cl):
     """The rules may be read by every account. One that files into a folder that isn't there for the account was left out,
-    but not one for what is in such a folder, which has the folder's path for its pattern."""
+    but not one for what is in such a folder, which has the folder's path for its pattern. (With a slash in it, a rule for
+    "any" field means a folder too: no name of a file has one.)"""
     _account(cl, "Ann"), _account(cl, "Bob", "viewer")
     _file("Apart/IDs/passport.txt")
     by = [("path", "Users/Ann/Bills/"), ("path", "Apart/IDs/"), ("path", "Apart/Bills/"), ("path", "/Bills/"), ("any", "Users/Ann")]
@@ -525,7 +529,7 @@ def test_the_list_of_rules_names_no_private_folder_that_one_goes_by(cl):
 
     def told(who):
         return [(r["field"], r["pattern"]) for r in who.get("/api/rules").json()]
-    assert told(cl) == by and told(_signin("Ann")) == [by[0], *by[2:]] and told(_signin("Bob")) == by[2:]
+    assert told(cl) == by and told(_signin("Ann")) == [by[0], *by[2:]] and told(_signin("Bob")) == by[2:4]
 
 
 # ---------------------------------------------------------------- what stays apart
