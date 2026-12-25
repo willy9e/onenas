@@ -176,6 +176,7 @@ def test_a_rule_saved_before_with_such_a_folder_is_still_listed_and_can_be_chang
     assert rule["target_folder"] == "_to_delete/flyers"
     off = cl.put(f"/api/rules/{rid}", json={**rule, "enabled": False})
     assert off.status_code == 200 and off.json() == {**rule, "enabled": False}
+    assert cl.post("/api/rules/test", json=_rule("_to_delete/flyers")).json() == {"matched": 0, "sample": []}          # what its form asks as it opens
     assert cl.put(f"/api/rules/{rid}", json={**rule, "target_folder": "_originals/flyers"}).status_code == 400       # not to another one of them
     assert cl.put(f"/api/rules/{rid}", json={**rule, "target_folder": "Bills"}).json()["target_folder"] == "Bills"
     assert cl.put(f"/api/rules/{rid}", json={**rule, "target_folder": "_to_delete/flyers"}).status_code == 400       # and not back
@@ -313,8 +314,14 @@ def test_a_rule_from_before_its_folder_was_locked_is_still_listed_and_can_be_cha
         r = cl.put(f"/api/rules/{old['id']}", json={**old, "enabled": on})
         assert r.status_code == 200 and (r.json()["enabled"], r.json()["target_folder"]) == (on, "Vault/Inner")
     assert cl.put(f"/api/rules/{old['id']}", json={**old, "pattern": "water bill"}).status_code == 200
-    # it files nothing there, as before, and can be given a folder that isn't locked
     _file("In/water bill.pdf")
+    # its form says how many files it matches, as soon as it opens and while it's changed: what's sent is all of the
+    # rule, without its number
+    form = {**{k: v for k, v in old.items() if k not in ("id", "created_at")}, "priority": "100"}
+    assert cl.post("/api/rules/test", json={**form, "pattern": "water"}).json()["matched"] == 1
+    r = cl.post("/api/rules/test", json={**form, "target_folder": "Vault"})
+    assert (r.status_code, r.json()) == (400, {"detail": "That's in a locked folder"})                  # another locked one is still refused
+    # it files nothing there, as before, and can be given a folder that isn't locked
     assert cl.post(f"/api/rules/{old['id']}/apply").json() == {"matched": 1, "updated": 1, "suggested": 0}
     assert cl.put(f"/api/rules/{old['id']}", json={**old, "target_folder": "Bills"}).json()["target_folder"] == "Bills"
     assert cl.post(f"/api/rules/{old['id']}/apply").json()["suggested"] == 1

@@ -38,7 +38,7 @@ def _priority(v):
     return n
 
 
-def _rule_body(c, body, kept=""):        # kept: the folder it has already
+def _rule_body(c, body, kept=()):        # kept: the folder it has already
     said = str(body.get("target_folder") or "")
     r = {
         "name": (body.get("name") or "").strip()[:100] or "Untitled rule",
@@ -48,7 +48,7 @@ def _rule_body(c, body, kept=""):        # kept: the folder it has already
         "pattern": (body.get("pattern") or "").strip(),
         "set_category": body.get("set_category") or None,
         "add_tags": [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()],
-        "target_folder": organize.picked(said, (kept,)),
+        "target_folder": organize.picked(said, kept),
         "priority": _priority(body.get("priority")),
     }
     # "..", "../Bills": something was typed and nothing is left of it. Saved without a folder, and without a word, the
@@ -61,7 +61,7 @@ def _rule_body(c, body, kept=""):        # kept: the folder it has already
         rules.validate(r)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    if r["target_folder"] and r["target_folder"] != kept:
+    if r["target_folder"] and r["target_folder"] not in kept:
         check_folder(c, r["target_folder"])
     return r
 
@@ -133,7 +133,7 @@ def create_rule(body: dict = Body(...)):
 def update_rule(rid: int, body: dict = Body(...)):
     with conn() as c:
         had = c.execute("SELECT target_folder FROM rules WHERE id=%s", (rid,)).fetchone()
-        r = _rule_body(c, body, had["target_folder"] if had else "")
+        r = _rule_body(c, body, tuple((had or {}).values()))
         row = c.execute(
             f"UPDATE rules SET {', '.join(k + '=%s' for k in RULE_FIELDS)} WHERE id=%s RETURNING *",
             [*[r[k] for k in RULE_FIELDS], rid]).fetchone()
@@ -154,7 +154,10 @@ def delete_rule(rid: int):
 @router.post("/api/rules/test")
 def test_rule(body: dict = Body(...)):
     with conn() as c:
-        r = _rule_body(c, body)
+        # The form of a rule that's there counts too, as soon as it opens, and nobody says here which rule it is: the
+        # folders that rules have by now aren't refused, as on saving, or one whose folder has been locked since would
+        # show that sentence in place of what it matches
+        r = _rule_body(c, body, tuple(x["target_folder"] for x in c.execute("SELECT DISTINCT target_folder FROM rules WHERE target_folder IS NOT NULL")))
         where, params = rules.sql_where(r)
         try:
             with c.transaction():
