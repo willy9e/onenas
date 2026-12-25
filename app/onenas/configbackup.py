@@ -56,7 +56,7 @@ def gather(conn):
     secret = {k: v for k, v in rows.items() if k in sk and v not in (None, "")}
     rules = conn.execute("""SELECT name, enabled, field, match_type, pattern, set_category, add_tags, target_folder, priority
                             FROM rules ORDER BY priority, id""").fetchall()
-    saved = conn.execute("SELECT name, params FROM saved_searches ORDER BY id").fetchall()
+    saved = conn.execute("SELECT name, params, watch FROM saved_searches ORDER BY id").fetchall()        # watch: its bell
     props = conn.execute("SELECT name, address, folders, keywords FROM properties ORDER BY id").fetchall() \
         if _table(conn, "properties") else []          # the Rentals add-on's (when it has been added)
     pls = []
@@ -183,8 +183,9 @@ def _swapped(f, k, replace):
 
 def _by_name(conn, kind):
     """The numbers of what's here of a kind, by name. With Replace, what the file has too stays the one it is and only takes
-    on what the file says of it: a property's units, tenants and bank entries hang on its number, a saved search's bell is
-    in its row, and the file knows of none of those. Of two with one name, the first here is the first in the file."""
+    on what the file says of it: a property's units, tenants and bank entries hang on its number, where a saved search's
+    bell counts from is in its row, and the file knows of none of those. Of two with one name, the first here is the first
+    in the file."""
     out: dict[str, list[int]] = {}
     for r in conn.execute(f"SELECT id, name FROM {kind} ORDER BY id"):
         out.setdefault(r["name"].lower(), []).append(r["id"])
@@ -332,12 +333,17 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
             if not name or not isinstance(s.get("params"), dict) or (name.lower() in here and not swap):
                 continue
             look, same = Jsonb(s["params"]), here.get(name.lower())
-            if same:                                 # its bell stays on: from now on, when the file has it look for something else
-                conn.execute("""UPDATE saved_searches SET name = %s, params = %s,
-                                watch_last_id = CASE WHEN params = %s THEN watch_last_id ELSE (SELECT coalesce(max(id), 0) FROM items) END
-                                WHERE id = %s""", (name, look, look, same.pop(0)))
-            else:
-                conn.execute("INSERT INTO saved_searches (name, params) VALUES (%s, %s)", (name, look))
+            # The bell, as the file has it. A file from an older OneNAS says nothing of it: the bell of a search that's
+            # here stays as it is then, and a new one has none
+            bell = s["watch"] if isinstance(s.get("watch"), bool) else None
+            if same:                                 # a bell that's on stays on: from now on, when the file has it look for something else
+                conn.execute("""UPDATE saved_searches SET name = %s, params = %s, watch = coalesce(%s::boolean, watch),
+                                watch_last_id = CASE WHEN params = %s AND (watch OR NOT coalesce(%s::boolean, false)) THEN watch_last_id
+                                                     ELSE (SELECT coalesce(max(id), 0) FROM items) END
+                                WHERE id = %s""", (name, look, bell, look, bell, same.pop(0)))
+            else:                                    # one that comes with its bell on tells of files from now on, not of all that are here
+                conn.execute("""INSERT INTO saved_searches (name, params, watch, watch_last_id)
+                                VALUES (%s, %s, %s, CASE WHEN %s THEN (SELECT coalesce(max(id), 0) FROM items) END)""", (name, look, bool(bell), bool(bell)))
             n += 1
         if swap:
             conn.execute("DELETE FROM saved_searches WHERE id = ANY(%s)", ([i for left in here.values() for i in left],))

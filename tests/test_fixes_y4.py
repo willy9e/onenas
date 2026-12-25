@@ -1,0 +1,128 @@
+"""Faults found by reading and using it, each with the test that shows it: what a settings file carries and what it says
+when it can't be loaded, Settings' addresses and folders, settings after a restore, alerts that no place took, the
+test of the places for alerts, automations beside Review, watched searches, and emails that can't be imported."""
+import json
+import os
+import shutil
+
+import pytest
+
+from conftest import HOOKS, ROOT, TEST_PASSWORD, client, reset_db
+
+NAS = "/tmp/nas2"
+
+
+@pytest.fixture()
+def cl():
+    reset_db()
+    shutil.rmtree(f"{NAS}/Y4", ignore_errors=True)
+    os.makedirs(f"{NAS}/Y4", exist_ok=True)
+    return client(addons=())
+
+
+def _src(name):
+    with open(os.path.join(ROOT, "app", "web", "src", name), encoding="utf-8") as f:
+        return f.read()
+
+
+def _rows(sql, *params):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute(sql, params).fetchall()
+
+
+def _file(rel, **cols):
+    """A file's row in the index, without waiting for a scan."""
+    cols = {"path": rel, "name": os.path.basename(rel), "ext": os.path.splitext(rel)[1].lower(), "status": "done", "size": 1, **cols}
+    return _rows(f"INSERT INTO items ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", *cols.values())[0]["id"]
+
+
+def _put_back(monkeypatch, *names):
+    """Settings the test is going to save: they stay in this process, so they're set as they were when it's over."""
+    from onenas import config
+    for name in names:
+        monkeypatch.setattr(config, name, getattr(config, name))
+
+
+# ---------------------------------------------------------------- the settings file
+def _made(**parts):
+    """A settings file with these parts only, as if written by hand."""
+    return {"format": "onenas-settings", "version": 1, **parts}
+
+
+def _export(cl, **body):
+    r = cl.post("/api/config-backup/export", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _preview(cl, f, **more):
+    r = cl.post("/api/config-backup/preview", json={"file": json.dumps(f), **more})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _load(cl, f, **more):
+    r = cl.post("/api/config-backup/restore", json={"file": json.dumps(f), "password": TEST_PASSWORD, **more})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _saved(cl, name, bell=False, **params):
+    sid = cl.post("/api/saved", json={"name": name, "params": params}).json()["id"]
+    if bell:
+        assert cl.put(f"/api/saved/{sid}/watch", json={"on": True}).json()["watch"] is True
+    return sid
+
+
+def _bells(cl):
+    return {x["name"]: x["watch"] for x in cl.get("/api/saved").json()}
+
+
+def _look():
+    """One look, as the worker takes every five minutes: what the watched searches tell, by title and names."""
+    from onenas import db, notify
+    with db.connect() as c:
+        return [m[:2] for m in notify.watch_alerts(c)]
+
+
+def test_a_settings_file_carries_the_bells_of_the_saved_searches(cl):
+    """The file had a saved search's name and what it looks for, and not whether its bell was on. Loaded on a new OneNAS,
+    every search arrived with its bell off, and the alerts somebody had set up stopped without a word."""
+    _saved(cl, "Bills", bell=True, q="bill")
+    _saved(cl, "Quiet", q="quiet")
+    f = _export(cl)
+    assert f["saved_searches"] == [{"name": "Bills", "params": {"q": "bill"}, "watch": True}, {"name": "Quiet", "params": {"q": "quiet"}, "watch": False}]
+    _rows("DELETE FROM saved_searches RETURNING id")                   # a new OneNAS: none saved yet, and the files copied over
+    _file("Y4/old bill.pdf", title="An old bill", text_content="a bill from last year")
+    assert _load(cl, f)["done"]["saved_searches"] == 2
+    assert _bells(cl) == {"Bills": True, "Quiet": False}
+    assert _look() == []                                               # what was here before the file was loaded isn't news
+    _file("Y4/new bill.pdf", title="A new bill", text_content="a bill from this month")
+    assert _look() == [("1 new in “Bills”", "A new bill")]
+    # loaded once more, to add what's missing: the ones here stay as they are, and nothing is told again
+    assert _load(cl, f)["done"]["saved_searches"] == 0 and _bells(cl) == {"Bills": True, "Quiet": False} and _look() == []
+
+
+def test_replace_takes_a_bell_from_the_file_only_when_the_file_says_it(cl):
+    """With Replace a search that's here too stays the one it is and takes on what the file says of it. A file from before
+    the bell was in it says nothing of the bell: the one here stays as it is."""
+    bills, quiet = _saved(cl, "Bills", bell=True, q="bill"), _saved(cl, "Quiet", q="quiet")
+    old = _file("Y4/old.pdf", text_content="a bill, quiet")
+    before = _rows("SELECT * FROM saved_searches ORDER BY id")
+    silent = _made(saved_searches=[{"name": "Bills", "params": {"q": "bill"}}, {"name": "Quiet", "params": {"q": "quiet"}}, {"name": "New", "params": {"q": "new"}}])
+    _load(cl, silent, replace=True)
+    assert _rows("SELECT * FROM saved_searches ORDER BY id")[:2] == before and _bells(cl) == {"Bills": True, "Quiet": False, "New": False}
+    # the NAS's own file from a moment ago changes nothing either: the bell that's on goes on counting from where it was
+    _load(cl, _export(cl), replace=True)
+    assert _rows("SELECT * FROM saved_searches ORDER BY id")[:2] == before
+    # a file that says it: the bell here is the file's, and one that is switched on counts from the newest file here
+    says = _made(saved_searches=[{"name": "Bills", "params": {"q": "bill"}, "watch": False}, {"name": "Quiet", "params": {"q": "quiet"}, "watch": True},
+                                 {"name": "Odd", "params": {"q": "odd"}, "watch": "yes"}])
+    _load(cl, says, replace=True)
+    now = {r["name"]: r for r in _rows("SELECT * FROM saved_searches")}
+    assert _bells(cl) == {"Bills": False, "Quiet": True, "Odd": False}
+    assert (now["Bills"]["id"], now["Quiet"]["id"], now["Quiet"]["watch_last_id"]) == (bills, quiet, old)
+    assert _look() == []
+    _file("Y4/new.pdf", title="News", text_content="a quiet bill")
+    assert _look() == [("1 new in “Quiet”", "News")]
