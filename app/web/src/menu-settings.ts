@@ -6,7 +6,7 @@ import type { PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS } from "./prefs-types";
 import { addonNav } from "./addons";
 import { $$, $maybe, api, esc, guard, icon, toast } from "./dom";
-import { GROUPS, MERGES, MERGE_TAB, NAV, groupOf, meRole, navAll, opens, parseHash } from "./router";
+import { GROUPS, MERGES, MERGE_TAB, NAV, meRole, navAll, opens, parseHash, usualGroup } from "./router";
 import { type Field, fieldHTML, inTurn, pref, sectionHTML, setFormOpens, setPrefs } from "./prefs";
 import { S } from "./state";
 
@@ -67,6 +67,7 @@ function rows(order = cur("menu.order"), all = pages()) {
 export function menuHTML() {
   const hidden = new Set(cur("menu.hidden")), t = S.prefTarget;
   const locked = new Set((t?.locked["menu.hidden"] as string[] | undefined) ?? (S.cfg.ui_locked?.["menu.hidden"] as string[] | undefined) ?? []);
+  // the group of an item that account hasn't moved is the usual one, as in its menu: not the one it has in the menu of whoever is looking
   const groups = cur("menu.groups"), gof = cur("menu.group_of");
   const all = pages(), has = (r: string) => all.some(a => a[0] === r);
   // The menu of an account that isn't the owner's, whoever is looking at it: what means nothing to that account is left out
@@ -93,7 +94,7 @@ export function menuHTML() {
       return `<div class="menuitem" draggable="true" data-r="${r}"><span class="grip" aria-hidden="true">⋮⋮</span>
         <label class="grow row">${t || !lk ? `<input type="checkbox" data-menushow="${r}" ${hidden.has(r) ? "" : "checked"} ${lk && !t ? "disabled" : ""}>` : ""}${icon(ic)} ${esc(label)}
           ${merged.has(r) ? `<span class="small muted">· a tab in ${esc(merged.get(r))}</span>` : ""}${lk && !t ? '<span class="chip lock">off, set by the owner</span>' : ""}</label>
-        ${groups ? `<select data-menugroup="${r}" aria-label="Group for ${esc(label)}">${GROUPS.map(g => `<option ${((gof[r] && GROUPS.includes(gof[r])) ? gof[r] : groupOf(r)) === g ? "selected" : ""}>${g}</option>`).join("")}</select>` : ""}
+        ${groups ? `<select data-menugroup="${r}" aria-label="Group for ${esc(label)}">${GROUPS.map(g => `<option ${((gof[r] && GROUPS.includes(gof[r])) ? gof[r] : usualGroup(r, cur("addons.group"))) === g ? "selected" : ""}>${g}</option>`).join("")}</select>` : ""}
         ${t ? `<label class="small row"><input type="checkbox" data-menulock="${r}" ${lk ? "checked" : ""}> Lock off</label>` : ""}
         <button class="x" data-act="menuUp" data-r="${r}" aria-label="Move ${esc(label)} up">↑</button><button class="x" data-act="menuDown" data-r="${r}" aria-label="Move ${esc(label)} down">↓</button></div>`;
     }).join("")}</div>

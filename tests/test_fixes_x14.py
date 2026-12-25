@@ -306,3 +306,20 @@ def test_a_start_page_the_account_cant_open_is_marked_as_a_tab_is(cl):
     assert 'F({ k: "menu.start", label: "Open OneNAS on", opts: starts, help: has(start) ? "" : `OneNAS opens on ${there.find(n => n[0] === lands)?.[1] ?? lands} instead.` })' in form
     # the owner's own form has every page: nothing is marked there
     assert 'export const opens = (role: ReturnType<typeof meRole>, r: string) => role === "owner" || ' in router
+
+
+def test_someone_elses_menu_shows_each_item_in_the_group_it_is_in_for_them(cl):
+    """The owner's form for another account's menu showed an item that account hasn't moved in the group the owner
+    chose for it in the owner's own menu: Photos under System, say, though for that person it is under Library."""
+    ed = cl.post("/api/accounts", json={"name": "Ed", "role": "editor", "folders": "", "password": OTHER}).json()["id"]
+    assert cl.put("/api/prefs", json={"menu.group_of": {"photos": "System"}, "addons.group": True}).status_code == 200
+    theirs = cl.get(f"/api/accounts/{ed}/prefs").json()["prefs"]
+    assert (theirs["menu.group_of"], theirs["addons.group"]) == ({}, False)       # the owner's choices are the owner's: the form is given none for Ed
+    router, form = _src("router.ts"), _part(_src("menu-settings.ts"), "export function menuHTML() {", "\n}\n")
+    # the usual group of an item is one rule, with the account's own "add-ons together" option handed to it
+    assert 'export const usualGroup = (r: string, addonsTogether: boolean) => GROUP_OF[r] ?? (addonsTogether ? "Add-ons" : "Organize");' in router
+    mine = _part(router, "export const groupOf = ", "\n")
+    assert 'const g = pref("menu.group_of")[r]; return g && GROUPS.includes(g) ? g : usualGroup(r, pref("addons.group"));' in mine      # one's own menu, as before
+    # the form goes by the options of the account it is about (cur), and no longer asks for the group in the menu of whoever is signed in
+    assert '((gof[r] && GROUPS.includes(gof[r])) ? gof[r] : usualGroup(r, cur("addons.group"))) === g ? "selected" : ""' in form
+    assert 'gof = cur("menu.group_of")' in form and "groupOf(" not in _src("menu-settings.ts")

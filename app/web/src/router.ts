@@ -76,8 +76,10 @@ const GROUP_OF: Record<string, string> = { home: "Main", search: "Main", ask: "M
   people: "Library", albums: "Library", shared: "Library", offline: "Library",
   music: "Library", library: "Library", deadlines: "Organize", review: "Organize", dupes: "Organize", similar: "Organize", rules: "Organize", automations: "Organize", history: "Organize", trash: "Organize",
   analytics: "System", status: "System", tasks: "System", apps: "System", addons: "System" };
+/** The group an item is in for an account that hasn't moved it: an add-on's page goes by that account's "add-ons together" option */
+export const usualGroup = (r: string, addonsTogether: boolean) => GROUP_OF[r] ?? (addonsTogether ? "Add-ons" : "Organize");
 /** The group a menu item is in (its own choice, or the usual one) */
-export const groupOf = (r: string) => { const g = pref("menu.group_of")[r]; return g && GROUPS.includes(g) ? g : GROUP_OF[r] ?? (pref("addons.group") ? "Add-ons" : "Organize"); };
+export const groupOf = (r: string) => { const g = pref("menu.group_of")[r]; return g && GROUPS.includes(g) ? g : usualGroup(r, pref("addons.group")); };
 
 /** The merged set a page belongs to, when that merge is on */
 export const mergeOf = (r: string) => MERGES.find(m => pref(m[0]) && m[3].includes(r));
