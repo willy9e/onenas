@@ -6,7 +6,7 @@ import stat
 import time
 from contextlib import contextmanager
 
-from test_fixes_t1 import cl, _at, _full, _kept, _known, _knows, _restore, _rows, _run, _trash, _write  # noqa: F401 (cl is the fixture)
+from test_fixes_t1 import cl, _after_a_wait, _at, _full, _kept, _known, _knows, _restore, _rows, _run, _trash, _write  # noqa: F401 (cl is the fixture)
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -222,3 +222,32 @@ def test_a_face_in_the_trash_goes_with_its_person_into_another(cl):
     _run("DELETE FROM people WHERE id = %s", ann)
     assert _restore(cl, "_to_delete/T1/Family/at home.jpg") == ["T1/Family/at home.jpg"]
     assert _faces(j) == [(None, True), (None, False)] and _rows("SELECT 1 FROM faces WHERE item_id = %s AND person_id IS NOT NULL", j) == []
+
+
+def _listed(cl):
+    """The Trash page: (its place there, where it was, whether it's a folder that went in whole)."""
+    return sorted((e["path"], e["from"], e["folder"]) for e in cl.get("/api/trash").json()["items"])
+
+
+def test_what_is_deleted_for_good_by_hand_is_what_was_in_the_trash_when_it_was_asked(cl, monkeypatch):
+    """"Empty Trash" takes one thing after the other, each in its turn, which can take minutes. A file on its list is put
+    back meanwhile, and its folder goes to the Trash whole, to the place the file had: the file was deleted for good out
+    of that folder, which nobody had asked for. The same when one is picked, and that has to wait for its turn."""
+    _trash(cl, _known("T1/pic.jpg"))
+    for box, gone in (("T1/Box", 1), ("T1/Case", 0)):
+        a, place = _known(f"{box}/a.jpg"), f"_to_delete/{box}/a.jpg"
+        before = _knows(a)
+        _trash(cl, a)
+        asked = {"all": True} if gone else {"paths": [place]}   # all is that picture too, which goes
+        with monkeypatch.context() as m:
+            began = _after_a_wait(m, place, lambda: _restore(cl, place), lambda: _trash(cl, folders=[box]))
+            assert cl.post("/api/trash/delete", json=asked).json()["deleted"] == gone and began
+        assert _listed(cl) == [(f"_to_delete/{box}", box, True)] and _kept() == [place]
+        assert _restore(cl, f"_to_delete/{box}") == [box] and _at(f"{box}/a.jpg") == a and _knows(a) == before
+    # what was there when it was asked goes, also when something has come into the Trash beside it
+    b, c = _known("T1/b.jpg"), _known("T1/c.jpg")
+    _trash(cl, b)
+    with monkeypatch.context() as m:
+        began = _after_a_wait(m, "_to_delete/T1/b.jpg", lambda: _trash(cl, c))
+        assert cl.post("/api/trash/delete", json={"all": True}).json()["deleted"] == 1 and began
+    assert _listed(cl) == [("_to_delete/T1/c.jpg", "T1/c.jpg", False)]

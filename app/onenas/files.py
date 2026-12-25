@@ -741,6 +741,7 @@ def delete_forever(request: Request, body: dict = Body(...)):
     """Delete for good: {"paths": [...]} or {"all": true}. Owner only; the page asks first."""
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can empty the Trash")
+    before = organize.arrivals()
     if body.get("all"):
         paths = [e["path"] for e in trash_entries()]
     else:
@@ -751,6 +752,8 @@ def delete_forever(request: Request, body: dict = Body(...)):
             try:
                 with organize.on_its_way(_in_trash(p)[0]):          # not while it's being put back, or what isn't out yet would be gone
                     rel, full = _in_trash(p)
+                    if organize.came_since(before, rel):            # that isn't what was to go: it came there meanwhile
+                        continue
                     size += sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(full) for f in fs) if os.path.isdir(full) else os.path.getsize(full)
                     _delete(full)
                     organize.forget_kept(c, rel)
