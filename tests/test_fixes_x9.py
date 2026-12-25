@@ -405,6 +405,36 @@ def test_saving_a_search_is_offered_only_to_whoever_the_nas_lets(cl):
     assert 'more().length || meRole() !== "limited" ? [["more", "More", "more"]] : []' in _part(_src("router.ts"), "export function renderNav(", "\n}\n")
 
 
+def test_commands_and_buttons_are_only_offered_to_whom_the_nas_lets(cl):
+    """The list of commands (Cmd+K) offered every account the owner's: Back up now, Check for updates, each page of Settings. A
+    viewer chose one and read "Your account can't do that", or stood on Home. Coming up's calendar link and Music's "Find where
+    music belongs" were there for everybody too, and the buttons that change a playlist for whoever can only look."""
+    who = _people(cl)
+    for name, t in who.items():
+        for method, path in (("GET", "connections"), ("POST", "music/organize"), ("POST", "scan"), ("POST", "backups/run"), ("POST", "updates/check"), ("GET", "settings")):
+            assert t.request(method, f"/api/{path}").status_code == 403, (name, path)
+        assert t.post("/api/music/playlists", json={"name": "Mine"}).status_code == (200 if name == "Ed" else 403)
+    pal = _src("palette.ts")
+    acts = _part(pal, "export const ACTIONS: ", "\n];")
+    assert 'const owner = () => meRole() === "owner";' in pal
+    for start, when in (('["Back up OneNAS now"', "owner"), ('["Look for new files now"', "owner"), ('["Drives & folders"', "owner"), ('["Rename files in bulk', "() => canManage()"),
+                        ('["Review history (undo)"', '() => mayOpen("review")'), ('["Clean up: free space"', '() => mayOpen("cleanup")'), ('["Import from ', '() => mayOpen("import")'),
+                        ('["Apps: ', '() => mayOpen("apps")'), ('["What changed', '() => mayOpen("changes")')):
+        line = next(x.strip() for x in acts.splitlines() if x.strip().startswith(start))
+        assert line.endswith(f", {when}],"), line
+    assert _part(acts, '["Check for updates"', '["Look for').strip().endswith(", owner],")
+    items = _part(pal, "export function paletteItems(", "\n}\n")
+    assert "if (owner()) SET_GROUPS.forEach(" in items and "if (canManage()) addonPalette().forEach(" in items      # an add-on's commands all make something
+    assert 'if (hasAddon("ai") && mayOpen("ask"))' in items
+    due, music = _src("deadlines.ts"), _src("music.ts")
+    assert '${meRole() === "owner" ? `<button class="sm right" data-act="calSub">' in due and due.count('data-act="calSub"') == 1
+    assert '${meRole() === "owner" ? `<button class="sm" data-act="muOrganize"' in music and music.count('data-act="muOrganize"') == 1
+    for a, asks in (("plRename", "${canManage() ? `"), ("plDelete", "${canManage() ? `"), ("plNew", "${canManage() ? `"),
+                    ("plMove", '${!canManage() ? "" : inPl ? `'), ("plRemove", '${!canManage() ? "" : inPl ? `'), ("plAdd", '${!canManage() ? "" : inPl ? `')):
+        at = music.index(f'data-act="{a}"')
+        assert 0 < at - music.rindex(asks, 0, at) < 700 and "` : \"\"}" not in music[music.rindex(asks, 0, at):at], a
+
+
 # ---------------------------------------------------------------- today's date
 def test_the_app_has_one_way_to_say_today():
     """Date boxes were filled in with toISOString(), which is the day in London: in the Americas in the evening that is

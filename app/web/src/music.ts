@@ -1,9 +1,10 @@
 import type { PlayerState } from "./state";
 import type { Actions, Album, Artist, Item, Params, Playlist, PlaylistDetail } from "./types";
+import { canManage } from "./browse";
 import { $, $$, $maybe, api, esc, guard, icon, ls, need, toast } from "./dom";
 import { A } from "./events";
 import { refreshPending } from "./main";
-import { render } from "./router";
+import { meRole, render } from "./router";
 import { pref } from "./prefs";
 import { S, onPage, sameAddress, view } from "./state";
 
@@ -34,7 +35,7 @@ export async function viewMusic(params: Params) {
   const tab = params.tab || ({ tracks: "songs" } as Record<string, string>)[pref("music.tab")] || pref("music.tab"), q = params.q || "", artist = params.artist, album = params.album;
   const head = (n: string) => `<div class="toolbar"><h2 style="margin:0">Music</h2>${n}
       <input type="search" class="right" data-act="muQ" placeholder="Search music…" value="${esc(q)}" aria-label="Search music" style="max-width:260px">
-      <button class="sm" data-act="muOrganize" title="Suggest where audio files outside your music folder belong">Find where music belongs</button></div>`;
+      ${meRole() === "owner" ? `<button class="sm" data-act="muOrganize" title="Suggest where audio files outside your music folder belong">Find where music belongs</button>` : ""}</div>`;
   if (params.playlist) {
     const pl = await api<PlaylistDetail>(`/api/music/playlists/${Number(params.playlist)}`), t = pl.tracks;
     if (!here()) return;
@@ -42,16 +43,16 @@ export async function viewMusic(params: Params) {
     view().innerHTML = `${head("")}<a class="small" href="#/music?tab=playlists">‹ Playlists</a>
       <div class="mualbum">${coverHTML(t[0] && t[0].id, "big")}<div><div class="muted small">Playlist</div><h2 style="margin:4px 0">${esc(pl.name)}</h2>
         <div class="muted">${t.length} song${t.length === 1 ? "" : "s"}</div>
-        <div class="row wrap" style="margin-top:14px">${playBtns(t.length)}<button class="sm" data-act="plRename">Rename</button><button class="sm" data-act="plDelete">Delete playlist</button></div></div></div>
-      ${t.length ? tracksHTML(t, true, true) : `<div class="empty">Empty. Add songs with the + next to any song.</div>`}`;
+        <div class="row wrap" style="margin-top:14px">${playBtns(t.length)}${canManage() ? `<button class="sm" data-act="plRename">Rename</button><button class="sm" data-act="plDelete">Delete playlist</button>` : ""}</div></div></div>
+      ${t.length ? tracksHTML(t, true, true) : `<div class="empty">Empty.${canManage() ? " Add songs with the + next to any song." : ""}</div>`}`;
     return;
   }
   if (tab === "playlists") {
     const pls = await api<Playlist[]>("/api/music/playlists");
     if (!here()) return;
-    view().innerHTML = `${head("")}${muTabs(tab, q)}<div class="row" style="margin-bottom:12px"><button class="sm primary" data-act="plNew">New playlist</button></div>
+    view().innerHTML = `${head("")}${muTabs(tab, q)}${canManage() ? `<div class="row" style="margin-bottom:12px"><button class="sm primary" data-act="plNew">New playlist</button></div>` : ""}
       ${pls.length ? `<div class="mugrid">${pls.map(p => `<a href="#/music?playlist=${p.id}" class="mucard">${coverHTML(p.cover)}<b>${esc(p.name)}</b><span class="muted small">${p.n} song${p.n === 1 ? "" : "s"}</span></a>`).join("")}</div>`
-        : `<div class="empty">No playlists yet. Make one here, or press + next to any song.</div>`}`;
+        : `<div class="empty">No playlists yet.${canManage() ? " Make one here, or press + next to any song." : ""}</div>`}`;
     return;
   }
   if (tab === "recent") {
@@ -101,7 +102,7 @@ export const muEmpty = (q: string) => `<div class="empty">${q ? "Nothing matches
 export function tracksHTML(t: Item[], showAlbum: boolean, inPl: boolean) {
   return `<div class="card mutracks"><table>${t.map((x, i) => `<tr data-act="muPlay" data-i="${i}" class="${S.player?.cur?.id === x.id ? "on" : ""}">
     <td class="num muted">${(x.track || "").replace(/\/.*/, "") || "·"}</td><td><b>${esc(x.title || x.name.replace(/\.[^.]+$/, ""))}</b>${showAlbum || (x.track_artist && x.track_artist !== x.artist) ? `<div class="muted small">${esc([x.track_artist || x.artist, showAlbum && x.album].filter(Boolean).join(" · "))}</div>` : ""}</td>
-    <td class="num muted">${esc(x.length || "")}</td><td class="rvact nowrap">${inPl ? `<a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="-1" class="small" title="Move up">↑</a> <a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="1" class="small" title="Move down">↓</a> <a href="javascript:void 0" data-act="plRemove" data-i="${i}" class="small" title="Remove from playlist">✕</a>`
+    <td class="num muted">${esc(x.length || "")}</td><td class="rvact nowrap">${!canManage() ? "" : inPl ? `<a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="-1" class="small" title="Move up">↑</a> <a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="1" class="small" title="Move down">↓</a> <a href="javascript:void 0" data-act="plRemove" data-i="${i}" class="small" title="Remove from playlist">✕</a>`
       : `<a href="javascript:void 0" data-act="plAdd" data-id="${x.id}" class="small" title="Add to a playlist">+</a>`} <a href="javascript:void 0" data-act="open" data-id="${x.id}" class="small" title="Details">⋯</a></td></tr>`).join("")}</table></div>`;
 }
 
