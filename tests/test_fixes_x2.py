@@ -6,6 +6,7 @@ import os
 import pytest
 
 from conftest import client, reset_db
+from test_fixes_x4 import JPEG, _link, _page, _pdf, _phone, _ways_in
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -16,6 +17,7 @@ def cl(tmp_path, monkeypatch):
     t = client(addons=())
     from onenas import config, memo
     monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(config, "HOMES_FOLDER", config.HOMES_FOLDER)        # some here move it, and the next test finds it where it was
     memo.forget()
     yield t
     memo.forget()
@@ -552,8 +554,6 @@ def test_private_folders_stay_private_when_the_folder_they_are_in_gets_another_n
     monkeypatch.setattr(config, "HOMES_FOLDER", "Users")            # OneNAS starts again, and hasn't read its settings yet
     accounts.ensure_homes()
     assert os.path.isdir(_full(f"{kin}/People/Cleo")) and not os.path.exists(_full("Users"))
-    # (as it was, for the next test)
-    assert cl.put("/api/settings", json={"homes_folder": "Users"}).status_code == 200 and config.HOMES_FOLDER == "Users"
 
 
 # ---------------------------------------------------------------- what an account is told of folders that aren't there for it
@@ -594,3 +594,130 @@ def test_a_shared_smart_album_names_no_folder_that_isnt_there_for_the_account(cl
         aid = ann.post("/api/albums", json={"name": "Papers", "smart": {"q": "a", "folder": folder}}).json()["id"]
         assert ann.put(f"/api/albums/{aid}/share", json={"users": [bid]}).status_code == 200
         assert asks(ann, aid) == asks(cl, aid) == {"q": "a", "folder": folder} and asks(bob, aid) == for_bob
+
+
+# ---------------------------------------------------------------- the main folder met again inside a volume
+@pytest.fixture()
+def road(cl, monkeypatch):
+    """Another path to all that's in the main folder, by way of a volume that was added and has it inside (a UGREEN's /home is
+    a part of /volume2). A link stands in for that, and nothing says that it is one: of a mount the system doesn't tell either."""
+    from onenas import storage
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"name": n, "path": f"/{n.lower()}"} for n in ("Volume2", "Volume3")])
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    _folder("Volume2/@home"), _folder("Volume2/Films"), _folder("Volume3")
+    at, real = _full("Volume2/@home/me"), os.path.realpath
+    os.symlink(os.path.dirname(_full("Volume2")), at)
+    monkeypatch.setattr(os.path, "realpath", lambda p, **k: os.path.normpath(p) if str(p).startswith(at) else real(p, **k))
+    return "Volume2/@home/me"
+
+
+def _all_there():
+    """Every folder and file on the NAS, each once."""
+    top = _full("")
+    return sorted(os.path.relpath(os.path.join(d, n), top) for d, folders, files in os.walk(top) for n in folders + files)
+
+
+def _waiting(item, to):
+    """A suggestion for this file that waits in Review. Its number."""
+    return _rows("INSERT INTO suggestions (item_id, from_path, to_path, confidence, reason) SELECT id, path, %s, 0.9, 'test' FROM items WHERE id = %s "
+                 "RETURNING id", to, item)[0]["id"]
+
+
+def test_the_main_folder_in_a_volume_is_no_way_into_private_and_locked_folders(cl, road, monkeypatch, tmp_path_factory):
+    """Volume2/@home/me/Users/Ann was judged as a folder on Volume2, which anybody may write to: an editor could put things into
+    Ann's private folder, and into a locked one, in every way there is."""
+    _account(cl, "Ed"), _account(cl, "Ann")
+    ed, ann = _signin("Ed"), _signin("Ann")
+    _write("Users/Ann/Diary/may.txt"), _write("Vault/Taxes/2025.pdf"), _folder("In/Drop")
+    page, doc, pdf = _page(ed, monkeypatch, tmp_path_factory), _file("In/a.txt"), _file("In/a.pdf", _pdf("one"))
+    link, key = _link(ed, f"{road}/In/Drop"), _phone(ed, f"{road}/In/Drop")
+    assert cl.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    was, sid = _all_there(), _waiting(doc, "In/Drop/a.txt")
+    private, shut = (404, {"detail": "not found"}), (400, {"detail": "That's in a locked folder"})
+    for folder, no in (("Users/Ann", private), ("Users/Ann/Diary", private), ("Vault/Taxes", shut)):
+        at = f"{road}/{folder}"
+        for way, r in _ways_in(ed, at, page, doc, pdf).items():
+            assert (r.status_code, r.json()) == no, (way, at)
+        r = ed.post(f"/api/suggestions/{sid}/approve", json={"to_path": f"{at}/a.txt"})
+        assert (r.status_code, r.json()) == no, at
+        r = ed.post("/api/suggestions/bulk", json={"action": "approve", "ids": [sid], "places": {str(doc): f"{at}/a.txt"}}).json()
+        assert r["done"] == [] and [f["error"] for f in r["failed"]] == [no[1]["detail"]], at
+        # a link and a phone that send there from before
+        _rows("UPDATE upload_links SET folder = %s RETURNING id", at), _rows("UPDATE device_keys SET folder = %s RETURNING id", at)
+        for r in (_anyone().put(link, params={"name": "c.txt"}, content=b"c"), _anyone().post("/api/send", params={"name": "IMG_1.jpg"}, content=JPEG, headers=key)):
+            assert r.status_code in (400, 404, 409), (at, r.text)
+        # nor does what's in there get another name or place
+        assert ed.post("/api/fs/rename", json={"path": at, "name": "Open"}).status_code == no[0]
+        assert ed.post("/api/fs/move", json={"folders": [at], "to": "In"}).json()["moved"] == 0
+        assert ed.post("/api/fs/trash", json={"folders": [at]}).json()["trashed"] == 0
+    # nor right in the folder of the private folders, nor where OneNAS keeps its own
+    for folder in ("Users", "_to_delete", "_originals", "_originals/Users"):
+        assert all(r.status_code in (400, 404) or r.json().get("moved") == 0 for r in _ways_in(ed, f"{road}/{folder}", page, doc, pdf).values()), folder
+    assert _all_there() == was
+    # nor does Browse say what's in there, though no scan has met that place yet: not to an account that's kept to the volume either
+    _account(cl, "Kid", folders=["Volume2"])
+    kid, shown = _signin("Kid"), lambda who, folder: who.get("/api/browse", params={"path": folder})
+    for who in (ed, kid):
+        for folder in ("Users/Ann", "Vault"):
+            by_road, itself = shown(who, f"{road}/{folder}"), shown(who, folder)
+            assert (by_road.status_code, by_road.json()) == (itself.status_code, itself.json()) and not by_road.json().get("folders")
+    assert shown(kid, f"{road}/In").status_code == 404 and shown(kid, road).json() == shown(kid, "").json()
+    # for Ann it's her folder by that path too
+    assert ann.post("/api/fs/upload", params={"path": f"{road}/Users/Ann", "name": "mine.txt"}, content=b"m").json()["path"] == "Users/Ann/mine.txt"
+    assert ed.get("/api/search", params={"q": "mine"}).json()["results"] == []
+
+
+def test_what_comes_in_by_that_path_is_indexed_where_it_is(cl, road, monkeypatch, tmp_path_factory):
+    """Where the place is allowed all of it goes on, as a phone's backup that was set up by that path once: the file is known by
+    the folder's own path from the start. By the other one the next scan forgot it again, with its tags."""
+    from onenas import db, organize
+    _account(cl, "Ed")
+    ed = _signin("Ed")
+    _folder("In/Drop"), _folder("In/Old/Deep")
+    page, doc, pdf = _page(ed, monkeypatch, tmp_path_factory), _file("In/a.txt", tags=["kept"]), _file("In/a.pdf", _pdf("one"))
+    two, three, four = _file("In/two.txt", tags=["two"]), _file("In/three.txt", tags=["three"]), _file("In/four.txt", tags=["four"])
+    at = f"{road}/In/Drop"
+    said = {way: r.json() for way, r in _ways_in(ed, at, page, doc, pdf).items()}
+    assert (said["upload"]["path"], said["new folder"]["path"], said["scan"]["path"], said["PDF"]["path"]) == (
+        "In/Drop/b.txt", "In/Drop/New", "In/Drop/Lease.pdf", "In/Drop/Out.pdf")
+    assert said["move"] == {"moved": 1, "errors": []}
+    assert _anyone().put(_link(ed, at), params={"name": "c.txt"}, content=b"c").status_code == 200
+    assert _anyone().post("/api/send", params={"name": "IMG_1.jpg"}, content=JPEG, headers=_phone(ed, at)).status_code == 200
+    # a place typed in Review, and a rule's
+    assert ed.post(f"/api/suggestions/{_waiting(two, 'In/two.txt')}/approve", json={"to_path": f"{at}/2.txt"}).json() == {"to_path": "In/Drop/2.txt"}
+    with db.connect() as c:
+        it = c.execute("SELECT * FROM items WHERE id = %s", (three,)).fetchone()
+        sid = organize.propose(c, it, {"confidence": 1.0, "suggested_folder": at, "suggested_name": "", "tags": [], "reason": "Rule: x", "by_rule": True})
+        assert organize.approve(c, sid) == "In/Drop/three.txt"
+    assert ed.post("/api/fs/rename", json={"path": f"{road}/In/Old", "name": "New"}).json() == {"path": "In/New"}
+    assert ed.post("/api/fs/move", json={"folders": [f"{road}/In/New/Deep"], "item_ids": [four], "to": f"{road}/In"}).json() == {"moved": 1, "errors": []}
+    # the iPhone app looks at what's in the folder first, before it sends a photo there
+    look = lambda: [[f["name"] for f in ed.get("/api/browse", params={"path": p}).json()["files"]] for p in ("In/Drop", at)]
+    assert look()[0] == look()[1] == ["2.txt", "a.txt", "b.txt", "c.txt", "IMG_1.jpg", "Out.pdf", "three.txt"]
+    known = _known()
+    assert not any(p.startswith("Volume2") for p in known), sorted(known)
+    assert {p: known[p] for p in ("In/Drop/a.txt", "In/Drop/2.txt", "In/Drop/three.txt", "In/four.txt")} == {
+        "In/Drop/a.txt": (doc, ["kept"]), "In/Drop/2.txt": (two, ["two"]), "In/Drop/three.txt": (three, ["three"]), "In/four.txt": (four, ["four"])}
+    _scan()
+    after = _known()
+    assert {**after, "In/Drop/Lease.pdf": 0} == {**known, "In/Drop/Lease.pdf": 0} and os.path.isdir(_full("In/Deep"))
+    assert look()[0] == look()[1] and "Lease.pdf" in look()[1]
+    # the rest of the volume is a place of its own, as before
+    assert ed.post("/api/fs/upload", params={"path": "Volume2/Films", "name": "f.txt"}, content=b"f").json()["path"] == "Volume2/Films/f.txt"
+
+
+def test_the_folder_that_has_the_main_folder_in_it_stays_where_it_is(cl, road):
+    """The folder above that place wasn't looked into: an editor could take everything along with it, to another drive too,
+    everybody's private folders with the rest."""
+    _account(cl, "Ed"), _account(cl, "Ann")
+    _file("Users/Ann/Diary/may.txt"), _file("In/a.txt")
+    _scan()
+    said = "Your main folder or another drive is inside that one, so it stays where it is"
+    was = _all_there()
+    for who in (_signin("Ed"), cl):
+        r = who.post("/api/fs/rename", json={"path": "Volume2/@home", "name": "old"})
+        assert (r.status_code, r.json()) == (400, {"detail": said})
+        assert who.post("/api/fs/move", json={"folders": ["Volume2/@home"], "to": "Volume3"}).json() == {"moved": 0, "errors": [f"Volume2/@home: {said}"]}
+        assert who.post("/api/fs/trash", json={"folders": ["Volume2/@home"]}).json() == {"trashed": 0, "errors": [f"Volume2/@home: {said}"]}
+        assert _all_there() == was
+    assert _signin("Ed").post("/api/fs/rename", json={"path": "Volume2/Films", "name": "Movies"}).json() == {"path": "Volume2/Movies"}

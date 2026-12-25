@@ -44,12 +44,15 @@ def _root():
     return os.path.realpath(config.DATA_ROOT)
 
 
-def _leads(rel: str, shut: Iterable[str] = (), who: dict[str, Any] | None = None) -> str:
-    """Where a path leads. With a link on the way it's another place than the path says, and what holds for that
-    place (it's locked, it's somebody's own, it's the Trash) holds for the way through the link too. So does it on a
-    disk that doesn't tell capitals from small letters, where users/ann is Users/Ann: these places come back as OneNAS
-    writes them. `shut` are the locked folders, and `who` is the account when it isn't the one that asks."""
+def _leads(rel: str, shut: Iterable[str] = (), who: dict[str, Any] | None = None, conn: Any = None) -> str:
+    """Where a path leads. With a link on the way it's another place than the path says, or by way of a volume that has the
+    main folder inside it (scanner.known_as), and what holds for that place (it's locked, it's somebody's own, it's the
+    Trash) holds for the way there too. So does it on a disk that doesn't tell capitals from small letters, where users/ann
+    is Users/Ann: these places come back as OneNAS writes them. `shut` are the locked folders, and `who` is the account when
+    it isn't the one that asks."""
     at = os.path.relpath(os.path.realpath(os.path.join(_root(), rel)), _root())
+    with contextlib.nullcontext(conn) if conn is not None else db.connect() as c:
+        at = scanner.known_as(c, at) or "."
     alike = lambda p: unicodedata.normalize("NFC", p).casefold()
     for own in (*scanner.ALWAYS_SKIP, config.HOMES_FOLDER, accounts.home_of(who) or "", *shut):
         parts, n = at.split("/"), own.count("/") + 1
@@ -73,8 +76,10 @@ def _whole(conn, rel: str) -> None:
     with others' private folders in it (accounts.check_whole), not an account's own, and not one with a locked folder
     inside (it would be unlocked where it lands)."""
     shut = locked.folders(conn)
-    for at in (rel, _leads(rel, shut)):
+    for at in (rel, _leads(rel, shut, conn=conn)):
         accounts.check_whole(at)
+        if any(accounts._in(f, [at]) for f in scanner.main_twice(conn)):        # on a volume that has the main folder inside, everything would go along
+            raise HTTPException(400, "Your main folder or another drive is inside that one, so it stays where it is")
         if at == accounts.home_of():
             raise HTTPException(400, "That's your own folder: it stays where it is")
         if any(accounts._in(f, [at]) for f in shut):
@@ -89,7 +94,9 @@ def _abs(rel):
     rel = organize.safe_rel(rel, exact=True) if rel.strip("/") else ""
     if rel is None:
         raise HTTPException(400, "That isn't a place inside OneNAS")
-    at = _leads(rel)
+    with db.connect() as c:
+        rel = scanner.known_as(c, rel)      # what's done there is done by this path, so that the index has it where it is
+        at = _leads(rel, conn=c)
     if any(p == TRASH or p.startswith(TRASH + "/") for p in (rel, at)):
         raise HTTPException(400, "Use the Trash page for things in the Trash")
     accounts.check_path(rel)
@@ -174,7 +181,7 @@ def _not_the_nas(conn, rel: str) -> None:
     that everything a phone sends is for. The index leaves them out there (_scans_keep)."""
     from . import storage
     vols = {d["name"] for d in storage.configured(conn)}
-    for at in (rel, _leads(rel)):
+    for at in (rel, _leads(rel, conn=conn)):
         folders = at.split("/")[:-1]
         if any(scanner.system_here("/".join(folders[:n]), f, vols) for n, f in enumerate(folders)):
             raise HTTPException(400, "The NAS keeps that folder for itself")
@@ -182,7 +189,7 @@ def _not_the_nas(conn, rel: str) -> None:
 
 def _guard(conn, rel, locks=True):
     shut = locked.folders(conn) if locks else []
-    for at in (rel, _leads(rel, shut)):
+    for at in (rel, _leads(rel, shut, conn=conn)):
         if config.in_library(at):
             raise HTTPException(400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
         if locked.is_locked(conn, at, shut):

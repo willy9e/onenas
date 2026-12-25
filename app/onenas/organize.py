@@ -759,6 +759,9 @@ def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, uni
     asked in its turn, right before: it raises when this mustn't be done any more. So does `look` right after, with the new
     place: then it goes straight back. More that goes into the note: item_id, suggestion_id, batch, `ref` (the move this
     undoes), `target` (the file that is to stay when this one is set aside because of it). Returns where it is now."""
+    from . import scanner
+    if isinstance(to, str):
+        to = scanner.known_as(conn, to)             # a rule may name a folder in the main one by way of a volume that has that inside it
     with _noted(conn, what, src, to, unique, check, **more) as m:
         began, failed = time.monotonic(), None
         try:

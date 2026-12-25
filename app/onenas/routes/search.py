@@ -292,6 +292,8 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
     folder = organize.safe_rel(path, exact=True) if path else ""
     if path and not folder:
         raise HTTPException(400, "bad path")
+    with conn() as c:
+        folder = scanner.known_as(c, folder)     # by way of a volume that has the main folder inside: a phone's backup may go there, and looks first
     prefix = f"{folder}/" if folder else ""
     start = len(prefix) + 1
     like = _like_prefix(folder) if folder else "%"

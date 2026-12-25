@@ -84,15 +84,7 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=()):
     over without a word, all that's in there would look deleted to whoever asked for the files."""
     base = config.DATA_ROOT
     pseudo = pseudo_mounts()
-    first: dict[tuple[int, int], str] = {}          # the folders indexed as what they are, by their numbers on the disk ("": the main one)
-    for name in ("", *closed, *volumes):            # a locked one before the others: added twice, a drive is locked under both its names
-        if name and name not in closed and (name in skip_paths or excluded(name) or config.library_dir(name)):
-            continue                                # left out itself: another road to it is the only one then
-        try:
-            st = os.stat(os.path.join(base, name) if name else base)
-        except OSError:
-            continue
-        first.setdefault((st.st_dev, st.st_ino), name)
+    first = _firsts(volumes, closed, skip_paths)
 
     def again(rel: str) -> bool:
         """Is this folder, a volume or one inside a volume, indexed already under another name?"""
@@ -150,6 +142,45 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=()):
                 yield full, st
             elif stat.S_ISDIR(st.st_mode):  # a folder among the files: the disk couldn't say what it was when it was listed, so nothing went into it
                 unreadable(full, "the disk couldn't say whether it's a folder")
+
+
+def _firsts(volumes, closed, skip_paths) -> dict[tuple[int, int], str]:
+    """The folders indexed as what they are, by their numbers on the disk: the main one (""), and the volumes (see walk)."""
+    first: dict[tuple[int, int], str] = {}
+    for name in ("", *closed, *volumes):            # a locked one before the others: added twice, a drive is locked under both its names
+        if name and name not in closed and (name in skip_paths or excluded(name) or config.library_dir(name)):
+            continue                                # left out itself: another road to it is the only one then
+        try:
+            st = os.stat(os.path.join(config.DATA_ROOT, name) if name else config.DATA_ROOT)
+        except OSError:
+            continue
+        first.setdefault((st.st_dev, st.st_ino), name)
+    return first
+
+
+def known_as(conn, rel: str) -> str:
+    """The path that a place is indexed by ("" for the main folder itself). By way of an added volume that has the main folder
+    inside it, or another volume, it's the same place, and somebody's private one, locked or OneNAS's own there as well: asked
+    for as Volume2/@home/me/Users/Dad it's Users/Dad. The disk is asked, and not what the last scan met (main_twice): the
+    volume may have been added since."""
+    from . import locked, storage
+    volumes = [d["name"] for d in storage.configured(conn)]
+    first: dict[tuple[int, int], str] = {}
+    while (parts := rel.split("/"))[0] in volumes:
+        if not first:
+            shut = locked.folders(conn)
+            first = _firsts(volumes, [v for v in volumes if locked.is_locked(None, v, shut)], config.EXCLUDE_FOLDERS)
+        for n in range(len(parts), 0, -1):          # the last one on the way that's indexed as something else (as again() in walk tells)
+            try:
+                st = os.stat(os.path.join(config.DATA_ROOT, *parts[:n]))
+            except OSError:
+                continue                            # not there, or not yet: it may be about to be made
+            if (own := first.get((st.st_dev, st.st_ino), parts[0])) != parts[0]:
+                rel = "/".join([own, *parts[n:]]).strip("/")
+                break
+        else:
+            break
+    return rel
 
 
 # One file, added or looked at again outside a scan. seen_at is the database's own time, as for everything
