@@ -16,11 +16,18 @@ export const rvTabs = (tab: string, n: number | null) => `<div class="tabs rvtab
 
 export const RV_STATUS: Record<string, string> = { approved: "Approved", rejected: "Rejected", failed: "Failed" };
 
+/** Goes up each time one of Review's lists is asked for anew: by a filter, a tab, a group, or once files were decided. The
+ *  page stays open through all of these, so onPage can't tell an answer that's still on its way from before. The NAS may
+ *  take longer over that one: drawn when it came, it stood under the filters pressed since, the first press's files with
+ *  buttons that take them. Only the newest answer is drawn. "Show more" adds to the list that's there, for as long as it is */
+let rvAsked = 0;
+
 export async function viewReviewHistory() {
-  const here = onPage("review"), h = S.rvh ??= { status: "", q: "", rows: [], offset: 0 };
+  const here = onPage("review"), h = S.rvh ??= { status: "", q: "", rows: [], offset: 0 }, n = h.offset ? rvAsked : ++rvAsked;
   const sel = !h.offset || !h.sel ? (h.sel = new Set<number>()) : h.sel;
   const d = await api<{ rows: HistoryRow[]; counts: Record<string, number>; total: number }>(`/api/suggestions/history?status=${h.status}&q=${encodeURIComponent(h.q || "")}&limit=100&offset=${h.offset}`);
   if (!here()) return;
+  if (n !== rvAsked) return;              // asked for anew meanwhile: that answer is the one to show
   h.rows = h.offset ? h.rows.concat(d.rows) : d.rows;
   h.total = d.total;
   const c = d.counts, all = Object.values(c).reduce((t, n) => t + n, 0);
@@ -160,11 +167,12 @@ async function rvMany(action: string | undefined, group: Record<string, unknown>
 export async function viewReview() {
   if (!rvStarted) { rvStarted = true; S.rv = { ...S.rv, by: pref("review.group") }; }
     if (S.rv.tab === "history") return viewReviewHistory();
-  const here = onPage("review"), q = rvQS(), asked = { by: S.rv.by, ...rvFilt() };
+  const here = onPage("review"), n = ++rvAsked, q = rvQS(), asked = { by: S.rv.by, ...rvFilt() };
   const [g, rows, views] = await Promise.all([api<SuggestionGroups>(`/api/suggestions/groups?${q}`),
     api<QueueRow[]>(S.rv.key !== null ? `/api/suggestions?${q}&key=${encodeURIComponent(S.rv.key)}&limit=500` : `/api/suggestions?${rvQS(false)}&limit=${pref("review.batch")}`),
     S.rvViews ? Promise.resolve(S.rvViews) : api<ReviewView[]>("/api/review/views")]);
   if (!here()) return;
+  if (n !== rvAsked) return;              // asked for anew meanwhile, by another filter or tab: that answer is the one to draw
   S.rvViews = views;
   S.pending = g.total; renderNav("review");
   rvDrawn = { ...asked, upto: g.newest };

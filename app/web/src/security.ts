@@ -30,8 +30,13 @@ export function actHTML() {
       : `<div class="empty small">Nothing yet.</div>`}</div>`;
 }
 
+/** Goes up each time the log is asked for anew, as Review's lists are (rvAsked in review.ts): two filters set one after the
+ *  other ask twice, and the answer that came last was shown, which may be the first one's. "Show older" adds to what's there */
+let actAsked = 0;
+
 export async function actReload(more = false) {
-  const d = await api<NonNullable<ActivityState["d"]>>(actURL());
+  const n = more ? actAsked : ++actAsked, d = await api<NonNullable<ActivityState["d"]>>(actURL());
+  if (n !== actAsked) return;
   S.act.d = more ? { ...d, rows: [...(S.act.d?.rows ?? []), ...d.rows] } : d;
   const b = $("#actbox"); if (b) b.outerHTML = actHTML();
 }
