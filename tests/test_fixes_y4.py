@@ -126,3 +126,36 @@ def test_replace_takes_a_bell_from_the_file_only_when_the_file_says_it(cl):
     assert _look() == []
     _file("Y4/new.pdf", title="News", text_content="a quiet bill")
     assert _look() == [("1 new in “Quiet”", "News")]
+
+
+PROPERTY = {"name": "12 Main St", "address": "12 Main St", "folders": ["Rentals/Main St"], "keywords": []}
+
+
+def test_a_file_with_properties_says_that_they_need_the_rentals_addon(cl):
+    """Properties are the Rentals add-on's. On a OneNAS without it the table of what will change said "1 new" for the
+    file's, loading took none of them, and the page said "Settings loaded" as if all of it had gone in."""
+    f = _made(properties=[PROPERTY, {"address": "one without a name isn't counted"}], rules=[{"name": "Taxes", "pattern": "1099"}])
+    assert _preview(cl, f)["properties"] == {"in_file": 1, "add": 0, "needs": "Rentals"}
+    assert _preview(cl, f, replace=True)["properties"] == {"in_file": 1, "add": 0, "needs": "Rentals", "here": 0}
+    r = _load(cl, f)
+    assert r["done"] == {"settings": 0, "rules": 1, "saved_searches": 0, "playlists": 0, "play_positions": 0} and r["not_loaded"] == {"properties": "Rentals"}
+    assert _rows("SELECT detail FROM activity WHERE kind = 'settings' ORDER BY id DESC LIMIT 1")[0]["detail"].endswith(
+        "; its properties need the Rentals add-on and weren't loaded")
+    # nothing is said of a kind the file has none of, or that wasn't asked for
+    assert "needs" not in _preview(cl, _made(properties=[]))["properties"] and _load(cl, _made(rules=[]))["not_loaded"] == {}
+    assert _load(cl, f, parts=["rules"])["not_loaded"] == {}
+    # the page has those words in the table, and says after loading what stayed out, before it loads itself anew
+    page = _src("security.ts")
+    assert ': v.needs ? `needs the ${esc(v.needs)} add-on: not loaded`' in page.split("export async function cfgPreview()", 1)[1].split("\n}\n", 1)[0]
+    after = page.split("  cfgLoad: () => ", 1)[1].split("\n  }),", 1)[0]
+    assert "weren't loaded: they need the ${addon} add-on" in after and "if (left.length) { alert(" in after
+
+
+def test_with_the_rentals_addon_a_files_properties_load_as_before():
+    reset_db()
+    cl = client(addons=("rentals",))
+    f = _made(properties=[PROPERTY])
+    assert _preview(cl, f)["properties"] == {"in_file": 1, "add": 1}
+    r = _load(cl, f)
+    assert r["done"]["properties"] == 1 and r["not_loaded"] == {} and [p["name"] for p in cl.get("/api/properties").json()] == ["12 Main St"]
+    assert _rows("SELECT detail FROM activity WHERE kind = 'settings' ORDER BY id DESC LIMIT 1")[0]["detail"].endswith("0 places in long audio)")

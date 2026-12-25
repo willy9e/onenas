@@ -37,6 +37,7 @@ SECTIONS = ("settings", "rules", "saved_searches", "review_views", "properties",
 LABEL = {"settings": "settings", "rules": "filing rules", "saved_searches": "saved searches", "review_views": "Review views",
          "properties": "properties", "playlists": "playlists", "play_positions": "places in long audio", "secrets": "passwords and keys",
          "browser": "look and feel"}
+ADDON = {"properties": "Rentals"}        # what an add-on keeps, by the add-on's name: a OneNAS without it has no place for the file's
 
 
 def _secret_keys():
@@ -181,6 +182,11 @@ def _swapped(f, k, replace):
     return bool(replace) and isinstance(f.get(k), list)
 
 
+def _homeless(conn, f, k):
+    """How many of a kind the file has for an add-on that isn't added here: those aren't loaded, and the pages say so."""
+    return 0 if _table(conn, k) else sum(1 for x in _list(f, k) if str(x.get("name", "")).strip())
+
+
 def _by_name(conn, kind):
     """The numbers of what's here of a kind, by name. With Replace, what the file has too stays the one it is and only takes
     on what the file says of it: a property's units, tenants and bank entries hang on its number, where a saved search's
@@ -270,13 +276,16 @@ def plan(conn, f, secret=None, replace=False):
     paths = [p for p in paths if isinstance(p, str)][:20000]
     if paths:
         found = conn.execute("SELECT count(DISTINCT path) AS n FROM items WHERE path = ANY(%s)", (list(set(paths)),)).fetchone()["n"]
+    props = count("properties", names("SELECT name FROM properties") if _table(conn, "properties") else set())
+    if _homeless(conn, f, "properties"):            # none of them is new here: without the add-on they stay in the file
+        props.update(add=0, needs=ADDON["properties"])
     return {
         "made": f.get("made"), "onenas": f.get("onenas"), "replace": replace,
         "has_secrets": isinstance(f.get("secrets"), dict), "secrets_opened": bool(secret),
         "settings": {"in_file": len(settings), "change": changed, "skipped": skipped},
         "rules": count("rules", rules_have, rule_key),
         "saved_searches": count("saved_searches", names("SELECT name FROM saved_searches"), search_key),
-        "properties": count("properties", names("SELECT name FROM properties") if _table(conn, "properties") else set()),
+        "properties": props,
         "playlists": count("playlists", names("SELECT name FROM playlists")),
         "review_views": {"in_file": len(_views(f)), **here("review_views")},
         "play_positions": {"in_file": len(_list(f, "play_positions"))},
@@ -418,7 +427,7 @@ def preview(body: dict = Body(...)):
 def restore(request: Request, body: dict = Body(...)):
     """Load a settings file. Needs the OneNAS password. By default adds what's missing and keeps
     what's here; {"replace": true} swaps rules, saved searches, properties, playlists and views for the file's
-    (a kind the file has no list of stays as it is)."""
+    (a kind the file has no list of stays as it is). "not_loaded" names what stayed out, with the add-on it needs."""
     _need_password(request, body.get("password"))
     f = _load(body)
     secret = unseal(f["secrets"], body["passphrase"]) if body.get("passphrase") and isinstance(f.get("secrets"), dict) else None
@@ -428,9 +437,13 @@ def restore(request: Request, body: dict = Body(...)):
         with c.transaction():
             done = apply(c, f, secret, bool(body.get("replace")), parts)
         setup._reload(c)
+        # what the file has for an add-on that isn't added here stayed out: said, so that "loaded" isn't taken for all of it
+        left = {k: name for k, name in ADDON.items() if k in parts and _homeless(c, f, k)}
     activity.log("settings", "Loaded a settings file (" + ", ".join(f"{v} {LABEL[k]}" for k, v in done.items()) + ")"
-                 + (" with passwords and keys" if secret else ""), request)
-    return {"done": done, "browser": _look(f["browser"]) if isinstance(f.get("browser"), dict) and "browser" in (body.get("parts") or ["browser"]) else None}
+                 + (" with passwords and keys" if secret else "")
+                 + "".join(f"; its {LABEL[k]} need the {name} add-on and weren't loaded" for k, name in left.items()), request)
+    return {"done": done, "not_loaded": left,
+            "browser": _look(f["browser"]) if isinstance(f.get("browser"), dict) and "browser" in (body.get("parts") or ["browser"]) else None}
 
 
 # ---------------------------------------------------------------- hourly copy for the backups

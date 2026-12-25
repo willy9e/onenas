@@ -229,6 +229,7 @@ export async function cfgPreview() {
   // Replace takes away what's here of a kind (v.here says how many), also when the file has none to put in its place
   const theHere = (n: number) => n === 1 ? "the one here" : `the ${n.toLocaleString()} here`;
   const row = (k: string, v: (CfgCount & Partial<ConfigPlan["settings"]>) | undefined) => v && (v.in_file || v.here || k === "settings") ? `<tr><td>${CFG_LABEL[k]}</td><td class="num">${v.in_file ?? ""}</td><td class="muted">${k === "settings" ? (v.in_file ? ((v.change ?? []).length ? `${v.change?.length} will change` : "same as now") : "none chosen (defaults)") + ((v.skipped ?? []).length ? `, ${v.skipped?.length} not used here` : "")
+    : v.needs ? `needs the ${esc(v.needs)} add-on: not loaded`
     : v.here ? (v.in_file ? `${v.add ? `${v.add} ` : ""}replace${v.add === 1 ? "s" : ""} ${theHere(v.here)}` : `${theHere(v.here)} ${v.here === 1 ? "is" : "are"} removed`)
     : v.add !== undefined ? (v.add ? `${v.add} new` : "already here") : c.replace && k !== "play_positions" ? "replace what's here" : "added if missing"}</td></tr>` : "";
   box.innerHTML = `<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
@@ -383,9 +384,13 @@ export const actions = {
     if (c.replace && !confirm("Replace your filing rules, saved searches, properties, playlists and Review views with the ones in this file?"
       + (c.plan?.properties.here ? " A property that isn't in the file goes, with its units and tenants." : ""))) return;
     const pw = await askPassword("Load this settings file"); if (!pw) return;
-    const r = await api<{ done: Record<string, number>; browser: Record<string, string> | null }>("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || undefined, password: pw } });
+    const r = await api<{ done: Record<string, number>; not_loaded?: Record<string, string>; browser: Record<string, string> | null }>("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || undefined, password: pw } });
     if (r.browser) for (const [k, v] of Object.entries(r.browser)) { try { if (k.startsWith("onenas.")) localStorage.setItem(k, v); } catch { } }
-    S.cfgFile = null; toast("Settings loaded"); setTimeout(() => location.reload(), 700);
+    // What the file has for an add-on that isn't added here stayed out. Said in a box to close: the page loads itself anew, and a toast would go with it
+    const left = Object.entries(r.not_loaded ?? {}).map(([k, addon]) => `The file's ${(CFG_LABEL[k] ?? k).toLowerCase()} weren't loaded: they need the ${addon} add-on. Add it in Add-ons, then load the file again.`);
+    S.cfgFile = null;
+    if (left.length) { alert(`Settings loaded.\n\n${left.join("\n")}`); location.reload(); return; }
+    toast("Settings loaded"); setTimeout(() => location.reload(), 700);
   }),
   tfStart: () => guard(async () => {
     const pw = await askPassword("Turn on two-step sign-in"); if (!pw) return;
