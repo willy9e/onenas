@@ -305,13 +305,14 @@ def test_a_second_try_of_a_big_file_is_known_only_by_every_byte(cl, monkeypatch)
         f.seek(200); f.write(b"edited")
     os.utime(f"{NAS}/S5a/Phone/film.mov", (1700000000, 1700000000))
     assert send(film) == "film (3).mov" and open(f"{NAS}/S5a/Phone/film (3).mov", "rb").read() == film
-    # OneNAS was restarted in between: nothing is remembered, and in doubt it's stored, as before
+    # OneNAS was restarted in between: what a phone sent is written down for a day. When that's over too nothing is
+    # remembered, and in doubt it's stored, as before
     phone._stored.clear()
-    assert send(film) == "film (4).mov"
-    # a small file is simply read again, so it's known after a restart too
+    assert send(film) == "film (3).mov" and _one("DELETE FROM device_sent RETURNING 1") and send(film) == "film (4).mov"
+    # a small file is simply read again, so it's known after that too
     assert send(b"short", "clip.mov") == "clip.mov"
     phone._stored.clear()
-    assert send(b"short", "clip.mov") == "clip.mov" and [n for n in there() if n.startswith("clip")] == ["clip.mov"]
+    assert _one("DELETE FROM device_sent RETURNING 1") and send(b"short", "clip.mov") == "clip.mov" and [n for n in there() if n.startswith("clip")] == ["clip.mov"]
 
 
 def test_sends_that_arrive_together_dont_take_each_others_name(cl, monkeypatch):

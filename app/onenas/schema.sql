@@ -604,6 +604,17 @@ CREATE TABLE IF NOT EXISTS device_keys (
     last_used   TIMESTAMPTZ,
     files       INT NOT NULL DEFAULT 0
 );
+-- What each of them sent within the last day: a second try of the same send, because the answer got lost, is known by it
+CREATE TABLE IF NOT EXISTS device_sent (
+    device      BIGINT NOT NULL,                  -- of device_keys
+    want        TEXT NOT NULL,                    -- where it was to go: its folder, a slash, and the name it was sent with, if any
+    size        BIGINT NOT NULL,
+    hash        TEXT NOT NULL,                    -- sha256 of every byte
+    mtime       BIGINT NOT NULL,                  -- of the file it became, in nanoseconds
+    item_id     BIGINT NOT NULL,                  -- that file, wherever it is by now
+    at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS device_sent_idx ON device_sent (device, hash);
 
 -- 0.20: "when this arrives, do that" (automations.py)
 CREATE TABLE IF NOT EXISTS automations (

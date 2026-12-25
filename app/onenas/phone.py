@@ -34,6 +34,10 @@ READ_AGAIN = 64 << 20       # no more than this of what's stored is read again t
 # as they arrived. A second try of the same send is known by it without reading the stored file again, which
 # for a film would take longer than the phone waits for its answer. Gone when OneNAS restarts.
 _stored: dict[str, tuple[int, int, str]] = {}
+# For so long a second try is known by what its device sent (device_sent), wherever the first one is by then (_delivered).
+# Without a name it's only for a moment: the same words can well be sent twice in a day ("I'm home"), each time as a note
+# that's named after its own second.
+A_DAY, A_MOMENT = "1 day", "10 minutes"
 # One send at a time looks for its name and takes it. Two at the same moment were both told that a name is
 # free, and the second replaced the first; and a second try that overlaps the first wouldn't find it.
 _placing = threading.Lock()
@@ -144,9 +148,33 @@ def _remember(path: str, size: int, mtime: int, whole: str) -> None:
         del _stored[next(iter(_stored))]
 
 
+def _delivered(c, u: dict[str, Any], device: int, want: str, size: int, whole: str) -> str | None:
+    """The file an earlier try of this same send left: the NAS stored it, the answer got lost on the way back,
+    and the phone sends it again. It came from the same device, for the same folder and under the same name
+    (`want`), with the same size and the same hash of every byte. Since then it may have been moved, renamed or
+    filed, or OneNAS has made it searchable (then it's the size of that copy). Not one that somebody has changed,
+    that's in the Trash or gone, or that's where this account may not look: what was sent is stored then, as if
+    for the first time."""
+    rows = c.execute("""SELECT i.path, s.mtime,
+                               (SELECT v.size FROM conversions v WHERE v.item_id = i.id AND v.restored_at IS NULL ORDER BY v.id DESC LIMIT 1) AS made
+                          FROM device_sent s JOIN items i ON i.id = s.item_id
+                         WHERE s.device = %s AND s.want = %s AND s.size = %s AND s.hash = %s AND s.at > now() - %s::interval
+                         ORDER BY s.at DESC""", (device, want, size, whole, A_MOMENT if want.endswith("/") else A_DAY)).fetchall()
+    accounts.CURRENT.set(u)                     # in this call's own copy of the context (run_in_threadpool)
+    for r in rows:
+        at = os.path.join(files._root(), r["path"])
+        try:
+            st = os.stat(at, follow_symlinks=False)
+        except OSError:
+            continue
+        if ((st.st_size, st.st_mtime_ns) == (size, r["mtime"]) or st.st_size == r["made"]) and accounts.in_view(c, r["path"]):
+            return at
+    return None
+
+
 def _earlier(want: str, size: int, whole: str) -> str | None:
-    """The file an earlier try of this same send left: the NAS stored it, the answer got lost on the way
-    back, and the phone sends it again. It has the name this one would get, or that name with (2), (3)…
+    """The same where nothing is written down of an earlier try (it was cut off before that, or came days ago):
+    it's looked for where it would be. It has the name this one would get, or that name with (2), (3)…
     up to the first that's free (organize._unique's order: another file may have had the name first), and
     it is this very file: the same size and the same hash of every byte, because a wrong yes would drop
     what was sent. A file this process stored and nobody has touched since is known by the hash taken as it
@@ -191,7 +219,7 @@ def _earlier(want: str, size: int, whole: str) -> str | None:
 async def send(request: Request, name: str = ""):
     """One file with the device's key (Authorization: Bearer on_…): as a form's file, which brings its
     name along (what the Shortcut does), or as the request's body. Sent a second time because the first
-    answer got lost, it's stored once (_earlier)."""
+    answer got lost, it's stored once (_delivered, _earlier)."""
     from starlette.concurrency import run_in_threadpool as pool
     key = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
 
@@ -210,8 +238,8 @@ async def send(request: Request, name: str = ""):
                 accounts.CURRENT.reset(tok)
         with files._disk():
             organize.make_dirs(full)
-        return d, full
-    d, full = await pool(begin)
+        return d, u, full
+    d, u, full = await pool(begin)
     ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     heard = files._unless_silent(request)
     body: Any = heard.stream()
@@ -239,7 +267,8 @@ async def send(request: Request, name: str = ""):
     bare = not re.search(r"\.[A-Za-z0-9]{1,5}$", base)
     if number := re.fullmatch(r"(.+)\.\d{1,5}", base):
         bare = number[1][-1].isdigit() or said and not any(mimetypes.guess_type(number[1]))
-    if not base:
+    named = bool(base)
+    if not named:
         base = f"{'Note' if ctype == 'text/plain' else 'From ' + d['name']} {datetime.now():%Y-%m-%d %H.%M.%S}"
     if ext and bare:
         base += ext
@@ -281,19 +310,22 @@ async def send(request: Request, name: str = ""):
             def finish():
                 nonlocal placed
                 want = livephoto.spot(tmp, os.path.join(full, fname))
-                with _placing:
-                    dest = _earlier(os.path.join(full, fname), size, whole.hexdigest())
-                    again = dest is not None        # already here from an earlier try: answered as then, and not stored twice
+                sent = os.path.join(d["folder"], fname if named else ""), size, whole.hexdigest()
+                with _placing, db.connect() as c:       # until it's written down what this device sent
+                    dest = _delivered(c, u, d["id"], *sent) or _earlier(os.path.join(full, fname), *sent[1:])
+                    again, mtime = dest is not None, 0  # already here from an earlier try: answered as then, and not stored twice
                     if dest is None:
                         organize.match_owner(tmp, full)
                         mtime = os.stat(tmp).st_mtime_ns    # the file's own time, which it keeps under its new name
                         dest = organize.place(tmp, want)
                         placed = True
                         _remember(dest, size, mtime, whole.hexdigest())
-                rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
-                with db.connect() as c:
-                    if files._scans_keep(c, rel):
-                        scanner.index_one(c, rel)       # the earlier try's file as well: it may have been cut off before this
+                    rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
+                    # The earlier try's file as well: it may have been cut off before this
+                    if files._scans_keep(c, rel) and (item := scanner.index_one(c, rel)) and not again:
+                        c.execute("DELETE FROM device_sent WHERE at < now() - %s::interval", (A_DAY,))
+                        c.execute("INSERT INTO device_sent (device, want, size, hash, mtime, item_id) VALUES (%s, %s, %s, %s, %s, %s)",
+                                  (d["id"], *sent, mtime, item))
                     c.execute("UPDATE device_keys SET last_used = now(), files = files + %s WHERE id = %s", (0 if again else 1, d["id"]))
                 return rel, again
             rel, again = await pool(finish)
@@ -305,4 +337,5 @@ async def send(request: Request, name: str = ""):
                     pass
     if not again:
         await pool(activity.log, "move", f"Received {rel} from {d['name']}", request, dedupe=60, who=d["name"])
-    return {"ok": True, "message": f"Saved to {d['folder']}", "name": os.path.basename(rel)}
+    folder = (os.path.dirname(rel) or "the main folder") if again else d["folder"]         # where it is by now
+    return {"ok": True, "message": f"Saved to {folder}", "name": os.path.basename(rel)}

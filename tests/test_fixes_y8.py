@@ -497,3 +497,108 @@ def test_what_isnt_finished_yet_is_left_alone(cl, monkeypatch):
     stay = [*left[:4], left[5]]
     assert {p for p in _under() if not p.startswith("_to_delete/")} == set(stay) and [_read(p) for p in stay] == [p.encode() for p in stay]
     assert list(_under("_to_delete").values()) == [left[4].encode()]
+
+
+# ---------------------------------------------------------------- what a phone sends once more, as the answer got lost
+PICTURE = b"\xff\xd8\xff" + b"a picture" * 40
+
+
+def _sends(cl, monkeypatch):
+    """Sends into In with one phone's key, each a second after the last. The words and the name it's answered with."""
+    from datetime import datetime, timedelta
+    from onenas import phone
+    key, clock = _phone(cl), [datetime(2026, 12, 25, 10, 30)]
+    monkeypatch.setattr(phone, "datetime", SimpleNamespace(now=lambda: clock[0]))
+
+    def send(body, name="", kind="image/jpeg", key=key):
+        clock[0] += timedelta(seconds=1)
+        r = _anon().post("/api/send", params={"name": name}, content=body, headers={**key, "Content-Type": kind})
+        assert r.status_code == 200, r.text
+        return r.json()["message"], r.json()["name"]
+    return send
+
+
+def _move(cl, item, to):
+    os.makedirs(_full(to), exist_ok=True)
+    assert cl.post("/api/fs/move", json={"item_ids": [item], "to": to}).json()["moved"] == 1
+
+
+@pytest.mark.parametrize("since", ["without a name", "moved", "renamed", "made searchable", "a big one, and OneNAS was restarted"])
+def test_a_second_try_from_a_phone_finds_the_first_wherever_it_is(cl, monkeypatch, since):
+    """The NAS had stored it, only the answer got lost. When each try is named after its own second, the first one had another name or
+    place by then, or it's too big to be read again and OneNAS was restarted, it was stored once more."""
+    from onenas import db, intake, phone
+    send = _sends(cl, monkeypatch)
+    sent = {"without a name": (PICTURE,), "made searchable": (b"%PDF-1.4 a scan", "scan.pdf", "application/pdf")}.get(since, (PICTURE, "IMG_1.jpg"))
+    first = send(*sent)
+    (it,) = _rows("SELECT id, path FROM items")
+    assert first == ("Saved to In", os.path.basename(it["path"]))
+    if since == "moved":
+        _move(cl, it["id"], "Photos/2026")
+    elif since == "renamed":
+        assert cl.post("/api/fs/rename", json={"item_id": it["id"], "name": "Beach.jpg"}).status_code == 200
+    elif since == "made searchable":
+        monkeypatch.setattr(intake, "pdf_needs_ocr", lambda full: True)
+        monkeypatch.setattr(intake, "_ocrmypdf", lambda src, dst, image=False: _write(os.path.relpath(dst, _full("")), b"%PDF-1.7 with its text"))
+        with db.connect() as c:
+            assert intake.convert_item(c, it)
+    elif since == "a big one, and OneNAS was restarted":
+        monkeypatch.setattr(phone, "READ_AGAIN", 64)
+        phone._stored.clear()
+    there = _under()
+    now = {"moved": "Photos/2026/IMG_1.jpg", "renamed": "In/Beach.jpg"}.get(since, it["path"])
+    assert send(*sent) == send(*sent) == (f"Saved to {os.path.dirname(now)}", os.path.basename(now))
+    assert _under() == there and now in there
+    assert [r["path"] for r in _rows("SELECT path FROM items")] == [now] and _rows("SELECT files FROM device_keys")[0]["files"] == 1
+
+
+@pytest.mark.parametrize("since", ["other bytes", "another name", "another phone", "it's in the Trash", "it was changed", "it isn't there", "a day went by"])
+def test_what_isnt_a_second_try_is_stored(cl, monkeypatch, since):
+    """A wrong yes would drop what was sent."""
+    send = _sends(cl, monkeypatch)
+    send(PICTURE, "IMG_1.jpg")
+    (it,) = _rows("SELECT id FROM items")
+    _move(cl, it["id"], "Photos")
+    body, name, more = PICTURE, "IMG_1.jpg", {}
+    if since == "other bytes":
+        body = PICTURE[:-1] + b"!"
+    elif since == "another name":
+        name = "IMG_2.jpg"
+    elif since == "another phone":
+        more = {"key": _phone(cl)}
+    elif since == "it's in the Trash":
+        assert cl.post("/api/fs/trash", json={"item_ids": [it["id"]]}).json()["trashed"] == 1
+    elif since == "it was changed":
+        _write("Photos/IMG_1.jpg", PICTURE[:-1] + b"?")
+    elif since == "it isn't there":
+        os.rename(_full("Photos/IMG_1.jpg"), _full("Photos/Beach.jpg"))         # over the NAS's own file sharing
+    else:
+        _rows("UPDATE device_sent SET at = at - interval '25 hours' RETURNING 1")
+    assert send(body, name, **more) == ("Saved to In", name) and _read(f"In/{name}") == body
+
+
+def test_a_second_try_isnt_told_of_a_place_its_account_cant_see(cl, monkeypatch):
+    """The first has been put where whoever has that phone may not look: it isn't said where, and what came is stored."""
+    from onenas import auth
+    word, send = "Pa55-word-of-hers", _sends(cl, monkeypatch)
+    os.makedirs(_full("Shared"))
+    assert cl.post("/api/accounts", json={"name": "Kit", "password": word, "role": "editor", "folders": ["Shared"]}).status_code == 200
+    auth.reset_limits()
+    kit = _anon()
+    assert kit.post("/api/login", json={"name": "Kit", "password": word}).status_code == 200
+    key = _phone(kit, "Users/Kit")
+    assert send(PICTURE, "IMG_1.jpg", key=key) == ("Saved to Users/Kit", "IMG_1.jpg")
+    (it,) = _rows("SELECT id FROM items")
+    _move(cl, it["id"], "Shared")
+    assert send(PICTURE, "IMG_1.jpg", key=key) == ("Saved to Shared", "IMG_1.jpg") and _names("Users/Kit") == []
+    _move(cl, it["id"], "Taxes")
+    assert send(PICTURE, "IMG_1.jpg", key=key) == ("Saved to Users/Kit", "IMG_1.jpg") and _names("Users/Kit") == _names("Taxes") == ["IMG_1.jpg"]
+
+
+def test_the_same_words_later_in_the_day_are_another_note(cl, monkeypatch):
+    """"I'm home", sent by a shortcut twice a day: each is a note with its own time. Only a moment later it's a second try."""
+    send = _sends(cl, monkeypatch)
+    send(b"I'm home", kind="text/plain")
+    assert send(b"I'm home", kind="text/plain")[1] == "Note 2026-12-25 10.30.01.txt" and len(_names("In")) == 1
+    _rows("UPDATE device_sent SET at = at - interval '1 hour' RETURNING 1")
+    assert send(b"I'm home", kind="text/plain")[1] == "Note 2026-12-25 10.30.03.txt" and len(_names("In")) == 2
