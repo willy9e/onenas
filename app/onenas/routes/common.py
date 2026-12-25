@@ -52,10 +52,12 @@ def _csv(v, names=False):
 
 def _day(f, k):
     """The day a search asks from or to. One that can't be read is refused by its name: it was a crash. So was a
-    time of day sixteen hours or more from Greenwich, which Python reads and the database doesn't."""
+    time of day sixteen hours or more from Greenwich, or off it by a part of a second (+05:00:00.5), which Python
+    reads and the database doesn't."""
     try:
         day = datetime.fromisoformat(str(f[k]).strip())
-        if abs(day.utcoffset() or timedelta()) >= timedelta(hours=16):
+        off = day.utcoffset() or timedelta()
+        if abs(off) >= timedelta(hours=16) or off.microseconds:
             raise ValueError
     except ValueError:
         raise HTTPException(400, f"{k} isn't a date (YYYY-MM-DD)")

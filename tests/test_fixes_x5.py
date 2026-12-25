@@ -562,3 +562,28 @@ def test_odd_search_filters_are_answered_not_a_server_error(cl):
     assert r.status_code == 200 and r.json()["total"] == 0
     r = quiet.post("/api/albums", json={"name": "Far", "smart": {"folder": "X5/O", "date_from": "2026-01-01T00:00:00+16:00"}})
     assert r.status_code == 400 and r.json()["detail"].startswith("date_from isn't a date")
+
+
+def test_a_day_off_greenwich_by_part_of_a_second_is_refused_too(cl):
+    """A time of day can be given an offset with a part of a second in it (+05:00:00.5). Python reads that and the
+    database doesn't: search and its filters still answered a bare "Internal Server Error" for it, and a smart album
+    was saved with it and then answered that at every opening."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    _file("X5/D/a.txt", mtime="2026-03-10T12:00:00+00:00")
+    quiet = TestClient(api.app, raise_server_exceptions=False, cookies=cl.cookies)       # a crash comes back as the 500 it is in real use
+    for part in ("date_from", "date_to"):
+        for odd in ("2026-03-01T00:00:00+05:00:00.5", "2026-03-01T00:00:00-15:59:59.999999", "2026-03-01T00:00+00:00:30.000001"):
+            for route in ("search", "facets"):
+                r = quiet.get(f"/api/{route}", params={"folder": "X5/D", part: odd})
+                assert r.status_code == 400 and r.json()["detail"].startswith(f"{part} isn't a date"), (route, part, odd, r.status_code)
+            r = quiet.post("/api/albums", json={"name": "Odd", "smart": {"folder": "X5/D", part: odd}})
+            assert r.status_code == 400 and r.json()["detail"].startswith(f"{part} isn't a date"), (part, odd, r.status_code, r.text)     # it was saved
+    assert cl.get("/api/albums").json() == []                           # none was made
+    march = {"folder": "X5/D", "date_from": "2026-03-01"}
+    aid = cl.post("/api/albums", json={"name": "March", "smart": march}).json()["id"]
+    r = quiet.put(f"/api/albums/{aid}", json={"smart": {"folder": "X5/D", "date_to": "2026-03-31T00:00:00+05:00:00.5"}})
+    assert r.status_code == 400 and cl.get(f"/api/albums/{aid}").json()["album"]["smart"] == march         # as it was, and it opens
+    # an offset of whole seconds is read by both, as it was
+    got = cl.get("/api/search", params={"folder": "X5/D", "date_from": "2026-03-10T00:00:00+05:00:30", "date_to": "2026-03-10T00:00:00-15:59:59"}).json()
+    assert [r["name"] for r in got["results"]] == ["a.txt"]
