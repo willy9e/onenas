@@ -55,7 +55,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "3433e65d00c4879819c8aa79d2c1a72c314ba77921a11c98160920e541c78436"
+      "sha256": "8d7acf310988451c183ba22b98141abf2261f8f72e41db7159faa66faacfe67c"
     },
     {
       "id": "remote",

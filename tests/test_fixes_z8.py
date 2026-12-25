@@ -197,12 +197,15 @@ def test_back_goes_back_with_something_typed_in_a_search_box():
 # ---------------------------------------------------------------- the meal plan
 def test_meals_picked_one_after_another_all_show():
     """Each pick drew the whole plan again when the NAS had taken it. With two or three picked quickly, a plan that was asked
-    for before the last one came after it, and showed the old meal in its place until the page was opened again."""
+    for before the last one came after it, and showed the old meal in its place until the page was opened again.
+    A pick on the week before, still on the screen while the next one loads, is saved and holds nothing back: the week that had
+    been opened never came. (Tried in a browser.)"""
     text = _page("recipes", "recipes")
     plan = _part(text, "async function viewPlan(", "\n}\n")
     _in_turn(plan, "mine = ++asked;", "await Promise.all([", "if (!here()) return;", "if (mine !== asked) return;", "view().innerHTML = ")
     pick = _part(text, "  mpSet: ", "\n  },\n")
-    _in_turn(pick, "at = location.hash; asked++; saving[at] = (saving[at] ?? 0) + 1;", 'await guard(() => api("/api/meal-plan", { method: "PUT"', "if (--saving[at]) return;",
+    _in_turn(pick, "here = sameAddress(), at = location.hash, open = here(); if (open) { asked++; saving[at] = (saving[at] ?? 0) + 1; }",
+             'await guard(() => api("/api/meal-plan", { method: "PUT"', "if (open && --saving[at]) return;",
              "if (here()) guard(() => viewPlan(")
     assert text.count("viewPlan(") == 3                     # where it's written, where the page opens it, and here
 

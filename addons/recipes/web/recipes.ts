@@ -71,9 +71,11 @@ async function viewPlan(params: Params) {
 
 export const change = {
   mpSet: async (el: HTMLInputElement) => {
-    const here = sameAddress(), at = location.hash; asked++; saving[at] = (saving[at] ?? 0) + 1;
+    // Picked on the week before, which is still on the screen while the next one loads, it doesn't hold that one back: only a pick
+    // on the week that's open has the plan wait for it
+    const here = sameAddress(), at = location.hash, open = here(); if (open) { asked++; saving[at] = (saving[at] ?? 0) + 1; }
     await guard(() => api("/api/meal-plan", { method: "PUT", body: { day: el.dataset.day, slot: el.dataset.slot, recipe_id: el.value ? Number(el.value) : null } }));
-    if (--saving[at]) return;
+    if (open && --saving[at]) return;
     if (here()) guard(() => viewPlan(Object.fromEntries(new URLSearchParams(location.hash.split("?")[1] || ""))));       // (one that wasn't taken shows the meal that's kept)
   },
 };
