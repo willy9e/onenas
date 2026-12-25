@@ -1,0 +1,177 @@
+"""A move that meets something else (organize.py): another move, a database connection that's gone, a drive or the whole main folder
+that isn't there, a power cut, a program that writes into a file while it's copied. Each file is there once, the index says where, and
+what was known about it is with it."""
+import errno
+import json
+import os
+import shutil
+import threading
+
+import pytest
+from test_fixes_t1 import _at, _full, _kept, _known, _knows, _renamed, _rows, _run, _scan, _trash, _write, cl  # noqa: F401 (cl is a fixture)
+from test_moves_cut_short import DISK, KINDS, _box, _move_id, _places, _settle, _settled, carry_out, elsewhere, nas, other, stops  # noqa: F401 (two are fixtures)
+
+
+def _about(i):
+    """What's known about a file, wherever it is (tsv has its name in it)."""
+    row, more = _knows(i)
+    return row and {k: v for k, v in row.items() if k != "tsv"}, more
+
+
+class Hold:
+    """Holds whoever comes to `name` first, when `who` says that it's the one, until on is set."""
+    def __init__(self, m, where, name, who):
+        self.came, self.on = threading.Event(), threading.Event()
+        real = getattr(where, name)
+
+        def held(*a, **k):
+            if not self.came.is_set() and who(*a, **k):
+                self.came.set()
+                assert self.on.wait(60)
+            return real(*a, **k)
+        m.setattr(where, name, held)
+
+
+# ---------------------------------------------------------------- another one settles it, and it goes on
+@pytest.mark.parametrize("kind", ["filed", "folder_moved", "trashed", "folder_trashed", "put_back", "folder_put_back", "undone", "trash_undone",
+                                  "folder_trash_undone", "put_back_undone", "folder_put_back_undone"])
+def test_the_database_goes_away_before_it_has_moved(nas, other, monkeypatch, kind):
+    """With its connection the lock is gone that tells the others to leave this move alone. One of them sees that nothing has moved,
+    and calls it off: what was kept about a file in the Trash goes back to its place in there. And then the file comes out."""
+    from onenas import db, organize
+    way = KINDS[kind][0](nas, "K0", "")
+    known = getattr(way, "known", None) or {i: way.knows(i) for i in way.files}
+    real, cut = organize._transfer, []
+
+    def transfer(*a):
+        if not cut:
+            cut.append(1)
+            with db._open() as c:
+                c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()")
+            assert elsewhere(other, nas, "organize.recover(c)") == 0 and _rows("SELECT * FROM moving") == []
+        real(*a)
+    with monkeypatch.context() as m:
+        m.setattr(organize, "_transfer", transfer)
+        try:
+            carry_out(way.do, nas)
+        except Exception:                           # the page may say that something went wrong
+            pass
+    assert cut
+    _settle(monkeypatch, kind.startswith("folder"))
+    _settled(nas, way, known, "", False)
+
+
+@pytest.mark.parametrize("kind", ["put_back", "folder_put_back", "folder_trash_undone"])
+def test_what_is_kept_couldnt_go_ahead(nas, monkeypatch, kind):
+    """The database had something else to do there, and says no to that alone. The file has come out of the Trash all the same."""
+    from onenas import organize
+    way = KINDS[kind][0](nas, "K0", "")
+    follow, no = organize.follow, []
+    with monkeypatch.context() as m:
+        m.setattr(organize, "follow", lambda *a: follow(*a) if no else no.append(a) or 0)
+        carry_out(way.do, nas)
+    assert no
+    _settle(monkeypatch, kind.startswith("folder"))
+    _settled(nas, way, way.known, "", False)
+
+
+# ---------------------------------------------------------------- a file, and the folder it goes into
+FOLDER = {"trash": "cl.post('/api/fs/trash', json={'folders': ['C/Box']})", "rename": "cl.post('/api/fs/rename', json={'path': 'C/Box', 'name': 'Case'})",
+          "move": "cl.post('/api/fs/move', json={'folders': ['C/Box'], 'to': 'C/To'})", "undo": ""}
+
+
+@pytest.mark.parametrize("last", ["the file", "the folder", "the file, by recover"])
+@pytest.mark.parametrize("was", ["C/In/y.jpg", "C/Box/x.jpg"], ids=["filed into it", "renamed in it"])
+@pytest.mark.parametrize("act", FOLDER)
+def test_a_file_that_came_into_a_folder_as_that_went(nas, other, monkeypatch, act, was, last):
+    """The folder is written down, and before it goes a file gets a place in it. Then it goes, with the file, before that one is
+    recorded: its row would get a place where nothing is, and what's known about it be forgotten at the next scan."""
+    from onenas import files, organize
+    a = _known("C/Box/a.jpg")
+    os.makedirs(_full("C/To"))
+    do = FOLDER[act]
+    if act == "undo":                               # "Put back" is undone: it goes into the Trash again
+        _trash(nas, folders=["C/Box"])
+        assert nas.post("/api/trash/restore", json={"paths": ["_to_delete/C/Box"]}).json()["restored"] == 1
+        do = f"cl.post('/api/moves/{_move_id()}/undo')"
+    y = _known(was)
+    known = {i: _about(i) for i in (a, y)}
+    file_in = (f"cl.post('/api/fs/move', json={{'item_ids': [{y}], 'to': 'C/Box'}})" if was == "C/In/y.jpg" else
+               f"cl.post('/api/fs/rename', json={{'item_id': {y}, 'name': 'y.jpg'}})")
+    with monkeypatch.context() as m:
+        folder = Hold(m, organize, "_go", lambda c, mv, *x: mv["from_path"] == "C/Box")
+        its_record = Hold(m, organize, "_record", lambda c, mv, *x, **k: mv["from_path"] == "C/Box")
+        file = Hold(m, organize, "_record", lambda c, mv, *x, **k: mv["from_path"] == was)
+        one, two = (threading.Thread(target=carry_out, args=(d, nas)) for d in (do, file_in))
+        one.start()
+        assert folder.came.wait(30)
+        if last == "the file, by recover":          # in the other process, which stops dead
+            stops(other, nas, "_record", file_in)
+        else:
+            two.start()
+            assert file.came.wait(30)
+        folder.on.set()
+        assert its_record.came.wait(30)
+        for h, t in ((its_record, one), (file, two))[::-1 if last == "the folder" else 1]:
+            h.on.set()
+            if t.ident:
+                t.join(60)
+    _settle(monkeypatch, True)
+    [there] = _places()[0][f"what {was} holds".encode()]
+    assert there == {"trash": "_to_delete/C/Box/y.jpg", "rename": "C/Case/y.jpg", "move": "C/To/Box/y.jpg", "undo": "_to_delete/C/Box/y.jpg"}[act]
+    if organize._trashed(there):
+        [e] = nas.get("/api/trash").json()["items"]
+        assert (e["path"], e["folder"], e["files"]) == ("_to_delete/C/Box", True, 2) and _kept() == ["_to_delete/C/Box/a.jpg", "_to_delete/C/Box/y.jpg"]
+        assert nas.post("/api/trash/restore", json={"paths": [e["path"]]}).json()["errors"] == []
+        files._finish()
+        there = "C/Box/y.jpg"
+    _scan()
+    assert (_at(os.path.dirname(there) + "/a.jpg"), _at(there)) == (a, y) and {i: _about(i) for i in (a, y)} == known
+
+
+def test_a_file_that_was_taken_out_of_a_folder_as_that_went(nas, monkeypatch):
+    """The other way round: it's out of there, and not recorded yet, as its folder is put into the Trash. It's no part of that."""
+    from onenas import organize
+    a, y = _known("C/Box/a.jpg"), _known("C/Box/y.jpg")
+    known = _about(y)
+    os.makedirs(_full("C/To"))
+    with monkeypatch.context() as m:
+        folder = Hold(m, organize, "_go", lambda c, mv, *x: mv["from_path"] == "C/Box")
+        file = Hold(m, organize, "_record", lambda c, mv, *x, **k: mv["from_path"] == "C/Box/y.jpg")
+        one, two = (threading.Thread(target=carry_out, args=(d, nas)) for d in (FOLDER["trash"], f"cl.post('/api/fs/move', json={{'item_ids': [{y}], 'to': 'C/To'}})"))
+        one.start()
+        assert folder.came.wait(30)
+        two.start()
+        assert file.came.wait(30)
+        folder.on.set()
+        one.join(60)
+        assert _kept() == ["_to_delete/C/Box/a.jpg"]
+        file.on.set()
+        two.join(60)
+    _settle(monkeypatch, True)
+    assert _at("C/To/y.jpg") == y and _about(y) == known and _at("C/Box/a.jpg") is None and a
+
+
+def test_what_was_kept_for_a_move_that_came_too_late(nas, monkeypatch):
+    """A file is filed at the very moment somebody puts it into the Trash. What was copied for the Trash by then is of no use: the next
+    file of that name, a scanner's, was given all of it, with the number of the first and the mark that it's sensitive."""
+    from onenas import files, organize
+    x = _known("C/In/scan.jpg")
+    known = _about(x)
+    os.makedirs(_full("C/To"))
+    with monkeypatch.context() as m:
+        late = Hold(m, organize, "_go", lambda c, mv, *a: mv["what"] == "trash")
+        one = threading.Thread(target=carry_out, args=(f"cl.post('/api/fs/trash', json={{'item_ids': [{x}]}})", nas))
+        one.start()
+        assert late.came.wait(30)
+        assert nas.post("/api/fs/move", json={"item_ids": [x], "to": "C/To"}).json() == {"moved": 1, "errors": []}
+        late.on.set()
+        one.join(60)
+    assert _at("C/To/scan.jpg") == x and _about(x) == known and _kept() == []
+    _trash(nas, x)
+    assert nas.post("/api/trash/delete", json={"paths": ["_to_delete/C/To/scan.jpg"]}).json()["deleted"] == 1
+    _write("C/In/scan.jpg", b"the next one")
+    _scan()
+    files._settle_moves()
+    now = _at("C/In/scan.jpg")
+    assert now not in (None, x) and _rows("SELECT sensitive, title FROM items WHERE id = %s", now) == [{"sensitive": None, "title": None}]
