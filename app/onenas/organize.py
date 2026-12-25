@@ -249,15 +249,17 @@ def match_owner(path, ref):
         pass
 
 
-def make_dirs(full, exist_ok=True):
+def make_dirs(full, exist_ok=True, like=None):
     """Make a folder, and those above it that aren't there. Each gets the owner and the permissions of the one it's in:
     left as OneNAS's own user's, which is root's on most, nobody could put anything into it, rename it or delete it over
-    SMB. One that was there stays whose it is. (Those in the Trash stay OneNAS's: things are put back or deleted here.)"""
+    SMB. One that was there stays whose it is. (Those in the Trash stay OneNAS's: things are put back or deleted here, and
+    keep_shut sees to who may look into them.) `like` is another folder whose files go there: then it's that one's, and
+    so on upwards."""
     if exist_ok and os.path.isdir(full):
         return
     above = os.path.dirname(full)
     if not os.path.isdir(above):
-        make_dirs(above)
+        make_dirs(above, like=like and os.path.dirname(like))
     try:
         os.mkdir(full)
     except OSError:
@@ -266,11 +268,32 @@ def make_dirs(full, exist_ok=True):
         raise
     if _trashed(os.path.relpath(full, config.DATA_ROOT) + "/"):
         return
-    _as_above(full, above)
+    _as_above(full, like or above)
+
+
+def keep_shut(here: str, was: str) -> None:
+    """Over the NAS's own file sharing nobody gets further into the Trash's folders, down to `here`, than into those they stand
+    for, down to `was`. A file is mostly open itself and shut away by its folder, and OneNAS's own folders are open to
+    everybody: what was for its owner alone could be read by all the others in the Trash. Where only a group may look in, it
+    still may, and where it can't be seen from here who may (_as_above), it's nobody but OneNAS. What isn't OneNAS's was
+    moved in by hand, and keeps its rights."""
+    while here != QUARANTINE and was:
+        with suppress(OSError):
+            own, now = os.stat(_full(was)), os.stat(_full(here))
+            if own.st_mode & 0o005 != 0o005 and now.st_uid == os.geteuid():
+                rights = 0o700 | own.st_mode & 0o055
+                if now.st_gid != own.st_gid:
+                    try:
+                        os.chown(_full(here), -1, own.st_gid)
+                    except OSError:             # not running as root: its own group may be everybody's
+                        rights &= 0o705
+                if stat.S_IMODE(now.st_mode) != rights:
+                    os.chmod(_full(here), rights)
+        here, was = posixpath.dirname(here), posixpath.dirname(was)
 
 
 def _as_above(full, above):
-    """A folder that has just been made gets the owner and the permissions of the one it's in."""
+    """A folder that has just been made gets the owner and the permissions of the one it's in (or is like: make_dirs)."""
     with suppress(OSError):
         st = os.stat(above)
         with suppress(OSError):                 # not running as root
@@ -768,7 +791,9 @@ def _go(conn, m: dict[str, Any], to: str | Callable[[], str], unique: bool = Tru
     src = _full(m["from_path"])
     for _ in range(20):
         dst = _full(m["to_path"])
-        make_dirs(os.path.dirname(dst))
+        make_dirs(os.path.dirname(dst), like=os.path.dirname(src) if m["what"] == "original" else None)
+        if _trashed(m["to_path"]):
+            keep_shut(posixpath.dirname(m["to_path"]), posixpath.dirname(m["from_path"]))
         try:
             return _transfer(src, dst, _tmp(m, dst))
         except FileExistsError:

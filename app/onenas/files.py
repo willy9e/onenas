@@ -577,9 +577,10 @@ def _since(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _look(conn, cutoff: float) -> list[dict[str, Any]]:
     """Look at everything in the Trash, and give what has been there since before `cutoff`. What wasn't written down yet is from
     now on. And what isn't at its place any more is crossed out: whatever comes there next has only just come, be it the
-    same thing again."""
+    same thing again. Its folders are shut where the ones they stand for are (organize.keep_shut): those from before
+    OneNAS did that when it made them, and where one was shut since."""
     was = {r["place"]: r["changed"] for r in conn.execute("SELECT place, changed FROM trash_seen")}
-    over = []
+    over, folders = [], set()
     for some in itertools.batched(_entries(), 5000):
         new = []
         for e in _since(list(some)):
@@ -588,12 +589,15 @@ def _look(conn, cutoff: float) -> list[dict[str, Any]]:
                 new.append((place, e["at"], e["since"]))
             if e["since"] < cutoff:
                 over.append(e)
+            folders.add((posixpath.dirname(e["path"]), posixpath.dirname(e["from"])))
         if new:
             conn.execute("""INSERT INTO trash_seen (place, changed, since) SELECT * FROM unnest(%s::bytea[], %s::float8[], %s::float8[])
                             ON CONFLICT (place) DO UPDATE SET changed = EXCLUDED.changed, since = EXCLUDED.since""", tuple(map(list, zip(*new))))
     if was:
         conn.execute("DELETE FROM trash_seen WHERE place = ANY(%s)", (list(was),))
     db.set_state(conn, "trash_looked", 1)
+    for here, there in folders:
+        organize.keep_shut(here, there)
     return over
 
 

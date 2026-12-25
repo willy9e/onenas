@@ -1,5 +1,6 @@
 """The Trash: what's in it and since when, putting things back, and emptying it."""
 import os
+import stat
 import time
 from datetime import datetime
 from types import SimpleNamespace
@@ -345,3 +346,87 @@ def test_one_thing_with_a_date_out_of_this_world_doesnt_keep_the_rest_in_the_tra
     monkeypatch.setattr(files, "_when", lambda full: 6e11 if full.endswith("odd.txt") else real(full))
     assert days.look(0) == 0
     assert days.look(31) == 1 and os.listdir(_full("_to_delete")) == ["odd.txt"]
+
+
+# ---------------------------------------------------------------- who may look into it over the NAS's own file sharing
+def _rights(*folders):
+    return [oct(stat.S_IMODE(os.stat(_full(f)).st_mode)) for f in folders]
+
+
+def _shut_folders():
+    """A folder for its owner alone, one for a group, one that shows nobody else its names, and one for everybody."""
+    ids = [_file(f"{folder}/a.txt") for folder in ("Users/Ann", "Family", "Drop", "Open")]
+    _file("Users/Ann/Box/b.txt")
+    for folder, rights in (("Users/Ann", 0o700), ("Family", 0o770), ("Drop", 0o711), ("Open", 0o775)):
+        os.chmod(_full(folder), rights)
+    return ids
+
+
+SHUT = [f"_to_delete/{f}" for f in ("Users", "Users/Ann", "Users/Ann/Box", "Family", "Drop", "Open")]
+
+
+def test_nobody_gets_further_into_the_trash_than_into_the_folder_it_was_in(cl):
+    """The folders in the Trash are OneNAS's own, and were open to everybody who comes to the NAS over its file sharing. A file is
+    mostly open itself, and shut away by its folder: what was for its owner alone could be read by all the others in there."""
+    _trash(cl, *_shut_folders(), folders=["Users/Ann/Box"])
+    assert _rights(*SHUT) == ["0o755", "0o700", "0o755", "0o750", "0o711", "0o755"]         # Box went in as it is, and Ann shuts it in
+    _trash(cl, _file("Users/Ann/Box/c.txt"))
+    os.chmod(_full("Users/Ann/Box"), 0o750)
+    _trash(cl, _file("Users/Ann/Box/Deep/d.txt"))
+    assert _rights(*(f"_to_delete/Users/Ann/Box (2){f}" for f in ("", "/Deep"))) == ["0o750", "0o755"]
+    # OneNAS itself still lists it all, and what's put back is as open as the folder it goes to
+    assert sorted(e[1] for e in _listed(cl)) == ["Drop/a.txt", "Family/a.txt", "Open/a.txt", "Users/Ann/Box", "Users/Ann/Box/Deep/d.txt", "Users/Ann/Box/c.txt", "Users/Ann/a.txt"]
+    os.rmdir(_full("Users/Ann/Box/Deep"))
+    os.rmdir(_full("Users/Ann/Box"))
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/Users/Ann/Box (2)/Deep/d.txt", "_to_delete/Family/a.txt"]}).json()["restored"] == 2
+    assert _rights("Users/Ann/Box/Deep", "Family") == ["0o700", "0o770"]
+    assert cl.post("/api/trash/delete", json={"all": True}).json()["deleted"] == 5 and os.listdir(_full("_to_delete")) == []
+
+
+def test_the_trashs_folders_from_before_are_shut_as_well(cl):
+    """What older ones left open is shut at the next look, and so is a folder whose own one was shut since. Not a folder that isn't
+    OneNAS's: one that went in whole keeps its rights, since it comes back with them, and so does somebody else's."""
+    from onenas import files
+    _trash(cl, *_shut_folders(), folders=["Users/Ann/Box"])
+    for folder in SHUT:
+        os.chmod(_full(folder), 0o755)
+    os.chmod(_full("Open"), 0o750)
+    assert files.empty_old() == 0
+    assert _rights(*SHUT) == ["0o755", "0o700", "0o755", "0o750", "0o711", "0o750"]
+
+
+@pytest.mark.parametrize("may", [True, False])
+def test_a_group_may_look_into_the_trash_where_it_may_look_into_the_folder(cl, monkeypatch, may):
+    """A family's folder is mostly its group's. Without the right to give a folder to that group (OneNAS doesn't run as root) it's
+    shut for all of them: OneNAS's own group can be everybody's."""
+    others = [g for g in os.getgroups() if g != os.stat(_full("")).st_gid]
+    if not others:
+        pytest.skip("this user is in one group only")
+    f = _file("Family/a.txt")
+    os.chown(_full("Family"), -1, others[0])
+    os.chmod(_full("Family"), 0o770)
+    chown, asked = os.chown, []
+
+    def refused(path, uid, gid, **k):
+        asked.append((os.path.relpath(path, _full("")), uid, gid))
+        if not may:
+            raise PermissionError(1, "Operation not permitted")
+        chown(path, uid, gid, **k)
+    monkeypatch.setattr(os, "chown", refused)
+    _trash(cl, f)
+    assert asked == [("_to_delete/Family", -1, others[0])]
+    assert _rights("_to_delete/Family") == ["0o750" if may else "0o700"]
+    assert (os.stat(_full("_to_delete/Family")).st_gid == others[0]) is may
+
+
+def test_the_original_of_a_searchable_copy_is_no_more_open_than_it_was(cl):
+    """The same with the originals that OneNAS keeps when it makes a scan searchable: their folders were as open as the main one."""
+    from onenas import db, organize
+    os.chmod(_full(""), 0o775)
+    _shut_folders()
+    _file("Users/Ann/scan.pdf")
+    with db.connect() as c, organize.set_aside(c, "Users/Ann/scan.pdf", "_originals/Users/Ann/scan.pdf", "Users/Ann/scan.pdf"):
+        with open(_full("Users/Ann/scan.pdf"), "wb") as f:
+            f.write(b"its searchable copy")
+    assert _here("_originals/Users/Ann/scan.pdf")
+    assert _rights("_originals", "_originals/Users", "_originals/Users/Ann") == ["0o775", *_rights("Users"), "0o700"]
