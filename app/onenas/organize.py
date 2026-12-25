@@ -249,23 +249,25 @@ def match_owner(path, ref):
         pass
 
 
-def make_dirs(full, exist_ok=True, like=None):
+def make_dirs(full, exist_ok=True, like=None, made=None):
     """Make a folder, and those above it that aren't there. Each gets the owner and the permissions of the one it's in:
     left as OneNAS's own user's, which is root's on most, nobody could put anything into it, rename it or delete it over
     SMB. One that was there stays whose it is. (Those in the Trash stay OneNAS's: things are put back or deleted here, and
     keep_shut sees to who may look into them.) `like` is another folder whose files go there: then it's that one's, and
-    so on upwards."""
+    so on upwards. `made` is a list that gets each one made, those above first."""
     if exist_ok and os.path.isdir(full):
         return
     above = os.path.dirname(full)
     if not os.path.isdir(above):
-        make_dirs(above, like=like and os.path.dirname(like))
+        make_dirs(above, like=like and os.path.dirname(like), made=made)
     try:
         os.mkdir(full)
     except OSError:
         if exist_ok and os.path.isdir(full):    # somebody else has made it meanwhile
             return
         raise
+    if made is not None:
+        made.append(full)
     if _trashed(os.path.relpath(full, config.DATA_ROOT) + "/"):
         return
     _as_above(full, like or above)
@@ -791,7 +793,7 @@ def _go(conn, m: dict[str, Any], to: str | Callable[[], str], unique: bool = Tru
     src = _full(m["from_path"])
     for _ in range(20):
         dst = _full(m["to_path"])
-        make_dirs(os.path.dirname(dst), like=os.path.dirname(src) if m["what"] == "original" else None)
+        make_dirs(os.path.dirname(dst), like=os.path.dirname(src) if m["what"] == "original" else None, made=m.setdefault("made", []))
         if _trashed(m["to_path"]):
             keep_shut(posixpath.dirname(m["to_path"]), posixpath.dirname(m["from_path"]))
         try:
@@ -843,6 +845,15 @@ def _call_off(conn, m: dict[str, Any]) -> None:
             put_back(conn, src)
     except psycopg.Error as e:
         log.warning("couldn't clear the note of a move that didn't happen: %s", e)      # recover() will
+    _unmake(m)
+
+
+def _unmake(m: dict[str, Any]) -> None:
+    """The folders that were made for something (_go) go again when it didn't go there. Not one that something is in: another
+    file may have come meanwhile. (One that's just on its way into it makes it again.)"""
+    for d in reversed(m.get("made") or []):
+        with suppress(OSError):
+            os.rmdir(d)
 
 
 def _forget(conn, m: dict[str, Any]) -> None:
@@ -1093,6 +1104,7 @@ def _go_back(conn, m: dict[str, Any]) -> None:
         if it := conn.execute("SELECT id FROM items WHERE path = %s", (m["from_path"],)).fetchone():
             _item_at(conn, it["id"], m["back"])                 # also when that's its old place: it was away for a moment
         _forget(conn, m)
+    _unmake(m)
 
 
 def unconvert(conn, original: str, to: str, conv_id: int, item_id: int | None, copy: str | None) -> str:

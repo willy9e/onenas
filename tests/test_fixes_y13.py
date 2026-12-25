@@ -629,3 +629,40 @@ def test_a_folder_that_holds_single_things_isnt_put_back_as_one(cl):
     _file("Hand/In/a.txt")
     _by_hand("Hand")
     assert back("_to_delete/Hand").json()["paths"] == ["Hand"] and _here("Hand/In/a.txt")
+
+
+# ---------------------------------------------------------------- what a refused move leaves behind
+def test_a_move_that_the_disk_refuses_leaves_no_empty_folders(cl, monkeypatch):
+    """The folders on the way to where something goes are made before it goes. When the disk said no then, to a file in a folder
+    that OneNAS may only read, they stayed: empty ones in the Trash, which only file sharing shows, among the originals, and
+    where people file things."""
+    from onenas import db, organize
+    rename, shut, meanwhile = organize._rename, _full("Docs/Shut/"), []
+
+    def _rename(src, dst):
+        for do in meanwhile[:1]:
+            meanwhile.clear()
+            do()
+        if src.startswith(shut):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), src)
+        return rename(src, dst)
+    monkeypatch.setattr(organize, "_rename", _rename)
+    i, b = _file("Docs/Shut/a.txt"), _file("Docs/Open/b.txt")
+    no = {"trashed": 0, "errors": ["Docs/Shut/a.txt: Permission denied"]}
+    refused = lambda: cl.post("/api/fs/trash", json={"item_ids": [i]}).json()
+    folders = lambda top: sorted(os.path.relpath(d, _full("")) for d, _, _ in os.walk(_full(top)))
+    os.rmdir(_full("_to_delete"))
+    assert refused() == no and not _here("_to_delete")
+    # the same on the way to a new folder, and among the originals
+    with db.connect() as c:
+        with pytest.raises(organize.MoveError, match="Permission denied"):
+            organize.move(c, "Docs/Shut/a.txt", "Papers/2026/a.txt")
+        with pytest.raises(organize.MoveError, match="Permission denied"), organize.set_aside(c, "Docs/Shut/a.txt", "_originals/Docs/Shut/a.txt", "Docs/Shut/a.pdf"):
+            pass
+    assert sorted(os.listdir(_full(""))) == ["Docs"] and _here("Docs/Shut/a.txt")
+    # one that was there stays, also when it's empty, and so does one that something else has come into meanwhile
+    os.makedirs(_full("_to_delete/Docs"))
+    assert refused() == no and folders("_to_delete") == ["_to_delete", "_to_delete/Docs"]
+    os.rmdir(_full("_to_delete/Docs"))
+    meanwhile.append(lambda: _trash(cl, b))
+    assert refused() == no and folders("_to_delete") == ["_to_delete", "_to_delete/Docs", "_to_delete/Docs/Open"] and _here("_to_delete/Docs/Open/b.txt")
