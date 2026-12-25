@@ -179,27 +179,30 @@ extension OneNASClient {
     /// Everything that could go to free space, in one plan. The owner's.
     func cleanupPlan() async throws -> CleanupPlan { try await patiently("/api/cleanup") }
     /// Sends files from the plan to the Trash. The NAS takes up to 5,000 at a time. The owner's.
-    private func cleanupTrash(_ ids: [Int]) async throws -> CleanupResult {
-        try await patiently("/api/cleanup/trash", body: ["ids": .ints(ids)])
+    /// `similar`: those of them a better shot stays for. For any other listed as a copy, only another
+    /// copy will do then.
+    private func cleanupTrash(_ ids: [Int], similar: [Int]) async throws -> CleanupResult {
+        try await patiently("/api/cleanup/trash", body: ["ids": .ints(ids), "similar": .ints(similar)])
     }
     /// Sends what's ticked in Clean-up to the Trash, as far as it can go: see `Tidy.lots`. `ticked`
     /// says which sections each file was ticked in. Ticked as a copy, or for a photo like it, it goes
     /// only while another stays; ticked as an old installer it goes whatever else there is.
     ///
     /// `loose`: this account has photos count as alike that the plan wouldn't. `leavesOut`: it has
-    /// folders whose files never count, and to the plan they do. Gives back what was done, and what
-    /// ended it early.
+    /// folders whose files never count, and to the plan they do. Neither says anything where the plan
+    /// goes by the account's options too. Gives back what was done, and what ended it early.
     func cleanUp(_ files: [Int], ticked: [Int: Set<String>], loose: Bool, leavesOut: Bool) async -> (outcome: CleanupOutcome, trouble: (any Error)?) {
         var done = CleanupOutcome(waiting: files), trouble: (any Error)?
         do {
             while !done.waiting.isEmpty {
-                let plan = try await cleanupPlan()
+                let plan = try await cleanupPlan(), asks = plan.byOptions != true
                 let (next, later) = Tidy.lots(of: done.waiting, ticked: ticked, now: plan)
                 done.hold(Set(done.waiting).subtracting(next + later), .gone)
-                let (sets, last, unsure) = try await partings(of: next, ticked: ticked, in: plan, loose: loose, leavesOut: leavesOut)
+                let (sets, last, unsure) = try await partings(of: next, ticked: ticked, in: plan, loose: loose && asks, leavesOut: leavesOut && asks)
                 done.hold(last, .gone)
                 done.hold(unsure, .unsure)
-                for lot in Tidy.inTurn(sets) { try await send(lot, &done) }
+                let similar = Set(next.filter { ticked[$0] == ["similar"] })
+                for lot in Tidy.inTurn(sets) { try await send(lot, similar: similar, &done) }
                 done.waiting = later
             }
         } catch {
@@ -253,7 +256,7 @@ extension OneNASClient {
         return (sets, copies, alike)
     }
     /// Has a lot moved, less what has to stay, and adds it to what's `done`.
-    private func send(_ lot: [Tidy.Parting], _ done: inout CleanupOutcome) async throws {
+    private func send(_ lot: [Tidy.Parting], similar: Set<Int>, _ done: inout CleanupOutcome) async throws {
         let copies = lot.filter { $0.staying != nil }, looks = try await sorted(copies.flatMap(\.going))
         for one in looks.left { done.hold([one.file.id], one.why) }
         let same = Set(looks.same.map(\.id))
@@ -277,7 +280,7 @@ extension OneNASClient {
         let before = done.result.trashed
         var trouble: (any Error)?, missing: [Bool] = []
         do {
-            done.add(try await cleanupTrash(files.map(\.id)), of: files)
+            done.add(try await cleanupTrash(files.map(\.id), similar: files.map(\.id).filter(similar.contains)), of: files)
         } catch {
             trouble = error
             let went = await whereabouts(of: files.map(\.id)), those = files.filter { went[$0.id] != nil }
@@ -568,6 +571,9 @@ struct CleanupPlan: Codable, Sendable {
     var trash: Trash
     /// How long the Trash keeps things. 0: until someone empties it.
     var trashDays: Int
+    /// It goes by this account's own options for Duplicates. Nil from an older NAS, whose plan goes by
+    /// the usual ones.
+    var byOptions: Bool?
 
     /// Why each file is listed: the keys of the sections it's in. It can be in two.
     var reasons: [Int: Set<String>] {

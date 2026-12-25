@@ -191,10 +191,20 @@ final class TidyFixTests: XCTestCase {
         + #"{"hash": "b", "copies": 2, "size": 20, "wasted": 20, "files": [{"id": 4, "path": "d"}, {"id": 5, "path": "e"}]}], "total_groups": 2, "total_wasted": 40}"#
     private static let shots = #"{"groups": [{"best": 6, "photos": [{"id": 6, "path": "f", "name": "f"}, {"id": 7, "path": "g", "name": "g"}, {"id": 8, "path": "h", "name": "h"}], "bytes_saved": 10}], "total": 1, "still_checking": 0}"#
 
+    /// What Clean-up last sent to the Trash, and which of it a better shot stays for.
+    private struct Going: Decodable, Equatable {
+        var ids: [Int]
+        var similar: [Int]
+
+        static var sent: Going? {
+            Told.sent.value["/api/cleanup/trash"].flatMap { try? JSONDecoder().decode(Going.self, from: Data($0.utf8)) }
+        }
+    }
+
     /// A NAS that lists those, and what the plan says. What's sent to the Trash goes from its drives
     /// and its plan, and is in its History.
     private func cleanupNAS(_ files: [Int: Int64], _ groups: [String: [Int]], copies: String = copies, similar: String = shots, damaged: Set<Int> = [],
-                            twins: [Int: Int] = [:], full: Int? = nil, pulled: Bool = false, unheard: Bool = false) -> OneNASClient {
+                            twins: [Int: Int] = [:], full: Int? = nil, pulled: Bool = false, unheard: Bool = false, byOptions: Bool = false) -> OneNASClient {
         let gone = Locked<[Int]>([])
         return nas(files: files, damaged: damaged) { request in
             switch request.url?.path {
@@ -203,9 +213,9 @@ final class TidyFixTests: XCTestCase {
                     #"{"key": "\#(key)", "label": "", "why": "", "files": 1, "bytes": 0, "items": ["#
                         + ids.filter { !gone.value.contains($0) }.map { #"{"id": \#($0), "path": "\#($0)", "name": "\#($0)", "size": \#(files[$0] ?? 1)}"# }.joined(separator: ", ") + "]}"
                 }
-                return (200, #"{"groups": [\#(all.joined(separator: ", "))], "bytes": 0, "trash": {"files": 0, "bytes": 0}, "trash_days": 30}"#)
+                return (200, #"{"groups": [\#(all.joined(separator: ", "))], "bytes": 0, "trash": {"files": 0, "bytes": 0}, "trash_days": 30\#(byOptions ? #", "by_options": true"# : "")}"#)
             case "/api/cleanup/trash":
-                let ids = Told.sent.value["/api/cleanup/trash"]?.split { !$0.isNumber }.compactMap { Int($0) } ?? []
+                let ids = Going.sent?.ids ?? []
                 if pulled {
                     // The drive they're all on was pulled out just now
                     Told.files.value = [:]
@@ -273,9 +283,15 @@ final class TidyFixTests: XCTestCase {
         // Where more photos count as alike too, others stand in for it that may be hardly like it
         let two = await cleanupNAS([6: 5, 7: 5, 8: 5], groups).cleanUp([7], ticked: [7: ["similar"]], loose: true, leavesOut: true)
         XCTAssertEqual(two.outcome.held, [.unsure: [7]])
+        // A newer NAS's plan goes by the account's options as well: nothing is in doubt then
+        let sure = await cleanupNAS([6: 5, 7: 5, 8: 5], groups, byOptions: true).cleanUp([7], ticked: [7: ["similar"]], loose: true, leavesOut: true)
+        XCTAssertEqual(sure.outcome.held, [:])
+        XCTAssertEqual(sure.outcome.result.trashed, 1)
+        Told.asked.value = []
         XCTAssertFalse(changes.contains("/api/cleanup/trash"))
         let seen = await cleanupNAS([6: 5, 7: 5, 8: 5], groups).cleanUp([7], ticked: [7: ["similar"]], loose: true, leavesOut: false)
         XCTAssertEqual(seen.outcome.result.trashed, 1, "With no folder left out they're all looked at")
+        XCTAssertEqual(Going.sent, Going(ids: [7], similar: [7]), "The NAS is told that a better shot is what stays for it")
         var options = Tidy.Choices()
         XCTAssertFalse(CleanupView.words(for: .unsure, many: false, options: options).contains("Options"))
         options.strict = "strict"
@@ -288,7 +304,7 @@ final class TidyFixTests: XCTestCase {
         let (done, _) = await cleanupNAS([1: 10, 2: 11, 3: 10, 4: 20, 5: 20], groups, damaged: [4]).cleanUp([2, 3, 5], ticked: all(plan(groups), 2, 3, 5), loose: false, leavesOut: false)
         XCTAssertEqual(done.held, [.changed: [2], .damaged: [5]])
         XCTAssertEqual(done.result.trashed, 1)
-        XCTAssertEqual(Told.sent.value["/api/cleanup/trash"], #"{"ids":[3]}"#)
+        XCTAssertEqual(Going.sent, Going(ids: [3], similar: []))
     }
 
     /// 1 and 2 are one file in a drive that's in the share twice: with 2 moved, 1 is gone.
