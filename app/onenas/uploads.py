@@ -42,7 +42,7 @@ def make(request: Request, body: dict = Body(...)):
     folder = organize.safe_rel(str(body.get("folder") or "").strip("/"), exact=True)
     if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder)):
         raise HTTPException(400, "Pick a folder inside OneNAS")
-    accounts.check_path(folder)
+    files._abs(folder)
     try:
         days, mb = int(body.get("days") or 14), int(body.get("max_mb") or 5120)
     except (TypeError, ValueError):

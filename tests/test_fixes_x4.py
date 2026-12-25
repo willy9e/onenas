@@ -472,21 +472,17 @@ def test_a_file_is_no_folder_for_a_phone(cl):
 def test_neither_an_upload_link_nor_a_scan_nor_browse_puts_anything_there(cl, monkeypatch, tmp_path_factory):
     """The same folders were taken by everything else that's told where files are to go."""
     said = {"detail": "OneNAS keeps that folder for itself"}
-    link, doc, page = _link(cl), _file("In/a.txt"), _page(cl, monkeypatch, tmp_path_factory)
+    link, doc, pdf, page = _link(cl), _file("In/a.txt"), _file("In/a.pdf", _pdf("one")), _page(cl, monkeypatch, tmp_path_factory)
     for bad in OURS:
         os.makedirs(_full(bad), exist_ok=True)
     inside = {bad: _names(bad) for bad in OURS}
     for bad in OURS:
         scan = lambda: cl.post("/api/capture/save", json={"pages": [page], "name": "Lease", "folder": bad})
-        if bad.startswith("_to_delete"):            # these have words of their own for the Trash
-            assert scan().status_code == 400 and "Trash" in scan().json()["detail"]
-        else:
-            assert (scan().status_code, scan().json()) == (400, said), bad
-            for r in (cl.post("/api/fs/upload", params={"path": bad, "name": "b.txt"}, content=b"b"), cl.post("/api/fs/folder", json={"path": bad, "name": "New"})):
-                assert (r.status_code, r.json()) == (400, said), bad
+        for r in (scan(), cl.post("/api/upload-links", json={"folder": bad}), cl.post("/api/fs/upload", params={"path": bad, "name": "b.txt"}, content=b"b"),
+                  cl.post("/api/fs/folder", json={"path": bad, "name": "New"}), cl.post("/api/pdf/save", json={"pages": [{"item": pdf, "page": 0}], "name": "Out", "folder": bad})):
+            assert (r.status_code, r.json()) == (400, {"detail": "Use the Trash page for things in the Trash"} if bad.startswith("_to_delete") else said), bad
+        if not bad.startswith("_to_delete"):
             assert cl.post("/api/fs/move", json={"item_ids": [doc], "to": bad}).json() == {"moved": 0, "errors": ["In/a.txt: " + said["detail"]]}
-        r = cl.post("/api/upload-links", json={"folder": bad})
-        assert (r.status_code, r.json()) == (400, said), bad
         _moved_there(bad)
         r = _anon().put(link, params={"name": "sent.txt"}, content=b"sent")
         assert (r.status_code, r.json()) == (400, said), bad
@@ -518,3 +514,103 @@ def test_a_scan_isnt_saved_where_a_file_has_the_folders_name(cl, monkeypatch, tm
     assert (save().status_code, save().json()) == (400, {"detail": "In/Papers is a file, and files can only go into a folder"})
     assert _names("In") == ["Papers"] and _read("In/Papers") == b"a file"
     assert save(folder="In/Papers 2").json()["path"] == "In/Papers 2/Lease.pdf"             # the page is still there for another try
+
+
+# ---------------------------------------------------------------- links on the NAS, and where they lead
+OTHER = "Pa55-word-of-hers"
+
+
+def _account(cl, name, role="editor"):
+    """Somebody else with an account, signed in."""
+    from onenas import auth
+    assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": role}).status_code == 200
+    auth.reset_limits()
+    t = _anon()
+    assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
+    return t
+
+
+def _ways_in(who, folder, page, doc, pdf):
+    """Everything that puts something into a folder, tried with this one. What each answers."""
+    return {"upload": who.post("/api/fs/upload", params={"path": folder, "name": "b.txt"}, content=b"b"),
+            "new folder": who.post("/api/fs/folder", json={"path": folder, "name": "New"}),
+            "scan": who.post("/api/capture/save", json={"pages": [page], "name": "Lease", "folder": folder}),
+            "upload link": who.post("/api/upload-links", json={"folder": folder}),
+            "phone": who.post("/api/phone", json={"name": "p", "folder": folder}),
+            "move": who.post("/api/fs/move", json={"item_ids": [doc], "to": folder}),
+            "PDF": who.post("/api/pdf/save", json={"pages": [{"item": pdf, "page": 0}], "name": "Out", "folder": folder})}
+
+
+def _all_there():
+    """Every folder and file on the NAS."""
+    return sorted(os.path.relpath(os.path.join(d, n), _root()) for d, folders, files in os.walk(_root()) for n in folders + files)
+
+
+def test_a_link_into_a_locked_folder_is_no_way_into_it(cl, monkeypatch, tmp_path_factory):
+    """A folder was judged by the path it was asked for by, not by where that leads: through a link on the NAS files
+    came into a locked folder (and into search from there), and its folders could be taken out of it."""
+    page, doc, pdf = _page(cl, monkeypatch, tmp_path_factory), _file("In/a.txt"), _file("In/a.pdf", _pdf("one"))
+    _write("Vault/Taxes/2025.pdf")
+    os.makedirs(_full("In/Drop"))
+    link, asks, h = _link(cl, "In/Drop"), _link(cl, ask_name=True), _phone(cl, "In/Drop")
+    os.rmdir(_full("In/Drop"))
+    os.symlink("../Vault", _full("In/Drop")); os.symlink("../Vault", _full("In/Short"))
+    assert cl.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    was, shut = _all_there(), (400, {"detail": "That's in a locked folder"})
+    for folder in ("In/Short", "In/Short/Taxes"):
+        for way, r in _ways_in(cl, folder, page, doc, pdf).items():
+            assert (r.status_code, r.json()) == shut, (way, folder)
+    # a key and a link from before the folder became one, and somebody who gives the link's name for theirs
+    for r in (_anon().post("/api/send", params={"name": "IMG_1.jpg"}, content=JPEG, headers=h), _anon().put(link, params={"name": "c.txt"}, content=b"c"),
+              _anon().put(asks, params={"name": "c.txt", "who": "Short"}, content=b"c")):
+        assert (r.status_code, r.json()) == shut
+    # nor does anything in there get another name, another place, or go to the Trash
+    r = cl.post("/api/fs/rename", json={"path": "In/Short/Taxes", "name": "Open"})
+    assert (r.status_code, r.json()) == shut
+    said = ["In/Short/Taxes: That's in a locked folder"]
+    assert cl.post("/api/fs/move", json={"folders": ["In/Short/Taxes"], "to": "In"}).json() == {"moved": 0, "errors": said}
+    assert cl.post("/api/fs/trash", json={"folders": ["In/Short/Taxes"]}).json() == {"trashed": 0, "errors": said}
+    assert _all_there() == was
+
+
+def test_a_link_into_a_private_folder_is_no_way_into_it_for_others(cl, monkeypatch, tmp_path_factory):
+    """The same for somebody's private folder: another account could put things into it through a link, take a folder
+    out of it to where everybody reads it, and see in Browse what folders are in there."""
+    ed, ann = _account(cl, "Ed"), _account(cl, "Ann")
+    page, doc, pdf = _page(ed, monkeypatch, tmp_path_factory), _file("In/a.txt"), _file("In/a.pdf", _pdf("one"))
+    _write("Users/Ann/Diary/may.txt")
+    os.symlink("../Users/Ann", _full("In/Ann"))
+    was = _all_there()
+    for folder in ("In/Ann", "In/Ann/Diary"):
+        for way, r in _ways_in(ed, folder, page, doc, pdf).items():
+            assert (r.status_code, r.json()) == (404, {"detail": "not found"}), (way, folder)
+    assert ed.post("/api/fs/rename", json={"path": "In/Ann/Diary", "name": "Open"}).status_code == 404
+    assert ed.post("/api/fs/move", json={"folders": ["In/Ann/Diary"], "to": "In"}).json() == {"moved": 0, "errors": ["In/Ann/Diary: not found"]}
+    assert ed.post("/api/fs/trash", json={"folders": ["In/Ann/Diary"]}).json() == {"trashed": 0, "errors": ["In/Ann/Diary: not found"]}
+    assert _all_there() == was
+    gone = lambda path: {"path": path, "folders": [], "files": [], "missing": True}
+    assert ed.get("/api/browse?path=In/Nothing").json() == gone("In/Nothing") and ed.get("/api/browse?path=In/Ann").json() == gone("In/Ann")
+    # for her, for whom she shared it with, and for the owner the link leads there as it did
+    for who, name in ((ann, "hers.txt"), (cl, "mine.txt")):
+        assert who.post("/api/fs/upload", params={"path": "In/Ann", "name": name}, content=b"x").json()["path"] == f"Users/Ann/{name}"
+        assert [f["name"] for f in who.get("/api/browse?path=In/Ann").json()["folders"]] == ["Diary"]
+    me = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Ed")
+    assert ann.post("/api/shared/folders", json={"path": "Users/Ann/Diary", "users": [me]}).json()["shared_with"] == [me]
+    assert ed.post("/api/fs/upload", params={"path": "In/Ann/Diary", "name": "ed.txt"}, content=b"x").json()["path"] == "Users/Ann/Diary/ed.txt"
+
+
+def test_a_link_leads_where_it_leads(cl, monkeypatch, tmp_path_factory):
+    """To the Trash, to OneNAS's own folders and into an app's library nothing goes through a link either. To any
+    other folder it's a way like every other, as it was."""
+    page, doc, pdf = _page(cl, monkeypatch, tmp_path_factory), _file("In/a.txt"), _file("In/a.pdf", _pdf("one"))
+    for name, to in (("Bin", "_to_delete/In"), ("Kept", "_originals"), ("Catalog", "Photos/2025.lrdata/1"), ("Pics", "Photos")):
+        os.makedirs(_full(to), exist_ok=True)
+        os.symlink(f"../{to}", _full(f"In/{name}"))
+    was = _all_there()
+    for name in ("Bin", "Kept", "Catalog"):
+        for way, r in _ways_in(cl, f"In/{name}", page, doc, pdf).items():
+            assert r.status_code == 400 or r.json().get("moved") == 0, (way, name, r.text)
+    assert _all_there() == was
+    for way, r in _ways_in(cl, "In/Pics", page, doc, pdf).items():
+        assert r.status_code == 200, (way, r.text)
+    assert _names("Photos") == ["2025.lrdata", "Lease.pdf", "New", "Out.pdf", "a.txt", "b.txt"]

@@ -81,7 +81,7 @@ def add(request: Request, body: dict = Body(...)):
     if not folder:
         raise HTTPException(400, "Files can't go into that folder. Pick another one inside OneNAS.")
     if u["role"] != "owner":
-        accounts.check_path(folder)
+        files._abs(folder)
         home = accounts.home_of(u) or ""
         if (u["role"] != "editor" or u.get("folders")) and not (folder == home or folder.startswith(home + "/")):
             raise HTTPException(403, "Your account can send into your own folder")
@@ -214,7 +214,7 @@ async def send(request: Request, name: str = ""):
             tok = accounts.CURRENT.set(u)
             try:
                 if u["role"] != "owner":
-                    accounts.check_path(d["folder"])
+                    files._abs(d["folder"])
                 full = files._into(c, d["folder"])
             finally:
                 accounts.CURRENT.reset(tok)

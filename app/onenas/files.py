@@ -42,6 +42,12 @@ def _root():
     return os.path.realpath(config.DATA_ROOT)
 
 
+def _leads(rel: str) -> str:
+    """Where a path leads. With a link on the way it's another place than the path says, and what holds for that
+    place (it's locked, it's somebody's own, it's the Trash) holds for the way through the link too."""
+    return os.path.relpath(os.path.realpath(os.path.join(_root(), rel)), _root())
+
+
 def _abs(rel):
     """The real path of a relative one, refusing anything outside the NAS, in the Trash, or locked.
     An empty path (or just "/") is the top of the NAS; a request that names no place at all is refused."""
@@ -50,10 +56,13 @@ def _abs(rel):
     rel = organize.safe_rel(rel, exact=True) if rel.strip("/") else ""
     if rel is None:
         raise HTTPException(400, "That isn't a place inside OneNAS")
-    if rel == TRASH or rel.startswith(TRASH + "/"):
+    at = _leads(rel)
+    if any(p == TRASH or p.startswith(TRASH + "/") for p in (rel, at)):
         raise HTTPException(400, "Use the Trash page for things in the Trash")
     accounts.check_path(rel)
-    full = os.path.realpath(os.path.join(_root(), rel)) if rel else _root()
+    if accounts._others_home(at, accounts.current()):
+        raise HTTPException(404, "not found")
+    full = os.path.normpath(os.path.join(_root(), at))
     if full != _root() and not full.startswith(_root() + os.sep):
         raise HTTPException(400, "That isn't a place inside OneNAS")
     return rel, full
@@ -114,18 +123,21 @@ def _not_ours(rel):
     _to_delete at the top is the Trash, and what's in the Trash is emptied by its date; a file of that name
     is in the Trash's way. The same for _originals, and for what OneNAS names its working files anywhere.
     Nor may it land inside one of those folders: it would be emptied too, or never be listed anywhere."""
-    *folders, name = rel.split("/")
-    if rel in scanner.ALWAYS_SKIP or name.startswith(".onenas-"):
-        raise HTTPException(400, "OneNAS keeps that name for itself")
-    if folders and folders[0] in scanner.ALWAYS_SKIP or any(f.startswith(".onenas-") for f in folders):
-        raise HTTPException(400, "OneNAS keeps that folder for itself")
+    for at in (rel, _leads(rel)):
+        *folders, name = at.split("/")
+        if at in scanner.ALWAYS_SKIP or name.startswith(".onenas-"):
+            raise HTTPException(400, "OneNAS keeps that name for itself")
+        if folders and folders[0] in scanner.ALWAYS_SKIP or any(f.startswith(".onenas-") for f in folders):
+            raise HTTPException(400, "OneNAS keeps that folder for itself")
 
 
 def _guard(conn, rel):
-    if config.in_library(rel):
-        raise HTTPException(400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
-    if locked.is_locked(conn, rel):
-        raise HTTPException(400, "That's in a locked folder")
+    shut = locked.folders(conn)
+    for at in (rel, _leads(rel)):
+        if config.in_library(at):
+            raise HTTPException(400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
+        if locked.is_locked(conn, at, shut):
+            raise HTTPException(400, "That's in a locked folder")
 
 
 def _into(conn, folder: str) -> str:

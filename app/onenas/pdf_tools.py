@@ -414,6 +414,7 @@ def save_new(c, folder: str, name: str, data: bytes) -> str:
     """A new PDF in that folder, never over another file. Returns its path."""
     rel_dir, full_dir = files._abs(folder)
     files._guard(c, organize.posixpath.join(rel_dir, "x"))
+    files._not_ours(organize.posixpath.join(rel_dir, "x"))
     if not os.path.isdir(full_dir):
         raise HTTPException(400, "Pick an existing folder")
     dest = _write(os.path.join(full_dir, files._name(name if name.lower().endswith(".pdf") else name + ".pdf")), data)
