@@ -497,7 +497,7 @@ def _waiting(conn) -> dict[str, int]:
                count(*) FILTER (WHERE kind = 'image' AND phash IS NULL AND ext = ANY(%s)) AS similar,
                count(*) FILTER (WHERE kind = 'image' AND status = 'done' AND NOT photo_text_checked AND lower(ext) = ANY(%s)
                                 AND size <= %s AND coalesce(text_content, '') = '') AS photo_text,
-               count(*) FILTER (WHERE kind IN ('image', 'video') AND sensitive IS NULL AND status IN ('done', 'extracted')
+               count(*) FILTER (WHERE kind IN ('image', 'video') AND (sensitive IS NULL OR sensitive_by = 'changed') AND status IN ('done', 'extracted')
                                 AND lower(ext) = ANY(%s) AND size <= %s) AS sensitive,
                count(*) FILTER (WHERE status = 'done' AND transcript_state IS NULL AND kind = ANY(%s)) AS transcribe,
                count(*) FILTER (WHERE ext = ANY(%s) AND status <> 'error' AND (id < %s OR id > %s)) AS thumbs,

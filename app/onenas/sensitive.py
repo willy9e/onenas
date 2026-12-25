@@ -88,13 +88,30 @@ def _photo_is_marked(conn, video: int, path: str) -> bool:
     return any(r.get("live_id") == video for r in _live_pairs(conn, stills))
 
 
+# What's still to be asked about: never looked at, or marked before another picture was saved over it. That one keeps
+# its mark until it has been looked at (scanner.AGAIN). Status counts the same ones (tasks._waiting).
+TODO = "(sensitive IS NULL OR sensitive_by IS NOT DISTINCT FROM 'changed')"
+
+
+def _ask_again(conn) -> None:
+    """Once: photos and videos that changed since they were first seen are asked about again. They used to keep the
+    answer for what was there before, so an explicit picture saved over a harmless one stayed unmarked. (Since then
+    the scanner sees to it when a file changes.) What a person said by hand stays."""
+    if not db.get_state(conn, "sensitive_follows_edits"):
+        conn.execute("""UPDATE items SET sensitive = CASE WHEN sensitive THEN true END, sensitive_by = CASE WHEN sensitive THEN 'changed' END
+                        WHERE kind IN ('image', 'video') AND changed_at IS NOT NULL AND sensitive IS NOT NULL
+                          AND sensitive_by IS DISTINCT FROM 'you' AND sensitive_by IS DISTINCT FROM 'changed'""")
+        db.set_state(conn, "sensitive_follows_edits", "1")
+
+
 def next_batch(conn, limit: int = 3) -> int:
     """Check a few photos and videos on the NAS, then a few of Immich's. Returns how many were checked."""
     if not config.SENSITIVE_CHECK or reading.ai() is None or db.get_state(conn, "ai_ok") == "0":
         return 0
+    _ask_again(conn)
     done = 0
-    rows = conn.execute("""SELECT id, path, ext FROM items WHERE kind IN ('image', 'video') AND sensitive IS NULL AND status IN ('done', 'extracted')
-                           AND lower(ext) = ANY(%s) AND size <= %s ORDER BY id DESC LIMIT %s""",
+    rows = conn.execute(f"""SELECT id, path, ext FROM items WHERE kind IN ('image', 'video') AND {TODO} AND status IN ('done', 'extracted')
+                            AND lower(ext) = ANY(%s) AND size <= %s ORDER BY id DESC LIMIT %s""",
                         (list(IMAGE_EXTS + VIDEO_EXTS), MAX_BYTES, limit)).fetchall()
     for r in rows:
         tasks.note(r["path"])
@@ -105,8 +122,8 @@ def next_batch(conn, limit: int = 3) -> int:
             continue
         full = os.path.join(config.DATA_ROOT, r["path"])
         img = _jpeg(full, (r["ext"] or "").lower()) if os.path.isfile(full) else None
-        if img is None:
-            conn.execute("UPDATE items SET sensitive = false, sensitive_by = 'unreadable' WHERE id = %s AND sensitive IS NULL", (r["id"],))
+        if img is None:         # one that was marked stays so: nothing says that it's harmless now
+            conn.execute(f"UPDATE items SET sensitive = coalesce(sensitive, false), sensitive_by = 'unreadable' WHERE id = %s AND {TODO}", (r["id"],))
             continue
         try:
             flag = judge(img)
@@ -260,8 +277,8 @@ def status():
     if not accounts.is_owner():
         raise HTTPException(403)
     with db.connect() as c:
-        r = c.execute("""SELECT count(*) FILTER (WHERE sensitive IS NOT NULL) AS checked, count(*) AS total, count(*) FILTER (WHERE sensitive) AS flagged
-                         FROM items WHERE kind IN ('image', 'video')""").fetchone()
+        r = c.execute(f"""SELECT count(*) FILTER (WHERE NOT {TODO}) AS checked, count(*) AS total, count(*) FILTER (WHERE sensitive) AS flagged
+                          FROM items WHERE kind IN ('image', 'video')""").fetchone()
         im = c.execute("SELECT count(*) AS checked, count(*) FILTER (WHERE sensitive) AS flagged FROM immich_sensitive").fetchone()
     return {"on": config.SENSITIVE_CHECK, "nas_checked": r["checked"], "nas_total": r["total"], "nas_flagged": r["flagged"],
             "immich_checked": im["checked"], "immich_flagged": im["flagged"]}

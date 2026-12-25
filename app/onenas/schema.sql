@@ -472,7 +472,8 @@ CREATE TABLE IF NOT EXISTS ui_prefs (
 );
 
 -- 0.17: photos and videos with nudity or sexual content (sensitive.py). NULL: not checked yet.
--- sensitive_by: ai, or you (marked by hand, which the AI never overrides)
+-- sensitive_by: ai, or you (marked by hand, which the AI never overrides); unreadable (it couldn't be looked at);
+-- changed (marked, and saved over since: it's asked about again, and stays marked until it has been)
 ALTER TABLE items ADD COLUMN IF NOT EXISTS sensitive BOOLEAN;
 ALTER TABLE items ADD COLUMN IF NOT EXISTS sensitive_by TEXT;
 CREATE INDEX IF NOT EXISTS items_sensitive_idx ON items (id) WHERE sensitive;

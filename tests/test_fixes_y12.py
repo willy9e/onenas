@@ -4,10 +4,12 @@ road, and a folder of one's own that has one of OneNAS's names."""
 import errno
 import os
 import shutil
+import time
 
 import pytest
 
 from conftest import client, reset_db
+from test_round18 import _fake_faces, _vec
 
 
 @pytest.fixture()
@@ -407,3 +409,157 @@ def test_analytics_counts_those_recycle_bins_as_one(cl):
     groups = {g["name"]: g["bytes"] for g in got["groups"]}
     assert 160_000 <= got["recycle"] < 200_000 and groups["Recycle bin"] == got["recycle"], (got["recycle"], groups)
     assert 40_000 <= groups["Your files"] < 50_000
+
+
+# ---------------------------------------------------------------- a picture saved over
+PICTURE = b"\xff\xd8\xff\xe0 a harmless picture"
+EXPLICIT = b"\xff\xd8\xff\xe0 quite another picture, saved under the same name"
+LANDSCAPE = b"\xff\xd8\xff\xe0 a landscape, saved over what was there"
+
+
+def _saved_over(rel, body=EXPLICIT):
+    """Another picture under the same name, as a photo app or a copy over the network leaves it."""
+    with open(_full(rel), "wb") as f:
+        f.write(body)
+    at = time.time() + 5
+    os.utime(_full(rel), (at, at))
+
+
+def _noticed(how, *rels):
+    """The change is seen, by the next scan or where OneNAS takes a file in itself, and the reader has read the file again."""
+    from onenas import db, scanner
+    with db.connect() as c:
+        if how == "scan":
+            scanner.scan(c)
+        else:
+            for rel in rels:
+                scanner.index_one(c, rel)
+        assert {r["status"] for r in c.execute("SELECT status FROM items WHERE path = ANY(%s)", (list(rels),))} == {"new"}
+        c.execute("UPDATE items SET status = 'done' WHERE path = ANY(%s)", (list(rels),))
+
+
+def _marks():
+    return {r["name"]: (r["sensitive"], r["sensitive_by"]) for r in _rows("SELECT name, sensitive, sensitive_by FROM items")}
+
+
+def _judging(monkeypatch):
+    """The check for sensitive pictures is on, with an AI that takes EXPLICIT for what it is."""
+    from onenas import config, db, reading, sensitive
+    monkeypatch.setattr(config, "SENSITIVE_CHECK", True)
+    monkeypatch.setattr(reading, "ai", lambda: object())
+    monkeypatch.setattr(sensitive, "_jpeg", lambda path, ext: open(path, "rb").read())
+    monkeypatch.setattr(sensitive, "judge", lambda jpeg: jpeg == EXPLICIT)
+    monkeypatch.setattr(sensitive, "immich_batch", lambda conn, limit: 0)       # the NAS's own photos are what's asked about here
+    with db.connect() as c:
+        db.set_state(c, "ai_ok", "1")
+
+
+@pytest.mark.parametrize("how", ["scan", "taken in"])
+def test_a_picture_saved_over_is_asked_about_again(cl, monkeypatch, how):
+    """Another picture saved under a photo's name kept the old one's answer to "is this sensitive?": an explicit one
+    over a harmless one stayed unmarked, also for the accounts that are to be spared such pictures."""
+    from onenas import db, sensitive, tasks
+    _judging(monkeypatch)
+    _file("Photos/harmless.jpg", PICTURE, sensitive=False, sensitive_by="ai")
+    _file("Photos/by-hand.jpg", PICTURE, sensitive=False, sensitive_by="you")
+    _file("Photos/marked.jpg", EXPLICIT, sensitive=True, sensitive_by="ai")
+    _file("Photos/as-it-was.jpg", PICTURE, sensitive=False, sensitive_by="ai")
+    _saved_over("Photos/harmless.jpg")
+    _saved_over("Photos/by-hand.jpg")
+    _saved_over("Photos/marked.jpg", LANDSCAPE)
+    _noticed(how, "Photos/harmless.jpg", "Photos/by-hand.jpg", "Photos/marked.jpg")
+    got = _marks()
+    assert got["harmless.jpg"] == (None, None)                  # not known any more: it's asked again
+    assert got["by-hand.jpg"] == (False, "you")                 # what a person said of it stays
+    assert got["marked.jpg"] == (True, "changed")               # and one that was marked stays out of sight until it has been looked at
+    assert got["as-it-was.jpg"] == (False, "ai")
+    with db.connect() as c:
+        assert tasks._waiting(c)["sensitive"] == 2              # Status counts what the check will take
+        assert sensitive.next_batch(c, limit=5) == 2 and sensitive.next_batch(c, limit=5) == 0
+    assert _marks() == {"harmless.jpg": (True, "ai"), "by-hand.jpg": (False, "you"), "marked.jpg": (False, "ai"), "as-it-was.jpg": (False, "ai")}
+    assert cl.get("/api/sensitive").json()["nas_checked"] == 4
+
+
+def test_a_marked_picture_that_cant_be_read_after_it_changed_stays_marked(cl, monkeypatch):
+    """Nothing says it's harmless now, and it mustn't be asked about for ever either."""
+    from onenas import db, sensitive
+    _judging(monkeypatch)
+    monkeypatch.setattr(sensitive, "_jpeg", lambda path, ext: None)
+    _file("Photos/marked.jpg", EXPLICIT, sensitive=True, sensitive_by="ai")
+    _file("Photos/harmless.jpg", PICTURE, sensitive=False, sensitive_by="ai")
+    _saved_over("Photos/marked.jpg", b"not a picture any more")
+    _saved_over("Photos/harmless.jpg", b"nor is this one")
+    _noticed("scan", "Photos/marked.jpg", "Photos/harmless.jpg")
+    with db.connect() as c:
+        assert sensitive.next_batch(c, limit=5) == 0
+        assert _marks() == {"marked.jpg": (True, "unreadable"), "harmless.jpg": (False, "unreadable")}
+        assert c.execute("SELECT count(*) AS n FROM items WHERE sensitive_by = 'changed' OR sensitive IS NULL").fetchone()["n"] == 0
+    assert cl.get("/api/sensitive").json()["nas_checked"] == 2
+
+
+def test_pictures_saved_over_before_this_version_are_asked_about_once_more(cl, monkeypatch):
+    """What an older version left: the answer for a picture that isn't the one under that name any more."""
+    from onenas import db, faces, sensitive
+    _judging(monkeypatch)
+    _fake_faces(monkeypatch, {"old.jpg": [_vec(1)], "same.jpg": [_vec(2)]})
+    _file("Photos/old.jpg", EXPLICIT, sensitive=False, sensitive_by="ai", faces_checked=True, changed_at="2026-03-01T10:00:00+00:00")
+    _file("Photos/hand.jpg", EXPLICIT, sensitive=False, sensitive_by="you", faces_checked=True, changed_at="2026-03-01T10:00:00+00:00")
+    _file("Photos/same.jpg", EXPLICIT, sensitive=False, sensitive_by="ai", faces_checked=True)
+    with db.connect() as c:
+        assert sensitive.next_batch(c, limit=5) == 1 and faces.next_batch(c, n=50) == 2
+        assert _marks() == {"old.jpg": (True, "ai"), "hand.jpg": (False, "you"), "same.jpg": (False, "ai")}
+        assert [r["name"] for r in c.execute("SELECT i.name FROM faces f JOIN items i ON i.id = f.item_id")] == ["old.jpg"]
+        c.execute("UPDATE items SET sensitive = false, faces_checked = true WHERE name = 'old.jpg'")      # only once
+        assert sensitive.next_batch(c, limit=5) == 0 and faces.next_batch(c, n=50) == 0
+
+
+def _faces_of(name):
+    """The faces known in a photo: for each its number, whose it is, and whether somebody said so by hand."""
+    return _rows("""SELECT f.id, p.name AS who, f.manual, f.rejected, f.box FROM faces f JOIN items i ON i.id = f.item_id
+                    LEFT JOIN people p ON p.id = f.person_id WHERE i.name = %s ORDER BY f.id""", name)
+
+
+@pytest.mark.parametrize("how", ["scan", "taken in"])
+def test_a_picture_saved_over_is_looked_at_for_faces_again(cl, monkeypatch, how):
+    """Faces were looked for once in each photo. With another picture under its name the photo stayed with the old
+    one's people, and nobody in the new one was ever found."""
+    from onenas import db, faces
+    plan = {"p.jpg": [_vec(1), _vec(2), _vec(5)], "a2.jpg": [_vec(1, 0.1)], "a3.jpg": [_vec(1, 0.12)], "c2.jpg": [_vec(3, 0.1)]}
+    _fake_faces(monkeypatch, plan)
+    for n in plan:
+        _file(f"Photos/{n}", PICTURE)
+    with db.connect() as c:
+        assert faces.next_batch(c, n=50) == 4
+    anna, other, statue = _faces_of("p.jpg")
+    assert cl.post(f"/api/faces/{other['id']}", json={"name": "Ben"}).json()["ok"]                # said by hand
+    assert cl.post(f"/api/faces/{statue['id']}", json={"rejected": True}).json()["ok"]            # and this one isn't a face at all
+    # another picture under the name: Ben is in it again (a little different, and elsewhere), with somebody new. Anna and the statue aren't
+    plan["p.jpg"] = [_vec(3), _vec(2, 0.1)]
+    real = faces.detect
+    monkeypatch.setattr(faces, "detect", lambda img: [{**f, "box": [0.6, 0.5, 0.2, 0.2]} for f in real(img)])
+    _saved_over("Photos/p.jpg")
+    _noticed(how, "Photos/p.jpg")
+    with db.connect() as c:
+        assert faces.next_batch(c, n=50) == 1 and faces.next_batch(c, n=50) == 0
+    now = _faces_of("p.jpg")
+    # Ben once, as he was named, where he is now; the one who's new; nobody who isn't in the picture any more
+    assert [(f["id"], f["who"], f["manual"]) for f in now if f["who"]] == [(other["id"], "Ben", True)], now
+    assert len(now) == 2 and [round(x, 1) for x in now[0]["box"]] == [0.6, 0.5, 0.2, 0.2] and not any(f["rejected"] for f in now)
+    assert anna["id"] not in [f["id"] for f in now]
+
+
+def test_faces_named_by_hand_stay_while_the_picture_cant_be_looked_at(cl, monkeypatch):
+    from onenas import db, faces
+    plan = {"p.jpg": [_vec(1)]}
+    _fake_faces(monkeypatch, plan)
+    _file("Photos/p.jpg", PICTURE)
+    with db.connect() as c:
+        assert faces.next_batch(c, n=50) == 1
+    face, = _faces_of("p.jpg")
+    assert cl.post(f"/api/faces/{face['id']}", json={"name": "Anna"}).json()["ok"]
+    monkeypatch.setattr(faces, "_open", lambda p: None)         # half written, or its drive is slow to answer
+    _saved_over("Photos/p.jpg")
+    _noticed("scan", "Photos/p.jpg")
+    with db.connect() as c:
+        assert faces.next_batch(c, n=50) == 1
+    assert [(f["id"], f["who"], f["manual"]) for f in _faces_of("p.jpg")] == [(face["id"], "Anna", True)]

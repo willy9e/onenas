@@ -130,26 +130,49 @@ def assign(conn, face_id: int, vec: list[float]) -> int | None:
     return pid
 
 
+def _look_again(conn) -> None:
+    """Once: photos that changed since they were first seen are looked at again. They used to keep the faces of what
+    was there before, and nobody in another picture saved under the name was ever found. (Since then the scanner
+    sees to it when a photo changes.)"""
+    if not db.get_state(conn, "faces_follow_edits"):
+        conn.execute("UPDATE items SET faces_checked = false WHERE kind = 'image' AND faces_checked AND changed_at IS NOT NULL")
+        db.set_state(conn, "faces_follow_edits", "1")
+
+
 def next_batch(conn, n: int = BATCH) -> int:
     """Look at the next few photos nobody has checked for faces. Returns how many it looked at."""
     if not available() or not config.FACES:
         return 0
+    _look_again(conn)
     rows = conn.execute("""SELECT id, path FROM items WHERE kind = 'image' AND NOT faces_checked
                            ORDER BY id DESC LIMIT %s""", (n,)).fetchall()
     for r in rows:
         tasks.note(r["path"])
         img = _open(os.path.join(config.DATA_ROOT, r["path"]))
-        found = []
+        found, looked = [], False
         if img is not None:
             try:
-                found = detect(img)
+                found, looked = detect(img), True
             except Exception as e:
                 log.info("faces in %s: %s", r["path"], e)
         conn.execute("DELETE FROM faces WHERE item_id = %s AND NOT manual", (r["id"],))
+        # A photo that's looked at again (it changed: scanner.AGAIN) can hold faces that somebody put right by hand.
+        # One that's found again keeps what was said of it, where it is now, and isn't there a second time.
+        # (All of this photo's are asked for, not the nearest one: the index for "nearest" may pass over one of so few.)
+        kept: list[int] = []
         for f in found:
+            by_hand = conn.execute("SELECT id, embedding <=> %s::vector AS d FROM faces WHERE item_id = %s AND manual AND id <> ALL(%s)",
+                                   (str(f["vec"]), r["id"], kept)).fetchall()
+            same = min(by_hand, key=lambda x: x["d"], default=None)
+            if same and same["d"] < SAME:
+                conn.execute("UPDATE faces SET box = %s, score = %s, embedding = %s::vector WHERE id = %s", (f["box"], f["score"], str(f["vec"]), same["id"]))
+                kept.append(same["id"])
+                continue
             fid = conn.execute("INSERT INTO faces (item_id, box, score, embedding) VALUES (%s, %s, %s, %s::vector) RETURNING id",
                                (r["id"], f["box"], f["score"], str(f["vec"]))).fetchone()["id"]
             assign(conn, fid, f["vec"])
+        if looked:              # and one that isn't in the picture any more goes: its person would be shown a photo of somebody else
+            conn.execute("DELETE FROM faces WHERE item_id = %s AND manual AND id <> ALL(%s)", (r["id"], kept))
         conn.execute("UPDATE items SET faces_checked = true WHERE id = %s", (r["id"],))
     return len(rows)
 
