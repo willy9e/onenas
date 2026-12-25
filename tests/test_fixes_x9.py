@@ -699,6 +699,11 @@ def test_a_sign_in_that_ran_out_isnt_an_error_for_every_file(cl):
     assert set(asks) == {"ask.ts", "browse.ts", "dom.ts", "offline.ts", "scan.ts", "security.ts"}, asks
     for name, lines in asks.items():
         assert lines[0].startswith("if (r.status === 401) { ") and "toSignIn(r)" in lines[0], (name, lines[0])
+    # The backup file of a move is sent the older way, which can say how far it is
+    assert out.put("/api/move/upload", content=b"x").status_code == 401
+    assert [n for n in sorted(os.listdir(web)) if n.endswith(".ts") and "new XMLHttpRequest" in _src(n)] == ["movein.ts"]
+    send = _part(_src("movein.ts"), "function send(f: File) {", "\n}")
+    assert send.index("if (x.status === 401) { void toSignIn(new Response(x.responseText)); return; }") < send.index("if (x.status >= 300)")
 
 
 # ---------------------------------------------------------------- small ones on Settings and in the setup

@@ -2,6 +2,7 @@
 import type { Actions, MoveState } from "./types";
 import { $, $maybe, api, errText, esc, fmtBytes, guard, icon, toast } from "./dom";
 import { render } from "./router";
+import { toSignIn } from "./signed-out";
 
 let mv: MoveState | null = null, timer: ReturnType<typeof setTimeout> | undefined, telling = false;
 export const loadMove = async () => { mv = await api<MoveState>("/api/move").catch(() => null); };
@@ -86,7 +87,8 @@ function send(f: File) {
   x.open("PUT", "/api/move/upload"); x.upload.onprogress = e => say(`Sending ${Math.round(e.loaded / Math.max(1, e.total) * 100)}%`);
   sending = true; x.onloadend = () => { sending = false; };
   x.onerror = () => say("Didn't go through. Check the connection and try again.");
-  x.onload = () => { if (x.status >= 300) { let m = "Didn't work"; try { m = (JSON.parse(x.responseText) as { detail?: string }).detail ?? m; } catch (e) { m = errText(e); } say(m); return; }
+  x.onload = () => { if (x.status === 401) { void toSignIn(new Response(x.responseText)); return; }
+    if (x.status >= 300) { let m = "Didn't work"; try { m = (JSON.parse(x.responseText) as { detail?: string }).detail ?? m; } catch (e) { m = errText(e); } say(m); return; }
     say("Received"); guard(() => put("upload", "Restore from this file?", `Everything OneNAS on this NAS knows now is replaced by what's in ${esc(f.name)}. What was here is kept, so you can go back. Your files aren't touched.`)); };
   x.send(f);
 }
