@@ -421,6 +421,29 @@ final class NewerWebTests: XCTestCase {
         XCTAssertFalse(LibCover.hides(true, mode: .hide, missed: true))
     }
 
+    /// An episode's Details open the file's own page with the file as the Library listed it. Its mark
+    /// goes along, so that page knows a sensitive one before it has read the file itself: what it says
+    /// in its menu, and that iOS's picture of the app is covered when the app is put away.
+    func testAFileFromTheLibraryKeepsItsMark() throws {
+        func file(_ more: String) throws -> LibFile {
+            try OneNASClient.decoder.decode(LibFile.self, from: Data(#"""
+            {"id": 1, "title": "Ebb", "season": 1, "episode": 1, "duration": 60, "name": "e1.mkv", "path": "Shows/Tide/e1.mkv", "ext": ".mkv",
+             "size": 5, "position": 0, "done": false, "place": ""\#(more)}
+            """#.utf8))
+        }
+        let marked = try file(#", "sensitive": true"#).item
+        XCTAssertEqual(marked.sensitive, true)
+        XCTAssertTrue(SensitiveMode.blur.veils(marked.sensitive))
+        XCTAssertEqual(try file(#", "sensitive": false"#).item.sensitive, false)
+        // An older NAS doesn't say, and nothing is taken for said: the page learns it when it reads the file, as before
+        XCTAssertNil(try file("").item.sensitive)
+        XCTAssertNil(try file(#", "sensitive": null"#).item.sensitive)
+        // The rest of it is as it was
+        XCTAssertEqual([marked.name, marked.path, marked.ext, marked.title], ["e1.mkv", "Shows/Tide/e1.mkv", ".mkv", "Ebb"])
+        XCTAssertEqual(marked.size, 5)
+        XCTAssertNil(marked.kind)
+    }
+
     // ---------------------------------------------------------------- a folder that's gone
 
     func testAFolderThatIsNotThereIsNotAnEmptyOne() async throws {

@@ -372,7 +372,9 @@ struct LibFile: Codable, Sendable, Identifiable, Hashable {
     /// The file itself is marked sensitive: an episode's still is a picture from it. Nil from an older NAS.
     var sensitive: Bool? = nil
 
-    var item: Item { Item(id: id, path: path, name: name, ext: ext, kind: nil, size: size, title: title) }
+    /// The file as its own page takes it: with its mark, so that page knows a sensitive one before it
+    /// has read the file.
+    var item: Item { Item(id: id, path: path, name: name, ext: ext, kind: nil, size: size, title: title, sensitive: sensitive) }
 }
 
 struct LibOne: Codable, Sendable {
