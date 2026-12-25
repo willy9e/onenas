@@ -38,8 +38,12 @@ def test_an_upload_that_gets_no_answer_says_so_and_goes_on():
     sent = re.search(r"const r = await fetch\(`/api/fs/upload\?[^\n]*\)\.catch\(\(\) => Response\.error\(\)\);\n", up)
     assert sent, "a request that gets no answer ends the upload without a word"
     # that file wasn't uploaded, for a reason in words, and the next one is tried
-    none = re.search(r'if \(r\.ok\) done\+\+; else \{ let m = r\.status \? r\.statusText : "([^"]+)"; try \{[^\n]*\} catch \{ \} failed\.push\(`\$\{f\.name\}: \$\{m\}`\); \}', up)
-    assert none and none[1] == "The NAS didn't answer. Check the connection and try again."
+    none = re.search(r'if \(r\.ok\) done\+\+; else \{ let m = r\.status \? r\.statusText : await unsent\(f\); try \{[^\n]*\} catch \{ \} failed\.push\(`\$\{f\.name\}: \$\{m\}`\); \}', up)
+    assert none
+    # which is the connection's, or the file's own: a folder dropped on the page, or a file moved away since it was picked, can't
+    # be read by the browser, which says no more about it than that sending it failed
+    why = re.search(r'const unsent = \(f: File\) => \(f\.size \? f\.slice\(0, 1\) : f\)\.arrayBuffer\(\)\.then\(\(\) => "([^"]+)",\n  \(\) => "([^"]+)"\);\n', _page("browse.ts"))
+    assert why and why[1] == "The NAS didn't answer. Check the connection and try again." and why[2].startswith("The browser couldn't read it. ")
     # the line goes however the upload ends: also when the sign-in ran out, which still stops it and goes to the sign-in page,
     # and is looked at first (test_fixes_x9: test_a_sign_in_that_ran_out_isnt_an_error_for_every_file)
     loop = up[up.index("try {"):up.index("} finally { t.remove(); }")]
@@ -50,6 +54,9 @@ def test_an_upload_that_gets_no_answer_says_so_and_goes_on():
     assert "`Uploading ${i + 1} of ${fs.length}: ${f.name}`" in loop and "done + 1" not in up
     end = up[up.index("} finally { t.remove(); }"):]
     assert "couldn't upload ${failed.length} (${failed[0]})" in end and "if (here()) render();" in end
+    # Scan reads several photos the same way. What was read before the connection broke is drawn too: unseen, the photos were
+    # picked again, and in the PDF twice
+    assert "export const scanUpload = (files: File[]) => scanRead(files).catch((e: unknown) => { scanRender(); throw e; });" in _page("scan.ts")
 
 
 # ---------------------------------------------------------------- Review: two filters set one after the other

@@ -49,6 +49,11 @@ export function dropUpload(el: HTMLElement, where: () => string) {
   el.ondrop = e => { e.preventDefault(); el.classList.remove("dropping"); if (e.dataTransfer?.files.length) uploadFiles([...(e.dataTransfer?.files ?? [])], where()); };
 }
 
+/** Why sending a file got no answer. The browser says no more than that it failed, also when it's the file that couldn't be
+ *  read: a folder was dropped on the page, or the file was moved away since it was picked */
+const unsent = (f: File) => (f.size ? f.slice(0, 1) : f).arrayBuffer().then(() => "The NAS didn't answer. Check the connection and try again.",
+  () => "The browser couldn't read it. If it's a folder, make one here with New folder and drop its files in there.");
+
 export async function uploadFiles(fs: File[], path: string) {
   let done = 0; const failed: string[] = [], here = sameAddress();
   const t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t);
@@ -59,7 +64,7 @@ export async function uploadFiles(fs: File[], path: string) {
       // NAS refuses: the next one is tried, and the end says how many went and why the first of the others didn't
       const r = await fetch(`/api/fs/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } }).catch(() => Response.error());
       if (r.status === 401) { await toSignIn(r); return; }           // the next one would be turned away too
-      if (r.ok) done++; else { let m = r.status ? r.statusText : "The NAS didn't answer. Check the connection and try again."; try { m = refusal(((await r.json()) as { detail?: unknown }).detail, m); } catch { } failed.push(`${f.name}: ${m}`); }
+      if (r.ok) done++; else { let m = r.status ? r.statusText : await unsent(f); try { m = refusal(((await r.json()) as { detail?: unknown }).detail, m); } catch { } failed.push(`${f.name}: ${m}`); }
     }
   } finally { t.remove(); }            // however it ends: the line doesn't stay as if the upload were still going
   toast(failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})` : `Uploaded ${done} file${done === 1 ? "" : "s"}.`, 5000);

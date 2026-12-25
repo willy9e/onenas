@@ -58,7 +58,10 @@ export function scanDrag() {
     p.corners[i] = [Math.min(1, Math.max(0, p.corners[i][0] + m[0])), Math.min(1, Math.max(0, p.corners[i][1] + m[1]))]; draw(); });
 }
 
-export async function scanUpload(files: File[]) {
+/** The photos that were read before the connection broke are shown as pages too: unseen, they'd be picked again, and be in the PDF twice */
+export const scanUpload = (files: File[]) => scanRead(files).catch((e: unknown) => { scanRender(); throw e; });
+
+async function scanRead(files: File[]) {
   const sc = scanState();
   for (const f of files) {
     toast(`Reading ${files.length > 1 ? "photos" : "the photo"}…`, 1500);
