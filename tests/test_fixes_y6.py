@@ -186,13 +186,34 @@ def test_a_rules_count_of_matching_files_goes_to_its_own_form_or_nowhere():
     assert line, "the count is written wherever a line by that name is when it comes"
     assert '$("#rtest")' not in form
     # a form that's gone isn't counted for, and the NAS isn't asked
-    stop = test.index("if (late() || !(form.elements.namedItem(\"pattern\") as HTMLInputElement | null)?.value.trim()) return;")
-    assert line.end() < stop < test.index("await api<")
+    empty = test.index("if (!(form.elements.namedItem(\"pattern\") as HTMLInputElement | null)?.value.trim()) { line.textContent = unasked; return; }")
+    assert line.end() < test.index("if (late()) return;") < empty < test.index("await api<")
+    # with the pattern taken out again the line says what it said before there was one, not the count of the one that was there
+    assert 'const unasked = $("#rtest", form).textContent;' in form[:form.index("const test = debounce(")]
     # the count and what the NAS says against the pattern (a regex that isn't one) both go to that line, when it's still wanted
     assert re.search(r"if \(!late\(\)\) line\.innerHTML = `Matches <b>\$\{t\.matched\.toLocaleString\(\)\}</b> files", test)
     assert re.search(r'\} catch \(e\) \{ if \(!late\(\)\) line\.innerHTML = `<span class="err">\$\{esc\(errText\(e\)\)\}</span>`; \}', test)
     assert test.count("line.innerHTML =") == 2 and "let asked = 0;" in form[:form.index("const test = debounce(")]
     assert "form.oninput = test; test();" in form            # counted as it's typed, and once for a rule that's opened to be changed
+
+
+def test_an_automations_count_and_a_renames_new_names_stay_in_their_own_window():
+    """An automation's form counts the files that match as a rule's form does. A slow answer to what was typed first took the
+    place of the newer one: "70 files already here match" under words that no file has. Rename shows the new names in its window:
+    closed before they came, that was an error in the browser's console, and with the window opened again for one other file it
+    listed the two from before, with "Rename 2" on its button."""
+    form = _between(_page("automations.ts"), "function form(a: Draft)", "\n}\n")
+    test = _between(form, "const test = debounce(async () => {", "}, 400);")
+    own = 'const n = ++asked, b = read(), t = $("#autest", f), late = () => n !== asked || !f.isConnected; if (late()) return;'
+    assert own in test and "let asked = 0;" in form[:form.index("const test = debounce(")]
+    ask, count = test.index('await api<{ matched: number;'), test.index("t.innerHTML = `<b>${r.matched.toLocaleString()}</b> file")
+    assert test.index(own) < test.index('t.textContent = "Say which files it\'s for."; return;') < ask < test.index("if (late()) return;", ask) < count
+    assert 'catch (e) { if (!late()) t.innerHTML = `<span class="err">' in test and test.count("t.innerHTML =") == 2
+    win = _between(_page("rename.ts"), "const refresh = () => {", "}, 200); };")
+    ask = win.index("await api<RenamePreview>(")
+    assert "const p = pat.value, late = () => p !== last || !bg.isConnected; last = p; if (late()) return;" in win[:ask]
+    came, failed = win[ask:].split("} catch (e) {")
+    assert came.index("if (late()) return;") < came.index("innerHTML =") and failed.lstrip().startswith("if (late()) return;")
 
 
 # ---------------------------------------------------------------- the player: a book whose cover is marked sensitive

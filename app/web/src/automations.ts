@@ -65,11 +65,14 @@ function form(a: Draft) {
   const f = $<HTMLFormElement>("#auf");
   const read = () => { const d = Object.fromEntries(new FormData(f)) as Record<string, string>; return { name: d.name, enabled: a.enabled ?? true, match: { field: d.field, match_type: d.match_type, pattern: d.pattern, folder: d.mfolder, category: d.mcat },
     actions: { folder: d.folder, review: d.review === "1", category: d.category, add_tags: d.add_tags.split(","), remind_before: d.remind_before, remind_after: d.remind_after, note: d.note, notify: d.notify === "on" } }; };
-  const test = debounce(async () => { const b = read(), t = $maybe("#autest"); if (!t) return;
+  // As in a rule's form (ruleForm in review.ts): by the time the NAS has counted, this form may be closed, another one open in its
+  // place, or more typed. The line is this form's own, and gets the newest count only
+  let asked = 0;
+  const test = debounce(async () => { const n = ++asked, b = read(), t = $("#autest", f), late = () => n !== asked || !f.isConnected; if (late()) return;
     if (!b.match.pattern.trim() && !b.match.folder.trim() && !b.match.category) { t.textContent = "Say which files it's for."; return; }
-    try { const r = await api<{ matched: number; sample: { path: string }[] }>("/api/automations/test", { method: "POST", body: b });
+    try { const r = await api<{ matched: number; sample: { path: string }[] }>("/api/automations/test", { method: "POST", body: b }); if (late()) return;
       t.innerHTML = `<b>${r.matched.toLocaleString()}</b> file${r.matched === 1 ? "" : "s"} already here match${r.matched === 1 ? "es" : ""}. ${r.matched === 1 ? "It stays as it is; this" : r.matched ? "They stay as they are; this" : "This"} is for ones that arrive from now on.${r.sample.length ? `<div class="sample">${r.sample.map(s => esc(s.path)).join("<br>")}</div>` : ""}`; }
-    catch (e) { t.innerHTML = `<span class="err">${esc(errText(e))}</span>`; } }, 400);
+    catch (e) { if (!late()) t.innerHTML = `<span class="err">${esc(errText(e))}</span>`; } }, 400);
   f.oninput = test; test();
   bg.onclick = e => { if (e.target === bg || (e.target as HTMLElement).dataset.m) bg.remove(); };
   f.onsubmit = e => { e.preventDefault(); guard(async () => { await api(a.id ? `/api/automations/${a.id}` : "/api/automations", { method: a.id ? "PUT" : "POST", body: read() }); bg.remove(); toast("Saved"); viewAutomations(); }); };

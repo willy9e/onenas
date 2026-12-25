@@ -398,9 +398,11 @@ export function ruleForm(r: Partial<Rule> = {}) {
   // The count comes a moment after the typing, and then when the NAS has looked. By then the form may be closed, another
   // rule's may be open in its place, or more may be typed: the line is this form's own, and gets the newest count only
   let asked = 0;
+  const unasked = $("#rtest", form).textContent;
   const test = debounce(async () => {
     const n = ++asked, line = $("#rtest", form), late = () => n !== asked || !form.isConnected;
-    if (late() || !(form.elements.namedItem("pattern") as HTMLInputElement | null)?.value.trim()) return;
+    if (late()) return;
+    if (!(form.elements.namedItem("pattern") as HTMLInputElement | null)?.value.trim()) { line.textContent = unasked; return; }          // emptied again
     try {
       const t = await api<{ matched: number; sample: { path: string }[] }>("/api/rules/test", { method: "POST", body: body() });
       if (!late()) line.innerHTML = `Matches <b>${t.matched.toLocaleString()}</b> files${t.sample.length ? `<div class="sample">${t.sample.map(s => esc(s.path)).join("<br>")}</div>` : ""}`;
