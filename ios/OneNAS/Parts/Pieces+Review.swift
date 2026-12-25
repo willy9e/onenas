@@ -707,7 +707,7 @@ extension Filing {
                     .foregroundStyle(Theme.ink)
             }
             let words = Text(Self.words(row.reason)).foregroundStyle(Theme.ink)
-            let facts = [row.correspondent, row.docType].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            let facts = [row.correspondent, row.docType.map(DocType.chip)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             guard !facts.isEmpty, Self.source(row.reason) != "Rule" else { return words }
             return Text("\(words) \(Text("(\(facts))").foregroundStyle(Theme.muted))")
         }

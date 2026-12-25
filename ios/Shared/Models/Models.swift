@@ -38,6 +38,8 @@ struct ServerConfig: Codable, Sendable {
     var categories: [String]
     var thumbExts: [String]
     var docTypes: [String]?
+    /// The same types under headings. A NAS from before there were so many sends none.
+    var docTypeGroups: [DocTypeGroup]?
     var setupDone: Bool?
     /// This account's interface options (prefs.py), under the web's names for them:
     /// "photos.sensitive", "photos.group"… An older NAS sends none.
@@ -58,6 +60,11 @@ struct ServerConfig: Codable, Sendable {
     var addons: [AddonOn]?
     /// The other drives in the NAS, by the names of their folders at the top.
     var drives: [String]?
+
+    struct DocTypeGroup: Codable, Sendable, Hashable {
+        var label: String
+        var types: [String]
+    }
 
     struct AddonOn: Codable, Sendable, Hashable {
         var id: String

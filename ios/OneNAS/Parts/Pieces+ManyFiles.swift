@@ -239,7 +239,11 @@ extension FilesExtra {
             NavigationStack {
                 CardForm {
                     Section {
-                        choice("Document type", session.config?.docTypes ?? [], $details.docType) { $0.capitalized }
+                        Picker("Document type", selection: $details.docType) {
+                            Text("Leave as is").tag(String?.none)
+                            Text("(none)").tag(String?.some(""))
+                            DocTypeChoices(types: session.config?.docTypes ?? [], config: session.config) { String?.some($0) }
+                        }
                         LabeledContent("From") {
                             TextField("From", text: $details.from, prompt: .standIn("Leave as is")).multilineTextAlignment(.trailing)
                         }

@@ -119,6 +119,7 @@ enum SearchFilter: CaseIterable, Hashable, Sendable {
         switch self {
         case .kind: SearchWords.kind(value)
         case .category where value == "__none__": "Uncategorized"
+        case .docType: DocType.chip(value)
         default: value
         }
     }
@@ -325,7 +326,7 @@ struct ResultRow: View {
     /// category, up to six tags, and a mark on a file whose details were set by hand.
     private var chips: some View {
         Flow(spacing: 6, lineSpacing: 6) {
-            if let type = item.docType, !type.isEmpty { OutlineChip(text: type) }
+            if let type = item.docType, !type.isEmpty { OutlineChip(text: DocType.chip(type)) }
             if let amount = Words.money(item.amount) { OutlineChip(text: amount) }
             if let expires = item.expires { DueChip(expires: expires, daysLeft: Words.daysUntil(expires)) }
             if let category = item.category, !category.isEmpty { CategoryChip(text: category) }

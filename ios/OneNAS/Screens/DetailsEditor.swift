@@ -43,7 +43,7 @@ struct DetailsEditor: View {
                 Section {
                     Picker("Document type", selection: $docType) {
                         Text("(none)").tag("")
-                        ForEach(options(session.config?.docTypes ?? [], docType), id: \.self) { Text($0.capitalized).tag($0) }
+                        DocTypeChoices(types: options(session.config?.docTypes ?? [], docType), config: session.config) { $0 }
                     }
                     LabeledContent("From") { TextField("From", text: $from, prompt: .standIn("Company or person")).multilineTextAlignment(.trailing) }
                     LabeledContent("Amount") { TextField("Amount", text: $amount, prompt: .standIn("0.00")).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }

@@ -545,7 +545,7 @@ struct ItemView: View {
     @ViewBuilder
     private var read: some View {
         if let v = it.docType, !v.isEmpty {
-            FileFactRow(label: "Document type") { others(v.capitalized, SearchQuery(docType: v, sort: .newest)) }
+            FileFactRow(label: "Document type") { others(DocType.name(v), SearchQuery(docType: v, sort: .newest)) }
         }
         if let v = it.correspondent, !v.isEmpty {
             FileFactRow(label: "From") { others(v, SearchQuery(correspondent: v, sort: .newest)) }

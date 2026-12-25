@@ -169,14 +169,26 @@ struct SearchFiltersSheet: View {
         // One that's in force shows wherever in the list it stands
         let some = all.enumerated().filter { isWhole || $0.offset < Self.first || picked.contains($0.element.value) }.map(\.element)
         return TitledCard(title: filter.title) {
-            Flow(spacing: 8, lineSpacing: 8) {
-                ForEach(some, id: \.value) { row in
-                    chip(filter.name(row.value), row.count, on: picked.contains(row.value)) { filter.toggle(row.value, in: &draft.base) }
+            if filter == .docType {
+                // There are many of these: they stand under the NAS's headings
+                ForEach(DocType.grouped(some.map(\.value), by: session.config?.docTypeGroups)) { group in
+                    if let label = group.label { Text(label).font(.footnote).foregroundStyle(Theme.muted).accessibilityAddTraits(.isHeader) }
+                    chips(some.filter { group.types.contains($0.value) }, filter, picked)
                 }
+            } else {
+                chips(some, filter, picked)
             }
             if some.count < all.count {
                 TextButton("Show all \(all.count)", small: true) { whole.insert(filter) }
                     .accessibilityLabel("Show all \(all.count) under \(filter.title)")
+            }
+        }
+    }
+
+    private func chips(_ rows: [Row], _ filter: SearchFilter, _ picked: Set<String>) -> some View {
+        Flow(spacing: 8, lineSpacing: 8) {
+            ForEach(rows, id: \.value) { row in
+                chip(filter.name(row.value), row.count, on: picked.contains(row.value)) { filter.toggle(row.value, in: &draft.base) }
             }
         }
     }

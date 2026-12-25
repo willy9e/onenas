@@ -447,7 +447,7 @@ struct ItemRow: View {
                 Text(detail).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1)
                 if chips, !compact, hasChips {
                     Flow(spacing: 6, lineSpacing: 5) {
-                        if let type = item.docType, !type.isEmpty { OutlineChip(text: type) }
+                        if let type = item.docType, !type.isEmpty { OutlineChip(text: DocType.chip(type)) }
                         if let amount = Words.money(item.amount) { OutlineChip(text: amount) }
                         if let expires = item.expires { DueChip(expires: expires, daysLeft: Words.daysUntil(expires)) }
                     }

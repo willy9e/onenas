@@ -423,7 +423,7 @@ final class AlbumRuleLists {
         case .kinds: Self.choices(counted: facets?.kind, all: Self.kinds) { Kind.name($0) }
         case .categories: Self.choices(counted: facets?.category, all: (config?.categories ?? []) + [AlbumRule.uncategorized], words: Self.category)
         case .tags: Self.choices(counted: facets?.tag, all: [], canHoldCommas: true) { $0 }
-        case .docTypes: Self.choices(counted: facets?.docType, all: config?.docTypes ?? []) { $0.capitalized }
+        case .docTypes: Self.choices(counted: facets?.docType, all: config?.docTypes ?? []) { DocType.name($0) }
         case .senders: Self.choices(counted: facets?.correspondent, all: [], canHoldCommas: true) { $0 }
         case .people: people.map { Choice(value: String($0.id), words: $0.name ?? "", count: $0.photos) }
         }
@@ -434,7 +434,7 @@ final class AlbumRuleLists {
         switch what {
         case .kinds: Kind.name(value)
         case .categories: Self.category(value)
-        case .docTypes: value.capitalized
+        case .docTypes: DocType.name(value)
         case .people: people.first { String($0.id) == value }?.name ?? "Someone"
         case .tags, .senders: value
         }
