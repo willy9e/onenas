@@ -152,25 +152,27 @@ class _Box:
 
     def __init__(self, at):
         self.at, self.st, self.app, self.work = at, at / "state", at / "app", at / "work"
-        for d in ("state", "app", "work", "bin", "gh/willy9e"):
+        for d in ("state", "work", "bin", "gh/willy9e"):
             (at / d).mkdir(parents=True)
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.bind(str(at / "sock"))
         self.docker("")
         self.on_github("v1")
-        _run(f"git clone -q --bare {self.work} {at}/gh/willy9e/onenas.git")
+        _run(f"git clone -q --bare {self.work} {at}/gh/willy9e/onenas.git && git clone -q {at}/gh/willy9e/onenas.git {self.app}")
+        (self.app / ".env").write_text("ONENAS_PORT=8484\n")
 
-    def on_github(self, version):
+    def on_github(self, version, builds=True):
         """Its number, for a request to install it."""
         g = "git -c user.name=t -c user.email=t@t"
         first = not (self.work / ".git").exists()
         (self.work / "VERSION").write_text(version)
+        (self.work / "BUILDS").write_text("yes" if builds else "no")
         _run(f"{'git init -q -b main && ' if first else ''}{g} add . && {g} commit -qm {version}"
              + ("" if first else f" && git push -q {self.at}/gh/willy9e/onenas.git main"), cwd=self.work)
         return _run("git rev-parse HEAD", cwd=self.work)
 
-    def update_to(self, version):
-        self.leave("update-request.json", {"tag": version, "sha": self.on_github(version), "repo": "willy9e/onenas", "branch": "main"})
+    def update_to(self, version, builds=True):
+        self.leave("update-request.json", {"tag": version, "sha": self.on_github(version, builds), "repo": "willy9e/onenas", "branch": "main"})
 
     def leave(self, name, what=""):
         (self.st / name).write_text(what if isinstance(what, str) else json.dumps(what))
@@ -214,6 +216,131 @@ def box(tmp_path):
     b = _Box(tmp_path / "box")
     yield b
     b.sock.close()
+
+
+FILMS = T7 + "2"
+# OneNAS is running while $HOME/onenas is there: with the version it was started with, and the volumes it has mounted.
+# $DEAD is in the line of a drive that was pulled out: Docker says $SAYS, and by then it has stopped what was running.
+ONENAS = """
+start() {
+  rm -f "$HOME/onenas"
+  if [ -n "$DEAD" ] && grep -q "$DEAD" "$ST/drives.compose.yml"; then echo "$SAYS" >&2; exit 1; fi
+  { cat VERSION; echo; jq -r '.services.web.volumes[]?.source' "$ST/drives.compose.yml"; } > "$HOME/onenas"
+}
+case "$*" in
+  *--build*|"compose build "*) [ "$(cat BUILDS)" = yes ] || { echo "ERROR: failed to solve: exit code 1" >&2; exit 1; } ;;
+esac
+case "$*" in
+  "compose up "*w*|"compose restart "*|"restart c1"|"restart onenas-web-1") cd "$APP"; start ;;
+  "compose run "*) [ -z "$DEAD" ] || ! grep -q "$DEAD" "$ST/drives.compose.yml" || { echo "$SAYS" >&2; exit 1; } ;;
+  "compose exec "*) [ ! -f "$HOME/tools-broken" ] || { rm "$HOME/tools-broken"; exit 1; }; [ -f "$HOME/onenas" ] ;;
+  "compose ps -q --status running "*) [ ! -f "$HOME/onenas" ] || printf 'c1\\nc2\\nc3\\n' ;;
+  "compose ps -q "*) echo c1 ;;
+  "ps -a --format "*Names*) echo onenas-web-1 ;;
+  "compose config "*) echo '{"name": "onenas"}' ;;
+  "ps -q --filter health=unhealthy "*) [ ! -f "$HOME/hangs" ] || { rm "$HOME/hangs"; echo c1; } ;;
+  "inspect --format "*compose.project*compose.service*) echo onenas/web ;;
+  "inspect --format "*compose.service*) echo web ;;
+  "inspect -f "*) echo onenas-web ;;
+esac
+"""
+
+
+@pytest.fixture()
+def volumes(box, nas, monkeypatch):
+    """That NAS with two volumes on the list, both mounted in OneNAS: T7 and Films, two USB drives."""
+    from onenas import storage
+    (box.st / "storage").mkdir()
+    monkeypatch.setattr(storage, "STATE_DIR", str(box.st))
+    box.docker(ONENAS)
+    _mounted(T7, FILMS)
+    assert _choose(nas, (T7, "T7"), (FILMS, "Films")).status_code == 200
+    box.turn()
+    assert _runs(box) == ["v1", T7, FILMS] and _drives_page(nas) == (False, None)
+    return box
+
+
+def _runs(box):
+    """The version of OneNAS that's running, and the volumes it has; None when it's down."""
+    f = box.at / "onenas"
+    return f.read_text().split("\n")[:-1] if f.exists() else None
+
+
+def _drives_page(cl):
+    st = cl.get("/api/storage").json()
+    assert [d["name"] for d in st["drives"]] == ["T7", "Films"]         # whatever Docker says, they stay on the list, and their files with them
+    return st["pending"], st["error"]
+
+
+REFUSED = f"Error response from daemon: error while creating mount source path '{T7}': mkdir {T7}: file exists"
+
+
+@pytest.mark.parametrize("does", ["an update", "an update that doesn't build", "the refresh", "a refresh that goes back", "a restart", "a restart on the Apps page", "a restart because it hangs", "the graphics chip"])
+def test_a_drive_that_docker_refuses_doesnt_keep_onenas_down(volumes, nas, does):
+    """T7 was pulled out, or is a network share that went away: its mount is still there and dead. Docker refuses to start
+    a container with it, and by then has stopped the one that was running. OneNAS stayed down, with nothing to say why."""
+    version = "v1"
+    if does.startswith("an update"):
+        volumes.update_to("v2", builds=does == "an update")
+        version = "v2" if does == "an update" else "v1"
+    elif "refresh" in does:
+        volumes.leave("system-refresh-now")
+        if "back" in does:
+            (volumes.at / "tools-broken").write_text("")
+    elif does == "a restart":
+        volumes.leave("restart-request", str(int(time.time())))
+    elif "Apps" in does:
+        volumes.leave("apps-request.json", {"action": "restart", "name": "onenas-web-1", "at": time.time()})
+    elif "hangs" in does:
+        (volumes.at / "hangs").write_text("")
+    else:
+        volumes.leave("chip-request", "openvino")
+    volumes.turn(DEAD=f'"{T7}"', SAYS=REFUSED, WEB_TRIES="1")
+    assert _runs(volumes) == [version, FILMS], volumes.log()
+    pending, error = _drives_page(nas)
+    assert pending and T7 in error and FILMS not in error and error.endswith(REFUSED)
+    ended = {"an update": ("update-status.json", "done"), "an update that doesn't build": ("update-status.json", "failed"),
+             "the refresh": ("system-refresh.json", "done"), "a refresh that goes back": ("system-refresh.json", "failed")}
+    if does in ended:
+        name, state = ended[does]
+        assert json.loads((volumes.st / name).read_text())["state"] == state
+    if does == "the graphics chip":
+        assert (volumes.st / "chip-status").read_text().strip() == "openvino"
+    # plugged in again: the button on the page asks once more, and it's back
+    assert _choose(nas, (T7, "T7"), (FILMS, "Films")).status_code == 200
+    volumes.turn()
+    assert _runs(volumes) == [version, T7, FILMS] and _drives_page(nas) == (False, None)
+
+
+def test_only_the_volume_that_docker_names_is_left_out(volumes, nas):
+    volumes.leave("restart-request", str(int(time.time())))
+    volumes.turn(DEAD=f'"{FILMS}"', SAYS=REFUSED.replace(T7, FILMS))
+    assert _runs(volumes) == ["v1", T7]                                 # whose path is the beginning of the other one's
+    # and both, when Docker complains about one after the other
+    volumes.leave("restart-request", str(int(time.time())))
+    volumes.turn(DEAD=f'"{T7}"', SAYS=REFUSED)
+    pending, error = _drives_page(nas)
+    assert _runs(volumes) == ["v1"] and pending and error == REFUSED
+
+
+def test_onenas_starts_without_volumes_when_nothing_else_helps(volumes, nas):
+    """Docker doesn't say which one it is."""
+    volumes.update_to("v2")
+    volumes.turn(DEAD="@usb", SAYS="Error response from daemon: invalid argument")
+    assert _runs(volumes) == ["v1"] and volumes.status()["state"] == "failed"
+    pending, error = _drives_page(nas)
+    assert pending and error.endswith("Error response from daemon: invalid argument")
+
+
+def test_what_goes_wrong_for_another_reason_leaves_the_volumes_alone(volumes, nas):
+    volumes.update_to("v2", builds=False)
+    volumes.turn()
+    assert volumes.status()["state"] == "failed" and _runs(volumes) == ["v1", T7, FILMS] and _drives_page(nas) == (False, None)
+    volumes.leave("system-refresh-now")
+    (volumes.at / "tools-broken").write_text("")
+    volumes.turn(WEB_TRIES="1")
+    assert json.loads((volumes.st / "system-refresh.json").read_text())["state"] == "failed"
+    assert _runs(volumes) == ["v1", T7, FILMS] and _drives_page(nas) == (False, None)
 
 
 def test_the_updater_says_its_there_all_through_an_update(box):
