@@ -9,6 +9,6 @@
     "addon_resumes/__init__.py": "37f3eba42d4c58d315f25592725251e73c6e40ac627a6446e44390948b595f10",
     "addon_resumes/resumes.py": "03eac66d13cb5306529cebe9db3c65ea95d90e810bd75f7252b8943e3106b6c1",
     "addon_resumes/schema.sql": "5cc0f6e422628245aa0ac9ae9aad6b59eb7024ca5fed463ae10a5cfb99100919",
-    "web.js": "c0c1079b310ad08ffad66ee63b93b24fad27dd64de98ffbdd5792f6181a5d75f"
+    "web.js": "40a8fdfcc318416c6c350fe195794b1e56625b090936d374997e5f17f5b5899b"
   }
 }

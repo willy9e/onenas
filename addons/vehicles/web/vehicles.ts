@@ -2,7 +2,7 @@
 import type { Actions, Params } from "@core/types";
 import type { Found, Vehicle, VehiclePage } from "./types";
 import { canManage } from "@core/browse";
-import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
+import { $, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { homeCard } from "@core/home";
 import { money } from "@core/items";
 import { go } from "@core/router";
@@ -74,7 +74,7 @@ export const actions = {
   vhEdit: () => { if (V.page) $("#vhform").innerHTML = formHTML({ ...V.page.vehicle, keywords: V.page.vehicle.keywords.join(", ") as unknown as string[] }); },
   vhCancel: () => { $("#vhform").innerHTML = ""; },
   vhDel: el => guard(async () => { if (!confirm("Delete this vehicle and its log? Its documents stay where they are.")) return; await api(`/api/vehicles/${el.dataset.id}`, { method: "DELETE" }); go("vehicles"); }),
-  vhSvcNew: () => { $("#vhsvcform").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>Date</label><input id="svDay" type="date" value="${new Date().toISOString().slice(0, 10)}"></div><div class="field"><label>What was done</label><input id="svWhat" placeholder="Oil change"></div>
+  vhSvcNew: () => { $("#vhsvcform").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>Date</label><input id="svDay" type="date" value="${localDay()}"></div><div class="field"><label>What was done</label><input id="svWhat" placeholder="Oil change"></div>
       <div class="field"><label>Miles</label><input id="svMiles" type="number"></div><div class="field"><label>Cost</label><input id="svCost" inputmode="decimal"></div><div class="field"><label>Where</label><input id="svShop"></div></div>
       <div class="row"><button class="primary sm" data-act="vhSvcSave">Save</button><button class="sm" data-act="vhSvcCancel">Cancel</button></div>`; },
   vhSvcCancel: () => { $("#vhsvcform").innerHTML = ""; },

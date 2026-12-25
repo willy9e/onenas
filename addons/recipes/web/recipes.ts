@@ -1,14 +1,14 @@
 // Recipes: search by name or ingredient, a recipe's page, the week's meal plan and its shopping list
 import type { Actions, Params } from "@core/types";
 import type { MealPlan, Recipe, RecipeList } from "./types";
-import { $, $maybe, api, esc, guard, icon, toast } from "@core/dom";
+import { $, $maybe, api, esc, guard, icon, localDay, toast } from "@core/dom";
 import { go } from "@core/router";
 import { view } from "@core/state";
 
 let all: Recipe[] = [];
 const v = (id: string) => ($maybe<HTMLInputElement>("#" + id)?.value ?? "").trim();
 const mins = (m: number | null) => m ? (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min` : ""}` : `${m} min`) : "";
-const monday = (dt = new Date()) => { const x = new Date(dt); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
+const monday = (dt = new Date()) => { const x = new Date(dt); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return localDay(x); };
 
 export async function viewRecipes(params: Params, rest?: string) {
   if (rest === "plan") return viewPlan(params);
@@ -49,7 +49,7 @@ async function viewPlan(params: Params) {
   const start = params.start || monday();
   const [p, list] = await Promise.all([api<MealPlan>(`/api/meal-plan?start=${start}`), api<RecipeList>("/api/recipes")]); all = list.recipes;
   const opts = (sel: number | undefined) => `<option value="">–</option>${all.map(r => `<option value="${r.id}" ${r.id === sel ? "selected" : ""}>${esc(r.title)}</option>`).join("")}`;
-  const shift = (n: number) => { const x = new Date(start + "T12:00:00"); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+  const shift = (n: number) => { const x = new Date(start + "T12:00:00"); x.setDate(x.getDate() + n); return localDay(x); };
   view().innerHTML = `<div class="toolbar"><a href="#/recipes" class="small">‹ Recipes</a></div>
     <div class="toolbar"><h2 style="margin:0">Meal plan</h2><a class="btn sm" href="#/recipes/plan?start=${shift(-7)}">‹</a><span>${new Date(start + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${new Date(shift(6) + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span><a class="btn sm" href="#/recipes/plan?start=${shift(7)}">›</a></div>
     <div class="tablewrap"><table class="small mealgrid"><tr class="muted"><td></td>${p.days.map(x => `<td>${new Date(x.day + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric" })}</td>`).join("")}</tr>

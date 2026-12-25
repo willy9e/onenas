@@ -23,7 +23,7 @@
       "icon": "briefcase",
       "summary": "Clients, invoices and whether they're paid, expenses, mileage, and a Schedule C year.",
       "description": "Keep your clients and the invoices you send (with the PDF you sent), see what's unpaid and overdue (in Coming up), log business miles, and gather expenses from the folders or tag you use for the business. The year adds up by Schedule C line, with a spreadsheet for your accountant.",
-      "sha256": "7f7c5f6ec8c8b44b72765cc7f3376012daed6afd9bdd735a8cf74bd64bdc947f"
+      "sha256": "862b1bd45fc3ab027c26c7af02c9832b9a51127b4d1db57f6afda24f7b60701f"
     },
     {
       "id": "docedit",
@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "fa52029951498338c8c1feaf219a749db1de83caff840893da692e69f4342849"
+      "sha256": "f2bce281a991c658190b71cee05149b56207aaa44deb34fe0ad90333c9ffaf33"
     },
     {
       "id": "recipes",
@@ -55,7 +55,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "166fcb5286f41216aa38b950838afa4a17015999fb571a3d99ad256e4f5b20e7"
+      "sha256": "d69e69d95b6d57c2b89331ab750c674a28fdc8de83c5816d257b199f0fd4317e"
     },
     {
       "id": "remote",
@@ -79,7 +79,7 @@
       "icon": "briefcase",
       "summary": "Every resume and cover letter on the NAS by person, what changed between versions, a check against a job posting, and your applications.",
       "description": "Finds the resumes, CVs and cover letters on the NAS and groups them by person, newest first, with the current one marked. Compare two versions to see what changed, and paste a job posting to see which of its keywords your resume covers and which it's missing. Track your applications (company, role, date, status, the resume and cover letter you sent), with follow-ups and interviews in Coming up.",
-      "sha256": "2570e8e10fc3f42a4011eeb96bd831621eb100cbb6b97d025cda720c6c57260d"
+      "sha256": "4133e23c7c5f10baeaa2984154d7d04f34d9a6dba6ece7d59821598057504cff"
     },
     {
       "id": "subscriptions",
@@ -111,7 +111,7 @@
       "icon": "car",
       "summary": "Each car's registration, insurance, service log, mileage and reminders.",
       "description": "A page for each vehicle: registration, insurance and inspection dates (in Coming up), a service log you can fill from receipts OneNAS finds, mileage, what you've spent by year, and reminders like an oil change every 5,000 miles or 6 months.",
-      "sha256": "5b9353b4f425cec6cd35b1e8ab0877233b7a3ba8aff225283e8c2e56455b0feb"
+      "sha256": "578040f0f5dc64f43af625a49be1c298b921792422aa3b311faaabdd39aa6d20"
     }
   ]
 }

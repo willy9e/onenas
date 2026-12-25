@@ -1,7 +1,7 @@
 // Small business: invoices and who owes what, mileage, expenses by Schedule C line, and the year
 import type { Actions, Params } from "@core/types";
 import type { Business } from "./types";
-import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
+import { $, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { homeCard } from "@core/home";
 import { money } from "@core/items";
 import { go } from "@core/router";
@@ -10,7 +10,6 @@ import { view } from "@core/state";
 let B: Business | null = null;
 const d = (s: string | null) => s ? fmtDate(s + "T00:00:00") : "";
 const v = (id: string) => ($maybe<HTMLInputElement>("#" + id)?.value ?? "").trim();
-const today = () => new Date().toISOString().slice(0, 10);
 
 export async function viewBusiness(params: Params) {
   const year = Number(params.year) || new Date().getFullYear();
@@ -48,7 +47,7 @@ const clientOpts = (sel = "") => `<option value="">No client</option>${(B?.clien
 
 function invForm(pre: { number?: string; amount?: number | null; issued?: string | null; due?: string | null; client?: string; item_id?: number } = {}) {
   $("#bizinv").innerHTML = `<div class="grid2" style="margin-top:10px"><div class="field"><label>Number</label><input id="ivNum" value="${esc(pre.number || B?.next_number || "")}"></div><div class="field"><label>Client</label><select id="ivClient">${clientOpts(pre.client)}</select></div>
-    <div class="field"><label>Amount</label><input id="ivAmt" inputmode="decimal" value="${pre.amount ?? ""}"></div><div class="field"><label>Issued</label><input id="ivIssued" type="date" value="${pre.issued || today()}"></div>
+    <div class="field"><label>Amount</label><input id="ivAmt" inputmode="decimal" value="${pre.amount ?? ""}"></div><div class="field"><label>Issued</label><input id="ivIssued" type="date" value="${pre.issued || localDay()}"></div>
     <div class="field"><label>Due</label><input id="ivDue" type="date" value="${pre.due || ""}"></div></div>${pre.item_id ? `<input type="hidden" id="ivItem" value="${pre.item_id}"><p class="small muted">Linked to the document it came from.</p>` : ""}
     <div class="row"><button class="primary sm" data-act="bizInvSave">Save</button><button class="sm" data-act="bizCancel" data-t="bizinv">Cancel</button></div>`;
 }
@@ -62,9 +61,9 @@ export const actions = {
     await api("/api/business/invoices", { method: "POST", body: { number: v("ivNum"), client_id: v("ivClient") || null, amount: v("ivAmt"), issued: v("ivIssued"), due: v("ivDue") || null, item_id: v("ivItem") || null } });
     toast("Invoice added"); reload();
   }),
-  bizPaid: el => guard(async () => { const on = prompt("Paid on (YYYY-MM-DD):", today()); if (!on) return; await api(`/api/business/invoices/${el.dataset.id}`, { method: "PUT", body: { paid_on: on } }); reload(); }),
+  bizPaid: el => guard(async () => { const on = prompt("Paid on (YYYY-MM-DD):", localDay()); if (!on) return; await api(`/api/business/invoices/${el.dataset.id}`, { method: "PUT", body: { paid_on: on } }); reload(); }),
   bizInvDel: el => guard(async () => { if (!confirm("Delete this invoice? The document stays where it is.")) return; await api(`/api/business/invoices/${el.dataset.id}`, { method: "DELETE" }); reload(); }),
-  bizTripNew: () => { $("#biztrip").innerHTML = `<div class="grid2" style="margin-top:8px"><div class="field"><label>Date</label><input id="tpDay" type="date" value="${today()}"></div><div class="field"><label>Miles</label><input id="tpMiles" inputmode="decimal"></div>
+  bizTripNew: () => { $("#biztrip").innerHTML = `<div class="grid2" style="margin-top:8px"><div class="field"><label>Date</label><input id="tpDay" type="date" value="${localDay()}"></div><div class="field"><label>Miles</label><input id="tpMiles" inputmode="decimal"></div>
       <div class="field"><label>Why</label><input id="tpWhy" placeholder="Client meeting"></div><div class="field"><label>From → to</label><input id="tpRoute"></div></div><button class="primary sm" data-act="bizTripSave">Add trip</button>`; },
   bizTripSave: () => guard(async () => { await api("/api/business/mileage", { method: "POST", body: { day: v("tpDay"), miles: v("tpMiles"), purpose: v("tpWhy"), route: v("tpRoute") } }); reload(); }),
   bizTripDel: el => guard(async () => { await api(`/api/business/mileage/${el.dataset.id}`, { method: "DELETE" }); reload(); }),

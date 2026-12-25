@@ -2,7 +2,7 @@
 // and the applications you've sent
 import type { Actions, Params } from "@core/types";
 import type { Check, Compare, JobApp, JobApps, ResumeDoc, Resumes } from "./types";
-import { $, $$, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
+import { $, $$, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { thumbHTML } from "@core/items";
 import { go } from "@core/router";
 import { view } from "@core/state";
@@ -60,7 +60,7 @@ function appForm(x: Partial<JobApp> = {}) {
     <div class="field"><label>Company</label><input id="jaCo" value="${esc(x.company ?? "")}"></div><div class="field"><label>Role</label><input id="jaRole" value="${esc(x.role ?? "")}"></div>
     <div class="field"><label>Link to the posting</label><input id="jaLink" value="${esc(x.link ?? "")}"></div>
     <div class="field"><label>Status</label><select id="jaStatus">${(R.apps?.statuses ?? []).map(s => `<option value="${s}" ${s === (x.status ?? "applied") ? "selected" : ""}>${STATUS[s][0]}</option>`).join("")}</select></div>
-    <div class="field"><label>Applied on</label><input id="jaOn" type="date" value="${x.applied_on ?? (x.id ? "" : new Date().toISOString().slice(0, 10))}"></div>
+    <div class="field"><label>Applied on</label><input id="jaOn" type="date" value="${x.applied_on ?? (x.id ? "" : localDay())}"></div>
     <div class="field"><label>Follow up on</label><input id="jaFu" type="date" value="${x.follow_up ?? ""}"></div>
     <div class="field"><label>Interview on</label><input id="jaIv" type="date" value="${x.interview_on ?? ""}"></div>
     <div class="field"><label>Contact (recruiter, hiring manager)</label><input id="jaContact" value="${esc(x.contact ?? "")}"></div>

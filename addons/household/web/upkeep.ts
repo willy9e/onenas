@@ -1,7 +1,7 @@
 // Household → Upkeep: the jobs around the house that come round again
 import type { Actions } from "@core/types";
 import type { UpkeepLog, UpkeepState, UpkeepTask } from "./types";
-import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
+import { $, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { money } from "@core/items";
 import { view } from "@core/state";
 
@@ -56,7 +56,7 @@ export const actions = {
   }),
   upDel: el => guard(async () => { if (!confirm("Delete this job and its history?")) return; await api(`/api/upkeep/${el.dataset.id}`, { method: "DELETE" }); viewUpkeep(); }),
   upDone: el => { const id = el.dataset.id ?? ""; $(`#uplog${id}`).innerHTML = `<div class="grid2" style="margin-top:8px">
-      <div class="field"><label>Done on</label><input id="udOn${id}" type="date" value="${new Date().toISOString().slice(0, 10)}"></div>
+      <div class="field"><label>Done on</label><input id="udOn${id}" type="date" value="${localDay()}"></div>
       <div class="field"><label>Who did it</label><input id="udWho${id}" placeholder="Me, or the company"></div>
       <div class="field"><label>Cost</label><input id="udCost${id}" inputmode="decimal"></div><div class="field"><label>Notes</label><input id="udNotes${id}"></div></div>
       <button class="primary sm" data-act="upDoneSave" data-id="${id}">Save</button>`; },
