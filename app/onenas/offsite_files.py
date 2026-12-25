@@ -35,22 +35,41 @@ CHECK_FILES = 3
 CHECK_MAX = 20 * 1024 * 1024
 
 
+def _real(f: str) -> str:
+    return os.path.realpath(os.path.join(config.DATA_ROOT, f))
+
+
+def _place(f: str) -> str | None:
+    """Where in the main folder a chosen folder really is, which for a link isn't what it's called. None: no such folder
+    is there, or the link leads out of the main folder."""
+    root, full = os.path.realpath(config.DATA_ROOT), _real(f)
+    return os.path.relpath(full, root) if full.startswith(root + os.sep) and os.path.isdir(full) else None
+
+
+def _name(f: str) -> str:
+    """What a chosen folder's copy is called there: as it's chosen, also when that's a link (and "./Docs" is Docs)."""
+    return os.path.relpath(os.path.join(config.DATA_ROOT, f), config.DATA_ROOT)
+
+
+def _linked(f: str) -> list[str]:
+    """The chosen folders that are in this one by a link, as patterns for rclone. Their own copies go to the same place there,
+    and as rclone skips links, this folder's would clear them out."""
+    top = _name(f) + os.sep
+    inside = [n[len(top):] for n in map(_name, config.FILES_OFFSITE) if n.startswith(top) and _real(n) != os.path.join(_real(f), n[len(top):])]
+    return ["/" + re.sub(r"([\\*?\[\]{}])", r"\\\1", n) + "/**" for n in inside]
+
+
 def folders() -> list[str]:
     """The chosen folders that are there. One on an added drive that isn't connected, or that was taken off the list, is not,
     whatever is in the folder the drive leaves behind (nothing, a .DS_Store, a file sent to it meanwhile): its copy would be
     cleared out as if every file on it had been deleted. Scans leave the same ones out."""
-    root = os.path.realpath(config.DATA_ROOT)
-    out = []
-    for f in config.FILES_OFFSITE:
-        full = os.path.realpath(os.path.join(root, f))
-        if full.startswith(root + os.sep) and os.path.isdir(full):
-            out.append(os.path.relpath(full, root))
-    if not out:
+    there = {f: p for f in config.FILES_OFFSITE if (p := _place(f))}
+    if not there:
         return []
     from . import storage
     with db.connect() as c:
         away = {*storage.offline(c), *storage.removed(c)}
-    return [f for f in out if f.split(os.sep)[0] not in away]
+    return [f for f, p in there.items() if p.split(os.sep)[0] not in away]
 
 
 def _none_there() -> str:
@@ -126,11 +145,11 @@ def _copied(f: str, today: str) -> bool:
     and a stick that was pulled out can read as an empty folder: the next try would clear out its copy.
     The Trash needn't be left out: that's _to_delete at the top, and one of that name inside a chosen folder is yours."""
     tries = 3
-    while f in folders():
+    while (place := _place(f)) and f in folders():
         try:
-            offsite._rclone(["sync", os.path.join(config.DATA_ROOT, f), f"files:current/{f}",
-                             "--backup-dir", f"files:versions/{today}/{f}", "--exclude", ".onenas-*/**",
-                             "--retries", "1"], timeout=24 * 3600)
+            offsite._rclone(["sync", os.path.join(config.DATA_ROOT, place), f"files:current/{_name(f)}",
+                             "--backup-dir", f"files:versions/{today}/{_name(f)}", "--exclude", ".onenas-*/**",
+                             *[a for p in _linked(f) for a in ("--exclude", p)], "--retries", "1"], timeout=24 * 3600)
             return True
         except RuntimeError as e:
             tries -= 1
@@ -354,7 +373,7 @@ def restore(request: Request, body: dict = Body(...)):
     night = str(body.get("night") or "current")
     if folder not in config.FILES_OFFSITE or (night != "current" and not DAY.match(night)):
         raise HTTPException(400, "Choose one of the folders copied off-site")
-    src = f"files:current/{folder}" if night == "current" else f"files:versions/{night}/{folder}"
+    src = f"files:current/{_name(folder)}" if night == "current" else f"files:versions/{night}/{_name(folder)}"
     stamp = datetime.now().strftime("%Y-%m-%d %H%M%S")         # to the second: each try has a place of its own
     dest = os.path.join(config.DATA_ROOT, "_restored", f"{stamp} {night}", folder)
     one = {"folder": folder, "night": night, "to": os.path.relpath(dest, config.DATA_ROOT), "at": _now()}

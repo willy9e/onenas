@@ -31,6 +31,7 @@ class Rclone:
 
     def path(self, remote):
         name, _, rest = remote.partition(":")
+        rest = "/".join("(a dot)" if x == "." else x for x in rest.split("/"))       # it encrypts names one by one, a dot like any other
         return os.path.join(self.top, *{"safe": [], "files": ["files"]}[name], rest)
 
     def has(self, remote="files:current"):
@@ -63,8 +64,10 @@ class Rclone:
 
     @staticmethod
     def _rule(pattern):
-        words = re.split(r"(\*\*|\*)", pattern.lstrip("/"))
-        return re.compile(("^" if pattern.startswith("/") else "(^|/)") + "".join({"**": ".*", "*": "[^/]*"}.get(w, re.escape(w)) for w in words) + "$")
+        means = {"**": ".*", "*": "[^/]*", "?": "[^/]"}
+        words = re.findall(r"\\.|\*\*|\*|\?|\[[^]]+\]|\{[^}]+\}|.", pattern.lstrip("/"))
+        one = lambda w: (means.get(w) or re.escape(w[1:] if w[0] == "\\" else w)) if len(w) < 3 else w if w[0] == "[" else "(" + "|".join(map(re.escape, w[1:-1].split(","))) + ")"
+        return re.compile(("^" if pattern.startswith("/") else "(^|/)") + "".join(map(one, words)) + "$")
 
     def _not_there(self):
         from onenas import offsite
@@ -534,3 +537,59 @@ def test_a_copy_outlives_a_restart_of_the_database(cl, there):
         assert _until(lambda: len(cut) > n) and cut[n] and _until(lambda: _states(cl)[n] == "done"), _states(cl)
     with db.connect() as c:
         assert db.get_state(c, "offsite_last") == DUMP and db.get_state(c, "files_offsite_day") == date.today().isoformat()
+
+
+# ---------------------------------------------------------------- a folder that's chosen by a link to it
+def test_a_folder_chosen_by_a_link_is_there_by_that_name(cl, there):
+    """It was copied under the name of the folder that the link points to: so the page said that it's not on the NAS, and there was
+    nothing of it to put back. The same went for a name typed another way than the NAS writes it."""
+    from onenas import config
+    _file("X15/2026/Taxes/return.pdf")
+    os.symlink("2026/Taxes", f"{NAS}/X15/Taxes this year")
+    os.symlink("/etc", f"{NAS}/X15/elsewhere")
+    chosen = ["X15/Taxes this year", "./X15//Docs", "X15/elsewhere"]
+    _choose(cl, *chosen)
+    went, page = _night(cl)
+    assert there.has() == ["X15/Docs/a.txt", "X15/Taxes this year/return.pdf"]
+    # what rclone is given to copy is the folder itself, as it was: whether it would follow a link there needn't matter
+    assert [os.path.relpath(args[1], config.DATA_ROOT) for args, _ in there.asked if args[0] == "sync"] == ["X15/2026/Taxes", "X15/Docs"]
+    assert page["folders"] == chosen and page["missing"] == ["X15/elsewhere"]          # that one leads out of your folders: never copied
+    st = page["status"]
+    assert went and st["message"].startswith("Copied 2 of 3 folders in ") and st["folders"] == chosen[:2] and st["check"] == {"ok": True, "checked": 2, "bad": []}
+
+    def put_back(folder, night="current"):
+        r = cl.post("/api/offsite/files/restore", json={"folder": folder, "night": night})
+        assert r.status_code == 200, r.text
+        assert _until(lambda: not cl.get("/api/offsite/files").json()["putting_back"])
+        went = cl.get("/api/offsite/files").json()["status"]["restored"]
+        assert went["ok"] and (went["folder"], went["to"]) == (folder, r.json()["to"]), went
+        return sorted(os.listdir(f"{NAS}/{went['to']}"))
+    assert put_back(chosen[0]) == ["return.pdf"] and put_back(chosen[1]) == ["a.txt"]
+    # and the night it was deleted on: what's in the folder is what counts, by whichever name
+    os.unlink(f"{NAS}/X15/2026/Taxes/return.pdf")
+    _file("X15/2026/Taxes/letter.pdf")
+    assert _night(cl)[0] and there.has("files:current/X15/Taxes this year") == ["letter.pdf"]
+    assert put_back(chosen[0], date.today().isoformat()) == ["return.pdf"]
+
+
+@pytest.mark.parametrize("name", ["2019", "2019 [old] {a,b}*"])
+def test_a_link_in_a_chosen_folder_that_is_chosen_too_keeps_its_copy(cl, there, name):
+    """rclone skips links, so somebody chooses the one in Photos as well: both copies go to the same place there then. Photos' own
+    would have cleared the other out every night, for it to be sent all over again, or not at all."""
+    _file("X15Disk/Trips/b.jpg")
+    os.symlink("../X15Disk/Trips", f"{NAS}/X15/{name}")
+    all_of_it = [f"X15/{name}/b.jpg", "X15/Docs/a.txt"]
+    kept = f"files:versions/{date.today().isoformat()}"
+    for chosen in (["X15", f"X15/{name}"], [f"X15/{name}", "X15"]):
+        _choose(cl, *chosen)
+        for _ in range(2):
+            went, page = _night(cl)
+            assert went and page["missing"] == [] and page["status"]["message"].startswith("Copied 2 folders in "), page
+            assert there.has() == sorted(all_of_it) and there.has(kept) == []
+    # what it leads to isn't there, a drive that's out: its copy stays
+    os.rename(f"{NAS}/X15Disk", f"{NAS}/X15/Docs/out")
+    went, page = _night(cl)
+    assert went and page["missing"] == [f"X15/{name}"] and there.has() == sorted([*all_of_it, "X15/Docs/out/Trips/b.jpg"]) and there.has(kept) == []
+    # the link was taken away: that's a change to the folder it was in, like any other
+    os.unlink(f"{NAS}/X15/{name}")
+    assert _night(cl)[0] and there.has() == ["X15/Docs/a.txt", "X15/Docs/out/Trips/b.jpg"] and there.has(kept) == [f"X15/{name}/b.jpg"]
