@@ -235,6 +235,25 @@ def test_a_file_thats_there_under_such_a_name_can_get_a_better_one(cl):
     assert _here("Docs") == ["Water bill 2024.pdf"]
 
 
+def test_a_pdf_thats_there_under_such_a_name_can_be_split_and_saved_anew(cl):
+    """The names of the new files are made from its own. Nobody is asked for them when it's split, and what the apps offer
+    for a copy has the character in it, unseen: neither is refused for it."""
+    import io
+    import pikepdf
+    pdf, b = pikepdf.new(), io.BytesIO()
+    for _ in range(2):
+        pdf.add_blank_page(page_size=(612, 792))
+    pdf.save(b)
+    i = _file("Docs/Water\tbill\n2024.pdf", b.getvalue())
+    r = cl.post("/api/pdf/split", json={"item": i, "every": 1})
+    assert r.status_code == 200, r.text
+    assert [x["path"] for x in r.json()["made"]] == ["Docs/Water bill 2024 - part 1.pdf", "Docs/Water bill 2024 - part 2.pdf"]
+    page = {"pages": [{"item": i, "page": 0}]}
+    for asked, made in (({**page, "name": "Water\tbill\n2024 (edited)"}, "Water bill 2024 (edited).pdf"), (page, "Water bill 2024 (edited) (2).pdf")):
+        r = cl.post("/api/pdf/save", json=asked)
+        assert (r.status_code, r.json().get("path")) == (200, f"Docs/{made}"), r.text
+
+
 def test_a_file_thats_sent_with_such_a_name_is_taken_with_a_space_there(cl):
     """Nobody typed that name for OneNAS, or sees what's wrong with it: the file isn't refused for it."""
     _folder("In")

@@ -421,13 +421,14 @@ def _all_listed(it: dict[str, Any]) -> None:
 
 
 def save_new(c, folder: str, name: str, data: bytes) -> str:
-    """A new PDF in that folder, never over another file. Returns its path."""
+    """A new PDF in that folder, never over another file. Returns its path. Its name is made from another file's as a rule,
+    and what nobody sees in that one becomes a space here: it isn't refused for it, as a name that's typed is."""
     rel_dir, full_dir = files._abs(folder)
     files._guard(c, organize.posixpath.join(rel_dir, "x"))
     files._not_ours(organize.posixpath.join(rel_dir, "x"))
     if not os.path.isdir(full_dir):
         raise HTTPException(400, "Pick an existing folder")
-    dest = _write(os.path.join(full_dir, files._name(name if name.lower().endswith(".pdf") else name + ".pdf")), data)
+    dest = _write(os.path.join(full_dir, files._name((name if name.lower().endswith(".pdf") else name + ".pdf").translate(organize.UNSEEN))), data)
     return os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
 
 
@@ -478,7 +479,7 @@ def split(request: Request, body: dict = Body(...)):
             raise HTTPException(400, f"A PDF made here can have {MAX_PAGES:,} pages at most. Put fewer pages in each file")
         rel_dir, full_dir = files._abs(organize.posixpath.dirname(it["path"]))
         files._guard(c, it["path"])
-        stem, made = os.path.splitext(it["name"])[0], []
+        stem, made = os.path.splitext(it["name"])[0].translate(organize.UNSEEN), []         # as in save_new
         for i, p in enumerate(parts, 1):
             data, _, _ = build(c, [{"item": it["id"], "page": x} for x in p])
             dest = _write(os.path.join(full_dir, files._name(f"{stem} - part {i:0{len(str(len(parts)))}d}.pdf")), data)
