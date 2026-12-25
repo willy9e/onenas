@@ -285,6 +285,8 @@ class Source:
             r = self._gh("addons/index.json", self.ref)
         except requests.RequestException:
             raise HTTPException(502, "Couldn't reach GitHub to get add-ons. Check the NAS's internet connection.")
+        except UnicodeError:                                # the token goes in a header, which takes plain letters only
+            raise HTTPException(502, "The GitHub token has a character in it that can't be in a token. Copy it again, all of it (Settings → Updates).")
         if r.status_code != 200:
             raise HTTPException(502, "This version of OneNAS has no add-ons on GitHub. Update OneNAS first.")
         idx = r.json()

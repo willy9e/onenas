@@ -398,7 +398,7 @@ def look_up(conn, n: int = 5) -> int:
                     db.set_state(conn, f"show:{r['grp']}"[:300], json.dumps({"overview": hit["overview"], "rating": hit.get("vote_average")}))
             else:
                 conn.execute("UPDATE library SET looked_up = now() WHERE kind = %s AND grp = %s", (r["kind"], r["grp"]))
-        except requests.RequestException as e:
+        except (requests.RequestException, UnicodeError) as e:    # UnicodeError: a long key goes in a header, which takes plain letters only
             log.info("themoviedb.org: %s", type(e).__name__)      # its message can hold the address, with the key in it
             _wait_until = time.time() + 1800
             return 0

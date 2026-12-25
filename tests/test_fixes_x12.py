@@ -927,3 +927,28 @@ def test_a_speech_server_that_never_answers_is_said_after_a_minute(nas, monkeypa
         srv.server_close()
     assert arrived.is_set() and waited == [60]
     assert r.json()["ok"] is False and "hasn't answered within a minute" in r.json()["message"], r.text
+
+
+def test_a_bad_movie_key_doesnt_hold_up_the_jobs_after_it(nas, monkeypatch):
+    """Faces and photo search have their turn after it in the same loop, whose round ended there each time."""
+    from onenas import config, db, library, scanner
+    os.makedirs(os.path.join(config.DATA_ROOT, "Movies"))
+    with open(os.path.join(config.DATA_ROOT, "Movies", "Up (2009).mp4"), "w") as f:
+        f.write("x")
+    monkeypatch.setattr(library, "API", "http://127.0.0.1:9")
+    monkeypatch.setattr(library, "_wait_until", 0.0)
+    monkeypatch.setattr(config, "TMDB_KEY", "eyJhbGciOi" * 5 + "…")          # the long kind of key goes in a header
+    with db.connect() as c:
+        c.execute("UPDATE items SET status = 'done' WHERE id = %s", (scanner.index_one(c, "Movies/Up (2009).mp4"),))
+        assert library.next_batch(c) == 1                                     # sorted
+        assert library.next_batch(c) == 0 and library._wait_until > time.time()
+        assert c.execute("SELECT looked_up FROM library").fetchone()["looked_up"] is None
+
+
+def test_adding_an_add_on_says_that_the_github_token_is_bad(nas, monkeypatch):
+    from onenas import config
+    monkeypatch.delenv("ONENAS_ADDONS_SRC")                                   # from the (fake) GitHub, like a NAS
+    monkeypatch.setattr(config, "GITHUB_TOKEN", "ghp_abc…")
+    r = nas.post("/api/addons/household")
+    assert r.status_code == 502 and "a character in it that can't be in a token" in r.json()["detail"], r.text
+    assert "a character in it that can't be in a token" in nas.get("/api/addons").json()["error"]
