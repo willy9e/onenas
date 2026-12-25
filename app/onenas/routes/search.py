@@ -319,9 +319,10 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
             (folder, *sp, BROWSE_MAX + 1)).fetchall()     # one more than it lists, to know whether there are more
         _live_pairs(c, files)
         lockd = locked.folders(c)
-        leads = (folder, _leads(folder, lockd)) if folder else ()
+        leads: tuple[str, ...] = (folder, _leads(folder, lockd)) if folder else ()
         shut = any(locked.is_locked(None, at, lockd) for at in leads) and not locked.is_open(c, request)
-    if folder and not accounts.is_owner() and not all(_in_reach(at) and not locked.is_locked(None, at, lockd) for at in leads):
+    if folder and not accounts.is_owner() and (not all(_in_reach(at) and not locked.is_locked(None, at, lockd) for at in leads)
+                                               or leads[-1] != folder and accounts.put_away(leads[-1])):
         # To other accounts a locked folder isn't there, nor somebody's private one that a link on the NAS leads to:
         # the answer a folder that never was gets, word for word
         return {"path": folder, "folders": [], "files": [], "missing": True}
@@ -353,9 +354,10 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
                     folders.append({"name": e.name, "files": 0, "bytes": 0, "mtime": None})
     except OSError:
         pass
+    ways = {prefix, *(f"{at}/" for at in leads)}            # what a folder is by the way a link leads to it, it is here too
     for f in folders:
-        f["locked"] = locked.is_locked(None, f"{prefix}{f['name']}", lockd)
-    folders = [f for f in folders if accounts.is_owner() or (not f["locked"] and accounts.in_scope(f"{prefix}{f['name']}/"))]
+        f["locked"] = any(locked.is_locked(None, w + f["name"], lockd) for w in ways)
+    folders = [f for f in folders if accounts.is_owner() or (not f["locked"] and all(_in_reach(w + f["name"]) for w in ways))]
     folders.sort(key=lambda f: f["name"].lower())
     out: dict[str, Any] = {"path": folder, "folders": folders, "files": files[:BROWSE_MAX]}
     if len(files) > BROWSE_MAX:

@@ -368,6 +368,7 @@ def scan(conn, sub=None):
     forget_system(conn)
     from . import music
     music.leave_audiobooks(conn)
+    locked.follow(conn)
     skip = set(locked.folders(conn)) | left_out | set(away) | set(storage.removed(conn))
     if sub and (locked.is_locked(conn, sub, skip) or any(sub == p or sub.startswith(p + "/") for p in left_out | set(away))):
         return 0

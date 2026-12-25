@@ -196,3 +196,121 @@ def test_no_folder_is_locked_where_it_was_while_its_on_its_way_to_another_place(
     assert _lock(cl, "Else/Box/IDs") == {"folders": ["Else/Box/IDs"], "forgot": 1}
     _scan()
     assert _listed() == [] and ed.get("/api/browse", params={"path": "Else/Box/IDs"}).json()["missing"] is True
+
+
+# ---------------------------------------------------------------- the same folder by another name
+def _nobody_gets_at_the_vault(cl, ed, *ways_in):
+    """Vault is locked, and stays so after a scan: nothing of it is listed or found, and no way leads into it."""
+    for _ in range(2):
+        assert cl.get("/api/locked").json()["folders"] == ["Vault"] and _listed() == ["In/note.txt"]
+        for who in (cl, ed):
+            assert who.get("/api/search", params={"q": "plans"}).json()["results"] == []
+            for path in ("Vault", *ways_in):
+                r = who.post("/api/fs/upload", params={"path": path, "name": "new.txt"}, content=b"x")
+                assert (r.status_code, r.json()["detail"]) == (400, "That's in a locked folder"), path
+        assert ed.get("/api/browse", params={"path": "Vault"}).json()["missing"] is True
+        _scan()
+
+
+def test_a_folder_locked_by_the_address_of_a_link_to_it_is_locked(cl):
+    """The answer said "Locked", and what was locked was the link's name. The folder it leads to stayed in everybody's
+    search, and open to whoever could open it before. (Browse lists no links: it takes an address typed by hand.)"""
+    ed = _account(cl, "Ed")
+    plans = _file("Vault/plans.txt")
+    _file("Vault/Taxes/2025 plans.txt"), _file("In/note.txt")
+    os.symlink("../Vault", _full("In/Short"))
+    assert ed.get(f"/api/file/{plans}").status_code == 200
+    assert cl.post("/api/locked", json={"path": "In/Short"}).json() == {"folders": ["Vault"], "forgot": 2}
+    assert ed.get(f"/api/file/{plans}").status_code == 404
+    _nobody_gets_at_the_vault(cl, ed, "In/Short", "In/Short/Taxes")
+    # what's in it already is, by that address too, and the same address ends it again. That one, and no other
+    assert cl.post("/api/locked", json={"path": "In/Short/Taxes"}).json() == {"folders": ["Vault"]}
+    os.makedirs(_full("Letters"))
+    _lock(cl, "Letters")
+    for path, left in (("In/Nothing", ["Letters", "Vault"]), ("In/Short", ["Letters"]), ("Letters", [])):
+        assert cl.post("/api/locked/remove", json={"path": path, "password": TEST_PASSWORD}).json() == {"folders": left}, path
+    # a folder further down on such a way
+    assert _lock(cl, "In/Short/Taxes")["folders"] == ["Vault/Taxes"]
+    # and what isn't a folder in the NAS is none by the address of a link either
+    os.symlink("..", _full("In/Top")), os.symlink("/", _full("In/Out")), os.symlink("nowhere", _full("In/Dead"))
+    for path in ("In/Top", "In/Out", "In/Dead", "In/note.txt"):
+        r = cl.post("/api/locked", json={"path": path})
+        assert (r.status_code, r.json()["detail"]) == (400, "Pick a folder inside OneNAS"), path
+
+
+def test_browse_shows_a_locked_folder_the_same_by_the_address_of_a_link_to_the_one_around_it(cl):
+    """By such an address it had no lock for the owner, and any other account was told its name. So were they the names of
+    everybody's private folders, and what's in the Trash."""
+    ed = _account(cl, "Ed")
+    _account(cl, "Dad")
+    _write("Papers/IDs/passport.txt"), _write("Papers/Bills/may.txt"), _write("_to_delete/Users/Dad/Diary/a.txt"), _write("_to_delete/Old/b.txt")
+    os.makedirs(_full("In"))
+    for name, to in (("Short", "Papers"), ("All", "Users"), ("Trash", "_to_delete")):
+        os.symlink(f"../{to}", _full(f"In/{name}"))
+    assert _lock(cl, "In/Short/IDs")["folders"] == ["Papers/IDs"]
+
+    def shows(who, path):
+        return [(f["name"], f["locked"]) for f in who.get("/api/browse", params={"path": path}).json()["folders"]]
+    for path in ("Papers", "In/Short"):
+        assert shows(cl, path) == [("Bills", False), ("IDs", True)] and shows(ed, path) == [("Bills", False)], path
+    for path in ("Users", "In/All"):
+        assert shows(cl, path) == [("Dad", False), ("Ed", False)] and shows(ed, path) == [("Ed", False)], path
+    assert shows(ed, "In/Trash") == shows(ed, "In/Trash/Users") == shows(ed, "In/Trash/Old") == []
+
+
+def test_a_locked_folder_thats_moved_elsewhere_with_a_link_left_in_its_place_stays_locked(cl):
+    """As people do when a disk is full, in the NAS's own file manager. Scans don't follow links: the lock was on the link's
+    name, and everything in the folder was in everybody's search. The same for one that was locked by a link's address
+    before OneNAS knew better."""
+    ed = _account(cl, "Ed")
+    _file("Vault/plans.txt"), _file("In/note.txt"), os.makedirs(_full("Big disk"))
+    _lock(cl, "Vault")
+    os.rename(_full("Vault"), _full("Big disk/Vault"))
+    os.symlink("Big disk/Vault", _full("Vault"))
+    for _ in range(2):
+        _scan()
+        assert _listed() == ["In/note.txt"] and cl.get("/api/locked").json()["folders"] == ["Big disk/Vault"]
+        assert ed.get("/api/search", params={"q": "plans"}).json()["results"] == []
+    # one whose disk isn't there keeps its lock as it is
+    os.rename(_full("Big disk"), _full("Away"))
+    _scan()
+    assert cl.get("/api/locked").json()["folders"] == ["Big disk/Vault"]
+
+
+def test_a_folder_locked_by_another_spelling_of_its_name_is_locked(cl):
+    """Some disks take vault for Vault (a TrueNAS dataset made for SMB, an exFAT or NTFS drive, a Mac's). Locked by the
+    other name nothing of it was forgotten, and scans, which go by its own, read on in there."""
+    ed = _account(cl, "Ed")
+    _file("Vault/plans.txt"), _file("Vault/Taxes/2025 plans.txt"), _file("In/note.txt")
+    one = os.path.isdir(_full("vault"))
+    if not one:                                             # a disk that tells them apart: a link stands in for one that doesn't
+        os.symlink("Vault", _full("vault"))
+    assert cl.post("/api/locked", json={"path": "vault"}).json() == {"folders": ["Vault"], "forgot": 2}
+    _nobody_gets_at_the_vault(cl, ed, "vault", "vault/Taxes")
+    if one:
+        # it gets other capitals in the NAS's own file manager: it's the same folder still, and stays out
+        os.rename(_full("Vault"), _full("VAULT"))
+        for _ in range(2):
+            _scan()
+            assert _listed() == ["In/note.txt"] and cl.get("/api/locked").json()["folders"] == ["VAULT"]
+        os.rename(_full("VAULT"), _full("Vault"))
+    assert cl.post("/api/locked/remove", json={"path": "vault", "password": TEST_PASSWORD}).json() == {"folders": []}
+
+
+def test_a_lock_from_before_that_has_another_spelling_can_be_ended_and_made_again(cl):
+    """Such a folder has its lock in Browse, and the one thing in its menu, to stop locking it, did nothing."""
+    from onenas import db
+
+    def before():
+        with db.connect() as c:
+            db.set_state(c, "locked_folders", '["vault"]')
+    _file("Vault/plans.txt")
+    if not os.path.isdir(_full("vault")):                   # as above: it was locked by the link's address then
+        os.symlink("Vault", _full("vault"))
+    for path in ("Vault", "vault"):
+        before()
+        assert cl.post("/api/locked/remove", json={"path": path, "password": TEST_PASSWORD}).json() == {"folders": []}, path
+    before()
+    r = cl.post("/api/locked", json={"path": "Vault"}).json()
+    assert "Vault" in r["folders"] and r["forgot"] == 1 and _listed() == []
+    assert cl.post("/api/locked/remove", json={"path": "Vault", "password": TEST_PASSWORD}).json() == {"folders": []}

@@ -32,6 +32,44 @@ def is_locked(conn, rel, lst=None):
     return accounts._in((rel or "").strip("/"), lst if lst is not None else folders(conn))
 
 
+def _spelled(rel: str) -> str:
+    """A folder's path as scans meet it, with each name as the disk has it. Some disks take vault for Vault, but scans and
+    the index go by the letters."""
+    at = ""
+    for name in rel.split("/"):
+        here = posixpath.join(at, name)
+        try:
+            names = os.listdir(os.path.join(config.DATA_ROOT, at))
+        except OSError:                         # one that may be gone through but not listed
+            names = [name]
+        if name not in names:
+            alike = (posixpath.join(at, n) for n in names if accounts._alike(n) == accounts._alike(name))
+            here = next((p for p in alike if organize._same_file(p, here)), here)
+        at = here
+    return at
+
+
+def _meant(path: str) -> str | None:
+    """The folder somebody names, by the path that scans meet it by: where a link leads, since it's the folder that is to be
+    locked and not one of the ways to it. None when that's no folder in the NAS."""
+    from . import files
+    rel = organize.safe_rel(path.strip("/"), exact=True)
+    at = files._leads(rel) if rel else "."
+    if at.split("/")[0] in (".", "..") or not os.path.isdir(os.path.join(config.DATA_ROOT, at)):
+        return None
+    return _spelled(at)
+
+
+def follow(conn) -> None:
+    """Keeps each lock on its folder, by the path that scans meet that one by (_meant). It's another path since somebody gave
+    the folder other capitals, on a disk that takes both for one name, or put it elsewhere and left a link in its place. A
+    scan asks for this before it begins, or it would read what's in there. Not over a lock put or ended at this moment."""
+    kept, lst = db.get_state(conn, "locked_folders"), folders(conn)
+    now = sorted({_meant(f) or f for f in lst})
+    if now != sorted(lst):
+        conn.execute("UPDATE state SET value = %s WHERE key = 'locked_folders' AND value = %s", (json.dumps(now), kept))
+
+
 def _like(f):
     return f.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
 
@@ -97,7 +135,7 @@ def list_locked(request: Request):
 @router.post("/api/locked")
 def lock(request: Request, body: dict = Body(...)):
     _owner()
-    rel = organize.safe_rel(str(body.get("path") or "").strip("/"), exact=True)
+    rel = _meant(str(body.get("path") or ""))
     if not rel:
         raise HTTPException(400, "Pick a folder inside OneNAS")
     try:
@@ -107,9 +145,9 @@ def lock(request: Request, body: dict = Body(...)):
             if not os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
                 raise HTTPException(400, "Pick a folder inside OneNAS")
             lst = folders(c)
-            if is_locked(c, rel, lst):
+            if any(rel == f or rel.startswith(f + "/") for f in lst):          # to the letter, as scans go by it
                 return {"folders": lst}
-            lst = [f for f in lst if not f.startswith(rel + "/")] + [rel]
+            lst = [f for f in lst if not accounts._in(f, [rel])] + [rel]
             db.set_state(c, "locked_folders", json.dumps(sorted(lst)))
             n = forget(c, rel)
     except organize.MoveError as e:
@@ -123,11 +161,12 @@ def unlock_for_good(request: Request, body: dict = Body(...)):
     _owner()
     _need_password(request, body.get("password"))
     rel = str(body.get("path") or "").strip("/")
+    at = _meant(rel)                    # the same folder by the address of a link to it, or in other capitals
     with db.connect() as c:
-        lst = [f for f in folders(c) if f != rel]
+        lst = [f for f in folders(c) if f != rel and (at is None or _meant(f) != at)]
         db.set_state(c, "locked_folders", json.dumps(lst))
         db.set_state(c, "scan_requested", "1")
-    activity.log("security", f"Stopped locking {rel}; OneNAS will index it again", request)
+    activity.log("security", f"Stopped locking {at or rel}; OneNAS will index it again", request)
     return {"folders": lst}
 
 
