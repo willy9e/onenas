@@ -632,11 +632,25 @@ final class OneNASClient: Sendable {
         var needsCode: Bool?
         var needsPassword: Bool?
 
+        /// Of a value the NAS won't look at at all (a search that's too long, a number that isn't one): FastAPI
+        /// refuses that itself, with a list of what's wrong.
+        private struct Unfit: Decodable {
+            struct Limits: Decodable { var maxLength: Int? }
+            var type: String?
+            var msg: String?
+            var ctx: Limits?
+
+            var words: String? {
+                if type == "string_too_long", let most = ctx?.maxLength { return "That's too long. Use \(most.formatted()) characters at most." }
+                return msg?.isEmpty == false ? msg : nil
+            }
+        }
+
         init() {}
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            detail = try? c.decode(String.self, forKey: .detail)       // FastAPI's own refusals send a list here
+            detail = (try? c.decode(String.self, forKey: .detail)) ?? (try? c.decode([Unfit].self, forKey: .detail))?.first?.words
             needsCode = try? c.decode(Bool.self, forKey: .needsCode)
             needsPassword = try? c.decode(Bool.self, forKey: .needsPassword)
         }

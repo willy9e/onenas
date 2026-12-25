@@ -121,6 +121,12 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(try answer(403, #"{"detail": "No"}"#), .refused(.notAllowed("No")))
         XCTAssertEqual(try answer(401, #"{"detail": "Sign in"}"#), .refused(.notSignedIn))
         XCTAssertEqual(try answer(500, "Internal Server Error"), .refused(.server(status: 500, message: "OneNAS had a problem (500).")))
+        // What the NAS won't look at at all it refuses with a list, an entry for each thing that's wrong
+        XCTAssertEqual(try answer(422, #"{"detail": [{"type": "string_too_long", "loc": ["query", "q"], "msg": "String should have at most 500 characters", "input": "a", "ctx": {"max_length": 500}}]}"#),
+                       .refused(.server(status: 422, message: "That's too long. Use 500 characters at most.")))
+        XCTAssertEqual(try answer(422, #"{"detail": [{"type": "int_parsing", "loc": ["query", "limit"], "msg": "Input should be a valid integer", "input": "x"}, {"type": "missing", "msg": "Field required"}]}"#),
+                       .refused(.server(status: 422, message: "Input should be a valid integer")))
+        XCTAssertEqual(try answer(422, #"{"detail": []}"#), .refused(.server(status: 422, message: "OneNAS had a problem (422).")))
         XCTAssertEqual(BackupWire.outcome(nil, Data(), URLError(.cancelled)), .cancelled)
         XCTAssertEqual(BackupWire.outcome(nil, Data(), nil), .lost("Your OneNAS didn't answer."))
     }
