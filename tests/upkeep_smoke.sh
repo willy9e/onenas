@@ -37,7 +37,15 @@ echo "== a volume on LVM, the way UGREEN, Synology and QNAP build theirs"
 if sudo -n true 2>/dev/null && command -v lvcreate >/dev/null; then
   truncate -s 200M "$T/lv.img"; LV=$(sudo losetup --find --show "$T/lv.img")
   sudo pvcreate -q "$LV" >/dev/null; sudo vgcreate -q onenastest "$LV" >/dev/null; sudo lvcreate -q -n volume1 -l 100%FREE onenastest >/dev/null
-  sudo mkfs.ext4 -q -L LVTEST /dev/onenastest/volume1; sudo mkdir -p /mnt/onenas-lvtest; sudo mount /dev/onenastest/volume1 /mnt/onenas-lvtest
+  sudo mkfs.ext4 -q -L LVTEST /dev/onenastest/volume1
+  # The system notes a new volume's label a moment later, and now and then misses it: have it look again until
+  # it's there, or OneNAS has no label to find
+  for _ in $(seq 1 15); do
+    [ "$(lsblk -dno LABEL /dev/onenastest/volume1)" = LVTEST ] && break
+    sudo udevadm trigger --action=change "$(readlink -f /dev/onenastest/volume1)" || true; sudo udevadm settle --timeout=10 || true; sleep 1
+  done
+  [ "$(lsblk -dno LABEL /dev/onenastest/volume1)" = LVTEST ] || no "this machine itself doesn't see the volume's label (nothing to do with OneNAS)"
+  sudo mkdir -p /mnt/onenas-lvtest; sudo mount /dev/onenastest/volume1 /mnt/onenas-lvtest
 else
   echo "(no sudo or LVM here: skipping that part)"
 fi
@@ -63,10 +71,13 @@ if [ -n "$LV" ]; then
   echo "device list from: $(cat state/storage/lsblk-from)"; [ "$(cat state/storage/lsblk-from)" != here ] || no "only this container's own list was possible"
   jq -c '[.. | objects | select(.name == "onenastest-volume1")][0] | del(.children)' state/storage/lsblk.json
   jq -e '[.. | objects | select(.name == "onenastest-volume1" and .type == "lvm")] | length > 0' state/storage/lsblk.json >/dev/null || no "it's there, but not as an LVM volume"
-  # The label comes from a second list the health service writes just after the first one
-  for _ in $(seq 1 30); do
+  # The label comes from a second list the health service writes just after the first one. It looks by itself
+  # every five minutes, so ask it to look again (as Settings does) rather than judge by its first look alone
+  for i in $(seq 1 45); do
     A $U/api/storage | jq -c '.volumes[] | select(.path == "/mnt/onenas-lvtest") | {path, fstype, device, label}' > "$T/vol"
-    jq -e '.label == "LVTEST"' "$T/vol" >/dev/null 2>&1 && break; sleep 2
+    jq -e '.label == "LVTEST"' "$T/vol" >/dev/null 2>&1 && break
+    [ $((i % 15)) != 5 ] || A -X POST $U/api/storage/refresh >/dev/null
+    sleep 2
   done
   cat "$T/vol"
   jq -e '.fstype == "ext4" and .label == "LVTEST"' "$T/vol" >/dev/null || echo "label as the health container saw it: $(jq -c '[.. | objects | select(.name == "onenastest-volume1")][0] | {label, fstype}' state/storage/lsblk-here.json 2>&1)"
