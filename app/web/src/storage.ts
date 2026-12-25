@@ -55,7 +55,8 @@ const nameGoesWith = (tick: HTMLInputElement) => { const n = nameBox(tick.datase
 function chosen(): DriveChoice[] {
   const all = $$<HTMLInputElement>("#drvtable input[data-drv]").filter(c => c.checked).map(c => {
     const n = nameBox(c.dataset.drv);
-    return { path: c.dataset.drv ?? "", name: (n?.value ?? "").trim(), away: !!n?.readOnly };
+    // a row without a box for the name (the volume can't be chosen any more, only be taken off) keeps the one the NAS has
+    return { path: c.dataset.drv ?? "", name: (n?.value ?? drawn.find(d => d.path === c.dataset.drv)?.name ?? "").trim(), away: !!n?.readOnly };
   });
   return all.filter(d => !d.away || !all.some(o => !o.away && o.name === d.name)).map(({ path, name }) => ({ path, name }));
 }
@@ -86,9 +87,13 @@ export function drivesHTML() {
     const can = v.indexed === "no" || v.indexed === "added";
     const on = v.indexed !== "no";
     const off = st.offline.includes(v.name) && v.indexed === "added";
-    return `<tr><td>${can ? `<input type="checkbox" data-drv="${esc(v.path)}" aria-label="Index ${esc(v.path)}" ${v.indexed === "added" ? "checked" : ""}>` : `<span title="${esc(v.how)}">${on ? "✓" : ""}</span>`}</td>
+    // On the list since before the main folder was moved (NAS_ROOT), and inside it now, or the volume it's on: it can't be chosen any more,
+    // only be taken off. With a plain tick it wasn't in the list Save reads from the boxes, and every Save asked whether to stop indexing it.
+    const stuck = !can && st.drives.some(d => d.path === v.path);
+    return `<tr><td>${can || stuck ? `<input type="checkbox" data-drv="${esc(v.path)}" aria-label="Index ${esc(v.path)}" ${v.indexed === "added" || stuck ? "checked" : ""}>` : `<span title="${esc(v.how)}">${on ? "✓" : ""}</span>`}</td>
       <td><b>${esc(v.path)}</b>${v.label ? ` <span class="muted small">${esc(v.label)}</span>` : ""}${v.removable ? ' <span class="chip">USB</span>' : ""}${off ? ' <span class="chip due over">not connected</span>' : ""}
-        <div class="small muted">${v.system ? `<span class="err">System volume.</span> ${esc(v.system)} · ` : ""}${esc(v.how)}${v.also.length ? ` · also at ${v.also.slice(0, 3).map(esc).join(", ")}` : ""}${v.disks.length ? ` · on ${v.disks.map(esc).join(", ")}` : ""} · ${esc(v.fstype)}</div></td>
+        <div class="small muted">${v.system ? `<span class="err">System volume.</span> ${esc(v.system)} · ` : ""}${esc(v.how)}${v.also.length ? ` · also at ${v.also.slice(0, 3).map(esc).join(", ")}` : ""}${v.disks.length ? ` · on ${v.disks.map(esc).join(", ")}` : ""} · ${esc(v.fstype)}</div>
+        ${stuck ? `<div class="small">On the list as the folder “${esc(v.name)}” since before the main folder was moved. It can't be indexed as a folder of its own any more: untick it to take it off the list.</div>` : ""}</td>
       <td class="small">${v.total ? `${fmtBytes(used)} of ${fmtBytes(v.total)}<div class="sfbar ${pct > 90 ? "full" : ""}"><i style="width:${pct.toFixed(1)}%"></i></div>` : ""}</td>
       <td>${can ? `<input data-drvname="${esc(v.path)}" value="${esc(v.name)}" maxlength="48" aria-label="Folder name for ${esc(v.path)}" style="max-width:170px" ${v.indexed === "added" ? "" : "disabled"}>`
         : v.indexed === "inside" && v.rel ? ((st.exclude_folders.includes(v.rel)) ? '<span class="small muted">Left out</span>' : `<button class="sm" data-act="drvExclude" data-v="${esc(v.rel)}">Leave it out</button>`) : ""}</td></tr>`;
@@ -172,6 +177,9 @@ function forgets(want: DriveChoice[]) {
 
 async function applyDrives(want: DriveChoice[]) {
   for (const d of want) if (!d.name) throw new Error(`Give ${d.path} a folder name`);
+  // The NAS takes no list with a volume that's inside the main folder now, or that the main folder is on: said here, in words that say what to do
+  const stuck = want.find(d => S.stor?.volumes.some(v => v.path === d.path && v.indexed !== "no" && v.indexed !== "added"));
+  if (stuck) throw new Error(`${stuck.path} can't be indexed as a folder of its own any more. Untick it, then press the button again.`);
   const risky = want.filter(d => S.stor?.volumes.some(v => v.path === d.path && v.system));
   if (risky.length && !confirm(`${risky.map(d => d.path).join(", ")} ${risky.length === 1 ? "looks like a system volume" : "look like system volumes"}. Indexing system files can't help you find anything, and changing them from OneNAS can stop the NAS from starting. Index anyway?`)) return;
   const ask = forgets(want);
