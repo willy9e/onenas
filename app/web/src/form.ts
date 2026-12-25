@@ -176,7 +176,8 @@ function askSave(): Promise<{ name: string; replace: boolean; lock: boolean } | 
       <label class="row"><input type="radio" name="how" value="new" checked> Save a filled-in copy, and keep the empty form</label>
       <div class="field" style="margin:8px 0 8px 26px"><label for="fsN">Name</label><input id="fsN" name="name" maxlength="180" value="${esc(d.name.replace(/\.pdf$/i, ""))} (filled in)"><div class="small muted" style="margin-top:4px">In <code>${esc(dirOf(d.path) || "/")}</code></div></div>
       <label class="row"><input type="radio" name="how" value="replace"> Fill in this PDF itself (the empty one stays under Earlier versions)</label>
-      <label class="row" style="margin-top:14px"><input type="checkbox" name="lock" ${signed ? "checked" : ""}> Lock the answers, so nobody can change them in the form</label>
+      ${d.more ? `<p class="small muted" style="margin-top:14px">The answers can't be locked here: this form has more boxes than are shown, and locking would close those too.</p>`
+        : `<label class="row" style="margin-top:14px"><input type="checkbox" name="lock" ${signed ? "checked" : ""}> Lock the answers, so nobody can change them in the form</label>`}
       <div class="row" style="justify-content:flex-end;margin-top:16px"><button type="button" data-m="x">Cancel</button><button class="primary">Save</button></div></form>`;
     document.body.appendChild(bg);
     bg.onclick = e => { if (e.target === bg || (e.target as HTMLElement).dataset.m) { bg.remove(); res(null); } };

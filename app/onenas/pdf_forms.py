@@ -322,7 +322,13 @@ def _set(pdf, f: dict[str, Any], v: Any) -> None:
 
 
 def fill(pdf, values: dict[str, Any], marks: list[Any], lock: bool) -> None:
-    fs = _collect(pdf)
+    fs = _collect(pdf, 1)
+    more = len(fs) > MAX_FIELDS                         # boxes that aren't listed, so nobody has seen them here
+    if more and lock:
+        # Locking draws every box into its page and takes the form away: those too, before anybody could fill them in.
+        raise HTTPException(409, "This form has more boxes than are shown here, and locking the answers would close those too, "
+                                 "so they couldn't be filled in afterwards. Save it without locking")
+    fs = dict(list(fs.items())[:MAX_FIELDS])
     af = pdf.Root["/AcroForm"] if "/AcroForm" in pdf.Root else None
     redraw = af is not None and bool(af.get("/NeedAppearances", False))
     for name, v in values.items():
@@ -337,7 +343,9 @@ def fill(pdf, values: dict[str, Any], marks: list[Any], lock: bool) -> None:
                 for b in f["boxes"]:
                     _draw(pdf, f, b, shown)
     if af is not None:
-        for k in ("/XFA", "/NeedAppearances"):          # a second copy of the form that would win over ours, and "draw it yourself"
+        # A second copy of the form that would win over ours, and "draw it yourself". That one stays while there are
+        # boxes OneNAS doesn't list: it hasn't drawn their answers, and whoever opens the PDF still has to.
+        for k in ("/XFA",) if more else ("/XFA", "/NeedAppearances"):
             if k in af:
                 del af[k]
     if "/Perms" in pdf.Root:

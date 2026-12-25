@@ -1005,3 +1005,61 @@ def test_nothing_is_said_of_themoviedb_when_nothing_waits_for_it(cl, tmdb, monke
     assert _rows("SELECT 1 FROM library") == [] and _said(cl)   # until its turn comes again
     monkeypatch.setattr(library, "_wait_until", 0.0)
     assert _looked_up() == 0 and _said(cl) is None
+
+
+# ---------------------------------------------------------------- PDF forms: locking one whose boxes aren't all shown
+def _boxes(cl, item):
+    return {f["name"]: f["value"] for f in cl.get(f"/api/pdf/{item}/form").json()["fields"]}
+
+
+def _needs_drawing(item):
+    """Whether the PDF asks whoever opens it to draw the answers (a viewer then draws those OneNAS didn't)."""
+    import pikepdf
+    with pikepdf.open(_full(_item(item)["path"])) as pdf:
+        return bool(pdf.Root.AcroForm.get("/NeedAppearances", False))
+
+
+def test_lock_is_refused_when_a_form_has_more_boxes_than_are_shown(cl, monkeypatch):
+    """The page shows the first 3,000 boxes and says to fill in the others in Adobe Reader. "Lock the answers" closed
+    every box all the same, those never shown too: they couldn't be filled in afterwards in that copy."""
+    from onenas import pdf_forms
+    from test_round21 import _form
+    form = _file("Forms/application.pdf", _form())
+    before = open(_full("Forms/application.pdf"), "rb").read()
+    monkeypatch.setattr(pdf_forms, "MAX_FIELDS", 5)             # of its six
+    d = cl.get(f"/api/pdf/{form}/form").json()
+    assert d["more"] is True and [f["name"] for f in d["fields"]] == ["applicant.name", "notes", "ssn4", "pets", "term"]
+    for how in ({"name": "done"}, {"replace": True}):
+        r = cl.post("/api/pdf/fill", json={"item": form, "values": {"applicant.name": "Ada"}, "lock": True, **how})
+        assert r.status_code == 409 and "more boxes than are shown" in r.json()["detail"] and "without locking" in r.json()["detail"], r.text
+    assert os.listdir(_full("Forms")) == ["application.pdf"] and open(_full("Forms/application.pdf"), "rb").read() == before
+    # without the lock it's saved as ever, and the box that wasn't shown is still one to fill in
+    r = cl.post("/api/pdf/fill", json={"item": form, "values": {"applicant.name": "Ada"}, "name": "done"})
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(pdf_forms, "MAX_FIELDS", 3000)
+    assert _boxes(cl, r.json()["id"]) == {"applicant.name": "Ada", "notes": "", "ssn4": "", "pets": "", "term": "", "state": "NC"}
+
+
+def test_lock_still_closes_a_form_whose_boxes_are_all_shown(cl, monkeypatch):
+    from onenas import pdf_forms
+    from test_round21 import _form
+    form = _file("Forms/application.pdf", _form(need=True))
+    for most in (3000, 6):                                      # six is as many as it has
+        monkeypatch.setattr(pdf_forms, "MAX_FIELDS", most)
+        r = cl.post("/api/pdf/fill", json={"item": form, "values": {"applicant.name": "Ada"}, "lock": True, "name": f"locked {most}"})
+        assert r.status_code == 200, r.text
+        assert _boxes(cl, r.json()["id"]) == {} and cl.get(f"/api/pdf/{r.json()['id']}").json()["form"] == 0
+    # and one that's only filled in has all its answers drawn by OneNAS: nobody is asked to draw them again
+    r = cl.post("/api/pdf/fill", json={"item": form, "values": {"applicant.name": "Ada"}, "name": "filled"})
+    assert r.status_code == 200 and _needs_drawing(form) and not _needs_drawing(r.json()["id"])
+
+
+def test_answers_in_boxes_that_arent_shown_are_still_drawn_by_whoever_opens_the_copy(cl, monkeypatch):
+    """A form can leave the drawing of its answers to the viewer. OneNAS draws those of the boxes it lists and took
+    that request away: an answer already in a box past the last one listed was then drawn by nobody."""
+    from onenas import pdf_forms
+    from test_round21 import _form
+    form = _file("Forms/application.pdf", _form(need=True))
+    monkeypatch.setattr(pdf_forms, "MAX_FIELDS", 5)
+    r = cl.post("/api/pdf/fill", json={"item": form, "values": {"applicant.name": "Ada"}, "name": "filled"})
+    assert r.status_code == 200 and _needs_drawing(r.json()["id"])
