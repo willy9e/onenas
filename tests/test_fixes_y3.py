@@ -836,3 +836,101 @@ def test_a_check_that_was_cut_short_leaves_no_scratch_database(tmp_path):
         assert (tmp_path / "databases.asked").read_text().split() == asked and set(asked) == {"onenas_restore_check"}
     finally:
         stop(p)
+
+
+def _backups_page(tmp_path, monkeypatch):
+    """The owner on a OneNAS that reads what this backup service says, and the service is there."""
+    from conftest import client, reset_db
+    from onenas import backups, tasks
+    reset_db()
+    for m in (backups, tasks):
+        monkeypatch.setattr(m, "STATE_DIR", str(tmp_path / "st"))
+    monkeypatch.setattr(backups, "BACKUP_DIR", str(tmp_path / "out"))
+    (tmp_path / "st" / "backup-alive").write_text(str(int(time.time())))
+    return client(addons=())
+
+
+def _backing_up(cl):
+    """Whether Tasks has a backup under way."""
+    return [j["detail"] for j in cl.get("/api/tasks/now").json()["jobs"] if j["key"] == "backup"]
+
+
+def test_a_backup_whose_end_couldnt_be_written_down_isnt_running_for_good(tmp_path, monkeypatch):
+    """With the disk full that OneNAS keeps its state on, the backup service can't write down how a backup went. The page kept
+    the last word it got, "running", and "Back up now" was refused with "A backup is already running." until the service
+    was started again."""
+    env, st = _backup_env(tmp_path), tmp_path / "st"
+    # the dump fails as on a full disk, and from then on nothing can be written where the status goes: a folder in the
+    # file's way fails the same
+    (tmp_path / "bin" / "pg_dump").write_text('#!/bin/sh\nmkdir "$ST/backup-status.json.tmp"\necho "pg_dump: error: could not write to file: No space left on device" >&2\nexit 1\n')
+    assert subprocess.run(["sh", BACKUP], env=env, capture_output=True, timeout=30).returncode == 0
+    last = json.load(open(st / "backup-status.json"))
+    assert last["state"] == "running" and not (st / "backup-busy").exists(), last
+    cl = _backups_page(tmp_path, monkeypatch)
+    page = cl.get("/api/backups").json()["status"]
+    assert page["state"] == "failed" and page["message"].startswith("The backup ended, but the backup service couldn't write down how it went."), page
+    assert set(page) == {"state", "message", "file", "bytes", "at"} and not _backing_up(cl)
+    assert cl.post("/api/backups/run").json() == {"ok": True}
+    # with room again the service says how that one went, at its next turn, without a new backup
+    (st / "backup-request").unlink()
+    (st / "backup-status.json.tmp").rmdir()
+    (st / "backup-last-day").write_text(time.strftime("%Y-%m-%d"))
+    assert subprocess.run(["sh", BACKUP], env=env, capture_output=True, timeout=30).returncode == 0
+    page = cl.get("/api/backups").json()["status"]
+    assert page["state"] == "failed" and "interrupted" in page["message"], page
+
+
+def test_a_backup_that_really_is_running_is_still_that(tmp_path, monkeypatch):
+    """A long one isn't shown as failed, and no second one is asked for beside it."""
+    import signal
+    env, st = _backup_env(tmp_path, ALIVE_EVERY="1"), tmp_path / "st"
+    (tmp_path / "bin" / "pg_dump").write_text("#!/bin/sh\nexec /bin/sleep 60\n")
+    p = subprocess.Popen(["sh", BACKUP], env={**env, "ONCE": ""}, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        _wait(lambda: (st / "backup-status.json").exists(), "no backup was begun")
+        assert json.load(open(st / "backup-status.json")).get("busy") is True and (st / "backup-busy").exists()
+        cl = _backups_page(tmp_path, monkeypatch)
+        page = cl.get("/api/backups").json()["status"]
+        assert page == {"state": "running", "message": "Backing up", "file": "", "bytes": 0, "at": page["at"]} and _backing_up(cl) == ["Backing up"]
+        r = cl.post("/api/backups/run")
+        assert r.status_code == 409 and r.json()["detail"] == "A backup is already running."
+    finally:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+    # Cut short like that, its file is still there and so it's still "running", until the service starts again and says so
+    assert cl.get("/api/backups").json()["status"]["state"] == "running"
+    (st / "backup-last-day").write_text(time.strftime("%Y-%m-%d"))
+    assert subprocess.run(["sh", BACKUP], env=env, capture_output=True, timeout=30).returncode == 0
+    assert "interrupted" in cl.get("/api/backups").json()["status"]["message"] and not (st / "backup-busy").exists()
+    # and what an older backup service says, which keeps no such file, is taken at its word as before
+    (st / "backup-status.json").write_text('{"state":"running","message":"Backing up","file":"","bytes":0,"at":"2026-12-01T15:00:00Z"}')
+    assert cl.get("/api/backups").json()["status"]["state"] == "running" and cl.post("/api/backups/run").status_code == 409
+
+
+def test_a_check_whose_result_couldnt_be_written_down_is_said_once_it_can(tmp_path):
+    """The same for the check of a backup: the page went on showing the one before it."""
+    env, st = _backup_env(tmp_path, PGDATABASE="onenas"), tmp_path / "st"
+    for name, does in (("createdb", f'mkdir "{st}/backup-verify.json.tmp"; echo "No space left on device" >&2; exit 1'), ("dropdb", "exit 0"),
+                       ("sleep", 'exec /bin/sleep $(awk "BEGIN { print $1 / 20 }")')):             # its turns, a twentieth of the time
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{does}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "onenas-2026-12-20_0300.dump").write_text("PGDMP")
+    st.mkdir()
+    (st / "backup-last-day").write_text(time.strftime("%Y-%m-%d"))
+    (st / "backup-verify.json").write_text('{"ok":true,"message":"Restored into a scratch database and read back","file":"onenas-2026-11-20_0300.dump","items":7,"at":"2026-11-20T03:00:09Z"}')
+    (st / "verify-request").write_text("now")
+    p = subprocess.Popen(["sh", BACKUP], env={**env, "ONCE": "", "PATH": env["PATH"]}, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        _wait(lambda: (st / "backup-verify.json.tmp").is_dir(), "the check never began")
+        time.sleep(1)
+        assert json.load(open(st / "backup-verify.json"))["items"] == 7      # nothing could be written
+        (st / "backup-verify.json.tmp").rmdir()                                  # room again
+        _wait(lambda: json.load(open(st / "backup-verify.json"))["ok"] is False, "what the check came to was never said")
+        said = json.load(open(st / "backup-verify.json"))
+        assert said["message"].startswith("Couldn't make a scratch database: ") and said["file"] == "onenas-2026-12-20_0300.dump", said
+    finally:
+        import signal
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+

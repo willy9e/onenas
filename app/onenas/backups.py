@@ -46,12 +46,30 @@ def listing():
     return sorted(out, key=lambda b: b["file"], reverse=True)
 
 
-def info():
-    alive = (_read("backup-alive") or "").strip()
+def said() -> dict[str, Any] | None:
+    """How the last backup went, as the backup service wrote it down (backup.sh, status). For as long as it makes one it
+    keeps a file there, and its "running" says so (busy). With that file gone the backup has ended, and how couldn't be
+    written down, as on a full disk: taken at its word then, the pages would wait for it for good, and "Back up now" would
+    be refused. An older service's "running" says nothing of a file, and is taken at its word as before."""
+    busy = os.path.join(STATE_DIR, "backup-busy")
+    # (looked for before and after: the service makes the file and then says "running", and says how it ended before
+    # it takes the file away)
+    before = os.path.exists(busy)
     try:
         status = json.loads(_read("backup-status.json") or "null")
     except ValueError:
         status = None
+    if not isinstance(status, dict):
+        return None
+    if status.pop("busy", None) is True and status.get("state") == "running" and not before and not os.path.exists(busy):
+        status.update(state="failed", message="The backup ended, but the backup service couldn't write down how it went. The disk that OneNAS keeps "
+                                              "its state on may be full. Look at that, then press Back up now.")
+    return status
+
+
+def info():
+    alive = (_read("backup-alive") or "").strip()
+    status = said()
     files = listing()
     try:
         verify = json.loads(_read("backup-verify.json") or "null")
@@ -61,7 +79,7 @@ def info():
         "verify": verify if isinstance(verify, dict) else None,
         "verify_days": int(os.environ["BACKUP_VERIFY_DAYS"]) if os.environ.get("BACKUP_VERIFY_DAYS", "").isdigit() else 30,
         "online": alive.isdigit() and time.time() - int(alive) < 180,
-        "status": status if isinstance(status, dict) else None,
+        "status": status,
         "files": files[:30],
         "count": len(files),
         "total_bytes": sum(b["bytes"] for b in files),

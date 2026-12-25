@@ -423,7 +423,8 @@ def _jobs(conn, procs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         for j in p.get("jobs") or []:
             if j.get("key") in TASKS:
                 out[j["key"]] = {"key": j["key"], "detail": str(j.get("detail") or ""), "active": bool(j.get("active"))}
-    bk = _file("backup-status.json")
+    from . import backups
+    bk = backups.said() or {}           # (not the file as it is: a "running" that's left there on a full disk isn't one)
     if bk.get("state") == "running":
         out["backup"] = {"key": "backup", "detail": str(bk.get("message") or ""), "active": True}
     up = _file("update-status.json")

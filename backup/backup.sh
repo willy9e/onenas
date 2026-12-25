@@ -31,10 +31,25 @@ put() { chmod 644 "$ST/$1.tmp" 2>/dev/null; mv "$ST/$1.tmp" "$ST/$1"; }
 # of a backup, a check or a restore that had failed.
 plain() ( export LC_ALL=C; printf '%s' "$1" | tr -d '"\\' | tr '[:cntrl:]' ' ' | cut -c1-300 | iconv -c -f UTF-8 -t UTF-8 2>/dev/null )
 
+# One of those files, written whole and then put in place. When that can't be done (the disk with OneNAS's state on it
+# is full), what was to be said is kept and tried again at each turn of the loop at the end: the page would go on
+# showing the last thing that could be written, for a backup "running" and for a check the one before it.
+unsaid_backup=; unsaid_check=
+say() {  # say FILE LINE
+  printf '%s\n' "$2" > "$ST/$1.tmp" && put "$1"
+}
+
+# For as long as a backup is being made a file says so, and "running" tells the page to look for it (busy). That file
+# can be taken away on a full disk too. So the page knows that a backup has ended also when how it ended couldn't be
+# written down, and doesn't wait for it for good with "Back up now" refused.
 status() {  # status STATE MESSAGE [FILE] [BYTES]
-  printf '{"state":"%s","message":"%s","file":"%s","bytes":%s,"at":"%s"}\n' \
-    "$1" "$(plain "$2")" "${3:-}" "${4:-0}" \
-    "$(date -u +%FT%TZ)" > "$ST/backup-status.json.tmp" && put backup-status.json
+  busy=
+  [ "$1" != running ] || { true > "$ST/backup-busy" && busy=',"busy":true'; } 2>/dev/null
+  unsaid_backup=$(printf '{"state":"%s","message":"%s","file":"%s","bytes":%s,"at":"%s"%s}' \
+    "$1" "$(plain "$2")" "${3:-}" "${4:-0}" "$(date -u +%FT%TZ)" "$busy")
+  say backup-status.json "$unsaid_backup" && unsaid_backup=
+  [ "$1" = running ] || rm -f "$ST/backup-busy"
+  [ -z "$unsaid_backup" ]
 }
 
 # With PUID set the backups are that user's too, or the pages couldn't open one, to send it off-site or to hand
@@ -82,9 +97,10 @@ run_backup() {
 }
 
 vstatus() {  # vstatus OK MESSAGE FILE ITEMS
-  printf '{"ok":%s,"message":"%s","file":"%s","items":%s,"at":"%s"}\n' "$1" \
-    "$(plain "$2")" "${3:-}" "${4:-0}" "$(date -u +%FT%TZ)" \
-    > "$ST/backup-verify.json.tmp" && put backup-verify.json
+  unsaid_check=$(printf '{"ok":%s,"message":"%s","file":"%s","items":%s,"at":"%s"}' "$1" \
+    "$(plain "$2")" "${3:-}" "${4:-0}" "$(date -u +%FT%TZ)")
+  say backup-verify.json "$unsaid_check" && unsaid_check=
+  [ -z "$unsaid_check" ]
 }
 
 # Restore the newest backup into a scratch database, count what came back, then drop it. A backup
@@ -270,6 +286,7 @@ left_running() { grep -Eq '"state": ?"running"' "$ST/$1" 2>/dev/null; }
 
 cut_short() {
   left_running backup-status.json && status failed "The backup was interrupted when the backup service restarted. Press Back up now to make a new one."
+  rm -f "$ST/backup-busy"
   # What there was of it, up to the size of a whole one: nothing else would ever clear it away
   rm -f "$OUT"/.onenas-????-??-??_????.dump.part
   # A restore that was asked for just before this service was stopped, and it's started days later: OneNAS has gone on
@@ -332,6 +349,9 @@ while true; do
     settle "${coming:-0}" "${how:-restore}" "${n:-0}" || [ -n "$ONCE" ] || { sleep 5; continue; }
   fi
   clear_scratch
+  # (why it couldn't be written is in this service's log from the first time)
+  [ -z "$unsaid_backup" ] || { say backup-status.json "$unsaid_backup" && unsaid_backup=; } 2>/dev/null
+  [ -z "$unsaid_check" ] || { say backup-verify.json "$unsaid_check" && unsaid_check=; } 2>/dev/null
   if [ -f "$ST/backup-request" ]; then
     rm -f "$ST/backup-request"
     run_backup
