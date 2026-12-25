@@ -3,9 +3,10 @@ there, and for where a thing goes when it comes back: each test here needs both.
 import os
 import stat
 import threading
+import time
 from contextlib import contextmanager
 
-from test_fixes_t1 import cl, _at, _full, _kept, _known, _knows, _restore, _trash, _write  # noqa: F401 (cl is the fixture)
+from test_fixes_t1 import cl, _at, _full, _kept, _known, _knows, _restore, _run, _trash, _write  # noqa: F401 (cl is the fixture)
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -92,3 +93,34 @@ def test_everybodys_private_folders_dont_go_to_the_trash_after_a_wait_either(cl)
     assert said == [{"trashed": 0, "errors": ["T1/People: Everybody's private folders are in Users, so only the owner can do that"]}]
     assert os.path.isfile(_full("Users/Ann/Diary/may.txt")) and os.path.isfile(_full("T1/Stuff/x.txt"))
     assert not os.path.exists(_full("_to_delete"))
+
+
+def test_what_people_do_while_a_big_folder_is_put_aside_counts_too(cl, monkeypatch):
+    """What's known about a folder's files is put aside before the folder goes to the Trash, which takes seconds for
+    thousands of them. A title or a reminder given in those seconds to a file that was done already wasn't in what came
+    back with the folder: it was put aside once more only when the move itself had taken that long (organize.into_trash)."""
+    from onenas import organize
+    a, b, c = _known("T1/Box/a.jpg"), _known("T1/Box/b.jpg"), _known("T1/pic.jpg")
+    before = {b: _knows(b)}
+    real, asked = organize.keep, []
+
+    def slowly(*args, **more):
+        real(*args, **more)
+        if not asked:                                       # the first time: all of it is put aside, and that took a while
+            _run("UPDATE items SET title = 'Later', tags = '{later}' WHERE id = %s", a)
+            _run("INSERT INTO reminders (item_id, text, on_date) VALUES (%s, 'and call', '2027-02-05')", a)
+            before[a] = _knows(a)
+            time.sleep(1.1)
+        asked.append(more.get("again", False))
+    with monkeypatch.context() as m:
+        m.setattr(organize, "keep", slowly)
+        _trash(cl, folders=["T1/Box"])
+    _restore(cl, "_to_delete/T1/Box")
+    assert len(before) == 2 and {i: _knows(i) for i in before} == before
+
+    # one file's way to the Trash is no longer for it: what's known about it is put aside once
+    again = []
+    monkeypatch.setattr(organize, "keep", lambda *args, **more: (again.append(more.get("again", False)), real(*args, **more))[1])
+    began = time.monotonic()
+    _trash(cl, c)
+    assert again == [False, False] or time.monotonic() - began > 1

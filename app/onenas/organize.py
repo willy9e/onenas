@@ -771,9 +771,9 @@ def into_trash(conn, old: str, new: str) -> Iterator[list[str]]:
     finds a file gone takes it off the index, and all that hangs on it. When the move fails, it's all as it was.
     Gives a list with `new` in it. A move that ended beside that place, because the name was taken at the last
     moment, puts its own there."""
+    began, went = time.monotonic(), [new]
     follow(conn, old, new)              # it may be only just back from there, and not all of it in the index again
     keep(conn, old, new)
-    began, went = time.monotonic(), [new]
     try:
         yield went
     except BaseException:
@@ -788,7 +788,8 @@ def into_trash(conn, old: str, new: str) -> Iterator[list[str]]:
         raise
     if went[0] != new:
         follow(conn, new, went[0])
-    # And what was put into the folder meanwhile. When it was copied to another drive, people went on using all of it
+    # And what was put into the folder meanwhile. When all this took a while, people went on using all of it: a big
+    # folder's files are kept for seconds before it goes, and one that's copied to another drive is on its way for longer
     keep(conn, old, went[0], again=time.monotonic() - began > 1)
 
 
