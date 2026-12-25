@@ -18,6 +18,17 @@ try { if (pref("ask.keep")) { S.chat = JSON.parse(sessionStorage.getItem("onenas
 if (S.chat.length && S.askFolder === undefined) S.askFolder = "";
 const keepChat = () => { if (forgotten) return; try { if (pref("ask.keep")) sessionStorage.setItem("onenas.chat", JSON.stringify(S.chat.filter(m => !m.pending).slice(-40))); else sessionStorage.removeItem("onenas.chat"); } catch { /* full or blocked */ } };
 
+/** A picture was marked as sensitive, or isn't any more. An answer keeps its photos as they came, for as long as the
+ *  conversation is kept: without this it went on showing the picture uncovered. */
+export function markInChat(id: number, on: boolean) {
+  const here = S.chat.flatMap(m => m.photos ?? []).filter(p => p.id === id);
+  if (!here.length) return;
+  for (const p of here) p.sensitive = on;
+  keepChat();
+}
+/** The photos of an answer, without those the account hides: the NAS sends no picture of one, but the browser may still have it */
+const photosOf = (m: ChatMsg) => (m.photos ?? []).filter(p => !p.sensitive || pref("photos.sensitive") !== "hide");
+
 export const EXAMPLES = ["When does my car insurance renew?", "How much did I pay for electricity last year?", "Which warranties expire in the next 3 months?", "Find the manual for the dishwasher", "Show me photos with a dog in them", "Move all 2024 Duke bills into Bills/Duke"];
 
 export async function viewAsk(params: Params = {}) {
@@ -104,7 +115,7 @@ export function renderChat() {
     return;
   }
   log.innerHTML = S.chat.map((m, i) => m.role === "user" ? `<div class="msg me">${esc(m.content)}</div>`
-    : m.action ? `<div class="msg ai">${actionHTML(m, i)}</div>` : `<div class="msg ai">${fmtAnswer(m)}${m.photos?.length ? `<div class="pgrid askpics">${m.photos.map(nasTile).join("")}</div>` : ""}${m.totals ? totalsHTML(m.totals) : ""}${m.sources && m.sources.length ? srcsHTML(m) : ""}</div>`).join("")
+    : m.action ? `<div class="msg ai">${actionHTML(m, i)}</div>` : `<div class="msg ai">${fmtAnswer(m)}${photosOf(m).length ? `<div class="pgrid askpics">${photosOf(m).map(nasTile).join("")}</div>` : ""}${m.totals ? totalsHTML(m.totals) : ""}${m.sources && m.sources.length ? srcsHTML(m) : ""}</div>`).join("")
     + `<div class="row" style="justify-content:center"><button class="sm ghost" data-act="askClear">New conversation</button></div>`;
   // a grid of photos is read from its top, where the best matches are; anything else from its end
   if (S.chat[S.chat.length - 1]?.photos?.length) [...log.querySelectorAll(".msg.me")].pop()?.scrollIntoView({ block: "start" });

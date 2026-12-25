@@ -1,4 +1,5 @@
 import { addonDrawer } from "./addons";
+import { markInChat } from "./ask";
 import { facesInPhoto } from "./people";
 import { remindersHTML } from "./automations";
 import { openPlayer } from "./player";
@@ -11,7 +12,7 @@ import { cameraRows, detailRows } from "./photos";
 import { canShare } from "./security";
 import { pref } from "./prefs";
 import { mayOpen, meRole, parseHash } from "./router";
-import { S } from "./state";
+import { S, view } from "./state";
 
 /** How far the NAS is with a file, for a person: the NAS's own words for it (items.status) say little. The iPhone app says the same */
 const STATUS_WORDS: Record<string, string> = { new: "Waiting to be read", extracted: "Read, waiting for its tags", done: "Fully processed", error: "Couldn't be read" };
@@ -159,6 +160,19 @@ async function openLocked(id: number) {
 }
 
 /** Whether these are the details on the screen. Asked once something has been done to the file: they may have been closed since, or be another file's */
+/** A picture was marked as sensitive, or isn't any more: what the page behind its details shows of it is covered, or shown,
+ *  at once, as it will be when the page is opened again. */
+function showMarked(id: number, on: boolean) {
+  const how = pref("photos.sensitive"), kept = S.byId.get(id);
+  if (kept) kept.sensitive = on;
+  markInChat(id, on);
+  if (how === "show") return;
+  for (const a of view().querySelectorAll(`.pgrid a[data-id="${id}"]`)) {
+    if (on && how === "hide") a.remove(); else { a.classList.remove("unsens"); a.classList.toggle("sens", on && how === "blur"); }
+  }
+  const card = $maybe(`#results .it[data-id="${id}"]`); if (card && kept) card.outerHTML = itemHTML(kept);
+}
+
 export const stillOpen = (id: number) => $("#pv").classList.contains("open") && S.current?.id === id;
 
 /** Saves edits to the open file; reopen redraws the drawer with what came back */
@@ -190,8 +204,9 @@ export const actions = {
     const id = need(S.current).id; await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" }); toast("Original restored"); if (stillOpen(id)) await openPreview(id);
   }),
   markSensitive: el => guard(async () => {
-    const on = el.dataset.on === "1";
-    await api(`/api/items/${el.dataset.id}/sensitive`, { method: "POST", body: { on } });
+    const id = Number(el.dataset.id), on = el.dataset.on === "1";
+    await api(`/api/items/${id}/sensitive`, { method: "POST", body: { on } });
+    showMarked(id, on);
     toast(on ? `Marked as sensitive: ${pref("photos.sensitive") === "show" ? "it's still shown, by your Photos options" : pref("photos.sensitive") === "blur" ? "it's blurred now" : "it's hidden now"}` : "Marked as not sensitive");
     el.dataset.on = on ? "" : "1"; (el.querySelector("span") ?? el).textContent = on ? "Not sensitive" : "Mark as sensitive";
   }),
