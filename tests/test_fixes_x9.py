@@ -490,3 +490,30 @@ def test_the_sign_in_page_isnt_kept_as_the_app(cl):
     install = _part(sw, 'self.addEventListener("install", ', "\n});")
     assert "addAll" not in sw and 'fetch(new Request("/", { redirect: "manual" }))' in install
     assert install.index("if (r.ok)") < install.index('.put("/", r)') < install.index("self.skipWaiting()")
+
+
+# ---------------------------------------------------------------- a sign-in that ran out, where the NAS is asked by hand
+def test_a_sign_in_that_ran_out_isnt_an_error_for_every_file(cl):
+    """Uploading, scanning, keeping files offline and downloading the settings file ask the NAS with fetch, not with the
+    page's own api(). With the sign-in run out each file was called one that couldn't be uploaded, read or kept, and
+    nobody was sent to the sign-in page, which comes back to where they were."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    out = TestClient(api.app)
+    for method, url in (("POST", "/api/fs/upload?path=&name=a.txt"), ("POST", "/api/capture/page"), ("GET", "/api/file/1"), ("GET", "/api/thumb/1"),
+                        ("POST", "/api/config-backup/export")):
+        r = out.request(method, url, content=b"{}" if method == "POST" else None)
+        assert r.status_code == 401 and r.json()["needs_password"] is False, url       # what toSignIn (signed-out.ts) goes by
+    # a wrong password for the settings file is another thing: that is said on the page
+    r = cl.post("/api/config-backup/export", json={"browser": {}, "passphrase": "eight or more", "password": "wrong"})
+    assert r.status_code == 403
+    # Every place that looks at what a fetch of its own brought: turned away, it goes to the sign-in page and stops there.
+    # (login.ts is that page. /api/health answers everybody. The players only write down how far you are, and don't look.)
+    asks = {}
+    web = os.path.join(ROOT, "app", "web", "src")
+    for name in sorted(n for n in os.listdir(web) if n.endswith(".ts") and n != "login.ts"):
+        for m in re.finditer(r"const (\w+) = await (?:fetch|get)\(.*\n(.*\n)", _src(name)):
+            asks.setdefault(name, []).append(m[2].strip())
+    assert set(asks) == {"ask.ts", "browse.ts", "dom.ts", "offline.ts", "scan.ts", "security.ts"}, asks
+    for name, lines in asks.items():
+        assert lines[0].startswith("if (r.status === 401) { ") and "toSignIn(r)" in lines[0], (name, lines[0])

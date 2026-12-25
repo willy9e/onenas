@@ -7,7 +7,7 @@ import { go, meRole, parseHash, renderNav } from "./router";
 import { followOffsite } from "./offfiles";
 import { SET_SUB, STEP_LABEL, V, WZ, viewSettings, wzCollect } from "./settings";
 import { wireDrag } from "./menu-settings";
-import { signedOut } from "./signed-out";
+import { signedOut, toSignIn } from "./signed-out";
 import { S, onPage, view } from "./state";
 import { saveDrivesIfChanged } from "./storage";
 
@@ -360,6 +360,7 @@ export const actions = {
       Object.assign(body, { passphrase: p1, password: pw });
     }
     const r = await fetch("/api/config-backup/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (r.status === 401) { await toSignIn(r); return; }
     if (!r.ok) { let m = "Couldn't make the file"; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } throw new Error(m); }
     const blob = await r.blob(), a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "onenas-settings.json";

@@ -7,6 +7,7 @@ import { go, meRole, parseHash, render } from "./router";
 import { pref, setPrefs } from "./prefs";
 import type { PrefValues } from "./prefs-types";
 import { askPassword, canShare } from "./security";
+import { toSignIn } from "./signed-out";
 import { S, onPage, view } from "./state";
 
 export async function viewBrowse(params: Params, rest?: string) {
@@ -54,6 +55,7 @@ export async function uploadFiles(fs: File[], path: string) {
   for (const f of fs) {
     t.textContent = `Uploading ${done + 1} of ${fs.length}: ${f.name}`;
     const r = await fetch(`/api/fs/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } });
+    if (r.status === 401) { await toSignIn(r); return; }           // the next one would be turned away too
     if (r.ok) done++; else { let m = r.statusText; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } failed.push(`${f.name}: ${m}`); }
   }
   t.remove();

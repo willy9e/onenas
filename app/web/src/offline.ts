@@ -3,6 +3,7 @@
 // What was kept is cleared when nobody is signed in any more (signed-out.ts).
 import type { Actions, Item } from "./types";
 import { esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
+import { toSignIn } from "./signed-out";
 import { S, onPage, view } from "./state";
 
 const FILES = "onenas-offline";
@@ -36,15 +37,18 @@ export async function keep(items: { id: number; name: string; kind?: string | nu
   // Kept here and nowhere else: the browser's ordinary cache would keep a second copy, for weeks, that signing out
   // can't take away. (And what it has from before may be older than the file is now.)
   const get = (url: string) => fetch(url, { credentials: "same-origin", cache: "no-store" });
+  // What was fetched has to be on the list, also when this stops halfway: what isn't there can't be removed again
+  const listed = () => saveList([...have.filter(h => !done.some(d => d.id === h.id)), ...done]);
   for (const it of items) {
     const r = await get(`/api/file/${it.id}`);
+    if (r.status === 401) { await listed(); await toSignIn(r); return; }
     if (!r.ok) continue;
     await c.put(`/api/file/${it.id}`, r);
     const t = await get(`/api/thumb/${it.id}`).catch(() => null);
     if (t?.ok) await c.put(`/api/thumb/${it.id}`, t);
     done.push({ id: it.id, name: it.name, kind: it.kind ?? null, size: it.size ?? null, at: new Date().toISOString() });
   }
-  await saveList([...have.filter(h => !done.some(d => d.id === h.id)), ...done]);
+  await listed();
   toast(done.length === items.length ? `Kept ${done.length} offline on this device` : `Kept ${done.length} of ${items.length} offline`);
 }
 

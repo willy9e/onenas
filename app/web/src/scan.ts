@@ -3,6 +3,7 @@ import type { Actions } from "./types";
 import { $, $maybe, api, esc, fmtDate, guard, icon, need, toast } from "./dom";
 import { S, view } from "./state";
 import { pref, scanName } from "./prefs";
+import { toSignIn } from "./signed-out";
 
 /** The scan in progress (one is started when there isn't one). It has a name once somebody typed one, and a look once
  *  somebody chose one. Until then both boxes are filled in from Scan's options as they're drawn: the next scan is started
@@ -62,6 +63,7 @@ export async function scanUpload(files: File[]) {
   for (const f of files) {
     toast(`Reading ${files.length > 1 ? "photos" : "the photo"}…`, 1500);
     const r = await fetch("/api/capture/page", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f });
+    if (r.status === 401) { await toSignIn(r); return; }
     if (!r.ok) { let m = "Couldn't read that photo"; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } toast(m, 4000); continue; }
     const d = (await r.json()) as { id: string; width: number; height: number; corners: [number, number][]; found: boolean };
     const whole: [number, number][] = [[0, 0], [1, 0], [1, 1], [0, 1]];
