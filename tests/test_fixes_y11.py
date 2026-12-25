@@ -385,3 +385,86 @@ def test_browse_says_to_the_owner_that_a_folder_is_locked(cl):
     # any other folder is none
     for path in ("", "In"):
         assert "locked" not in shows(cl, path) and (not path or inside(path) == 404)
+
+
+def _browser(cl):
+    """Another browser of the owner's, signed in."""
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
+    return t
+
+
+def test_the_owners_lists_name_nothing_of_a_locked_folder_while_its_closed(cl):
+    """What changed and History go back to before the folder was locked. The files that were in it, went in or came out were
+    there by name, and it was one of the busiest folders, on every screen the owner had left open."""
+    from onenas import db
+    ids = {name: _file(name) for name in ("Docs/Vault/out.txt", "Docs/Vault/rename.txt", "Docs/Vault/filed.txt", "Docs/Vault/gone.txt", "In/into.txt", "In/other.txt", "In/again.txt")}
+    os.makedirs(_full("Bills"))
+    _scan()
+    _write("Docs/Vault/secret.txt"), _write("In/plain.txt")
+    _scan()
+    move = lambda name, to: cl.post("/api/fs/move", json={"item_ids": [ids[name]], "to": to}).json()["moved"]
+    assert move("Docs/Vault/out.txt", "Bills") == move("In/into.txt", "Docs/Vault") == move("In/other.txt", "Bills") == 1
+    assert cl.post("/api/fs/rename", json={"item_id": ids["Docs/Vault/rename.txt"], "name": "renamed.txt"}).status_code == 200
+    assert cl.post("/api/fs/trash", json={"item_ids": [ids["Docs/Vault/gone.txt"]]}).json()["trashed"] == 1
+    # renamed in one go, one of them in there; and filed from Review, one out of there
+    assert cl.post("/api/rename/apply", json={"ids": [ids["In/again.txt"], ids["In/into.txt"]], "pattern": "n {n}"}).json()["done"] == 2
+    with db.connect() as c:
+        for name in ("Docs/Vault/filed.txt", "In/again.txt"):
+            now = c.execute("SELECT path FROM items WHERE id = %s", (ids[name],)).fetchone()["path"]
+            c.execute("INSERT INTO suggestions (item_id, from_path, to_path, status) VALUES (%s, %s, %s, 'pending')", (ids[name], now, "Bills/" + os.path.basename(now)))
+    assert len(cl.post("/api/suggestions/bulk", json={"action": "approve", "ids": [r["id"] for r in _rows("SELECT id FROM suggestions")]}).json()["done"]) == 2
+
+    def lists(who):
+        """Each list, by what it names; and what it counts."""
+        d, h = who.get("/api/changes").json(), who.get("/api/suggestions/history").json()
+        named = {"changed": [(e["path"], e["to_path"]) for e in d["events"]], "decided": [(r["from_path"], r["to_path"]) for r in h["rows"]]}
+        for whole in ("", "?whole=1"):
+            named["moved" + whole] = [(m["from_path"], m["to_path"]) for m in who.get("/api/moves" + whole).json()]
+        busy = {f["folder"]: sum(v for v in f.values() if isinstance(v, int)) for f in d["folders"]}
+        assert d["total"] == sum(busy.values()) == sum(v for day in d["days"] for k, v in day.items() if k != "day") == len(named["changed"])
+        assert h["total"] == h["counts"].get("approved", 0) == len(named["decided"])
+        return named, busy
+    inside = lambda row: any((p or "").startswith("Docs/Vault/") for p in row)
+    was, busy = lists(cl)
+    assert ("Docs/Vault/secret.txt", None) in was["changed"] and busy["Docs/Vault"] == 6 and {name: sum(map(inside, rows)) for name, rows in was.items()} == {
+        "changed": 7, "decided": 1, "moved": 6, "moved?whole=1": 6}
+    _lock(cl, "Docs/Vault")
+    now, busy = lists(cl)
+    assert now == {name: [row for row in rows if not inside(row)] for name, rows in was.items()} and all(now.values()) and "Docs/Vault" not in busy
+    # in the browser it was opened in they're there as before, for as long as it's open, and only in that one
+    other = _browser(cl)
+    assert other.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
+    assert lists(other)[0] == was and lists(cl)[0] == now
+    assert other.post("/api/locked/close").status_code == 200 and lists(other)[0] == now
+    # and nothing of it is lost
+    assert cl.post("/api/locked/remove", json={"path": "Docs/Vault", "password": TEST_PASSWORD}).json() == {"folders": []}
+    assert {k: v for k, v in lists(cl)[0].items() if k != "decided"} == {k: v for k, v in was.items() if k != "decided"}
+
+
+def test_the_warning_that_lots_changed_names_no_file_of_a_locked_folder_while_its_closed(cl):
+    """It gives a file as an example, on What changed and on Home, and stays there for days."""
+    from onenas import changes, config, db
+    os.makedirs(_full("Docs/Vault"))
+    for folder in ("Docs/Vault", "Docs"):
+        with db.connect() as c:
+            c.execute("DELETE FROM file_events")
+            changes.release(c)
+            db.set_state(c, "locked_folders", None)
+            for n in range(5, 0, -1):
+                c.execute("INSERT INTO file_events (kind, path, at) VALUES ('added', %s, now() + interval '1 second')", (f"{folder}/tax {n} (old).encrypted",))
+            assert config.HOLD_ON_CHANGE and f"(like {folder}/tax 1 (old).encrypted)." in changes.watch(c)
+
+        def said(who):
+            d = who.get("/api/changes").json()
+            assert d["alert"].startswith("5 files got names ransomware uses in the last hour") and d["alert"].endswith("don't let your backups overwrite the good copies.")
+            return [f"(like {folder}/tax 1 (old).encrypted)" in text for text in (d["alert"], d["hold"]["text"])]
+        assert said(cl) == [True, True]
+        _lock(cl, "Docs/Vault")
+        hidden = folder == "Docs/Vault"
+        assert said(cl) == [not hidden] * 2, folder
+        other = _browser(cl)
+        assert other.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200 and said(other) == [True, True]

@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from .. import accounts, activity, config, db, files, organize, rename, rules
+from .. import accounts, activity, config, db, files, locked, organize, rename, rules
 from .common import conn
 from .filing_rules import check_folder, sees_typed
 
@@ -455,7 +455,7 @@ def bulk(request: Request, body: dict = Body(...)):
 HISTORY_STATUSES = ("", "approved", "rejected", "failed")
 
 
-def _history_where(c, status, q):
+def _history_where(c, request, status, q):
     """The WHERE clause for Review's History: a status (or every decision) and text in either path, of the
     decisions this account may see."""
     if status not in HISTORY_STATUSES:
@@ -465,16 +465,16 @@ def _history_where(c, status, q):
         like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         where.append("(s.from_path ILIKE %s OR s.to_path ILIKE %s)")
         params += [like, like]
-    sc, sp = accounts.view_sql(c, "s.from_path", "s.to_path")
+    sc, sp = locked.view_sql(c, request, "s.from_path", "s.to_path")
     return " AND ".join(where) + sc, [*params, *sp]
 
 
 @router.get("/api/suggestions/history")
-def suggestion_history(status: str = "", q: str = Query("", max_length=300),
+def suggestion_history(request: Request, status: str = "", q: str = Query("", max_length=300),
                        limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
     """Decisions made in Review, newest first, each with whether it can be undone."""
     with conn() as c:
-        where, params = _history_where(c, status, q)
+        where, params = _history_where(c, request, status, q)
         rows = c.execute(
             f"""SELECT s.id, s.item_id, s.from_path, s.to_path, s.status, s.error, s.decided_at, s.confidence,
                        i.ext, i.kind, i.path AS now, coalesce(i.sensitive, false) AS sensitive, m.id AS move_id, m.undone_at,
@@ -483,7 +483,7 @@ def suggestion_history(status: str = "", q: str = Query("", max_length=300),
                 LEFT JOIN LATERAL (SELECT id, undone_at FROM moves WHERE suggestion_id = s.id ORDER BY id DESC LIMIT 1) m ON true
                 WHERE {where} ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s OFFSET %s""",
             (*params, limit, offset)).fetchall()
-        sc, sp = accounts.view_sql(c, "from_path", "to_path")
+        sc, sp = locked.view_sql(c, request, "from_path", "to_path")
         counts = {r["status"]: r["n"] for r in c.execute(
             f"SELECT status, count(*) AS n FROM suggestions WHERE status <> 'pending'{sc} GROUP BY status", sp)}
         total = c.execute(f"SELECT count(*) AS n FROM suggestions s WHERE {where}", params).fetchone()["n"]
@@ -509,7 +509,7 @@ def undo_decisions(request: Request, body: dict = Body(...)):
             sc, sp = accounts.view_sql(c, "s.from_path", "s.to_path")
             where, params = "s.id = ANY(%s) AND s.status <> 'pending'" + sc, [ids, *sp]
         elif isinstance(flt, dict) and not ids:
-            where, params = _history_where(c, str(flt.get("status") or ""), str(flt.get("q") or "")[:300])
+            where, params = _history_where(c, request, str(flt.get("status") or ""), str(flt.get("q") or "")[:300])
         else:
             raise HTTPException(400, "send ids or a filter")
         now, np = accounts.view_sql(c, "i.path")          # nor of a file that has gone where this account can't see it
@@ -553,7 +553,7 @@ def undo_decision(sid: int):
 
 
 @router.get("/api/moves")
-def moves(limit: int = Query(300, ge=1, le=2000), days: int = Query(3650, ge=1, le=3650),
+def moves(request: Request, limit: int = Query(300, ge=1, le=2000), days: int = Query(3650, ge=1, le=3650),
           before: int | None = Query(None, ge=1), whole: bool = False):
     """The moves of the last `days` days, the newest first, `limit` at most. With `before`, the ones older than that
     move: how History asks for its next part, however many moves are made meanwhile. With `whole`, what was renamed
@@ -561,7 +561,7 @@ def moves(limit: int = Query(300, ge=1, le=2000), days: int = Query(3650, ge=1, 
     comes with every one of its moves: History shows it as one row. Counted move by move, one big rename was all
     of the list, and every move before it was out of reach."""
     with conn() as c:
-        sc, sp = accounts.view_sql(c, "from_path", "to_path")
+        sc, sp = locked.view_sql(c, request, "from_path", "to_path")
         since, older, op = "moved_at > now() - make_interval(days => %s)", "", []
         if before is not None:
             at = c.execute("SELECT moved_at FROM moves WHERE id = %s", (before,)).fetchone()

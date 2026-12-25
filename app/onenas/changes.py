@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from . import accounts, activity, config, db
+from . import accounts, activity, config, db, locked
 
 log = logging.getLogger("onenas.changes")
 router = APIRouter()
@@ -116,9 +116,13 @@ def watch(conn) -> str | None:
     return text
 
 
-def _unnamed(text: str) -> str:
-    """The warning without the file it gives as an example, which may be in someone else's private folder."""
-    return re.sub(r" \(like .*\)\.", ".", text, count=1, flags=re.S)
+def _unnamed(text: str, shut: list[str] | None = None) -> str:
+    """The warning without the file it gives as an example, which may be in someone else's private folder. With `shut`,
+    only when it's in one of these."""
+    like = re.search(r" \(like (.*)\)\.", text, flags=re.S)
+    if not like or shut is not None and not locked.is_locked(None, like[1], shut):
+        return text
+    return text[:like.start()] + "." + text[like.end():]
 
 
 def _top(path: str, depth: int) -> str:
@@ -127,12 +131,12 @@ def _top(path: str, depth: int) -> str:
 
 
 @router.get("/api/changes")
-def get_changes(days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", pattern="^(|added|changed|deleted|moved)$"),
+def get_changes(request: Request, days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", pattern="^(|added|changed|deleted|moved)$"),
                 folder: str = Query("", max_length=500), limit: int = Query(200, ge=1, le=1000)):
     since = datetime.now(timezone.utc) - timedelta(days=days)
     with db.connect() as c:
-        es, eargs = accounts.view_sql(c, "path")
-        ms, margs = accounts.view_sql(c, "from_path", "to_path")
+        es, eargs = locked.view_sql(c, request, "path")
+        ms, margs = locked.view_sql(c, request, "from_path", "to_path")
         rows = c.execute(f"""SELECT at, kind, path, NULL::text AS to_path, size FROM file_events WHERE at >= %s{es}
                              UNION ALL
                              SELECT moved_at AS at, CASE WHEN to_path LIKE '\\_to\\_delete/%%' THEN 'deleted' ELSE 'moved' END,
@@ -140,6 +144,7 @@ def get_changes(days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", 
                              ORDER BY at DESC""", (since, *eargs, since, *margs)).fetchall()
         alert = db.get_state(c, "changes_alert")
         on_hold = held(c)
+        shut = locked.closed(c, request) if accounts.is_owner() else None
     if folder:
         f = folder.strip("/") + "/"
         rows = [r for r in rows if r["path"].startswith(f) or (r["to_path"] or "").startswith(f)]
@@ -157,9 +162,10 @@ def get_changes(days: int = Query(7, ge=1, le=KEEP_DAYS), kind: str = Query("", 
         except ValueError:
             fresh = False
         alert = alert.split(" ", 1)[1] if fresh and " " in alert else None
-    if not accounts.is_owner():
-        alert = _unnamed(alert) if alert else None
-        on_hold = {**on_hold, "text": "The owner put it on hold." if on_hold.get("by") == "owner" else _unnamed(on_hold["text"])} if on_hold else None
+    alert = _unnamed(alert, shut) if alert else None
+    if on_hold:
+        theirs = on_hold.get("by") == "owner" and not accounts.is_owner()        # the owner's own words are for the owner
+        on_hold = {**on_hold, "text": "The owner put it on hold." if theirs else _unnamed(on_hold["text"], shut)}
     return {"days": [{"day": d, **v} for d, v in sorted(by_day.items(), reverse=True)],
             "folders": [{"folder": f, **v} for f, v in sorted(by_folder.items(), key=lambda kv: -sum(kv[1].values()))][:20],
             "events": [{"at": r["at"].isoformat(), "kind": r["kind"], "path": r["path"], "to_path": r["to_path"], "size": r["size"]} for r in shown],

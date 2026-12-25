@@ -118,6 +118,23 @@ def is_open(conn, request):
     return bool(row and row["unlocked_until"] and row["unlocked_until"].timestamp() > time.time())
 
 
+def closed(conn, request) -> list[str]:
+    """The locked folders, for as long as they aren't open in this browser. What's in them isn't named there then, to the
+    owner either."""
+    lst = folders(conn)
+    return [] if lst and is_open(conn, request) else lst
+
+
+def view_sql(conn, request, *cols):
+    """accounts.view_sql for the lists of what went on (What changed, History, what was decided in Review), which keeps
+    from the owner too what names something in a folder that's closed. They go back to before it was locked, and nothing
+    is deleted from them: opened, or not locked any more, it's all there again."""
+    if not accounts.is_owner():
+        return accounts.view_sql(conn, *cols)
+    shut = [_like(f) for f in closed(conn, request)]
+    return "".join(f" AND NOT {col} LIKE ANY(%s::text[])" for col in cols if shut), [shut for _ in cols if shut]
+
+
 def _owner():
     if not accounts.is_owner():
         raise HTTPException(404, "not found")
