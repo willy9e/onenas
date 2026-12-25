@@ -154,6 +154,14 @@ def _within(path: str, top: str) -> bool:
     return top == "/" or path == top or path.startswith(top.rstrip("/") + "/")
 
 
+def _one_folder(a: str, b: str) -> bool:
+    """Whether these two folders of the main folder are one and the same to OneNAS, as a disk that's mounted on both is."""
+    try:
+        return os.path.samefile(os.path.join(config.DATA_ROOT, a), os.path.join(config.DATA_ROOT, b))
+    except OSError:
+        return False                    # one of them isn't there
+
+
 # ---------------------------------------------------------------- what the page shows
 def overview(conn=None) -> dict[str, Any]:
     checked = (_file("checked") or "").strip() or None
@@ -190,6 +198,7 @@ def overview(conn=None) -> dict[str, Any]:
     added = {d["path"]: d["name"] for d in reversed(drives)}          # one that's in twice goes by its first name, as in scans
     other = another(drives)
     vols: dict[str, dict[str, Any]] = {}
+    inside: dict[str, str] = {}         # the volumes that are mounted somewhere inside the main folder as well, and where in it
     cands: dict[str, list[tuple[dict[str, str], dict[str, Any] | None]]] = {}
     for m in parse_mountinfo(_file("mountinfo") or ""):
         mp = m["mp"]
@@ -224,6 +233,12 @@ def overview(conn=None) -> dict[str, Any]:
             for x, _b in lst:
                 if x["root"] != "/" and _within(main, x["mp"]):
                     vols[mp]["main_inside"] = os.path.normpath(os.path.join(x["root"].lstrip("/"), os.path.relpath(main, x["mp"])))
+        # Or the other way round: all that it shows is mounted somewhere inside the main folder too (the disk at /volume2
+        # is at /volume1/data/media as well). Its files are indexed there then: added, each would be in OneNAS twice.
+        if not _within(mp, main):
+            for x, _b in lst:
+                if x["mp"] != main and _within(x["mp"], main) and _within(m["root"], x["root"]):
+                    inside.setdefault(mp, os.path.normpath(os.path.join(os.path.relpath(x["mp"], main), os.path.relpath(m["root"], x["root"]))))
     # nested mounts (a USB drive mounted inside /volume1) stay separate volumes
     volumes = []
     for mp, v in sorted(vols.items()):
@@ -239,13 +254,20 @@ def overview(conn=None) -> dict[str, Any]:
                 v["other"] = True
                 v["how"] = (f"On the list as the folder “{added[mp]}”, but another disk is in its place now. OneNAS leaves this one alone, and keeps what "
                             f"it knows of the one that was added until that's back. To index this one instead, give its folder another name")
+            # One that was added before OneNAS noticed: which of its two places is to go is for you to say, the tags are on
+            # the files of each. (Said only where OneNAS sees the two as one folder, and neither is left out already.)
+            elif mp in inside and _one_folder(added[mp], inside[mp]) and not any(_within(f"/{f}", f"/{e}") for f in (added[mp], inside[mp]) for e in config.EXCLUDE_FOLDERS if e):
+                v["how"] += (f". It's inside the main folder too, as {inside[mp]}, so every file on it is in OneNAS twice. To have them once, untick it here, "
+                             f"or leave {inside[mp]} out")
+        elif mp in inside:
+            v["indexed"], v["how"] = "inside", f"Inside the main folder already, as {inside[mp]}"
         else:
             v["indexed"], v["how"] = "no", "Not indexed"
         if v["main_inside"] and v["indexed"] in ("no", "added"):
             v["how"] += f". The main folder is inside it ({v['main_inside']}); that part isn't indexed twice"
         v["system"] = "" if v["indexed"] != "no" else system_volume(v)
         v["name"] = added.get(mp) or suggest_name(mp, v["label"] if v["removable"] else "")      # a stick by its label, a volume by its place (pool1 says little)
-        v["rel"] = os.path.relpath(mp, main) if v["indexed"] == "inside" else (added.get(mp) or None)
+        v["rel"] = (inside.get(mp) or os.path.relpath(mp, main)) if v["indexed"] == "inside" else (added.get(mp) or None)
         volumes.append(v)
 
     # ---- pools
@@ -720,6 +742,8 @@ def set_drives(request: Request, body: dict = Body(...)):
         for d in asked:
             path, name = str(d.get("path") or ""), str(d.get("name") or "").strip()
             if path not in can and path not in away:
+                if rel := next((v["rel"] for v in info["volumes"] if v["path"] == path and v["indexed"] == "inside"), None):
+                    raise HTTPException(400, f"{path} is inside the main folder already, as {rel}, so its files are indexed there. Adding it would put each of them in OneNAS twice")
                 raise HTTPException(400, f"{path or 'That'} isn't a volume OneNAS can add")
             if not MOUNTABLE.fullmatch(path):
                 raise HTTPException(400, f"OneNAS can't mount {path}: {ODD_PATH}")

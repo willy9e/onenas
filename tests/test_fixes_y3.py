@@ -276,6 +276,76 @@ def _wait(done, why, seconds=20.0):
         time.sleep(0.05)
 
 
+# ---------------------------------------------------------------- a disk that's inside the main folder too
+def _mounts(state, *more):
+    """The NAS's own list of what's mounted where: its system, /volume1 with the main folder on it, and these besides."""
+    (state / "storage" / "checked").write_text("2026-12-24T09:00:00Z")
+    (state / "storage" / "mountinfo").write_text("22 1 179:1 / / rw - ext4 /dev/mmcblk0p1 rw\n30 22 8:1 / /volume1 rw - ext4 /dev/sda1 rw\n" + "".join(f"{m}\n" for m in more))
+
+
+def _volume(cl, path):
+    return next(v for v in cl.get("/api/storage").json()["volumes"] if v["path"] == path)
+
+
+def test_a_disk_thats_inside_the_main_folder_too_isnt_offered_a_second_time(cl, monkeypatch, tmp_path):
+    """A disk the NAS has mounted twice, on its own and somewhere inside the main folder, was offered as "Not indexed". Ticked,
+    every file on it was in OneNAS twice: under the main folder's place for it, and under the volume's name."""
+    from onenas import config, db, storage
+    monkeypatch.setenv("NAS_ROOT", "/volume1/data")
+    state = tmp_path / "state"
+    _mounts(state, "40 22 8:17 / /volume2 rw - ext4 /dev/sdb1 rw", "41 30 8:17 / /volume1/data/media rw - ext4 /dev/sdb1 rw",
+            # one that shows more of its disk in the main folder than on its own: it's in there all the same
+            "50 22 8:33 /@a/b /volume4 rw - btrfs /dev/sdc1 rw", "51 30 8:33 /@a /volume1/data/all rw - btrfs /dev/sdc1 rw",
+            # and one with only a part of it in the main folder: the rest of it is nowhere else
+            "60 22 8:49 / /volume5 rw - ext4 /dev/sdd1 rw", "61 30 8:49 /films /volume1/data/films rw - ext4 /dev/sdd1 rw")
+    v = _volume(cl, "/volume2")
+    assert (v["indexed"], v["rel"], v["also"]) == ("inside", "media", ["/volume1/data/media"]), v
+    assert v["how"] == "Inside the main folder already, as media" and not v["system"]
+    assert (_volume(cl, "/volume4")["indexed"], _volume(cl, "/volume4")["rel"]) == ("inside", "all/b")
+    assert (_volume(cl, "/volume5")["indexed"], _volume(cl, "/volume5")["how"]) == ("no", "Not indexed")
+    # and a page that asks for it all the same is told why not
+    r = cl.post("/api/storage/drives", json={"drives": [{"path": "/volume2", "name": "Y3Vol"}]})
+    assert r.status_code == 400 and r.json()["detail"] == ("/volume2 is inside the main folder already, as media, so its files are indexed there. "
+                                                           "Adding it would put each of them in OneNAS twice"), r.text
+    with db.connect() as c:
+        assert storage.configured(c) == [] and not (state / "drives-request").exists()
+    try:
+        assert cl.post("/api/storage/drives", json={"drives": [{"path": "/volume5", "name": "Y3Part"}]}).status_code == 200
+        # One that was added before this: it stays on the list, or nothing on it could be changed any more (the pages send the
+        # list whole). Where OneNAS sees the two as one folder, the page says what's up, and how to have the files once.
+        with db.connect() as c:
+            db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": "Y3Vol"}]))
+        os.makedirs(f"{NAS}/Y3Vol")
+        v = _volume(cl, "/volume2")
+        assert (v["indexed"], v["rel"], v["how"]) == ("added", "Y3Vol", "Indexed as the folder “Y3Vol”"), v      # no folder media that OneNAS can see
+        os.makedirs(f"{NAS}/media")
+        assert _volume(cl, "/volume2")["how"] == "Indexed as the folder “Y3Vol”"                                # and one that's another folder
+        os.rmdir(f"{NAS}/media")
+        os.symlink(f"{NAS}/Y3Vol", f"{NAS}/media")              # the same folder by two names, as a disk mounted twice is
+        v = _volume(cl, "/volume2")
+        assert v["indexed"] == "added" and v["how"] == ("Indexed as the folder “Y3Vol”. It's inside the main folder too, as media, so every file on it is in OneNAS "
+                                                        "twice. To have them once, untick it here, or leave media out"), v
+        monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["media"])
+        assert _volume(cl, "/volume2")["how"] == "Indexed as the folder “Y3Vol”"
+        assert cl.post("/api/storage/drives", json={"drives": [{"path": "/volume2", "name": "Y3Vol"}]}).status_code == 200
+        assert cl.post("/api/storage/drives", json={"drives": []}).status_code == 200
+        assert _volume(cl, "/volume2")["indexed"] == "inside"
+    finally:
+        for d in ("media", "Y3Vol", "Y3Part"):
+            os.unlink(f"{NAS}/{d}") if os.path.islink(f"{NAS}/{d}") else shutil.rmtree(f"{NAS}/{d}", ignore_errors=True)
+
+
+def test_the_main_folder_inside_a_volume_is_still_that(cl, monkeypatch, tmp_path):
+    """The other way round is as it was: on a UGREEN /home is a part of /volume2, which can be added, without that part."""
+    monkeypatch.setenv("NAS_ROOT", "/home/me")
+    (tmp_path / "state" / "storage" / "checked").write_text("2026-12-24T09:00:00Z")
+    (tmp_path / "state" / "storage" / "mountinfo").write_text("22 1 179:1 / / rw - ext4 /dev/mmcblk0p1 rw\n40 22 0:40 / /volume2 rw - btrfs /dev/sdb1 rw\n"
+                                                              "41 22 0:41 /@home /home rw - btrfs /dev/sdb1 rw\n")
+    v = _volume(cl, "/volume2")
+    assert (v["indexed"], v["main_inside"], v["rel"]) == ("no", "@home/me", None), v
+    assert v["how"] == "Not indexed. The main folder is inside it (@home/me); that part isn't indexed twice"
+
+
 # ---------------------------------------------------------------- whose it is, what another program brings onto the NAS
 TOKEN = json.dumps({"access_token": "a made-up token", "refresh_token": "r"})
 
