@@ -162,11 +162,25 @@ def _as_it_is(path: str) -> tuple[int, int, int] | None:
     return (st.st_size, st.st_mtime_ns, st.st_ctime_ns) if stat.S_ISREG(st.st_mode) else None
 
 
+def _moved(folder: str, top: str) -> bool:
+    """Whether a folder in a chosen one (top) was renamed or moved since the copy began, or one that it's in. The files in it are as
+    they were, with their dates, and only the folder's own time tells: there they're still under its old name."""
+    while len(folder) > len(top):
+        try:
+            if os.stat(folder).st_ctime_ns > _began * 1e9:
+                return True
+        except OSError:                      # it's on its way right now
+            return True
+        folder = os.path.dirname(folder)
+    return False
+
+
 def restore_check(fs: list[str]) -> dict:
     """Read a few files back from there and compare them with the ones here. Not a link: rclone doesn't follow those. Nor one in
     a folder that's the NAS's own: those aren't copied (_own). Nor a file that was saved again, renamed or put here since the copy
-    began, or is while it's read back: it differs from its copy, or has none yet, and nothing is wrong with either. Another one
-    is read back in its place, a few times: where every file changes all the time, the storage isn't read all night."""
+    began, itself or with its folder, or is while it's read back: it differs from its copy, or has none yet, and nothing is wrong
+    with either. Another one is read back in its place, a few times: where every file changes all the time, the storage isn't
+    read all night."""
     from . import scanner
     root = config.DATA_ROOT
     pool = []
@@ -175,12 +189,12 @@ def restore_check(fs: list[str]) -> dict:
         at_top = _at_top(None, _place(f) or "")
         for dirpath, dirs, names in os.walk(top):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d not in scanner.SYSTEM_DIRS and not (dirpath == top and d in at_top)]
-            pool += [os.path.join(dirpath, n) for n in names if not n.startswith(".")]
+            pool += [(os.path.join(dirpath, n), top) for n in names if not n.startswith(".")]
             if len(pool) > 5000:
                 break
     random.shuffle(pool)
     checked, bad, tries = 0, [], CHECK_FILES * 3
-    for p in pool:
+    for p, top in pool:
         if checked >= CHECK_FILES or not tries:
             break
         was = _as_it_is(p)
@@ -188,12 +202,15 @@ def restore_check(fs: list[str]) -> dict:
             continue
         tries -= 1
         rel = os.path.relpath(p, root)
-        got = offsite._rclone(["hashsum", "sha256", "--download", f"files:current/{rel}"], timeout=1800).split()
+        try:
+            got = offsite._rclone(["hashsum", "sha256", "--download", f"files:current/{rel}"], timeout=1800).split()
+        except offsite.NotThere:             # storage by buckets knows no folders, so it has none to miss: there it just says nothing
+            got = []
         try:
             same = bool(got) and got[0] == _sha(p)
         except OSError:                      # it went while it was read back
             continue
-        if not same and _as_it_is(p) != was:
+        if not same and (_as_it_is(p) != was or (not got and _moved(os.path.dirname(p), top))):
             continue
         checked += 1
         if not same:

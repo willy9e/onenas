@@ -21,6 +21,11 @@ class Storage(Rclone):
         self.clears_left_out = "--delete-excluded" in rest
         return super()._does(what, *rest)
 
+    buckets = False                 # storage by buckets (S3), which knows no folders: it says nothing of what isn't there, and that's no error
+
+    def _hashsum(self, plain, opts):
+        return "" if self.buckets and not os.path.isfile(self.path(plain[1])) else super()._hashsum(plain, opts)
+
     def _sync(self, plain, opts, clears=True):
         if clears and self.clears_left_out:
             dst, old = self.path(plain[1]), self.path(opts["--backup-dir"])
@@ -474,6 +479,8 @@ def _saved_again(name, says="with the paragraph that was added at half past one"
 def test_a_file_saved_again_after_it_was_copied_isnt_one_that_reads_back_differently(cl, there, monkeypatch, when):
     """The copy takes hours, and somebody goes on working: the file on the NAS differs from its copy then, as it should. The night
     was called failed for it, and the alert that the copy didn't read back the same went out."""
+    from onenas import offsite_files
+    monkeypatch.setattr(offsite_files, "CHECK_FILES", 4)               # all of them: whichever comes first, that one is asked for
     again: list[str] = []
 
     def meanwhile(what):
@@ -493,6 +500,35 @@ def test_a_file_that_came_or_went_after_the_copy_isnt_read_back_either(cl, there
             _file("X15/Docs/new since.txt")
     went, st, alerts = _read_back(cl, there, monkeypatch, meanwhile)
     assert (went, st["state"], alerts) == (True, "done", []) and st["check"] == {"ok": True, "checked": 2, "bad": []}, st
+
+
+@pytest.mark.parametrize("buckets", [False, True])
+def test_files_in_a_folder_thats_renamed_after_it_was_copied_arent_called_out(cl, there, monkeypatch, buckets):
+    """Nothing about the files in it changes with that, their dates neither: they're just not there under the folder's new name
+    yet. The night failed over the first one that was asked for, with "directory not found" for the reason."""
+    there.buckets = buckets
+
+    def meanwhile(what):
+        if what == "copied":
+            os.rename(f"{NAS}/X15/Docs/Trips", f"{NAS}/X15/Docs/Trips, sorted")
+    went, st, alerts = _read_back(cl, there, monkeypatch, meanwhile, ("Trips/2025/a.txt", "Trips/2025/b.txt", "Trips/c.txt", "d.txt"))
+    assert (went, st["state"], alerts) == (True, "done", []), st["message"]
+    assert st["check"] == {"ok": True, "checked": 2, "bad": []}                     # d.txt, and the a.txt that's in Docs already
+
+
+@pytest.mark.parametrize("buckets", [False, True])
+def test_a_file_that_isnt_there_at_all_is_still_called_out(cl, there, monkeypatch, buckets):
+    from onenas import offsite_files
+    monkeypatch.setattr(offsite_files, "CHECK_FILES", 20)              # all of them are read back
+    there.buckets = buckets
+
+    def meanwhile(what):
+        if what == "copied":
+            os.unlink(there.path("files:current/X15/Docs/Trips/2025/b.txt"))
+            _file("X15/Docs/another.txt")                             # something new in the chosen folder itself is no reason
+    went, st, alerts = _read_back(cl, there, monkeypatch, meanwhile, ("Trips/2025/a.txt", "Trips/2025/b.txt", "Trips/c.txt"))
+    assert (went, st["state"]) == (False, "failed") and st["check"] == {"ok": False, "checked": 4, "bad": ["X15/Docs/Trips/2025/b.txt"]}
+    assert alerts == ["Off-site copy of your files didn't read back the same"]
 
 
 def test_a_file_that_didnt_change_here_and_reads_back_differently_is_still_called_out(cl, there, monkeypatch):
