@@ -7,7 +7,7 @@ from onenas import config, meaning, targets
 from onenas import selfcheck as sc
 
 from . import ollama
-from .models import test_embed
+from .models import NOT_OLLAMA, installed, test_embed
 
 
 def _has(models: list[str], m: str) -> bool:
@@ -23,12 +23,14 @@ def check():
         targets.check(url)
         r = requests.get(f"{url}/api/tags", timeout=8, allow_redirects=False)
         r.raise_for_status()
-        models = [str(m.get("name")) for m in r.json().get("models", [])]
+        models = installed(r)
     except targets.BadTarget as e:
         return sc.fail(str(e), "", "#/ai")
     except (requests.RequestException, ValueError):
         return sc.fail(f"No answer from Ollama at {where}.", "Check that computer is on and awake, that Ollama is running, and that it listens on the network (OLLAMA_HOST=0.0.0.0, "
                     "or run scripts/setup-ollama.sh on it). If its address changed, update it here.", "#/ai")
+    if models is None:          # a router, or another program: it was "Ollama answers, but these models aren't on it"
+        return sc.fail(f"Something answers at {where}, but not as Ollama does.", f"{NOT_OLLAMA} Put the right one in here.", "#/ai")
     missing = [m for m in dict.fromkeys(filter(None, (config.OLLAMA_MODEL, None if meaning.ready() else config.EMBED_MODEL, config.VISION_MODEL))) if not _has(models, m)]
     if missing:
         return sc.fail(f"Ollama answers at {where}, but these models aren't on it: {', '.join(missing)}.", "Download them on the AI page." + (" The one for search isn't needed if you turn on Search by meaning in Settings → Smart features." if config.EMBED_MODEL in missing else ""), "#/ai")

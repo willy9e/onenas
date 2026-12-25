@@ -724,7 +724,7 @@ def test_the_editor_is_told_when_its_document_couldnt_be_fetched(ed, monkeypatch
 class _Says:
     """What something at an address answers, for a test to make up. said: what's in it, or None when it isn't JSON."""
     def __init__(self, said=None, status=200):
-        self.said, self.status_code = said, status
+        self.said, self.status_code, self.ok = said, status, status < 400
 
     def raise_for_status(self):
         import requests
@@ -766,12 +766,30 @@ def test_an_ollama_is_still_an_ollama(ai, monkeypatch):
 
     def off():
         raise requests.ConnectionError("nobody there")
-    assert _tested(ai, monkeypatch, off) == {"ok": False, "message": "Couldn't reach http://192.168.1.1: ConnectionError"}
+    assert _tested(ai, monkeypatch, off) == {"ok": False, "message": "Couldn't reach http://192.168.1.1: ConnectionError. Is that computer awake, and is Ollama set to listen on the network?"}
     # and the stand-in for one, asked for real
     monkeypatch.undo()
     from onenas import config
     real = _ok(ai.post("/api/ai/test", json={"url": config.OLLAMA_URL}))
     assert real["ok"] and "gemma4:26b" in real["models"] and real["message"] == "Connected: 2 models installed"
+
+
+@pytest.mark.parametrize("answer", [_Says({"status": "ok", "device": "router"}), _Says([1, 2]), _Says({"models": "none"}), _Says({"models": [{"model": "x"}]}), _Says()],
+                         ids=["a router's own", "a list", "models in a word", "a model without a name", "a page"])
+def test_system_check_doesnt_take_another_program_for_ollama_either(ai, monkeypatch, answer):
+    """There it was "Ollama answers at 192.168.1.1, but these models aren't on it: download them", or "The check itself stopped"."""
+    from addon_ai import check
+    from onenas import config
+    monkeypatch.setattr(config, "OLLAMA_URL", "http://192.168.1.1")
+
+    def row(said):
+        monkeypatch.setattr(check.requests, "get", lambda url, **kw: said)
+        r = _ok(ai.post("/api/selfcheck/ai"))
+        return r["state"], r["said"], r["fix"]
+    assert row(answer) == ("fail", "Something answers at 192.168.1.1, but not as Ollama does.", NOT_OLLAMA.split("does. ")[1] + " Put the right one in here.")
+    # Ollama itself, with no model yet
+    for none in ([], None):
+        assert row(_Says({"models": none}))[1].startswith(f"Ollama answers at 192.168.1.1, but these models aren't on it: {config.OLLAMA_MODEL}")
 
 
 # ---------------------------------------------------------------- an address for the AI that can't be one

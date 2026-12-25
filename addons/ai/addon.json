@@ -8,10 +8,10 @@
   "files": {
     "addon_ai/__init__.py": "38c908bca1d322ded75e4730e465b5374f7762abe8c87a1da37f602eee792ab4",
     "addon_ai/ask.py": "36b1b86d600cd97b9703e76f2dd451d1b01f46ac536b66b57fc5ae92ceff500c",
-    "addon_ai/check.py": "2667d6dbbe9481b96a0ee96ae52c501582e1a76351679dfc53561a3d066d08da",
+    "addon_ai/check.py": "5c5777c06f70e4ebb7805d5d1c7ff002f6f5c20cd2c5d837d57c8ea661f7910b",
     "addon_ai/local.py": "00a77e49a82fedf217fb79f47d141a21a770abf1ba3ad0093a98712e169aa8cc",
-    "addon_ai/models.py": "b129fc28dcebf5bec134b515c79c8b3a14143aaacaeafd17a06c33f650bc2329",
+    "addon_ai/models.py": "8db646f03862afb33342c11e4ec7640e6ea5716af21f4abbd1ac2a605eb150d2",
     "addon_ai/ollama.py": "9b2799905e40f8cd6d26838fd3c38aed09088a063dc70048ed377ce9069d505b",
-    "web.js": "e659d5c16779c1f916aa70a5481e5e0349082cac2f1874d05da5b9eeaa0261b0"
+    "web.js": "eee44d9a130a902c276f9b16b28ffc4d10ab1ce2228f94a784b68103143070b1"
   }
 }

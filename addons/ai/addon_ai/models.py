@@ -70,6 +70,25 @@ def on_this_nas(body: dict = Body(...)):
     return state()
 
 
+NOT_OLLAMA = "It may be another program's address, or another port: Ollama's is 11434 unless it was changed."
+
+
+def installed(r: requests.Response) -> list[str] | None:
+    """The models named in an answer to /api/tags, or None when it isn't Ollama's: a router's page, or what another program
+    says there, is no AI with nothing installed. Ollama's is the list of its models, each with its name: with none yet an
+    empty list, and null is taken for the same."""
+    try:
+        said = r.json() if r.ok else None
+    except ValueError:
+        said = None
+    listed = said["models"] if isinstance(said, dict) and "models" in said else ""
+    if listed is None:
+        listed = []
+    if not isinstance(listed, list) or not all(isinstance(m, dict) and isinstance(m.get("name"), str) for m in listed):
+        return None
+    return sorted(m["name"] for m in listed)
+
+
 @router.post("/api/ai/test")
 def test(body: dict = Body(...)):
     _owner()
@@ -80,20 +99,10 @@ def test(body: dict = Body(...)):
     except targets.BadTarget as e:
         return {"ok": False, "message": str(e)}
     except (requests.RequestException, ValueError) as e:
-        return {"ok": False, "message": f"Couldn't reach {url or 'that address'}: {type(e).__name__}"}
-    # Something answered. Ollama's answer is the list of its models, each with its name: with none yet an empty list,
-    # and null is taken for the same. A router's page, or what another program says there, is no AI with nothing installed
-    try:
-        said = r.json() if r.status_code == 200 else None
-    except ValueError:
-        said = None
-    listed = said["models"] if isinstance(said, dict) and "models" in said else ""
-    if listed is None:
-        listed = []
-    if not isinstance(listed, list) or not all(isinstance(m, dict) and isinstance(m.get("name"), str) for m in listed):
-        return {"ok": False, "message": f"Something answers at {url}, but not as Ollama does. It may be another program's address, or another port: "
-                                        "Ollama's is 11434 unless it was changed."}
-    models = sorted(m["name"] for m in listed)
+        return {"ok": False, "message": f"Couldn't reach {url or 'that address'}: {type(e).__name__}. Is that computer awake, and is Ollama set to listen on the network?"}
+    models = installed(r)
+    if models is None:
+        return {"ok": False, "message": f"Something answers at {url}, but not as Ollama does. {NOT_OLLAMA}"}
     return {"ok": True, "models": models, "message": f"Connected: {len(models)} models installed"}
 
 
