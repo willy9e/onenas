@@ -116,9 +116,10 @@ while true; do
       smartctl -t short -d "$typ" "$dev" > /dev/null 2>&1
       tnow=$(date -u +%s)
       echo $((tnow + 180)) > "$ST/smart/test-until"
-      # And which drive it's on, a line for each test that's under way ("<when it's done> <drive>"): a drive's page says
-      # "Testing" of its own alone. (An older OneNAS reads the time above, and says it of every drive.)
-      { awk -v now="$tnow" -v dev="$dev" '$1 > now && $2 != dev' "$ST/smart/test-on" 2>/dev/null; echo "$((tnow + 180)) $dev"; } > "$ST/smart/test-on.new" \
+      # And which drive it's on, a line for each test that's under way ("<when it's done> <device> <type>": the drives on a
+      # RAID controller are all reached by one device): a drive's page says "Testing" of its own alone. (An older OneNAS
+      # reads the time above, and says it of every drive.)
+      { awk -v now="$tnow" -v dev="$dev" -v typ="$typ" '$1 > now && !($2 == dev && $3 == typ)' "$ST/smart/test-on" 2>/dev/null; echo "$((tnow + 180)) $dev $typ"; } > "$ST/smart/test-on.new" \
         && mv "$ST/smart/test-on.new" "$ST/smart/test-on"
     fi
   fi

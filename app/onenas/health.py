@@ -268,7 +268,7 @@ def get_drive(key: str):
         out["history"] = c.execute("""SELECT day, temp, hours, reallocated, pending, uncorrectable, wear, written FROM drive_history
                                       WHERE key = %s ORDER BY day DESC LIMIT 365""", (key,)).fetchall()[::-1]
     out["checked"] = (_read(os.path.join(STATE_DIR, "smart", "checked")) or "").strip() or None
-    out["test_running"] = _testing(str((d.get("device") or {}).get("name") or ""))
+    out["test_running"] = _testing(_asked_as(d.get("device") or {}))
     return out
 
 
@@ -277,23 +277,29 @@ WAIT = 10.0                        # seconds a request waits for the health cont
 _asked: dict[str, float] = {}      # the drives whose self-test was asked for since OneNAS started, and when (see _testing)
 
 
-def _testing(name: str) -> bool:
-    """Whether this drive's self-test is running, or waiting to be started. It's said of that drive alone: said of all, as
-    it was, no other drive's test could be asked for from its page for those three minutes.
+def _asked_as(dev) -> str:
+    """How a drive's self-test is asked for: "<device> <type>". The type belongs to it, as the drives on a RAID controller are
+    all reached by one device."""
+    return f"{dev.get('name') or ''} {dev.get('type') or 'auto'}"
+
+
+def _testing(drive: str) -> bool:
+    """Whether this drive's self-test (_asked_as) is running, or waiting to be started. It's said of that drive alone: said
+    of all, as it was, no other drive's test could be asked for from its page for those three minutes.
     health.sh notes which drives' are under way (smart/test-on, a line for each: when it's done, and the drive). An older
     one writes down a time only, for whichever it started last: then it's the drives OneNAS has asked for itself in that
     time, and where it knows of none (it was started since), any of them, as before."""
-    if (_read(os.path.join(STATE_DIR, "health-test")) or "").split()[:1] == [name]:
+    if (_read(os.path.join(STATE_DIR, "health-test")) or "").strip() == drive:
         return True
     now = time.time()
     on = _read(os.path.join(STATE_DIR, "smart", "test-on"))
     if on is not None:
-        return any(len(p) == 2 and p[0].isdigit() and int(p[0]) > now and p[1] == name for p in (line.split() for line in on.splitlines()))
+        return any(done.isdigit() and int(done) > now and which == drive for done, _, which in (line.partition(" ") for line in on.splitlines()))
     until = (_read(os.path.join(STATE_DIR, "smart", "test-until")) or "0").strip()
     if not until.isdigit() or int(until) <= now:
         return False
     lately = {n for n, at in _asked.items() if now - at < 240}         # half a minute until it's taken, and three for the test
-    return name in lately or not lately
+    return drive in lately or not lately
 
 
 @router.post("/api/drives/{key}/test")
@@ -311,7 +317,7 @@ def start_test(key: str):
     # One request at a time, as in apps._ask. health.sh takes this one file every few seconds (an older one every
     # thirty), and a second drive's test asked for before that took the first one's place: that was never
     # started, though both were answered as started. The same drive's again is the one that's waiting.
-    req, line = os.path.join(STATE_DIR, "health-test"), f"{name} {typ or 'auto'}\n"
+    req, line = os.path.join(STATE_DIR, "health-test"), _asked_as(dev) + "\n"
     until = time.monotonic() + WAIT
     mine = _asking.acquire(timeout=WAIT)
     try:
@@ -325,7 +331,7 @@ def start_test(key: str):
             with open(tmp, "w") as f:
                 f.write(line)
             os.replace(tmp, req)
-        _asked[name] = time.time()
+        _asked[_asked_as(dev)] = time.time()
     finally:
         if mine:
             _asking.release()

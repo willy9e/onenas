@@ -688,16 +688,16 @@ def test_another_drives_self_test_isnt_said_of_this_one(drives):  # noqa: F811
     now = int(time.time())
     (st / "health-test").unlink()
     (st / "smart" / "test-until").write_text(f"{now + 180}\n")
-    (st / "smart" / "test-on").write_text(f"{now + 180} /dev/sda\n")
+    (st / "smart" / "test-on").write_text(f"{now + 180} /dev/sda sat\n")
     assert _testing(cl) == (True, False)
     # so the other drive's can be asked for meanwhile, and each is "testing" until its own is done
     assert cl.post("/api/drives/AD1103/test").json() == {"ok": True}
     assert _testing(cl) == (True, True)
     (st / "health-test").unlink()
     (st / "smart" / "test-until").write_text(f"{now + 240}\n")
-    (st / "smart" / "test-on").write_text(f"{now + 180} /dev/sda\n{now + 240} /dev/nvme0\n")
+    (st / "smart" / "test-on").write_text(f"{now + 180} /dev/sda sat\n{now + 240} /dev/nvme0 nvme\n")
     assert _testing(cl) == (True, True)
-    (st / "smart" / "test-on").write_text(f"{now - 1} /dev/sda\n{now + 240} /dev/nvme0\nnot a line of it\n\n")
+    (st / "smart" / "test-on").write_text(f"{now - 1} /dev/sda sat\n{now + 240} /dev/nvme0 nvme\nnot a line of it\n\n")
     assert _testing(cl) == (False, True)
     (st / "smart" / "test-until").unlink()                  # all done: the health service clears both away
     (st / "smart" / "test-on").unlink()
@@ -740,16 +740,48 @@ def test_the_health_service_says_which_drive_a_self_test_is_on(tmp_path):
         read = lambda name: (st / "smart" / name).read_text().split() if (st / "smart" / name).exists() else None
         return read("test-until"), read("test-on")
     until, on = turn("/dev/sda sat\n")
-    assert len(until) == 1 and on == [until[0], "/dev/sda"] and time.time() + 170 < int(until[0]) <= time.time() + 181
+    assert len(until) == 1 and on == [until[0], "/dev/sda", "sat"] and time.time() + 170 < int(until[0]) <= time.time() + 181
     time.sleep(1.1)
     later, on = turn("/dev/nvme0 nvme\n")                    # a second drive's, while the first one's runs
-    assert int(later[0]) > int(until[0]) and on == [until[0], "/dev/sda", later[0], "/dev/nvme0"]
+    assert int(later[0]) > int(until[0]) and on == [until[0], "/dev/sda", "sat", later[0], "/dev/nvme0", "nvme"]
     again, on = turn("/dev/sda sat\n")                       # asked again: still one line for it, with its new time
-    assert on == [later[0], "/dev/nvme0", again[0], "/dev/sda"]
+    assert on == [later[0], "/dev/nvme0", "nvme", again[0], "/dev/sda", "sat"]
     assert (st / "asked").read_text().splitlines() == ["-t short -d sat /dev/sda", "-t short -d nvme /dev/nvme0", "-t short -d sat /dev/sda"]
     # when the last of them is done both notes go, and the drives are read again for the results
     (st / "smart" / "test-until").write_text(str(int(time.time()) - 1))
     assert turn() == (None, None) and (st / "health-request").exists()
+
+
+def test_a_self_test_is_said_of_one_drive_behind_a_controller_too(drives):  # noqa: F811
+    """Drives on a RAID controller are all reached by one device, and only their type tells them apart: while one of them
+    tested itself, each of them was said to."""
+    from conftest import ROOT
+    cl, st = drives
+    for n in (8, 9):
+        (st / "smart" / f"{n}.json").write_text(json.dumps({
+            "device": {"name": "/dev/bus/0", "type": f"megaraid,{n}", "protocol": "SCSI"}, "model_name": "SEAGATE ST4000NM0023",
+            "serial_number": f"SAS{n}", "smart_status": {"passed": True}, "temperature": {"current": 31}}))
+    (st / "bin").mkdir()
+    (st / "bin" / "smartctl").write_text(f'#!/bin/sh\necho "$*" >> {st}/asked\n')
+    (st / "bin" / "smartctl").chmod(0o755)
+    (st / "storage").mkdir()
+
+    def said():
+        return tuple(cl.get(f"/api/drives/SAS{n}").json()["test_running"] for n in (8, 9))
+
+    def taken():
+        for name in ("smart/checked-at", "storage/at"):       # the drives and the storage have just been read
+            (st / name).write_text(str(int(time.time())))
+        subprocess.run(["sh", os.path.join(ROOT, "health", "health.sh")], env={**os.environ, "PATH": f"{st}/bin:{os.environ['PATH']}", "ST": str(st), "ONCE": "1"},
+                       check=True, timeout=30, capture_output=True)
+    assert cl.post("/api/drives/SAS8/test").json() == {"ok": True}
+    assert said() == (True, False)                            # while it waits
+    taken()
+    assert said() == (True, False)                            # and while it runs
+    assert cl.post("/api/drives/SAS9/test").json() == {"ok": True}
+    taken()
+    assert said() == (True, True)
+    assert (st / "asked").read_text().splitlines() == ["-t short -d megaraid,8 /dev/bus/0", "-t short -d megaraid,9 /dev/bus/0"]
 
 
 # ---------------------------------------------------------------- whose it is, what another program brings onto the NAS
