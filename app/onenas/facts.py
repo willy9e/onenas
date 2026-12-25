@@ -49,7 +49,7 @@ TYPES: list[tuple[str, re.Pattern[str], int]] = [(t, re.compile(p, re.I | re.M),
     ("property", r"(?:warranty|quitclaim|grant) deed|closing disclosure", 6),
     ("vital record", r"certificate of (?:live )?birth|birth certificate|certificate of (?:marriage|death)|(?:marriage|death) certificate", 6),
     ("vehicle", r"certificate of title", 6),
-    ("shipping", r"packing slip|bill of lading|ups ground|usps (?:priority|ground)|\b1Z[0-9A-Z]{16}\b", 5),
+    ("shipping label", r"packing slip|bill of lading|ups ground|usps (?:priority|ground)|\b1Z[0-9A-Z]{16}\b", 5),
     ("warranty", r"warranty (?:certificate|registration|card)|extended warranty|protection plan", 4),
     ("warranty", r"limited warranty", 2),
     ("manual", r"(?:owner'?s|user'?s?|instruction|installation|service|operating) (?:manual|guide|instructions)|quick start|troubleshooting|error codes?", 5),
@@ -81,7 +81,7 @@ TOTALS = [re.compile(p + _GAP + MONEY, re.I) for p in (
 TOTAL = re.compile(r"(?<!sub)(?<!sub[ -])\btotal(?: (?:amount|cost|price|fees?|charges))?" + _GAP + MONEY, re.I)
 RENT = re.compile(r"(?:monthly )?rent(?: amount)?" + _GAP + MONEY, re.I)
 NO_AMOUNT = {"bank", "tax", "manual", "lease", "contract", "warranty", "id", "report", "medical", "resume",
-             "investment", "business filing", "business record", "estate", "property", "vital record", "vehicle", "shipping"}
+             "investment", "business filing", "business record", "estate", "property", "vital record", "vehicle", "shipping label"}
 
 _ON = r"[\s:.\-–]*(?:is |on |of |by |before )?"
 _WHEN = [re.compile(p + _ON + DATE, re.I) for p in (
@@ -207,7 +207,7 @@ def due(text: str, typ: str | None, made: date | None) -> date | None:
 SAY = {"bill": "Bill", "invoice": "Invoice", "receipt": "Receipt", "statement": "Statement", "bank": "Bank statement", "tax": "Tax document", "lease": "Lease", "insurance": "Insurance document",
        "medical": "Medical document", "contract": "Contract", "warranty": "Warranty", "manual": "Manual", "letter": "Letter", "id": "Identity document", "report": "Report", "resume": "Resume", "other": "Document",
        "payroll": "Pay stub", "investment": "Investment statement", "business filing": "Business filing", "business record": "Business record", "estate": "Estate document",
-       "property": "Property document", "vital record": "Vital record", "vehicle": "Vehicle title", "shipping": "Shipping document"}
+       "property": "Property document", "vital record": "Vital record", "vehicle": "Vehicle title", "shipping label": "Shipping paper"}
 
 
 def read(item: dict[str, Any], known: list[str] | None = None) -> dict[str, Any]:

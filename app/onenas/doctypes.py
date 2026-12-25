@@ -64,7 +64,7 @@ GROUPS: list[tuple[str, dict[str, str]]] = [
     ("General paperwork", {
         "letter": "letters and notices that fit nothing more specific",
         "form": "applications and questionnaires that fit nothing more specific",
-        "shipping": "shipping labels, packing slips, tracking, customs forms",
+        "shipping label": "shipping labels, packing slips, tracking, customs forms",
         "email": "saved emails and message threads",
         "event": "invitations, event tickets, programs, schedules",
         "manual": "owner's manuals, instructions, setup guides",
@@ -104,7 +104,7 @@ ALSO = {
     "visa": "immigration", "registration": "vehicle", "itinerary": "travel", "boarding pass": "travel", "veterinary": "pet", "cv": "resume", "cover letter": "resume",
     "quiz": "school", "exam": "school", "homework": "school", "assignment": "school", "syllabus": "school", "transcript": "school", "academic": "school",
     "research paper": "research", "thesis": "research", "slides": "presentation", "flyer": "marketing", "brochure": "marketing", "note": "notes",
-    "application": "form", "questionnaire": "form", "shipping label": "shipping", "packing slip": "shipping", "invitation": "event", "guide": "manual", "instructions": "manual",
+    "application": "form", "questionnaire": "form", "shipping": "shipping label", "packing slip": "shipping label", "customs form": "shipping label", "invitation": "event", "guide": "manual", "instructions": "manual",
     "image": "photo", "picture": "photo", "artwork": "design", "logo": "design", "blueprint": "plan", "floor plan": "plan", "map": "plan", "ebook": "book", "comic": "book",
     "news": "article", "sheet music": "music", "lyrics": "music", "log": "data", "dataset": "data", "source code": "code", "configuration": "code",
 }

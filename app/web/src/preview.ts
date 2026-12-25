@@ -3,7 +3,7 @@ import { facesInPhoto } from "./people";
 import { remindersHTML } from "./automations";
 import { openPlayer } from "./player";
 import { damagedHTML, versionsHTML } from "./safety";
-import type { Actions, Item, PdfForm } from "./types";
+import type { Actions, Address, Item, PdfForm } from "./types";
 import { canManage } from "./browse";
 import { $, $$, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, need, tgt, toast, typeName } from "./dom";
 import { dueChip, extBadge, itemHTML } from "./items";
@@ -58,6 +58,7 @@ export async function openPreview(id: number) {
         </div></details>
       </div>
       ${it.kind === "image" ? `<div id="pvfaces" data-item="${it.id}"></div>` : ""}
+      ${shippingHTML(it)}
       ${pdfLockHTML(it)}
       ${it.ocr_state === "queued" ? `<div class="note small">Making this a searchable PDF… (a minute or two)</div>` : ""}
       ${it.ocr_state === "failed" && !it.pdf_lock ? `<div class="note small err">Couldn't make it searchable: ${esc(it.ocr_error || "")}</div>` : ""}
@@ -110,6 +111,15 @@ export async function openPreview(id: number) {
   $("#pvtag").onkeydown = e => {
     const v = tgt(e).value.trim(); if (e.key === "Enter" && v) { e.preventDefault(); saveItem({ tags: [...(S.current?.tags || []), v] }, true); }
   };
+}
+
+/** The package a label or an order email is about, with a link to the carrier's own tracking page */
+function shippingHTML(it: Item) {
+  const s = it.shipping; if (!s) return "";
+  const who = (label: string, a?: Address | null) => a ? `<div><span class="muted">${label}</span> ${[a.name, a.company, a.street, [a.city, a.state, a.zip].filter(Boolean).join(" "), a.country].filter(Boolean).map(esc).join(", ")}</div>` : "";
+  return `<div class="note small shipnote"><div class="row"><div class="grow"><b>${esc(s.carrier_name)}${s.service ? ` ${esc(s.service)}` : ""}</b>${s.direction ? ` <span class="chip">${esc(s.direction)}</span>` : ""}${s.number ? `<br><code>${esc(s.number)}</code>` : ""}</div>
+    ${s.url ? `<a class="btn primary sm" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${s.direct ? `Opens ${esc(s.carrier_name)}'s own page with this number` : "Opens 17TRACK, which follows this carrier's packages"}">Track package</a>` : ""}</div>
+    ${who("From", s.from)}${who("To", s.to)}${s.weight ? `<div class="muted">${esc(s.weight)}</div>` : ""}</div>`;
 }
 
 /** A PDF that needs a password: ask for it, or say what was decided */

@@ -706,6 +706,9 @@ pre.yaml{font:11.5px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);borde
 .bizsum { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 12px; }
 .bizsum .card { padding: 12px 14px; }
 .bizsum .big { font-size: 1.4em; }
+.shiprow { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+#shiplist { margin-top: 12px; }
+.shiprow .row { flex-wrap: wrap; gap: 6px; }
 .subrow { align-items: center; gap: 12px; }
 .subrow.cancel .name { text-decoration: line-through; text-decoration-color: var(--accent); }
 .mealgrid td { vertical-align: top; padding: 6px; min-width: 110px; }
