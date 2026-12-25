@@ -173,6 +173,20 @@ def test_only_the_capitals_of_a_folders_name_change(cl, monkeypatch):
     assert _scan() == 1 and _known() == {"Family/Trips/a.txt": (a, ["keep"])}
 
 
+def test_only_the_capitals_of_a_files_name_change(cl, monkeypatch):
+    """And for a file: that was refused, as if something else had the name."""
+    a, b = _file("Docs/plan.txt", tags=["keep"]), _file("Docs/other.txt")
+    _as_linux(monkeypatch)
+    r = cl.post("/api/fs/rename", json={"item_id": a, "name": "Plan.txt"})
+    assert (r.status_code, r.json()) == (200, {"path": "Docs/Plan.txt"})
+    known = {"Docs/Plan.txt": (a, ["keep"]), "Docs/other.txt": (b, [])}
+    assert sorted(os.listdir(_full("Docs"))) == ["Plan.txt", "other.txt"] and _known() == known
+    assert _scan() == 2 and _known() == known
+    # a name that something else has is still taken, by either spelling of it where that's one name
+    for name in ("other.txt", *(["OTHER.txt"] if _one_for_both() else [])):
+        assert cl.post("/api/fs/rename", json={"item_id": a, "name": name}).status_code == 409, name
+
+
 def _refuses(monkeypatch, *n, error="Permission denied", errno=13):
     """The disk says no to a rename, each of the times that `n` says (all of them, without)."""
     from onenas import organize
@@ -242,6 +256,21 @@ def test_a_private_folder_that_an_earlier_version_left_with_its_old_spelling(cl,
     # what was shared of it under either spelling is of this very folder
     assert [r["path"] for r in _rows("SELECT path FROM folder_shares")] == ["Users/Kim/Box"]
     assert _finds(_signin("Kim")) == _finds(_signin("Bob")) == ["Users/Kim/Box/list.txt"]
+
+
+def test_a_folder_that_two_old_accounts_have_keeps_its_name(cl):
+    """Ann and "ann.", both from before such a name was refused, on a disk that takes their two folders for one. At each start
+    it was called after whoever came last, and the files in it were out of the other's sight."""
+    from onenas import accounts
+    if not _one_for_both():
+        pytest.skip("this disk tells capitals from small letters")
+    _account(cl, "Ann")
+    _rows("UPDATE users SET name = 'ann.' WHERE id = %s RETURNING id", _account(cl, "Bob"))
+    diary = _file("Users/Ann/diary.txt")
+    for _ in range(2):
+        accounts.ensure_homes()
+        assert "Ann" in os.listdir(_full("Users")) and _known() == {"Users/Ann/diary.txt": (diary, [])}
+    assert _finds(_signin("Ann")) == ["Users/Ann/diary.txt"]
 
 
 def test_an_account_keeps_its_name_when_its_folder_cant_have_the_new_one(cl, monkeypatch):

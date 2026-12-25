@@ -133,6 +133,8 @@ def ensure_home(name: str) -> None:
         was = [] if home in there else [n for n in there if n.casefold() == home.casefold() and _one_folder(os.path.join(top, n), os.path.join(top, home))]
         if was:
             with db.connect() as c:
+                if any(home_name(n) == was[0] for n in _same_home(c, name)):
+                    return                      # another account's too (both from before _home_free), and called after that one
                 organize.move(c, f"{config.HOMES_FOLDER}/{was[0]}", f"{config.HOMES_FOLDER}/{home}", "home", unique=False)
     except organize.Taken:
         pass                                    # it had been getting that name when OneNAS stopped, and has it by now (organize._begin)

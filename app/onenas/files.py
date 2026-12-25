@@ -305,7 +305,8 @@ def rename(request: Request, body: dict = Body(...)):
             _guard(c, rel)
             dst = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(dst)
-            if os.path.exists(os.path.join(_root(), dst)):
+            here, there = os.path.join(_root(), rel), os.path.join(_root(), dst)
+            if os.path.exists(there) and not organize._respelled(here, there):          # to some disks plan.pdf is Plan.pdf already
                 raise HTTPException(409, "There's already something with that name here")
             final = _renamed(c, rel, dst, "That file isn't there any more", item_id=it["id"])
         else:
