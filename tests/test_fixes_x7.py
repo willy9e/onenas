@@ -532,3 +532,44 @@ def test_ask_finds_the_folder_that_is_there(cl):
     before = sorted(os.listdir(_full("")))
     assert _apply(cl, "move everything from State Farm to mom’s papers, thanks", [a])["message"] == "Moved 1 file into Mom's papers"
     assert _path(a) == "Mom's papers/a.pdf" and os.path.exists(_full("Mom's papers/a.pdf")) and sorted(os.listdir(_full(""))) == before
+
+
+# ---------------------------------------------------------------- an address that can't be one
+@pytest.fixture()
+def addresses(monkeypatch):
+    """The addresses OneNAS goes by, put back as they were at the end."""
+    from onenas import config
+    for attr in ("OLLAMA_URL", "OLLAMA_MODEL", "IMMICH_URL", "IMMICH_API_KEY", "IMMICH_PUBLIC_URL", "TRANSCRIBE_URL", "TRANSCRIBE_KEY", "ONENAS_URL"):
+        monkeypatch.setattr(config, attr, getattr(config, attr))
+    return config
+
+
+@pytest.mark.parametrize("url", ["http://[bad", "http://nas:abc", "http://nas:99999", "http://192.168.1..20:2283", "http://192.168.1. 20:2283", "http:/192.168.1.20", "http://",
+                                 "/v1", "fd00::20", "nas..local"])
+def test_a_mistyped_address_is_answered_in_words(cl, addresses, url):
+    """It was a server error, in the Test boxes and on the AI page, or was saved without a word."""
+    said = "That isn't an address OneNAS can use. It should look like http://192.168.1.20:11434"
+    for path, body in (("/api/setup/test", {"service": "immich", "url": url}), ("/api/setup/test", {"service": "immich", "url": url, "token": "k"}),
+                       ("/api/transcribe/test", {"url": url}), ("/api/ai/test", {"url": url}), ("/api/ai/test-embed", {"url": url})):
+        assert _ok(cl.post(path, json=body)) == {"ok": False, "message": said}, (path, body)
+    was = addresses.OLLAMA_URL
+    for r in (cl.put("/api/ai", json={"ollama_model": "other", "ollama_url": url}), cl.post("/api/ai/pull", json={"url": url, "model": "m"})):
+        assert (r.status_code, r.json()["detail"]) == (400, said)
+    assert _rows("SELECT key FROM settings WHERE key LIKE 'ollama%%'") == [] and addresses.OLLAMA_URL == was and addresses.OLLAMA_MODEL != "other"
+
+
+def test_a_key_saved_for_an_address_that_isnt_one_goes_nowhere(cl, addresses):
+    """With "http://nas:abc" saved, testing the right address was a server error."""
+    good, addresses.IMMICH_API_KEY, addresses.TRANSCRIBE_KEY = addresses.IMMICH_URL, "saved", "saved"
+    from onenas import targets
+    for bad in ("http://nas:abc", "http://[bad", "http:"):
+        addresses.IMMICH_URL = addresses.TRANSCRIBE_URL = bad
+        assert _ok(cl.post("/api/setup/test", json={"service": "immich", "url": good})) == {"ok": False, "message": "Enter the API key to test this address"}
+        assert not targets.same(good, bad) and not targets.same(bad, good) and not targets.same(bad, bad)
+        assert _ok(cl.post("/api/transcribe/test", json={"url": good}))["message"] != "saved"
+    assert targets.same("http://nas:80/", "HTTP://NAS/v1") and not targets.same("http://nas", "https://nas") and not targets.same("", "")
+
+
+def test_a_mistyped_mail_server_is_answered_in_words(cl):
+    r = _ok(cl.post("/api/setup/test", json={"service": "mail", "host": "imap..example.com", "user": "me", "token": "x"}))
+    assert r == {"ok": False, "message": "That isn't an address OneNAS can use. It should look like imap.gmail.com"}
