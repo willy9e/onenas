@@ -659,12 +659,11 @@ def _list_again(conn, was, rel):
     asked for. Not a file where scans don't look any more: a folder may have been locked, or left out in
     Settings, since. Nor one whose row still waits to be put back: that one comes as it was, with the mark
     that says it's sensitive, as scans leave it to that too."""
-    from . import files, locked, scanner
+    from . import files, scanner
     files._drop_empty(os.path.join(files._root(), was))
     if os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
         files._rescan(conn)
-    elif not (waiting(conn, rel) or locked.is_locked(conn, rel, [*locked.folders(conn), *config.EXCLUDE_FOLDERS])
-              or any(scanner.excluded(name) for name in rel.split("/"))):
+    elif files._scans_keep(conn, rel) and not waiting(conn, rel):
         scanner.index_one(conn, rel)
 
 

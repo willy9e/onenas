@@ -858,3 +858,92 @@ def test_whats_waiting_on_a_locked_drive_isnt_read(cl, monkeypatch):
     _scan()
     assert waits() == ["Volume1/Docs/bill.pdf", "Volume1/Docs/letter.pdf", "Volume1/Docs/photo.jpg", "Volume1/Docs/scan.pdf"]
     assert _rows("SELECT sensitive FROM items WHERE name = 'nude.jpg'") == [{"sensitive": True}]
+
+
+# ---------------------------------------------------------------- a folder of one's own that has one of OneNAS's names
+THEIRS = ["Docs/Project/_to_delete/old.txt", "Photos/2019/_originals/2018/raw2.txt", "Photos/2019/_originals/raw1.txt"]
+OURS = ["_originals/Docs/scan.txt", "_to_delete/Docs/gone.txt"]         # the originals of scans and the Trash, at the top as ever
+
+
+@pytest.fixture()
+def both(cl):
+    for rel in (*THEIRS, *OURS):
+        _write(rel)
+    return cl
+
+
+def _shown(who, at=""):
+    return [f["name"] for f in who.get("/api/browse", params={"path": at}).json()["folders"]]
+
+
+def test_a_folder_of_ones_own_called_originals_is_listed_like_any_other(both, monkeypatch):
+    """Only the two at the top are OneNAS's own. One of that name anywhere else was passed over without a word: not found,
+    not in Browse, and what was uploaded into it was never seen again."""
+    from onenas import storage
+    monkeypatch.setattr(storage, "configured", lambda conn: [{"name": "Usb", "path": "/mnt/Usb"}])
+    monkeypatch.setattr(storage, "offline", lambda conn: [])
+    more = ["Docs/_originals", "Usb/_to_delete/a.txt"]          # a file that's called that, and one on a drive: its Trash is at the top too
+    for rel in more:
+        _write(rel)
+    _write("Docs/Empty/_to_delete/.DS_Store")                   # nothing to list in this one, but the folder is there
+    for _ in range(2):
+        assert _scan() == 5 and sorted(_known()) == sorted([*THEIRS, *more])
+    assert _shown(both) == ["Docs", "Photos", "Usb"] and _shown(both, "Usb") == _shown(both, "Docs/Empty") == ["_to_delete"]
+    assert _shown(both, "Photos/2019") == ["_originals"] and _shown(both, "Photos/2019/_originals") == ["2018"]
+    offered = both.get("/api/folders", params={"depth": 4}).json()
+    assert {"Docs/Project/_to_delete", "Photos/2019/_originals/2018", "Usb/_to_delete"} <= set(offered)
+    assert not [f for f in offered if f.startswith("_")]
+    r = both.post("/api/fs/upload", params={"path": "Photos/2019/_originals", "name": "raw3.txt"}, content=b"y")
+    assert r.status_code == 200 and r.json()["id"] == _known()["Photos/2019/_originals/raw3.txt"][0], r.text
+    assert _scan() == 6 and _known()["Photos/2019/_originals/raw3.txt"][0] == r.json()["id"] and _gone() == []
+
+
+def test_other_accounts_have_such_a_folder_too(both):
+    """For them it was put away as the Trash is: Browse refused to open it, and it couldn't be renamed or shared."""
+    _scan()
+    kid, _ = _kid(both)
+    assert _shown(kid, "Photos/2019/_originals") == ["2018"] and _finds(kid, "raw1") == ["Photos/2019/_originals/raw1.txt"]
+    r = kid.post("/api/fs/rename", json={"path": "Photos/2019/_originals", "name": "Raw"})
+    assert r.status_code == 200 and "Photos/2019/Raw/raw1.txt" in _known(), r.text
+    assert kid.post("/api/fs/trash", json={"folders": ["Docs/Project/_to_delete"]}).json() == {"trashed": 1, "errors": []}
+    for ours in ("_originals", "_originals/Docs", "_to_delete/Docs", "_to_delete/Docs/Project/_to_delete"):
+        assert kid.get("/api/browse", params={"path": ours}).status_code == 404, ours
+        if ours.startswith("_originals"):
+            assert kid.post("/api/fs/rename", json={"path": ours, "name": "Mine"}).status_code == 404, ours
+
+
+def test_what_comes_back_into_such_a_folder_is_listed_at_once(both):
+    """With an Undo in History the file was back, and in no list."""
+    from onenas import db, organize
+    _scan()
+    old, scan = THEIRS[0], OURS[0]
+    assert both.post("/api/fs/trash", json={"item_ids": [_known()[old][0]]}).json() == {"trashed": 1, "errors": []}
+    with db.connect() as c:
+        organize.set_aside(c, scan)
+    assert sorted(_known()) == THEIRS[1:]
+    for rel in (old, scan):
+        m = _rows("SELECT id FROM moves WHERE from_path = %s", rel)[0]["id"]
+        assert both.post(f"/api/moves/{m}/undo").json() == {"path": rel} and os.path.exists(_full(rel))
+    assert sorted(_known()) == THEIRS                           # and an original at the top isn't, there as little as after a scan
+
+
+def test_such_a_folder_can_be_picked_like_any_other(both):
+    """For a move that Ask makes, and as the place where the files of another NAS are now."""
+    from fastapi import HTTPException
+    from onenas import ask_actions, db, movein, scanner
+    theirs = ["Docs/Project/_to_delete", "Photos/2019/_originals/2018"]
+    with db.connect() as c:
+        for folder in theirs:
+            ask_actions._open_to_moves(c, folder)
+        assert movein._scanned(c, [*theirs, *("_to_delete", "_to_delete/Docs", "_originals", "_originals/Docs")]) == theirs
+        for ours in ("_to_delete/Docs", "_originals/Docs"):
+            with pytest.raises(HTTPException):
+                ask_actions._open_to_moves(c, ours)
+    assert set(theirs) <= set(scanner.list_folders(depth=4)) and not [f for f in scanner.list_folders(depth=4) if f.startswith("_")]
+
+
+def test_a_file_in_the_way_of_the_trash_stays_out(cl):
+    """At the top the names are OneNAS's, whatever has them."""
+    for rel in ("_to_delete", "_originals", "Docs/_to_delete"):
+        _write(rel)
+    assert _scan() == 1 and list(_known()) == ["Docs/_to_delete"]

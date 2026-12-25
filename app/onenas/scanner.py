@@ -15,6 +15,8 @@ from . import config, tasks
 log = logging.getLogger("onenas.scanner")
 
 
+# OneNAS's own, at the top of the main folder: the Trash, and the originals of scans made searchable. Only there: a
+# folder of that name further down, or at the top of an added drive, is somebody's own, like any other.
 ALWAYS_SKIP = {"_to_delete", "_originals"}
 
 # Where a NAS keeps its own things inside a volume (Docker's storage, installed apps, snapshots, recycle
@@ -33,7 +35,8 @@ _pseudo: tuple[float, frozenset[str]] = (0.0, frozenset())
 
 
 def excluded(name):
-    return name in ALWAYS_SKIP or name in SYSTEM_DIRS or name.startswith(".onenas-") or any(fnmatch.fnmatch(name, p) for p in config.EXCLUDE)
+    """Is it left out for its name, wherever it is? (What's OneNAS's own only at the top: system_here.)"""
+    return name in SYSTEM_DIRS or name.startswith(".onenas-") or any(fnmatch.fnmatch(name, p) for p in config.EXCLUDE)
 
 
 def system_top(name: str) -> bool:
@@ -42,9 +45,10 @@ def system_top(name: str) -> bool:
 
 
 def system_here(parent: str, name: str, volumes) -> bool:
-    """Is the folder `name` inside `parent` (relative to the files; "" is the top) the NAS's own? For the
+    """Is the folder `name` inside `parent` (relative to the files; "" is the top) the NAS's own, or OneNAS's? For the
     places that list folders from disk (Browse, the folders offered for filing), so they agree with scans."""
-    return name in SYSTEM_DIRS or (system_top(name) and (parent in ("", ".") or parent in volumes))
+    top = parent in ("", ".")
+    return name in SYSTEM_DIRS or (top and name in ALWAYS_SKIP) or (system_top(name) and (top or parent in volumes))
 
 
 def pseudo_mounts() -> frozenset[str]:
@@ -128,6 +132,9 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=()):
         dirnames[:] = [d for d in dirnames if not excluded(d) and not config.library_dir(d)]
         if dirpath == base or (os.path.dirname(dirpath) == base and os.path.basename(dirpath) in volumes):
             dirnames[:] = [d for d in dirnames if not system_top(d)]
+        if dirpath == base:                 # a file of such a name too: it's in the way of the Trash, or of the originals
+            dirnames[:] = [d for d in dirnames if d not in ALWAYS_SKIP]
+            filenames = [f for f in filenames if f not in ALWAYS_SKIP]
         if pseudo:
             dirnames[:] = [d for d in dirnames if os.path.join(dirpath, d) not in pseudo]
         for f in filenames:

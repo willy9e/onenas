@@ -338,9 +338,9 @@ def put_away(path: str) -> bool:
     from . import scanner, storage, versions
     with db.connect() as c:
         vols, again = {d["name"] for d in storage.configured(c)}, scanner.main_twice(c)
-    if _in(path, again):
+    if _in(path, [*again, *scanner.ALWAYS_SKIP]):       # those two at the top: a folder of that name further down is somebody's own
         return True
-    aside, above = scanner.ALWAYS_SKIP | scanner.SYSTEM_DIRS | {versions.DIR}, ""
+    aside, above = scanner.SYSTEM_DIRS | {versions.DIR}, ""
     for p in path.split("/"):
         here = posixpath.join(above, p)
         if scanner.excluded(p) or scanner.system_here(above, p, vols) or _in(here, [posixpath.join(above, a) for a in aside]):
