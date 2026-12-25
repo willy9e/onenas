@@ -25,9 +25,15 @@ mkdir -p "$OUT" "$ST"
 # what this service makes is its own alone (umask).
 put() { chmod 644 "$ST/$1.tmp" 2>/dev/null; mv "$ST/$1.tmp" "$ST/$1"; }
 
+# A message, as it can stand in those files. What Postgres says can have tabs in it ("Is the server running on that
+# host?" comes after one, and so does each part of a line that couldn't be read back), and only its end is told, which
+# can begin with half a letter of a file's name. With either in it the pages couldn't read the file, and said nothing
+# of a backup, a check or a restore that had failed.
+plain() ( export LC_ALL=C; printf '%s' "$1" | tr -d '"\\' | tr '[:cntrl:]' ' ' | cut -c1-300 | iconv -c -f UTF-8 -t UTF-8 2>/dev/null )
+
 status() {  # status STATE MESSAGE [FILE] [BYTES]
   printf '{"state":"%s","message":"%s","file":"%s","bytes":%s,"at":"%s"}\n' \
-    "$1" "$(printf '%s' "$2" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)" "${3:-}" "${4:-0}" \
+    "$1" "$(plain "$2")" "${3:-}" "${4:-0}" \
     "$(date -u +%FT%TZ)" > "$ST/backup-status.json.tmp" && put backup-status.json
 }
 
@@ -60,7 +66,7 @@ run_backup() {
 
 vstatus() {  # vstatus OK MESSAGE FILE ITEMS
   printf '{"ok":%s,"message":"%s","file":"%s","items":%s,"at":"%s"}\n' "$1" \
-    "$(printf '%s' "$2" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)" "${3:-}" "${4:-0}" "$(date -u +%FT%TZ)" \
+    "$(plain "$2")" "${3:-}" "${4:-0}" "$(date -u +%FT%TZ)" \
     > "$ST/backup-verify.json.tmp" && put backup-verify.json
 }
 
@@ -87,7 +93,7 @@ verify() {
 
 rstatus() {  # rstatus STATE MESSAGE [ITEMS]
   printf '{"state":"%s","message":"%s","items":%s,"at":"%s"}\n' "$1" \
-    "$(printf '%s' "$2" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)" "${3:-0}" "$(date -u +%FT%TZ)" \
+    "$(plain "$2")" "${3:-0}" "$(date -u +%FT%TZ)" \
     > "$ST/restore-status.json.tmp" && put restore-status.json
 }
 

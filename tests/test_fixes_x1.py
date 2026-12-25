@@ -342,6 +342,32 @@ def test_with_puid_the_backups_belong_to_the_user_that_onenas_runs_as(tmp_path):
     assert (told["PUID"], told["PGID"]) == ("${PUID:-}", "${PGID:-}")
 
 
+def test_why_it_failed_can_be_read_whatever_postgres_said(tmp_path, monkeypatch):
+    """There was a tab in it, or its end began in the middle of a letter. The pages couldn't read the file then, and
+    said nothing of a backup, a check (which sends an alert) or a restore that had failed."""
+    from onenas import backups, movein
+    st, out, says = tmp_path / "st", tmp_path / "out", tmp_path / "says"
+    monkeypatch.setattr(backups, "STATE_DIR", str(st))
+    env = _env(tmp_path, PGDATABASE="onenas_x1")
+    for tool in ("pg_dump", "createdb", "dropdb", "psql"):
+        (tmp_path / "bin" / tool).write_text(f"#!/bin/sh\ncat {says} >&2\nexit 1\n")
+        (tmp_path / "bin" / tool).chmod(0o755)
+    for d in (st, out):
+        d.mkdir()
+    (out / "onenas-2026-01-01_0300.dump").write_text("x")
+    tab = 'error: connection to server at "db" (172.20.0.2), port 5432 failed: Connection refused\n\tIs the server running on that host?\n'
+    half = 'ERROR:  could not create unique index "items_path_key"\nDETAIL:  Key (path)=(Fotos/%s/a.jpg) is duplicated.\n' % ("ö" * 95)
+    assert half.encode()[-200] & 0xC0 == 0x80                   # the last 200 of it are told, and there they begin with half an ö
+    for text, told in ((tab, "Connection refused  Is the server running on that host?"), (half, "öö/a.jpg) is duplicated.")):
+        says.write_text(text, encoding="utf-8")
+        for ask in ("backup-request", "verify-request", "restore-request"):
+            (st / ask).write_text("onenas-2026-01-01_0300.dump")
+        subprocess.run(["sh", SCRIPT], env=env, check=True, capture_output=True, timeout=30)
+        now = backups.info()
+        for said, key, how in ((now["status"], "state", "failed"), (now["verify"], "ok", False), (movein.status(), "state", "failed")):
+            assert said and said[key] == how and told in said["message"], (key, said)
+
+
 def test_a_backup_cut_short_leaves_nothing_in_the_backup_folder(tmp_path):
     """The power goes while the database is written out: what there was of it, up to a whole backup's size, stayed for good."""
     out = tmp_path / "out"
