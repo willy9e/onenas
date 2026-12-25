@@ -206,13 +206,19 @@ def restore_version(conn, item_id: int, vid: int) -> str:
 def _set_aside(tmp: str, store: str) -> str:
     """The copy that restore_version couldn't finish doesn't stay in the person's folder, where its hidden
     name would keep it out of sight for good: it goes to the store, as one of the unfinished copies that
-    collect() clears there. "" when nothing is left in the folder, or its name when it can't go there: the
-    store is on another drive, or in another of the NAS's shares."""
+    collect() clears there. When it can't go there (the store is on another drive, or in another of the
+    NAS's shares) it's removed: it's OneNAS's own, made a moment ago, and nobody's file. "" when nothing is
+    left in the folder, or its name when it can't be removed either."""
     if not tmp or not os.path.exists(tmp):
         return ""
     name = os.path.basename(tmp)
     try:
         os.rename(tmp, os.path.join(store, name.replace(".onenas-", ".tmp-", 1)))
+        return ""
+    except OSError:
+        pass
+    try:
+        os.unlink(tmp)
     except OSError:
         return name
     return ""

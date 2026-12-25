@@ -273,7 +273,7 @@ def test_a_version_that_cant_be_put_back_says_why_and_the_file_is_as_it_was(cl, 
         for n in left:
             os.utime(os.path.join(store, n), (time.time() - 7200, time.time() - 7200))
         assert versions.collect(c) == 2 and unfinished() == []
-    # a file on another drive than the store: the answer is the same, and the log says what was left beside it
+    # a file on another drive than the store: the answer is the same, and what was written beside it is removed again
     real_rename = os.rename
 
     def rename(src, dst, **k):
@@ -285,7 +285,7 @@ def test_a_version_that_cant_be_put_back_says_why_and_the_file_is_as_it_was(cl, 
     r = put_back()
     monkeypatch.undo()
     assert r.status_code == 500 and r.json()["detail"].endswith("No space left on device. The file is as it was.")
-    assert open(_full("S4a/Papers/lease.txt"), "rb").read() == b"the lease as it is now" and len(os.listdir(_full("S4a/Papers"))) == 2
+    assert open(_full("S4a/Papers/lease.txt"), "rb").read() == b"the lease as it is now" and os.listdir(_full("S4a/Papers")) == ["lease.txt"]
     # with room again it goes back, and what the file held is kept as a version
     assert put_back().json()["ok"] and open(_full("S4a/Papers/lease.txt"), "rb").read() == b"the first lease"
     assert len(cl.get(f"/api/items/{doc}/versions").json()) == 2

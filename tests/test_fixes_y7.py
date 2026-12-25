@@ -1118,3 +1118,66 @@ def test_photos_reads_on_only_so_far_for_one_page(cl, monkeypatch):
     assert r["items"] == [] and r["next"] == 11                 # 240 rows, then 480 and 480 more: ten pages of 120
     names = [n for page in _pages(cl) for n in page]
     assert len(names) == 1500 == len(set(names)) and not [n for n in names if n.endswith(".MOV")]
+
+
+# ---------------------------------------------------------------- earlier versions: one that can't be put back
+def _a_version(cl, rel="Papers/lease.txt", first=b"the first lease", now=b"the lease as it is now"):
+    """A document with one earlier version kept, changed since. Its id, and a call that puts the version back."""
+    from onenas import db, versions
+    doc = _file(rel, first, days=60)
+    with db.connect() as c:
+        assert versions.run_batch(c) == 1
+    vid = cl.get(f"/api/items/{doc}/versions").json()[0]["id"]
+    _write(rel, now)
+    return doc, lambda: cl.post(f"/api/items/{doc}/versions/{vid}/restore")
+
+
+def _store_on_another_drive(monkeypatch, cant_remove=False):
+    """The copy that's moved over the file finds no room, and the store of earlier versions is on another drive than the
+    file, so what was written can't be moved there either."""
+    real_replace, real_rename, real_unlink = os.replace, os.rename, os.unlink
+    ours = lambda p: os.path.basename(str(p)).startswith(".onenas-restore-")
+
+    def replace(src, dst, **k):
+        if ours(src):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_replace(src, dst, **k)
+
+    def rename(src, dst, **k):
+        if ours(src):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_rename(src, dst, **k)
+
+    def unlink(p, **k):
+        if cant_remove and ours(p):
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        return real_unlink(p, **k)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+def test_nothing_is_left_beside_a_file_whose_version_couldnt_be_put_back(cl, monkeypatch, caplog):
+    """The copy written beside the file went to the store of earlier versions when putting it in place failed. With that
+    store on another drive or share it couldn't, and stayed in the folder under a hidden name that only the log told."""
+    doc, put_back = _a_version(cl)
+    _write("Papers/.onenas-restore-notes.txt", b"a person's own file, whatever it's called")
+    with monkeypatch.context() as m:
+        _store_on_another_drive(m)
+        r = put_back()
+    assert r.status_code == 500 and r.json()["detail"] == "Couldn't put that version back: No space left on device. The file is as it was."
+    assert sorted(os.listdir(_full("Papers"))) == [".onenas-restore-notes.txt", "lease.txt"]      # OneNAS's own unfinished copy, and nothing else
+    assert _read("Papers/lease.txt") == b"the lease as it is now" and "still beside it" not in caplog.text
+    # the file as it was then is kept as a version all the same, and with room again the first one goes back
+    assert len(cl.get(f"/api/items/{doc}/versions").json()) == 2
+    assert put_back().json()["ok"] and _read("Papers/lease.txt") == b"the first lease"
+
+
+def test_a_copy_that_cant_be_removed_either_is_named_in_the_log(cl, monkeypatch, caplog):
+    doc, put_back = _a_version(cl)
+    with monkeypatch.context() as m, caplog.at_level("WARNING", logger="onenas.versions"):
+        _store_on_another_drive(m, cant_remove=True)
+        r = put_back()
+    assert r.status_code == 500 and r.json()["detail"].endswith("The file is as it was.") and _read("Papers/lease.txt") == b"the lease as it is now"
+    left = [n for n in os.listdir(_full("Papers")) if n != "lease.txt"]
+    assert len(left) == 1 and left[0].startswith(".onenas-restore-") and f"still beside it: {left[0]}" in caplog.text and doc
