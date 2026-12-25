@@ -841,3 +841,96 @@ def test_a_document_edited_in_the_browser_stays_whose_it_was(cl, monkeypatch, tm
         with pytest.raises(OSError):
             docedit.save_bytes(c, doc, b"third")
     assert _names("In") == ["letter.docx"] and _read("In/letter.docx") == b"second"
+
+
+# ---------------------------------------------------------------- a slow disk, and everybody else
+def test_a_slow_disk_holds_up_the_upload_and_nobody_else(cl, monkeypatch):
+    """What's sent in Browse was written by the one loop that answers everybody. Each time the disk couldn't keep up,
+    every page, every photo and the film somebody was watching waited along."""
+    import asyncio
+    import httpx2 as httpx              # what the test client itself is made of
+    from onenas import api
+    stuck, answered, waited = threading.Event(), threading.Event(), []
+
+    class Slow(io.FileIO):              # a disk that takes its time: until somebody else has got their page
+        def write(self, b):
+            stuck.set()
+            waited.append(answered.wait(3))
+            return super().write(b)
+    monkeypatch.setattr(os, "fdopen", lambda fd, mode: Slow(fd, mode))
+
+    async def both():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://testserver", cookies=cl.cookies) as c:
+            sent = asyncio.create_task(c.post("/api/fs/upload", params={"path": "In", "name": "film.mp4"}, content=b"x" * 3000))
+            while not stuck.is_set():
+                await asyncio.sleep(.01)
+            page = await c.get("/api/stats")
+            answered.set()
+            return page, await sent
+    page, sent = asyncio.run(both())
+    assert waited and all(waited) and page.status_code == 200
+    assert sent.json()["path"] == "In/film.mp4" and sent.json()["bytes"] == os.path.getsize(_full("In/film.mp4")) == 3000
+
+
+def _on_the_loop():
+    """Whether it's the loop that answers everybody that gets here, or a thread beside it."""
+    import asyncio
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _stops_half_way(method, path, query, **headers):
+    """A file whose sender goes away in the middle of it: the page is closed, the phone is out of range."""
+    import asyncio
+    from starlette.requests import ClientDisconnect
+    from onenas import api
+    said = [{"type": "http.request", "body": b"half of it", "more_body": True}, {"type": "http.disconnect"}]
+
+    async def receive():
+        return said.pop(0)
+
+    async def send(msg):
+        pass                            # nobody is there to hear it
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(api.app({"type": "http", "method": method, "path": path, "query_string": query, "client": ("testclient", 1), "server": ("testserver", 80),
+                             "scheme": "http", "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]}, receive, send))
+
+
+@pytest.mark.parametrize("way", ["Browse", "an upload link", "a phone", "a scan"])
+def test_nothing_of_what_comes_in_is_done_by_the_loop_itself(cl, monkeypatch, tmp_path_factory, way):
+    """Nor may the loop do the rest that waits for the disk or the database (the temporary file, the name, the index, the
+    activity log), or look for the corners of a page in a photo, which takes the NAS a while."""
+    from onenas import activity, auth, capture, db, files, organize, scanner
+    link, key = _link(cl), _phone(cl)
+    send = {"Browse": lambda: cl.post("/api/fs/upload", params={"path": "In", "name": "a.txt"}, content=b"mine"),
+            "an upload link": lambda: _anon().put(link, params={"name": "a.txt"}, content=b"mine"),
+            "a phone": lambda: _anon().post("/api/send", params={"name": "a.txt"}, content=b"mine", headers=key),
+            "a scan": lambda: _page(cl, monkeypatch, tmp_path_factory)}[way]
+    steps = [(capture, "find_page")] if way == "a scan" else [
+        (files, "_into" if way != "Browse" else "_fits"), (files.tempfile, "mkstemp"), (organize, "match_owner"), (organize, "place"),
+        (scanner, "index_one"), (activity, "log"), (db, "connect")]
+    seen = {}
+
+    def noted(where, name):
+        real = getattr(where, name)
+
+        def call(*a, **k):
+            seen[name] = seen.get(name, False) or _on_the_loop()
+            return real(*a, **k)
+        monkeypatch.setattr(where, name, call)
+    for step in steps:
+        noted(*step)
+    r = send()
+    assert way == "a scan" or r.status_code == 200, r.text
+    assert seen == {name: False for _, name in steps}
+    if way == "a scan":
+        return
+    assert _names("In") == ["a.txt"] and _read("In/a.txt") == b"mine"
+    # what stops half way goes again, off the loop too: a big one can take the disk a while
+    noted(os, "unlink")
+    _stops_half_way(*{"Browse": ("POST", "/api/fs/upload", b"path=In&name=b.txt"), "an upload link": ("PUT", link, b"name=b.txt"),
+                      "a phone": ("POST", "/api/send", b"name=b.txt")}[way], Cookie=f"{auth.COOKIE}={cl.cookies[auth.COOKIE]}", **key)
+    assert seen["unlink"] is False and _names("In") == ["a.txt"]

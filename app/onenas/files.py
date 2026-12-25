@@ -350,50 +350,60 @@ def to_trash(request: Request, body: dict = Body(...)):
 async def upload(request: Request, path: str = Query("", max_length=4000), name: str = Query(..., max_length=200)):
     """The file is the request body. Never overwrites: a name that's taken gets (2), (3)…
     Answers where it is now and its id (schemas.Uploaded)."""
-    rel, full = _abs(path)
-    fname = _name(name)
-    _not_ours(posixpath.join(rel, fname))
-    with db.connect() as c:
-        _guard(c, posixpath.join(rel, fname))
-    if not os.path.isdir(full):
-        raise HTTPException(400, "Upload into an existing folder")
-    _fits(full, fname)          # said now, not after all of the file has been sent
+    # What waits for the disk or the database is done on a thread. This runs on the one loop that answers
+    # everybody: every page, every photo and the film somebody is watching would wait along.
+    from starlette.concurrency import run_in_threadpool as pool
+
+    def begin():
+        rel, full = _abs(path)
+        fname = _name(name)
+        _not_ours(posixpath.join(rel, fname))
+        with db.connect() as c:
+            _guard(c, posixpath.join(rel, fname))
+        if not os.path.isdir(full):
+            raise HTTPException(400, "Upload into an existing folder")
+        _fits(full, fname)          # said now, not after all of the file has been sent
+        return full, fname
+    full, fname = await pool(begin)
     size = 0
     with _disk():
         # The folder is held open: should it be renamed while the file comes in, the temporary file is still found
         # in it and goes again. (O_PATH, where there is one, also opens a folder that can't be listed.)
-        folder, tmp = os.open(full, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY)), ""
+        folder, tmp = await pool(os.open, full, os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY)), ""
         try:
-            fd, tmp = tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
+            fd, tmp = await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
             with os.fdopen(fd, "wb") as out:
                 async for chunk in request.stream():
                     size += len(chunk)
                     if size > MAX_UPLOAD:
                         raise HTTPException(413, "That file is bigger than 20 GB")
-                    out.write(chunk)
+                    await pool(out.write, chunk)
+                await pool(out.flush)
             # The temporary file was made for the user OneNAS runs as and nobody else. It gets its folder's owner
             # and permissions, so it opens over the NAS's own file sharing and in other apps too.
-            from . import intake
-            intake.match_owner(tmp, full)
-            dest = organize.place(tmp, os.path.join(full, fname))
+            await pool(organize.match_owner, tmp, full)
+            dest = await pool(organize.place, tmp, os.path.join(full, fname))
         except BaseException:
             if tmp:
                 with contextlib.suppress(OSError):
-                    os.unlink(os.path.basename(tmp), dir_fd=folder)
+                    await pool(os.unlink, os.path.basename(tmp), dir_fd=folder)
             raise
         finally:
             os.close(folder)
-    out_rel = os.path.relpath(dest, _root())
-    with db.connect() as c:
-        # In the index straight away, not at the end of the next scan of everything: the file shows in its
-        # folder, and the answer says which file it became, so it can be renamed, moved or shared at once.
-        iid = scanner.index_one(c, out_rel) if _scans_keep(c, out_rel) else None
-        if iid is not None:
-            # What changed hears of new files from scans, and no scan will meet this one as new
-            c.execute("INSERT INTO file_events (kind, path, size) VALUES ('added', %s, %s)", (out_rel, size))
-    tasks.wake()                # the wake every change gives came before the file had arrived
-    activity.log("move", f"Uploaded {out_rel}", request, dedupe=60)
-    return {"path": out_rel, "bytes": size, "id": iid}
+
+    def finish():
+        out_rel = os.path.relpath(dest, _root())
+        with db.connect() as c:
+            # In the index straight away, not at the end of the next scan of everything: the file shows in its
+            # folder, and the answer says which file it became, so it can be renamed, moved or shared at once.
+            iid = scanner.index_one(c, out_rel) if _scans_keep(c, out_rel) else None
+            if iid is not None:
+                # What changed hears of new files from scans, and no scan will meet this one as new
+                c.execute("INSERT INTO file_events (kind, path, size) VALUES ('added', %s, %s)", (out_rel, size))
+        tasks.wake()                # the wake every change gives came before the file had arrived
+        activity.log("move", f"Uploaded {out_rel}", request, dedupe=60)
+        return {"path": out_rel, "bytes": size, "id": iid}
+    return await pool(finish)
 
 
 # ---------------------------------------------------------------- the Trash

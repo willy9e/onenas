@@ -162,7 +162,7 @@ async def receive(token: str, request: Request, name: str = Query(..., max_lengt
         fname = files._name(name)
         if int(request.headers.get("content-length") or 0) > room:
             raise HTTPException(413, "That's more than this link has room for")
-        size, (fd, tmp) = 0, tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
+        size, (fd, tmp) = 0, await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
         try:
             with os.fdopen(fd, "wb") as out:
                 async for chunk in request.stream():
@@ -170,6 +170,7 @@ async def receive(token: str, request: Request, name: str = Query(..., max_lengt
                     if size > room:
                         raise HTTPException(413, "That's more than this link has room for")
                     await pool(out.write, chunk)
+                await pool(out.flush)
             def finish():
                 with db.connect() as c:
                     # counted before it's put in place, in one step, so uploads side by side can't go over the limit
@@ -186,13 +187,13 @@ async def receive(token: str, request: Request, name: str = Query(..., max_lengt
             rel = await pool(finish)
         except BaseException:
             try:
-                os.unlink(tmp)
+                await pool(os.unlink, tmp)
             except OSError:
                 pass
             raise
     finally:
         _slots.release()
-    activity.log("move", f"Received {rel} through an upload link", request, dedupe=60, who=who.strip() or "(upload link)")
+    await pool(activity.log, "move", f"Received {rel} through an upload link", request, dedupe=60, who=who.strip() or "(upload link)")
     return {"ok": True, "bytes": size}
 
 

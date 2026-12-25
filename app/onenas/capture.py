@@ -116,14 +116,19 @@ def clean(img):
 @router.post("/api/capture/page")
 async def add_page(request: Request):
     """The photo as the request body (image/jpeg, png or heic). Returns where the paper is."""
-    import cv2
-    import numpy as np
-    from PIL import Image, ImageOps
+    from starlette.concurrency import run_in_threadpool as pool
     body = await request.body()
     if not body:
         raise HTTPException(400, "No photo came through")
     if len(body) > MAX_UPLOAD:
         raise HTTPException(413, "That photo is too big (30 MB at most)")
+    return await pool(_keep_page, body)     # on a thread: it takes a NAS a second or two, and everybody else would wait along
+
+
+def _keep_page(body):
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageOps
     try:
         try:
             import pillow_heif

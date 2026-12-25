@@ -254,7 +254,7 @@ async def send(request: Request, name: str = ""):
         end = m.group() if (m := re.search(r"\.[A-Za-z0-9]{1,12}$", base)) else ""       # .webarchive too, which is how Safari shares a page
         base = organize.cut(base.removesuffix(end)[:180], most - 20).rstrip(" .") + end         # an ending that's only found below still fits
     fname = files._name(base)
-    size, head, (fd, tmp) = 0, b"", tempfile.mkstemp(dir=full, prefix=".onenas-upload-")
+    size, head, (fd, tmp) = 0, b"", await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")
     whole, placed = hashlib.sha256(), False     # a hash of every byte; whether the temporary file became the stored one
     try:
         with os.fdopen(fd, "wb") as out:
@@ -268,6 +268,7 @@ async def send(request: Request, name: str = ""):
                 if len(head) < 16:              # the first bytes can come a few at a time
                     head += chunk[:16 - len(head)]
                 await pool(put, chunk)
+            await pool(out.flush)
         if not size:
             raise HTTPException(400, "Nothing was sent. In the Shortcut, check that the form's file field has the Repeat Item in it.")
         if not said and bare and (end := _ending(head)):
@@ -296,9 +297,9 @@ async def send(request: Request, name: str = ""):
     finally:
         if not placed:                          # refused, cut off, or here already: the temporary file goes
             try:
-                os.unlink(tmp)
+                await pool(os.unlink, tmp)
             except OSError:
                 pass
     if not again:
-        activity.log("move", f"Received {rel} from {d['name']}", request, dedupe=60, who=d["name"])
+        await pool(activity.log, "move", f"Received {rel} from {d['name']}", request, dedupe=60, who=d["name"])
     return {"ok": True, "message": f"Saved to {d['folder']}", "name": os.path.basename(rel)}
