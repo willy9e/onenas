@@ -692,3 +692,30 @@ def test_a_photo_that_cant_be_put_in_its_month_stays_as_it_was_and_goes_there_ne
     monkeypatch.setattr(organize, "_move", real)
     st = _run(c, parts)
     assert st["dated"] == 1 and _tree("Photos") == [f"{g}/2019/07/IMG_1.jpg"], (st, _tree("Photos"))
+
+
+def test_a_file_that_has_gone_since_the_last_scan_is_imported_again(imp):
+    """Who took away what an import had brought, to start over, was told that it was all "already on the NAS": the list was as
+    old as the last scan. And the page says to delete the exports then."""
+    import shutil
+    c, drive, only = imp, "Imports/Google Drive", "the only one " * 1000
+    src = _pack("takeout-20261201T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": _jpeg(), f"{YEAR}/IMG_1.jpg.json": _record(), "Takeout/Google Photos/Trip/IMG_1.jpg": _jpeg(),
+                                                     "Takeout/Drive/gone.txt": only, "Takeout/Drive/changed.txt": "as it was in 2019", "Takeout/Drive/saved.txt": "s"}, AT)
+    there = [f"{drive}/changed.txt", f"{drive}/gone.txt", f"{drive}/saved.txt", "Photos/Imported/Google/2019/07/IMG_1.jpg"]
+    _run(c, [src])
+    _put("Papers/copy.txt", only)
+    _read()
+    _damage("Papers/copy.txt")              # so that one is no copy to count on
+    assert _tree("Imports", "Photos") == there, _tree("Imports", "Photos")
+    shutil.rmtree(os.path.join(NAS, "Photos/Imported"))
+    os.unlink(os.path.join(NAS, f"{drive}/gone.txt"))
+    _put(f"{drive}/changed.txt", "as it is today ..")                       # just as long, and another date
+    os.utime(os.path.join(NAS, f"{drive}/saved.txt"))                        # and one with only another date is still the same file
+    st = _run(c, [src])
+    assert st["state"] == "done" and _tree("Imports", "Photos") == sorted([*there, f"{drive}/changed (2).txt"]), (st["message"], _tree("Imports", "Photos"))
+    assert (st["imported"], st["duplicates"]) == (3, 2) and _date(there[3]) == AT.timestamp(), st      # the album's copy of the photo is here by then
+    for name, text in {"gone": only, "changed": "as it is today ..", "changed (2)": "as it was in 2019"}.items():
+        with open(os.path.join(NAS, f"{drive}/{name}.txt")) as f:
+            assert f.read() == text, name
+    st = _run(c, [src])                     # and nothing twice
+    assert (st["imported"], st["duplicates"]) == (0, 5), st

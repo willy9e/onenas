@@ -576,14 +576,21 @@ def _present(conn, unpacked: list[str]) -> set[str]:
     return {r["hash"] for r in conn.execute(f"SELECT hash FROM items WHERE hash IS NOT NULL AND {NOT_IN_EXPORT}{undamaged()}", (unpacked,))}
 
 
-def _on_nas(conn, tmp: str, h: str, unpacked: list[str], brought: list[str]) -> bool:
-    """Is a file of over 64 MB (unpacked as tmp) really one of those on the NAS that have its checksum? Such a file's
-    checksum is of its size and of three pieces of it, the start, the middle and the end (extract.file_hash), and two
-    images of one memory card or disk, taken a year apart, can have all of those in common. The second one was
-    "already on the NAS", and who deleted the export after that had lost it. So they're compared all the way through:
-    with what this import has brought so far (brought), which no scan has found yet, and with what was here before."""
-    rows = conn.execute(f"SELECT path FROM items WHERE hash = %s AND {NOT_IN_EXPORT}", (h, unpacked)).fetchall()
-    return any(_alike(tmp, p) for p in (*brought, *(os.path.join(config.DATA_ROOT, r["path"]) for r in rows)))
+def _on_nas(conn, tmp: str, h: str, unpacked: list[str], large: bool, brought: list[str]) -> bool:
+    """Is a file of an export (unpacked as tmp) really on the NAS, when the list has one with its checksum (_present)?
+
+    The list is as old as the last scan. Who took away what an import had brought, to start over, and imported again
+    within the hour was told that all of it was "already on the NAS", and who deleted the export after that had lost
+    it. So one of those files has to be there still, as OneNAS last saw it (on_disk) or with the same in it.
+
+    For a file of over 64 MB (large) that's not enough. Its checksum is of its size and of three pieces of it, the start,
+    the middle and the end (extract.file_hash), and two images of one memory card or disk, taken a year apart, can have
+    all of those in common: the second one was "already on the NAS" too. So those are compared all the way through, with
+    what was here before and with what this import has brought so far (brought), which no scan has found yet."""
+    from .routes.duplicates import on_disk, undamaged
+    rows = conn.execute(f"SELECT path, size, mtime FROM items WHERE hash = %s AND {NOT_IN_EXPORT}{undamaged()}", (h, unpacked)).fetchall()
+    return (not large and any(on_disk(r) for r in rows)
+            or any(_alike(tmp, p) for p in (*brought, *(os.path.join(config.DATA_ROOT, r["path"]) for r in rows))))
 
 
 def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp: str, size: int, h: str, batch: str) -> tuple[str, str] | None:
@@ -674,7 +681,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     unpacked += [ARCHIVE.sub("", s) for s in sources if re.match(EXPORT, posixpath.basename(s).lower())]
     unpacked = [s for s in unpacked if not FILLED.match(f"{s}/") and not any(d.startswith(f"{s}/") for d in INTO)]
     have = _present(conn, unpacked)
-    big: dict[str, list[str]] = {}      # where the files of over 64 MB that this import brought are, by their checksum
+    sure: set[str] = set()              # what's on the NAS for certain: this import brought it, or looked
+    big: dict[str, list[str]] = {}      # but a file of over 64 MB is known by three pieces of it only: where the ones it brought are, by their checksum
     folders: set[str] = set()
     left_out = stay = redated = 0
     dateless: dict[str, int] = {}       # how many photos of an export went by the archive's date, for want of any other
@@ -789,8 +797,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             shutil.copyfileobj(fi, fo, 1 << 20)
                         size = os.path.getsize(tmp)
                         h = extract.file_hash(tmp, size)
-                        large = size > extract.FULL_HASH_LIMIT       # known by three pieces of it: is it the one that's here?
-                        elsewhere = h in have and (not large or _on_nas(conn, tmp, h, unpacked, big.get(h, [])))
+                        large = size > extract.FULL_HASH_LIMIT
+                        elsewhere = h in sure or h in have and _on_nas(conn, tmp, h, unpacked, large, big.get(h, []))
                         # Apple's list in another part has only names, which come round again: the date in the photo goes before it
                         listed = _photo_date(others, posixpath.basename(e.path)) if kind == "icloud" and undated else None
                         if media and not when and (not elsewhere or listed or stem in live):
@@ -838,7 +846,9 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             st["imported"] += 1
                             st["bytes"] += e.size
                             folders.add(dest_rel.split("/")[0] + "/" + dest_rel.split("/")[1] if "/" in dest_rel else dest_rel)
-                        if large and not elsewhere:
+                        if not large:
+                            sure.add(h)
+                        elif not elsewhere:
                             big.setdefault(h, []).append(dest)
                     except Exception as ex:
                         if tmp and os.path.exists(tmp):
