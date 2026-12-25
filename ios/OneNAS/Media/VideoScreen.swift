@@ -53,6 +53,8 @@ struct VideoScreen: View {
     @State private var foot: CGFloat = 0
     /// Where the fold runs down the screen of a half-open iPhone.
     @State private var fold: ClosedRange<CGFloat>?
+    /// Where it runs across it, with the iPhone turned.
+    @State private var foldAcross: ClosedRange<CGFloat>?
 
     var body: some View {
         ZStack {
@@ -309,10 +311,13 @@ struct VideoScreen: View {
             }
         }
         // In the middle of the picture, which is drawn across the whole screen. On a half-open iPhone
-        // that's the fold, where a button is hard to press: then in the middle of the half before it.
+        // that's the fold, where a button is hard to press: then in the middle of the half before it, or
+        // of the lower half, which is the one that lies on a table, when the fold runs across.
         .frame(maxWidth: fold?.lowerBound ?? .infinity, maxHeight: .infinity)
+        .padding(.top, foldAcross?.upperBound ?? 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: ClosedRange<CGFloat>?.self) { $0.fold } action: { fold = $0 }
+        .onGeometryChange(for: ClosedRange<CGFloat>?.self) { $0.foldAcross } action: { foldAcross = $0 }
         .ignoresSafeArea()
     }
 

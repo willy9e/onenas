@@ -92,6 +92,19 @@ final class LayoutFixTests: XCTestCase {
         XCTAssertEqual(lanes(928, 460...470).count, 3)
     }
 
+    /// The fold runs down the screen, or across it once the iPhone is turned: never both.
+    func testTheFoldRunsOneWay() {
+        let wide = CGSize(width: 930, height: 650), tall = CGSize(width: 650, height: 930)
+        let down = CGRect(x: 455, y: 0, width: 20, height: 650), across = CGRect(x: 0, y: 455, width: 650, height: 20)
+        XCTAssertEqual(Fold.down(down, in: wide), 455...475)
+        XCTAssertNil(Fold.across(down, in: wide))
+        XCTAssertEqual(Fold.across(across, in: tall), 455...475)
+        XCTAssertNil(Fold.down(across, in: tall))
+        // A view that's all on one side of it has no use for it
+        XCTAssertNil(Fold.down(CGRect(x: -20, y: 0, width: 20, height: 650), in: wide))
+        XCTAssertNil(Fold.across(CGRect(x: 0, y: 930, width: 650, height: 20), in: tall))
+    }
+
     /// A film's page has its buttons beside the cover where there's room, and under it on a phone.
     func testATitlesButtonsStandBesideItsCoverOnAWideScreen() {
         XCTAssertFalse(LibraryOneView.isWide(0))

@@ -499,11 +499,28 @@ struct FoldedCards<Content: View>: View {
 extension GeometryProxy {
     /// Where the fold runs down through the view, while the iPhone is held half open. Nil when it lies
     /// flat, when the fold is elsewhere, and on every iPhone without one: iOS says where it is.
-    var fold: ClosedRange<CGFloat>? {
-        guard #available(iOS 27.1, *),
-              let place = reservedRegions(kind: .division).first(where: \.isActive)?.frame,
-              place.height > place.width, place.minX > 0, place.maxX < size.width else { return nil }
+    var fold: ClosedRange<CGFloat>? { division.flatMap { Fold.down($0, in: size) } }
+
+    /// Where it runs across the view from side to side, with the iPhone turned.
+    var foldAcross: ClosedRange<CGFloat>? { division.flatMap { Fold.across($0, in: size) } }
+
+    private var division: CGRect? {
+        guard #available(iOS 27.1, *) else { return nil }
+        return reservedRegions(kind: .division).first(where: \.isActive)?.frame
+    }
+}
+
+/// Which way the fold that iOS tells of runs through a view, and from where to where. One that only
+/// touches the view's edge has nothing on both sides of it to keep apart.
+enum Fold {
+    nonisolated static func down(_ place: CGRect, in size: CGSize) -> ClosedRange<CGFloat>? {
+        guard place.height > place.width, place.minX > 0, place.maxX < size.width else { return nil }
         return place.minX...place.maxX
+    }
+
+    nonisolated static func across(_ place: CGRect, in size: CGSize) -> ClosedRange<CGFloat>? {
+        guard place.width > place.height, place.minY > 0, place.maxY < size.height else { return nil }
+        return place.minY...place.maxY
     }
 }
 
