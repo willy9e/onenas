@@ -187,22 +187,20 @@ drives_apply() {
           {type: "bind", source: .path, target: ("/data/" + .name), read_only: ($s == "worker")}]}})
           | from_entries)}' "$ST/drives.json" > "$ST/drives.compose.yml.tmp" \
     || { echo "The list of drives couldn't be read" > "$ST/drives-error"; return 0; }
-  none='{"services": {}}'; had=$(cat "$ST/drives.compose.yml" 2>/dev/null || echo "$none")
-  mv "$ST/drives.compose.yml.tmp" "$ST/drives.compose.yml"
-  if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; }) && drives_up; then
-    jq -r '.digest // ""' "$ST/drives.json" > "$ST/drives-applied"; rm -f "$ST/drives-error"
+  had=$(cat "$ST/drives.compose.yml" 2>/dev/null || echo '{"services": {}}')
+  mv "$ST/drives.compose.yml.tmp" "$ST/drives.compose.yml"; size=$(long "$ST/update.log")
+  if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; }) \
+      && start_up "" "$ST/update.log" docker compose up -d --no-deps web worker intake; then
+    [ -f "$ST/drives-error" ] || jq -r '.digest // ""' "$ST/drives.json" > "$ST/drives-applied"       # it's there when one of them had to be left out
     log "drives applied"
   else
-    tail -5 "$ST/update.log" > "$ST/drives-error"
+    since "$ST/update.log" "$size" | tail -5 > "$ST/drives-error"          # what was said the last time: start_up looks at the log each time it tries
     # A mount is refused when the new containers start, and by then the old ones are gone: no page would be left to
-    # say why. So OneNAS starts with the volumes it had. If one of those is refused too (a drive that was pulled
-    # out), it starts without any: they count as unplugged then, and stay on the list.
+    # say why. So when Docker doesn't say which volume it is, OneNAS starts with the ones it had. If that's refused too,
+    # it starts without them: they count as unplugged then, and stay on the list.
     log "going back to the volumes from before"
     printf '%s\n' "$had" > "$ST/drives.compose.yml"
-    drives_up && return 0
-    log "starting OneNAS without them"
-    printf '%s\n' "$none" > "$ST/drives.compose.yml"; rm -f "$ST/drives-applied"
-    drives_up || log "OneNAS couldn't be started"
+    start_up last "$ST/update.log" docker compose up -d --no-deps web worker intake || log "OneNAS couldn't be started"
   fi
 }
 

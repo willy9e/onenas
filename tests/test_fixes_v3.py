@@ -277,7 +277,7 @@ def test_onenas_goes_back_to_the_volumes_it_had_when_docker_refuses_a_choice(nas
     # one that it had is refused as well, pulled out say: then without any, and they all stay on the list
     assert _choose(nas, (T7, "T7"), (films, "Films")).status_code == 200
     updater(refused, about="@usb")
-    assert started() == [[T7, films], [T7], []] and now() == (True, refused)
+    assert started() == [[T7, films], [T7], [T7], []] and now() == (True, refused)       # (this Docker names the same one each time)
     assert _on_the_list(nas) == [(T7, "T7"), (films, "Films")]
     # and the list from before is something to apply again, not what OneNAS is running with
     assert _choose(nas, (T7, "T7")).status_code == 200

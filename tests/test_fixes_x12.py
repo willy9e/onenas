@@ -423,6 +423,21 @@ def test_onenas_starts_without_volumes_when_nothing_else_helps(volumes, nas):
     assert pending and error.endswith("Error response from daemon: invalid argument")
 
 
+def test_a_dead_volume_doesnt_keep_the_others_out_of_a_new_choice(volumes, nas):
+    """Docker refused the new list over T7, and then the one from before as well: OneNAS was started without any volume, and
+    again at each try, until T7 was taken off the list and its files forgotten."""
+    _mounted(T7, FILMS, SDD)
+    assert _choose(nas, (T7, "T7"), (FILMS, "Films"), (SDD, "Music")).status_code == 200
+    volumes.turn(DEAD=f'"{T7}"', SAYS=REFUSED)
+    st = nas.get("/api/storage").json()
+    assert _runs(volumes) == ["v1", FILMS, SDD] and (st["pending"], st["error"]) == (True, REFUSED)
+    assert [d["name"] for d in st["drives"]] == ["T7", "Films", "Music"]
+    assert _choose(nas, (T7, "T7"), (FILMS, "Films"), (SDD, "Music")).status_code == 200
+    volumes.turn()
+    st = nas.get("/api/storage").json()
+    assert _runs(volumes) == ["v1", T7, FILMS, SDD] and (st["pending"], st["error"]) == (False, None)
+
+
 def test_when_the_nas_comes_on_onenas_starts_too(volumes, nas):
     """Docker tries that once. When it refused a volume then, OneNAS stayed down until somebody started it by hand."""
     def comes_on(said=REFUSED):
