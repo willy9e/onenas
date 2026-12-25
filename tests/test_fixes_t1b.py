@@ -1,0 +1,94 @@
+"""Where what OneNAS keeps about the files in the Trash (test_fixes_t1.py) meets the newer rules for what may go
+there, and for where a thing goes when it comes back: each test here needs both."""
+import os
+import stat
+import threading
+from contextlib import contextmanager
+
+from test_fixes_t1 import cl, _at, _full, _kept, _known, _knows, _restore, _trash, _write  # noqa: F401 (cl is the fixture)
+
+OTHER = "Another-Strong-Pass-88"
+
+
+def _signin(cl, name):
+    """A second account, one that may change files, signed in."""
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    assert cl.post("/api/accounts", json={"name": name, "password": OTHER, "role": "editor"}).status_code == 200
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
+    return t
+
+
+def test_one_file_out_of_a_folder_in_the_trash_goes_back_where_it_was_as_it_was(cl):
+    """The folder has another name in the Trash than it had: "Box (2)", because there was a Box in there already. One
+    file taken out of it belongs into Box, not into a new folder called "Box (2)" (files._was_in). It's the file OneNAS
+    knew, with its mark, tags and albums (organize.follow, put_back), and the folders made for it are whose the one
+    around them is (organize.make_dirs)."""
+    _known("T1/Box/old.jpg")
+    _trash(cl, folders=["T1/Box"])
+    a, b = _known("T1/Box/a.jpg"), _known("T1/Box/Deep/b.jpg")
+    before = {i: _knows(i) for i in (a, b)}
+    _trash(cl, folders=["T1/Box"])
+    assert sorted(os.listdir(_full("_to_delete/T1"))) == ["Box", "Box (2)"] and not os.path.exists(_full("T1/Box"))
+    os.chmod(_full("T1"), 0o770)
+
+    assert _restore(cl, "_to_delete/T1/Box (2)/Deep/b.jpg") == ["T1/Box/Deep/b.jpg"]
+    assert _at("T1/Box/Deep/b.jpg") == b and _knows(b) == before[b]
+    assert _kept() == ["_to_delete/T1/Box (2)/a.jpg", "_to_delete/T1/Box/old.jpg"]
+    assert [stat.S_IMODE(os.stat(_full(f)).st_mode) for f in ("T1/Box", "T1/Box/Deep")] == [0o770, 0o770]
+    # the rest of the folder comes beside it, since its name is taken by now, and is known as well
+    assert _restore(cl, "_to_delete/T1/Box (2)") == ["T1/Box (2)"]
+    assert _at("T1/Box (2)/a.jpg") == a and _knows(a) == before[a] and _kept() == ["_to_delete/T1/Box/old.jpg"]
+
+
+def test_what_waited_for_its_turn_goes_where_it_was_itself(cl, monkeypatch):
+    """Two things can have the same place in the Trash, one after the other, and have come from different folders. While
+    one is being put back, the same is asked for once more, and waits for its turn. By then the first is out, and the
+    other one lies there: it goes back where that one was (the place is asked for in its turn, files.restore), and is
+    known as that one."""
+    from onenas import organize
+    _known("T1/Box/k.jpg")
+    _trash(cl, folders=["T1/Box"])                          # Box is one thing in there, and nothing more goes into it
+    a, c = _known("T1/Box/a.jpg"), _known("T1/Box (2)/a.jpg")
+    before = {i: _knows(i) for i in (a, c)}
+    _trash(cl, a)
+    assert _kept() == ["_to_delete/T1/Box (2)/a.jpg", "_to_delete/T1/Box/k.jpg"]         # beside it, then
+    turn, went = organize.on_its_way, []
+
+    @contextmanager
+    def later(rel, to=None, folder=False):
+        if not went:                                        # as if it had waited for these two, which went first
+            went.append(1)
+            assert _restore(cl, "_to_delete/T1/Box (2)/a.jpg") == ["T1/Box/a.jpg"]
+            _trash(cl, c)                                   # from the folder that's really called Box (2)
+            assert _kept() == ["_to_delete/T1/Box (2)/a.jpg", "_to_delete/T1/Box/k.jpg"]
+        with turn(rel, to, folder) as place:
+            yield place
+    monkeypatch.setattr(organize, "on_its_way", later)
+    assert _restore(cl, "_to_delete/T1/Box (2)/a.jpg") == ["T1/Box (2)/a.jpg"]
+    assert _at("T1/Box/a.jpg") == a and _at("T1/Box (2)/a.jpg") == c and {i: _knows(i) for i in (a, c)} == before
+    assert _kept() == ["_to_delete/T1/Box/k.jpg"]
+
+
+def test_everybodys_private_folders_dont_go_to_the_trash_after_a_wait_either(cl):
+    """Only the owner may delete the folder all private ones are in, also when it's asked for through a link
+    (files._whole). That's looked at before the folder waits for its turn, at the moment the path is followed to the
+    folder that will go. Looked at after the wait, a link that led somewhere harmless by then let Users go."""
+    from onenas import organize
+    ed = _signin(cl, "Ed")
+    _write("Users/Ann/Diary/may.txt"), _write("T1/Stuff/x.txt")
+    os.symlink("../Users", _full("T1/People"))
+    said = []
+    ask = threading.Thread(target=lambda: said.append(ed.post("/api/fs/trash", json={"folders": ["T1/People"]}).json()), daemon=True)
+    with organize.on_its_way("T1/People"):                  # something else is on its way there
+        ask.start()
+        ask.join(1)
+        os.unlink(_full("T1/People"))
+        os.symlink("Stuff", _full("T1/People"))
+    ask.join(20)
+    assert not ask.is_alive()
+    assert said == [{"trashed": 0, "errors": ["T1/People: Everybody's private folders are in Users, so only the owner can do that"]}]
+    assert os.path.isfile(_full("Users/Ann/Diary/may.txt")) and os.path.isfile(_full("T1/Stuff/x.txt"))
+    assert not os.path.exists(_full("_to_delete"))

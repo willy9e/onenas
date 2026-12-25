@@ -103,12 +103,15 @@ def prune(conn) -> int:
 
 
 def collect(conn) -> int:
-    """Delete stored copies no version points to any more (their file was deleted, or pruned)."""
+    """Delete stored copies no version points to any more (their file was deleted, or pruned). A file that's in
+    the Trash still has its versions (organize.keep)."""
     root = _store()
     from . import changes
     if not os.path.isdir(root) or changes.held(conn):
         return 0
-    keep = {r["hash"] for r in conn.execute("SELECT DISTINCT hash FROM file_versions")}
+    # asked in one go: a file on its way into or out of the Trash is in one of the two at any moment
+    keep = {r["hash"] for r in conn.execute("""SELECT hash FROM file_versions UNION
+                                               SELECT v->>'hash' FROM trash_kept, jsonb_array_elements(linked->'file_versions') v""")}
     n = 0
     for sub in os.listdir(root):
         d = os.path.join(root, sub)

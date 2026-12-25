@@ -313,13 +313,13 @@ def process_batch(conn, limit=None):
         _waiting.clear()
     rows = []
     if _suspects:
-        rows = conn.execute("SELECT id, path, size, ext FROM items WHERE status = 'new' AND id = ANY(%s) AND NOT id = ANY(%s) LIMIT 1", (_suspects, list(_waiting))).fetchall()
+        rows = conn.execute("SELECT id, path, size, ext, seen_at FROM items WHERE status = 'new' AND id = ANY(%s) AND NOT id = ANY(%s) LIMIT 1", (_suspects, list(_waiting))).fetchall()
         if not rows and not (set(_suspects) & _waiting):
             _suspects.clear()
             db.set_state(conn, "reading_suspects", "[]")
     if not rows:
         rows = conn.execute(
-            "SELECT id, path, size, ext FROM items WHERE status = 'new' AND NOT id = ANY(%s) AND NOT id = ANY(%s) "
+            "SELECT id, path, size, ext, seen_at FROM items WHERE status = 'new' AND NOT id = ANY(%s) AND NOT id = ANY(%s) "
             "ORDER BY mtime DESC NULLS LAST LIMIT %s",
             (list(_waiting), _suspects, limit or workers * 5),
         ).fetchall()
@@ -344,7 +344,8 @@ def _batch(conn, rows, workers) -> int:
             try:
                 _save(conn, row, fut.result())
             except FileNotFoundError:
-                conn.execute("DELETE FROM items WHERE id=%s", (row["id"],))
+                # seen_at: not one that was moved meanwhile, or is back from the Trash by now, with the number it had
+                conn.execute("DELETE FROM items WHERE id=%s AND seen_at=%s", (row["id"], row["seen_at"]))
             except TikaDown as e:       # not this file's fault: read it when Tika is back, others meanwhile
                 log.info("%s: %s", row["path"], e)
                 _waiting.add(row["id"])

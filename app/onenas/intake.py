@@ -198,7 +198,7 @@ def restore(conn, conv_id):
         iid = scanner.index_one(conn, final)
     else:
         if size is not None:
-            organize.set_aside(conn, at)
+            organize.set_aside(conn, at, known=False)       # its row stays: it's the original's from here on
         final = organize._move(c["original"], back)
     st = os.stat(_full(final))
     ext = os.path.splitext(final)[1].lower() or None

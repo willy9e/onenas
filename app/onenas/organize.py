@@ -1,14 +1,21 @@
 """Filing suggestions, approval (the only place files move) and undo."""
 import errno
+import logging
 import os
 import posixpath
 import shutil
 import stat
 import tempfile
 import threading
+import time
 from contextlib import contextmanager, suppress
+from typing import Any, Callable, Iterator
 
-from . import config
+from psycopg import OperationalError
+
+from . import config, memo
+
+log = logging.getLogger("onenas.organize")
 
 
 class MoveError(Exception):
@@ -159,16 +166,15 @@ def ending(path):
 NEW_ENDING = "ext = %s, status = CASE WHEN ext IS DISTINCT FROM %s THEN 'new' ELSE status END"
 
 
-def _unique(dst_full, folder=False):
-    """This path, or with (2), (3)… when it's taken, be it by a link whose file is away. A file gets the number
-    before its ending; a folder has no ending, so `folder` puts it at the end: "v1.2 (2)", not "v1 (2).2"."""
-    if not os.path.lexists(dst_full):
-        return dst_full
+def _unique(dst_full, folder=False, taken=()):
+    """This path, or with (2), (3)… when it's taken: on the disk, be it by a link whose file is away, or by what's
+    in `taken`. A file gets the number before its ending; a folder has no ending, so `folder` puts it at the end:
+    "v1.2 (2)", not "v1 (2).2"."""
     base, ext = (dst_full, "") if folder else os.path.splitext(dst_full)
-    n = 2
-    while os.path.lexists(f"{base} ({n}){ext}"):
-        n += 1
-    return f"{base} ({n}){ext}"
+    path, n = dst_full, 2
+    while path in taken or os.path.lexists(path):
+        path, n = f"{base} ({n}){ext}", n + 1
+    return path
 
 
 def _give(part, dst):
@@ -478,31 +484,70 @@ def reject(conn, suggestion_id):
 
 def undo(conn, move_id):
     """Take a move back: the file goes where it was, and so does a whole folder that went to the Trash or
-    was put back from it. What comes out of the Trash this way is listed again, what goes back in isn't."""
+    was put back from it. What comes out of the Trash this way is known again as it was (put_back), or listed
+    as new when nothing was kept about it. What goes back in isn't listed: it waits there, with what's known
+    about it (keep)."""
+    from . import files
     m = conn.execute("SELECT * FROM moves WHERE id=%s", (move_id,)).fetchone()
     if not m or m["undone_at"]:
         raise MoveError("move not found or already undone")
     if os.path.exists(os.path.join(config.DATA_ROOT, m["from_path"])):
         raise MoveError("something already exists at the original location")
-    if _whole_folder(conn, m):
-        final = _move_folder(conn, m["to_path"], m["from_path"])
+    whole = _whole_folder(conn, m)
+    if whole:
+        final = _undo_folder(conn, m)
     elif _trashed(m["from_path"]):          # it was put back from the Trash: it goes there again as anything does
         went = conn.execute("SELECT item_id FROM moves WHERE to_path=%s AND id<%s ORDER BY id DESC LIMIT 1",
                             (m["from_path"], move_id)).fetchone()
         final = set_aside(conn, m["to_path"], went and went["item_id"])
     else:
-        final = _move(m["to_path"], m["from_path"])
-    if _trashed(final):
-        _unlist(conn, m["to_path"])
-    conn.execute(
-        f"UPDATE items SET path=%s, name=%s, {NEW_ENDING}, seen_at=now(), updated_at=now() "
-        "WHERE path=%s",
-        (final, os.path.basename(final), ending(final), ending(final), m["to_path"]),
-    )
+        with on_its_way(m["to_path"], m["from_path"]) as final:
+            if final != m["from_path"]:         # taken by now, if this had to wait for somebody else
+                raise MoveError("something already exists at the original location")
+            final = _move(m["to_path"], final)
+            if not conn.execute(
+                f"UPDATE items SET path=%s, name=%s, {NEW_ENDING}, seen_at=now(), updated_at=now() "
+                "WHERE path=%s",
+                (final, os.path.basename(final), ending(final), ending(final), m["to_path"]),
+            ).rowcount:
+                follow(conn, m["to_path"], final)       # not in the index: it was in the Trash
+                put_back(conn, final)
+            if _trashed(m["to_path"]):
+                _list_again(conn, m["to_path"], final)      # in its turn still: nothing takes it away again meanwhile
     conn.execute("UPDATE moves SET undone_at=now() WHERE id=%s", (move_id,))
-    if _trashed(m["to_path"]):
+    if whole and _trashed(m["to_path"]):
+        # What's known about its files, as when a folder is put back from the Trash page: the rest of a big one
+        # comes after the answer
+        put_back(conn, final, time.monotonic() + files.WAIT)
+        if waiting(conn):
+            files._finish_soon()
         _list_again(conn, m["to_path"], final)
     return final
+
+
+def _undo_folder(conn, m):
+    """Undo for a whole folder: out of the Trash to where it was, or in there again, at the place it had (the
+    row of the move that took it there first still says that it's one thing). What's known about its files
+    goes along, as it does from Browse and from the Trash page."""
+    src, dst = m["to_path"], m["from_path"]
+    with on_its_way(src, dst, folder=True) as place:
+        if place != dst:                        # taken by now, if this had to wait for somebody else
+            raise MoveError("something already exists at the original location")
+        if not os.path.isdir(os.path.join(config.DATA_ROOT, src)):
+            raise MoveError(f"source no longer exists: {src}")
+        if _trashed(dst):
+            with into_trash(conn, src, dst):
+                _move_folder(conn, src, dst)
+            _unlist(conn, src)
+        else:
+            follow(conn, src, dst)              # before it's there: a scan leaves its files to put_back then
+            try:
+                _move_folder(conn, src, dst)
+            except BaseException:
+                if not _left(src, dst):
+                    follow(conn, dst, src)      # it's still in the Trash, and so is what's kept
+                raise
+    return dst
 
 
 def _trashed(rel):
@@ -541,21 +586,24 @@ def _move_folder(conn, src_rel, dst_rel):
 
 def _unlist(conn, rel):
     """What was at `rel`, a file or a folder with all that's in it, is in the Trash now, where nothing is
-    listed: its rows go, as they do when something is sent there (quarantine, files.to_trash)."""
+    listed: its rows go, as they do when a folder is sent there from Browse (files.to_trash). What was known
+    about it has been put aside before (into_trash)."""
     from . import files
     conn.execute("DELETE FROM items WHERE path=%s OR path LIKE %s", (rel, files._like(rel) + "/%"))
 
 
 def _list_again(conn, was, rel):
-    """What was at `was` in the Trash is back at `rel`. Its rows went when it was sent there, so it's listed
-    as new, and now, not when the next scan comes round: a file here, the files of a folder by a scan that's
+    """What was at `was` in the Trash is back at `rel`. What was known about it is in the index again, or about
+    to be (put_back). What isn't known (it went in before OneNAS kept that, or was never listed) is listed as
+    new, and now, not when the next scan comes round: a file here, the files of a folder by a scan that's
     asked for. Not a file where scans don't look any more: a folder may have been locked, or left out in
-    Settings, since."""
+    Settings, since. Nor one whose row still waits to be put back: that one comes as it was, with the mark
+    that says it's sensitive, as scans leave it to that too."""
     from . import files, locked, scanner
     files._drop_empty(os.path.join(files._root(), was))
     if os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
         files._rescan(conn)
-    elif not (locked.is_locked(conn, rel, [*locked.folders(conn), *config.EXCLUDE_FOLDERS])
+    elif not (waiting(conn, rel) or locked.is_locked(conn, rel, [*locked.folders(conn), *config.EXCLUDE_FOLDERS])
               or any(scanner.excluded(name) for name in rel.split("/"))):
         scanner.index_one(conn, rel)
 
@@ -626,14 +674,29 @@ def trash_place(conn, rel):
     return posixpath.join(place, posixpath.basename(rel))
 
 
-def set_aside(conn, rel, item_id=None, look=None):
+def set_aside(conn, rel, item_id=None, look=None, known=True):
     """Move a file into the Trash, with a row in moves that says where it was. Undoable from History; never deletes.
+    What's known about it waits there with it, and its row leaves the index: the scanner skips _to_delete, so it
+    would drop out at the next scan. Not when the file isn't `known` by that row any more, because the row stays
+    for another file that takes its place (intake.restore): then nothing is kept, and the row is left alone.
     `look`, when given, is called with its new place before anything is written down: one that raises has put the
     file back."""
-    final = _move(rel, trash_place(conn, rel))
-    if look:
-        look(final)
-    conn.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (item_id, rel, final))
+    with on_its_way(rel, lambda: trash_place(conn, rel)) as place:
+        if not os.path.isfile(os.path.join(config.DATA_ROOT, rel)):     # as _move says it, before anything is put aside
+            raise MoveError(f"source no longer exists: {rel}")
+        if known:
+            with into_trash(conn, rel, place) as went:
+                final = went[0] = _move(rel, place)
+                if look:
+                    look(final)
+        else:
+            final = _move(rel, place)
+            forget_kept(conn, final)            # what's still kept at that place is about something long gone
+            if look:
+                look(final)
+        conn.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (%s, %s, %s)", (item_id, rel, final))
+        if known:
+            _unlist(conn, rel)
     return final
 
 
@@ -642,7 +705,312 @@ def quarantine(conn, item_id, look=None):
     it = conn.execute("SELECT id, path FROM items WHERE id=%s", (item_id,)).fetchone()
     if not it:
         raise MoveError("no such file")
-    final = set_aside(conn, it["path"], it["id"], look)
-    # The scanner skips _to_delete, so the file drops out of the index on the next scan.
-    conn.execute("DELETE FROM items WHERE id=%s", (it["id"],))
-    return final
+    return set_aside(conn, it["path"], it["id"], look)
+
+
+# A file in the Trash isn't in the index: nothing lists, finds or counts it. What OneNAS knows about it waits in
+# trash_kept, by its place in the Trash, and comes back with it: its row, those of every table the database clears when
+# a file's row goes (albums, reminders, the people in it, its earlier versions, what an add-on noted), and which rows
+# elsewhere pointed to it. None of this may stand in the file's way. When something can't be kept or put back the log
+# says so, and the file comes back as one OneNAS has never seen: the next scan finds it.
+#
+# What's kept goes where its file goes (follow). A place outside the Trash means that the file is back there, and that
+# its row still has to go back into the index. For thousands of photos that takes minutes, and the folder can be moved,
+# or trashed again, or OneNAS be stopped, before all of it is done: nothing is lost by that, whatever is left is put
+# back from where it is by then.
+KEEP_BATCH = 500
+TURN = 30                               # seconds that something else has to wait for its turn, at most
+_moving: list[tuple[str, float]] = []   # what's on its way right now: where it comes from and where it goes to, and since when
+_settled = threading.Condition()
+
+
+def busy() -> bool:
+    """Is anything on its way right now: into the Trash, out of it, or a folder to another place?"""
+    return bool(_moving)
+
+
+@contextmanager
+def on_its_way(rel: str, to: str | Callable[[], str] | None = None, folder: bool = False) -> Iterator[str]:
+    """Around the move of a file or a folder, until what's known about its files is where they are. Gives the place it
+    gets: `to`, or one beside it when that's taken. (Without `to` it's to be deleted from the Trash for good.) Meanwhile
+    nothing else goes to or from these two places, what's in them or what they're in, but waits for its turn: whoever
+    trashed the wrong folder puts it back at once. Other folders don't have to wait, since one from another drive is
+    copied, which can take hours. Nobody waits that long either: MoveError says that it's not done yet.
+    `to` can be a function that says the place. It's asked again after each wait: what went first may have changed
+    where this one belongs (trash_place: nothing goes where a folder went into the Trash whole)."""
+    def meets(a: str, b: str) -> bool:
+        return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+    with _settled:
+        while True:
+            place = rel
+            if to is not None:
+                taken = {os.path.join(config.DATA_ROOT, m) for m, _ in _moving}
+                want = to() if callable(to) else to
+                place = os.path.relpath(_unique(os.path.join(config.DATA_ROOT, want), folder, taken), config.DATA_ROOT)
+            since = [began for m, began in _moving if meets(rel, m) or meets(place, m)]
+            if not since:
+                break
+            left = min(since) + TURN - time.monotonic()
+            if left <= 0:
+                raise MoveError("OneNAS is still busy with something there. Try again in a while")
+            _settled.wait(left)
+        mine = [(p, time.monotonic()) for p in (rel, place)]
+        _moving.extend(mine)
+    try:
+        yield place
+    finally:
+        with _settled:
+            for m in mine:
+                _moving.remove(m)
+            _settled.notify_all()
+
+
+@contextmanager
+def into_trash(conn, old: str, new: str) -> Iterator[list[str]]:
+    """Around the move of a file or a folder to its place in the Trash. What's known about it goes first: a scan that
+    finds a file gone takes it off the index, and all that hangs on it. When the move fails, it's all as it was.
+    Gives a list with `new` in it. A move that ended beside that place, because the name was taken at the last
+    moment, puts its own there."""
+    follow(conn, old, new)              # it may be only just back from there, and not all of it in the index again
+    keep(conn, old, new)
+    began, went = time.monotonic(), [new]
+    try:
+        yield went
+    except BaseException:
+        if _left(old, went[0]):
+            # It's in the Trash all the same: what came after the move failed, or the server was stopped there.
+            # What's kept stays with it, and comes back with it.
+            if went[0] != new:
+                follow(conn, new, went[0])
+        else:
+            follow(conn, new, old)
+            put_back(conn, old)
+        raise
+    if went[0] != new:
+        follow(conn, new, went[0])
+    # And what was put into the folder meanwhile. When it was copied to another drive, people went on using all of it
+    keep(conn, old, went[0], again=time.monotonic() - began > 1)
+
+
+def _left(old: str, new: str) -> bool:
+    """After a move that failed: is it at its new place all the same, and nothing of it where it was?"""
+    return os.path.lexists(os.path.join(config.DATA_ROOT, new)) and not os.path.lexists(os.path.join(config.DATA_ROOT, old))
+
+
+def _at_or_in(rel: str) -> tuple[str, str]:
+    """For "path = %s OR path LIKE %s": what's at this place, and everything in it."""
+    return rel, rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
+
+
+def _tables(conn) -> dict[str, list[dict[str, Any]]]:
+    """The index's own table and all whose rows go when their file's row does, with their columns (but for those the
+    database works out itself). "parent" and "key" are the row elsewhere a column points to, "gone" what the
+    database does when that one goes: "c" deletes this row too, "n" empties the column."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for r in conn.execute("""
+            SELECT a.attrelid::regclass::text AS tab, a.attname AS name, quote_ident(a.attname) AS col,
+                   f.confrelid::regclass::text AS parent, quote_ident(k.attname) AS key, f.confdeltype::text AS gone
+            FROM pg_attribute a
+            LEFT JOIN pg_constraint f ON f.conrelid = a.attrelid AND f.contype = 'f' AND f.conkey = ARRAY[a.attnum]
+            LEFT JOIN pg_attribute k ON k.attrelid = f.confrelid AND k.attnum = f.confkey[1]
+            WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
+              AND a.attrelid = ANY(ARRAY(SELECT 'items'::regclass::oid UNION ALL
+                                         SELECT conrelid FROM pg_constraint WHERE contype = 'f' AND confrelid = 'items'::regclass AND confdeltype = 'c'))
+            ORDER BY a.attrelid, a.attnum"""):
+        out.setdefault(r["tab"], []).append(r)
+    return out
+
+
+def _links(conn) -> dict[str, dict[str, Any]]:
+    """The columns that point to a file from a row that stays when the file's row goes: the database only empties them. (In
+    the Rentals add-on, the receipt that somebody picked for a payment.) Each by its name, "bank_txns.receipt_id", with
+    its table and the column that a row there is found by."""
+    return {f"{r['tab']}.{r['col']}": r for r in conn.execute("""
+        SELECT f.conrelid::regclass::text AS tab, quote_ident(a.attname) AS col, k.attname AS name, quote_ident(k.attname) AS key
+        FROM pg_constraint f JOIN pg_attribute a ON a.attrelid = f.conrelid AND f.conkey = ARRAY[a.attnum]
+             JOIN pg_constraint p ON p.conrelid = f.conrelid AND p.contype = 'p'
+             JOIN pg_attribute k ON k.attrelid = p.conrelid AND p.conkey = ARRAY[k.attnum]
+        WHERE f.contype = 'f' AND f.confrelid = 'items'::regclass AND f.confdeltype = 'n'""")}
+
+
+def _around(conn) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
+    """_tables and _links, looked up once for all the files of a request: a thousand can go to the Trash one by one. And
+    again when a table came or went, with an add-on: the database has triggers of its own on items for each."""
+    now = conn.execute("SELECT count(*) AS n, max(oid) AS last FROM pg_trigger WHERE tgrelid = 'items'::regclass").fetchone()
+    return memo.get(conn, ("trash-tables", now["n"], now["last"]), lambda: (_tables(conn), _links(conn)), stale=60, own=True)
+
+
+def _keep_sql(conn) -> str:
+    """The statement that copies files' rows, and all that hang on them, to trash_kept. Another file's row, which a scan
+    has made for one that's only just back from the Trash, doesn't replace what's kept there."""
+    tables, links = _around(conn)
+    own = ", ".join("i." + c["col"] for c in tables["items"])
+    others = " UNION ALL ".join(
+        [f"SELECT r.{c['col']} AS id, '{t}' AS tab, to_jsonb(r) AS kept FROM {t} r WHERE r.{c['col']} = ANY(%(ids)s)"
+         for t, cols in tables.items() if t != "items" for c in cols if c["parent"] == "items" and c["gone"] == "c"]
+        + [f"SELECT r.{l['col']}, '{n}', jsonb_build_object('{l['name']}', r.{l['key']}) FROM {l['tab']} r WHERE r.{l['col']} = ANY(%(ids)s)"
+           for n, l in links.items()])
+    return f"""INSERT INTO trash_kept (path, item_id, item, linked)
+               SELECT %(new)s || substr(i.path, %(cut)s), i.id, (SELECT to_jsonb(x) FROM (SELECT {own}) x), coalesce(l.linked, '{{}}')
+               FROM items i
+               LEFT JOIN (SELECT id, jsonb_object_agg(tab, kept) AS linked
+                          FROM (SELECT id, tab, jsonb_agg(kept) AS kept FROM ({others}) a GROUP BY id, tab) b GROUP BY id) l ON l.id = i.id
+               WHERE i.id = ANY(%(ids)s)
+               ON CONFLICT (path) DO UPDATE SET item = EXCLUDED.item, linked = EXCLUDED.linked WHERE trash_kept.item_id = EXCLUDED.item_id"""
+
+
+def follow(conn, old: str, new: str) -> int:
+    """What was at `old`, a file or a folder, is at `new`: what's kept about it goes along. About how many files."""
+    try:
+        with conn.transaction():
+            # Nothing was at that place a moment ago: what's still kept there is about something long gone
+            conn.execute("DELETE FROM trash_kept WHERE path = %s OR path LIKE %s", _at_or_in(new))
+            return conn.execute("UPDATE trash_kept SET path = %s || substr(path, %s), came = path WHERE path = %s OR path LIKE %s",
+                                (new, len(old) + 1, *_at_or_in(old))).rowcount
+    except Exception as e:
+        log.warning("what's kept about %s couldn't go along to %s: %s", old, new, e)
+        return 0
+
+
+def keep(conn, old: str, new: str, again: bool = False) -> None:
+    """A file or a folder goes to the Trash, from `old` to `new`. Copies what's known about it, or about every file in
+    it, to trash_kept, before their rows are deleted. What's kept there already is copied once more only `again`."""
+    try:
+        ids = [r["id"] for r in conn.execute("""SELECT id FROM items i WHERE (path = %s OR path LIKE %s)
+                                                  AND (%s OR NOT EXISTS (SELECT 1 FROM trash_kept k WHERE k.path = %s || substr(i.path, %s))) ORDER BY id""",
+                                             (*_at_or_in(old), again, new, len(old) + 1)).fetchall()]
+    except Exception as e:
+        log.warning("%s goes to the Trash, and what's known about it can't be kept: %s", old, e)
+        return
+    todo = [ids[i:i + KEEP_BATCH] for i in range(0, len(ids), KEEP_BATCH)]
+    sql, lost, why = "", 0, ""
+    while todo:
+        some = todo.pop()
+        try:
+            sql = sql or _keep_sql(conn)
+            conn.execute(sql, {"ids": some, "new": new, "cut": len(old) + 1})
+        except Exception as e:
+            if len(some) > 1:           # maybe only one of them is in the way: each by itself
+                todo += [[i] for i in some]
+            else:
+                lost, why = lost + 1, str(e)
+    if lost:
+        log.warning("%s goes to the Trash, and what's known about %d file(s) can't be kept: %s", old, lost, why)
+
+
+# What's kept and not in the Trash, as schema.sql has it in the index for this
+OUT = f"NOT starts_with(k.path, '{QUARANTINE}/')"
+
+
+def put_back(conn, place: str | None = None, until: float | None = None) -> int:
+    """Files that are out of the Trash are in the index again as they were, each under the number it had: the one at this
+    place or those in it, or all that still wait for it. After `until` (time.monotonic()) the rest goes on waiting.
+    How many it dealt with."""
+    done: list[int] = []
+    which, args = (OUT, ()) if place is None else ("(k.path = %s OR k.path LIKE %s)", _at_or_in(place))
+    try:
+        # Still in the index, under its number: it never got into the Trash, and what the index has is newer
+        conn.execute(f"""WITH there AS (DELETE FROM trash_kept k USING items i WHERE i.id = k.item_id AND i.path = k.path AND {which} RETURNING i.id)
+                         UPDATE items SET seen_at = now() WHERE id IN (SELECT id FROM there)""", args)
+        kept = conn.execute(f"SELECT k.path, k.item_id FROM trash_kept k WHERE {which} ORDER BY k.path", args).fetchall()
+        tables, links = _around(conn) if kept else ({}, {})
+        for k in kept:
+            if until is not None and time.monotonic() > until:
+                break
+            for go in (1, 2):               # twice: a scan can be adding the file at that very moment, and it's in the way only once
+                try:
+                    with conn.transaction():
+                        dealt = _put_back(conn, k["path"], tables, links)
+                    if dealt:
+                        done.append(k["item_id"])
+                    break
+                except Exception as e:
+                    if go == 2 and isinstance(e, OperationalError):
+                        raise               # the database's own trouble (its disk is full), and not this file's: all of it waits
+                    if go == 2:
+                        log.warning("%s is back from the Trash without what was known about it: %s", k["path"], e)
+                        conn.execute("DELETE FROM trash_kept WHERE path = %s", (k["path"],))
+                        done.append(k["item_id"])
+        if done:
+            # Review's History finds the move a decision made by this link, and the database empties it when the suggestion goes
+            conn.execute("""UPDATE moves m SET suggestion_id = s.id FROM suggestions s
+                            WHERE s.item_id = ANY(%s) AND s.status = 'approved' AND m.suggestion_id IS NULL
+                              AND m.item_id = s.item_id AND m.from_path = s.from_path AND m.to_path = s.to_path""", (done,))
+    except Exception as e:
+        log.warning("couldn't put back what was known about files from the Trash: %s", e)
+    return len(done)
+
+
+def waiting(conn, place: str | None = None) -> bool:
+    """Is anything out of the Trash and not in the index again yet? At this place or in it, when one is given."""
+    which, args = (OUT, ()) if place is None else ("(k.path = %s OR k.path LIKE %s)", _at_or_in(place))
+    try:
+        return bool(conn.execute(f"SELECT 1 FROM trash_kept k WHERE {which} LIMIT 1", args).fetchone())
+    except Exception:
+        return False
+
+
+def _put_back(conn, path, tables, links) -> bool:
+    from . import files, locked
+    k = conn.execute("""SELECT item_id > (SELECT last_value FROM items_id_seq) AS ahead, ARRAY(SELECT jsonb_object_keys(item)) AS item,
+                               (SELECT jsonb_object_agg(t.key, (SELECT jsonb_agg(c) FROM jsonb_object_keys(t.value->0) c)) FROM jsonb_each(linked) t) AS linked
+                        FROM trash_kept WHERE path = %s FOR UPDATE""", (path,)).fetchone()
+    # One look at the disk says both whether it's there and what it is. Between two, a folder that is renamed or moved
+    # right now takes the file away: it would pass for something that's no file, and what's kept would be dropped.
+    try:
+        there = os.lstat(os.path.join(config.DATA_ROOT, path)) if k else None
+    except (OSError, ValueError):
+        there = None
+    # It went to the Trash again meanwhile, or elsewhere, and this went along or is about to. (When the file never turns
+    # up, files._forget_emptied clears it.)
+    if not k or not there:
+        return False
+    # For a file that's there, and that scans keep in the index. And not under a number this index hasn't given out yet
+    # (an older backup was restored by hand since): a new file would get it too
+    if not k["ahead"] and stat.S_ISREG(there.st_mode) and not locked.is_locked(conn, path) and files._scans_keep(conn, path):
+        # No waiting for the disk after each file of a big folder: what's written after them waits for all of it
+        conn.execute("SET LOCAL synchronous_commit TO off")
+        # What the index has at this path is about a file that's gone, or is this very file, met by a scan a moment ago
+        conn.execute("DELETE FROM items WHERE path = %s", (path,))
+        _insert(conn, "items", tables["items"], k["item"],
+                "jsonb_populate_record(NULL::items, k.item || jsonb_build_object('path', k.path, 'name', %s::text, 'seen_at', now(), 'updated_at', now()))",
+                (os.path.basename(path), path))
+        for t, had in (k["linked"] or {}).items():
+            if t in tables or t in links:   # not one of an add-on that has gone meanwhile
+                try:
+                    with conn.transaction():
+                        if t in tables:
+                            _insert(conn, t, tables[t], had, f"jsonb_populate_recordset(NULL::{t}, k.linked->%s)", (t, path), " ON CONFLICT DO NOTHING")
+                        else:               # unless it points to another file by now
+                            tab, col, key = (links[t][n] for n in ("tab", "col", "key"))
+                            conn.execute(f"""UPDATE {tab} r SET {col} = k.item_id FROM trash_kept k, jsonb_populate_recordset(NULL::{tab}, k.linked->%s) had
+                                             WHERE k.path = %s AND r.{key} = had.{key} AND r.{col} IS NULL""", (t, path))
+                except OperationalError:
+                    raise
+                except Exception as e:
+                    log.warning("%s is back from the Trash without its %s: %s", path, t, e)
+    conn.execute("DELETE FROM trash_kept WHERE path = %s", (path,))
+    return True
+
+
+def _insert(conn, table, cols, had, rows, params, end=""):
+    """Kept rows go into their table again, in the columns they had: one added since gets what it starts with. What
+    went meanwhile takes with it what it would have taken: the place in an album that was deleted, the name of a
+    person who was removed."""
+    cols = [c for c in cols if c["name"] in had]
+    values, only = [], ""
+    for c in cols:
+        there = f"EXISTS (SELECT 1 FROM {c['parent']} p WHERE p.{c['key']} = r.{c['col']})"
+        values.append(f"CASE WHEN {there} THEN r.{c['col']} END" if c["gone"] == "n" else f"r.{c['col']}")
+        if c["parent"] and c["gone"] != "n":
+            only += f" AND (r.{c['col']} IS NULL OR {there})"
+    conn.execute(f"""INSERT INTO {table} ({", ".join(c["col"] for c in cols)}) SELECT {", ".join(values)}
+                     FROM trash_kept k, {rows} r WHERE k.path = %s{only}{end}""", params)
+
+
+def forget_kept(conn, rel: str) -> None:
+    """What was at this place in the Trash isn't there any more, and nothing about it is needed."""
+    try:
+        conn.execute("DELETE FROM trash_kept WHERE path = %s OR path LIKE %s", _at_or_in(rel))
+    except Exception as e:
+        log.warning("couldn't clear what was kept about %s: %s", rel, e)
