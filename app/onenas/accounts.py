@@ -884,6 +884,10 @@ def follow_homes(conn) -> None:
     if (now := spelled(was)) == was:
         return
     with conn.transaction():
+        # A file can be listed by both names: a scan found it, and it came in by the page. The one that was listed first stays,
+        # with the tags it has. (_did_folder keeps the one by the earlier name: that's the first when a folder has moved)
+        conn.execute("DELETE FROM items d USING items i WHERE d.path LIKE %s AND i.path = %s || substr(d.path, %s) AND i.id < d.id",
+                     (_esc(was) + "/%", now, len(was) + 1))
         organize._did_folder(conn, {"what": "folder", "from_path": was, "to_path": now, "gone": False, "part": False})
     config.refresh(conn, max_age=0)
     log.info("the folder for private files is called %s on the disk, not %s", now, was)

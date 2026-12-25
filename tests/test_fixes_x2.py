@@ -929,6 +929,28 @@ def test_private_files_are_private_on_a_disk_that_calls_the_folder_users(cl):
     assert r.status_code == 200 and "uSers/Ann/june.txt" in _finds(ann) and _finds(bob) == ["Family/x.txt", "uSers/Bob/b.txt"]
 
 
+def test_a_file_that_was_listed_by_both_names_keeps_its_tags(cl):
+    """Up to v0.23.19 what Ann put into her folder by the page was listed as Users/Ann/... there, and as users/Ann/... by the scans.
+    At the first start with one name for both, the row that stayed was the page's, and what was known by the other was lost."""
+    from onenas import accounts, config
+    if not _one_for_both():
+        pytest.skip("this disk tells users from Users")
+    _folder("users")
+    _account(cl, "Ann")
+    _write("users/Ann/scanned.txt"), _write("users/Ann/sent.txt")
+    _scan()
+    _rows("DELETE FROM settings WHERE key = 'homes_folder' RETURNING key")
+    config.HOMES_FOLDER = "Users"
+    _rows("UPDATE items SET path = 'Users/Ann/sent.txt' WHERE path = 'users/Ann/sent.txt' RETURNING id")        # this one first by the page
+    _rows("UPDATE items SET tags = '{keep}' RETURNING id")
+    was = {p.split("/")[-1]: known for p, known in _known().items()}
+    for there, too in (("users/Ann/scanned.txt", "Users/Ann/scanned.txt"), ("Users/Ann/sent.txt", "users/Ann/sent.txt")):
+        _rows("INSERT INTO items (path, name, ext, size, mtime, seen_at) SELECT %s, name, ext, size, mtime, now() FROM items WHERE path = %s RETURNING id", too, there)
+    assert len(_known()) == 4
+    accounts.ensure_homes()
+    assert config.HOMES_FOLDER == "users" and _known() == {f"users/Ann/{n}": known for n, known in was.items()}
+
+
 def test_a_folder_thats_only_called_nearly_the_same_is_everybodys(cl):
     """(As it was before the fix above, which goes by what the disk says.) To a disk that tells them apart, a folder with nearly
     the name of the one that private folders are in is another folder, there first or beside it."""
