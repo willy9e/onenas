@@ -22,6 +22,7 @@ import shutil
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from datetime import datetime
 from typing import Any
 
@@ -74,19 +75,47 @@ def _say(st: dict[str, Any]) -> None:
 _turn = threading.RLock()
 
 
+# How often bringing a backup up to this version may fail before the pages are told that it doesn't work. The first
+# tries can fail for the database alone: everyone's disconnected when the two change places, and it may be starting.
+STUCK = 3
+
+
 def _finish() -> None:
     """The database has just changed under us: bring its tables up to this version, load its settings."""
     with _turn:
         st = status()
         if not st or st.get("state") != "swapped":
             return
-        db.init()
-        with db.connect() as c:
-            config.invalidate()
-            config.refresh(c, max_age=0)
+        try:
+            db.init()
+            with db.connect() as c:
+                config.invalidate()
+                config.refresh(c, max_age=0)
+        except Exception as e:
+            # Written down, for shown(): it's tried again every few seconds, and left at a line in the log each time
+            # the pages said "Restored…" for ever, with no way back
+            why = (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
+            with suppress(OSError):
+                _say({**st, "tries": int(st.get("tries") or 0) + 1, "error": why})
+            raise
+        st = {k: v for k, v in st.items() if k not in ("tries", "error")}
         st["state"] = "done"
         _say(st)
     log.info("restored: %s", st.get("message"))
+
+
+def shown() -> dict[str, Any] | None:
+    """The restore's status as the pages are told it. One that's in place and can't be brought up to this version, try
+    after try, has failed for them, with why and what to do: that isn't busy, so they offer the way back, which the
+    backup service takes as ever. It stays "swapped" in the file and is tried again: a newer OneNAS may be able to."""
+    st = status()
+    if not st:
+        return st
+    if st.get("state") == "swapped" and int(st.get("tries") or 0) >= STUCK:
+        st = {**st, "state": "failed", "message": f"{st.get('message') or 'Restored'}, but this version of OneNAS can't bring it up to date: "
+              f"{str(st.get('error') or 'it failed').rstrip('. ')}. If it was made by a newer OneNAS, update this one, and it goes on by itself. "
+              "If not, go back to what was here before."}
+    return {k: v for k, v in st.items() if k not in ("tries", "error")}
 
 
 def start() -> None:
@@ -189,7 +218,7 @@ def info():
                 pass
         # what the last restore that worked took the place of (backup/backup.sh), whatever came of one after it
         kept = c.execute("SELECT 1 FROM pg_database WHERE datname = current_database() || '_before_restore'").fetchone() is not None
-    return {"online": bk["online"], "backups": bk["files"], "status": status(), "waiting": w, "folders": fs,
+    return {"online": bk["online"], "backups": bk["files"], "status": shown(), "waiting": w, "folders": fs,
             "found": _found(fs), "here": here, "kept": kept,
             "uploaded": os.path.isfile(_p("restore/upload.dump")), "data_root": config.DATA_ROOT}
 

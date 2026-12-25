@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from conftest import add_addons
+from conftest import TEST_PASSWORD, add_addons
 from test_fixes_x4 import _file as _indexed, _full, _mode, _whose, _write, cl as own  # noqa: F401  (own is a fixture: the owner, on a NAS folder of its own)
 from test_fixes_x15 import NAS, Rclone, Volume, _choose, _file, _night, cl, there  # noqa: F401  (cl and there are fixtures)
 
@@ -407,3 +407,53 @@ def test_the_emergency_binder_belongs_to_who_the_main_folder_does(own, monkeypat
     given.clear()
     assert own.post("/api/binder/save").json()["documents"] == 1
     assert sorted(given) == [f"{b}/.{b}.html.tmp", *there_now[1:3]] and _rights(*there_now) == ["0o750", "0o750", "0o640", "0o600"]
+
+
+# ---------------------------------------------------------------- putting a backup back, and moving in
+def _service(tmp_path, monkeypatch):
+    """The backup service is there, and what it and the pages say to each other is in this folder."""
+    from onenas import backups
+    monkeypatch.setattr(backups, "STATE_DIR", str(tmp_path))
+    (tmp_path / "backup-alive").write_text(str(int(time.time())))
+    return tmp_path / "restore-status.json"
+
+
+def test_a_backup_that_cant_be_brought_up_to_date_says_why_and_lets_you_go_back(own, tmp_path, monkeypatch):
+    """One from a newer OneNAS, say: bringing it up to this version failed every four seconds, with a line in the log and
+    nothing else. The pages showed "Restored…" with the spinner for ever, every button off and no "Go back to it"."""
+    from onenas import db, movein
+    said = _service(tmp_path, monkeypatch)
+    in_place = {"state": "swapped", "message": "Restored", "items": 2, "at": "2026-12-24T03:00:00Z"}
+    said.write_text(json.dumps(in_place))
+    shown = lambda: own.get("/api/move").json()["status"]
+
+    def tried(times=1):
+        for _ in range(times):                              # what movein.start() does every four seconds
+            with pytest.raises(Exception):
+                movein._finish()
+    real = db.init
+    monkeypatch.setattr(db, "init", lambda: (_ for _ in ()).throw(RuntimeError('column "kept" of relation "items" already exists\nand more of it')))
+    # the database can be a moment in coming back after the two have changed places: that isn't the backup's fault yet
+    tried(2)
+    assert shown() == in_place
+    tried()
+    now = shown()
+    assert now["state"] == "failed" and now["message"].startswith("Restored, but this version of OneNAS can't bring it up to date: column \"kept\" of relation \"items\" already exists. ")
+    assert "newer OneNAS" in now["message"] and "go back" in now["message"] and (now["items"], now["at"]) == (2, in_place["at"])
+    # it's still in place, and tried again: once this OneNAS can, it's done, and nothing of the trouble is left
+    assert json.loads(said.read_text())["state"] == "swapped"
+    monkeypatch.setattr(db, "init", real)
+    movein._finish()
+    assert shown() == {**in_place, "state": "done"} and json.loads(said.read_text()) == {**in_place, "state": "done"}
+    # and while it can't, going back is taken
+    monkeypatch.setattr(db, "init", lambda: 1 / 0)
+    said.write_text(json.dumps(in_place))
+    tried(5)
+    assert shown()["state"] == "failed"
+    assert own.post("/api/move/restore", json={"file": "undo", "password": TEST_PASSWORD}).json() == {"ok": True}
+    assert shown()["state"] == "running" and (tmp_path / "restore-request").read_text() == "undo"
+    # where the status can't be written (the pages run as another user, on a folder that's the service's): as before
+    said.write_text(json.dumps(in_place))
+    monkeypatch.setattr(movein, "_say", lambda st: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+    with pytest.raises(ZeroDivisionError):
+        movein._finish()
