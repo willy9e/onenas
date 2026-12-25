@@ -321,6 +321,26 @@ def _copied(conn, f: str, today: str) -> bool | None:
     return False
 
 
+def _answers() -> bool:
+    """Whether the storage can be asked at all, after a folder couldn't be copied. If it can't, that's what is wrong, and the
+    folders after it would each wait for it in turn."""
+    try:
+        versions()
+        return True
+    except (RuntimeError, offsite.Slow):
+        return False
+
+
+def _not_copied(done: list[str], failed: list[tuple[str, str]]) -> str:
+    """What's said of a night on which folders couldn't be copied: which ones, and why."""
+    names, whys = [f for f, _ in failed], {why for _, why in failed}
+    if len(whys) == 1:
+        said = f"{', '.join(names[:3])}{f' and {len(names) - 3} more' if len(names) > 3 else ''} {'wasn' if len(names) == 1 else 'weren'}'t copied: {failed[0][1]}"
+    else:
+        said = "Not copied: " + "; ".join(f"{f} ({why[:150]})" for f, why in failed[:3]) + (f"; and {len(failed) - 3} more" if len(failed) > 3 else "")
+    return f"Copied {len(done)} of {len(config.FILES_OFFSITE)} folders. {said}" if done else said
+
+
 def run(conn, force=False) -> bool | None:
     """Copy the chosen folders there (nightly, or now). True when done, False when it failed. conn: None, so that none is
     kept while it goes (offsite._connection)."""
@@ -340,6 +360,7 @@ def run(conn, force=False) -> bool | None:
         return None
     fs: list[str] = []
     done: list[str] = []
+    failed: list[tuple[str, str]] = []   # the folders that couldn't be copied, each with the reason
     alert = ""
     try:
         fs = folders()
@@ -348,8 +369,17 @@ def run(conn, force=False) -> bool | None:
         for i, f in enumerate(fs):
             _status(conn, state="running", message=f"Copying {f} ({i + 1} of {len(fs)})", folders=fs)
             from . import tasks
-            with tasks.running("offsite", f):
-                there = _copied(conn, f, today)
+            try:
+                with tasks.running("offsite", f):
+                    there = _copied(conn, f, today)
+            except (RuntimeError, offsite.Slow) as e:
+                # One folder that can't be copied (a file in it that nobody may read) isn't the end of the ones after it: they were
+                # never copied then, night after night. Unless it's the storage that has gone away.
+                if not _answers():
+                    raise
+                failed.append((f, str(e)))
+                log.info("copying %s off-site failed: %s", f, e)
+                continue
             if there is None:            # a hold came in the hours that the ones before it took: the rest stays here
                 return None
             if there:                    # if not, its drive went meanwhile, or while it was copied
@@ -357,6 +387,8 @@ def run(conn, force=False) -> bool | None:
                 done.append(f)
         if _held(conn):                  # it came during the last one: the old nights stay there
             return None
+        if failed:                       # not a night that's done: no old night is cleared out, and it's tried again
+            raise RuntimeError(_not_copied(done, failed))
         if not done:                     # not a copy that went well: nothing of yours went there tonight
             raise RuntimeError(_none_there())
         gone = prune()

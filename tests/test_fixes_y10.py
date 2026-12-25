@@ -312,3 +312,109 @@ def test_what_a_copy_leaves_out_is_only_cleared_out_there_when_nothing_else_is_k
     there.asked.clear()
     _choose(cl, "X15/Docs")
     assert _night(cl)[0] and [(a[0], "--delete-excluded" in a) for a in _args(there)] == [("copy", False)]
+
+
+# ---------------------------------------------------------------- a folder that can't be copied
+CANT_READ = "Failed to sync: failed to open source object: open /data/X15/A first/locked.db: permission denied"
+
+
+def _three_folders(cl, there, monkeypatch):
+    """Three chosen folders, a night kept there that's older than the days set, and the alerts that go out."""
+    from onenas import offsite_files
+    alerts: list[str] = []
+    monkeypatch.setattr(offsite_files, "_alert", lambda conn, text: alerts.append(text))
+    for d in ("A first", "B second", "C third"):
+        _file(f"X15/{d}/kept.txt", f"all of {d}")
+    _choose(cl, "X15/A first", "X15/B second", "X15/C third")
+    os.makedirs(there.path("files:versions/2020-01-01/X15/B second"))
+    return alerts
+
+
+def _fails(there, why):
+    """rclone ends with an error for these folders, as it does when a single file in one can't be read. why: {folder: what it says}."""
+    def cant(args):
+        if args[0] in ("sync", "copy") and args[2][len("files:current/"):] in why:
+            raise RuntimeError(why[args[2][len("files:current/"):]])
+    there.meanwhile = cant
+
+
+def _day():
+    from onenas import db
+    with db.connect() as c:
+        return db.get_state(c, "files_offsite_day")
+
+
+def test_the_folders_after_one_that_cant_be_copied_are_copied_all_the_same(cl, there, monkeypatch):
+    """One file in the first folder that nobody may read: the round ended there, the same every night, and the folders after
+    it in the list were never copied. All that the page said was rclone's word about that one file."""
+    alerts = _three_folders(cl, there, monkeypatch)
+    _fails(there, {"X15/A first": CANT_READ})
+    for night in range(2):
+        there.asked.clear()
+        alerts.clear()
+        went, page = _night(cl)
+        asked = [a[2][len("files:current/"):] for a in _args(there)]
+        assert there.has() == ["X15/B second/kept.txt", "X15/C third/kept.txt"], f"rclone was only asked for {asked}, and the page says {page['status']['message']!r}"
+        # still a night that failed, and it says which folder and why; that one was tried three times, the others once
+        assert went is False and page["status"]["state"] == "failed" and page["status"]["message"] == f"Copied 2 of 3 folders. X15/A first wasn't copied: {CANT_READ}"
+        assert asked == ["X15/A first"] * 3 + ["X15/B second", "X15/C third"] and page["status"]["folders"] == ["X15/A first", "X15/B second", "X15/C third"]
+        assert alerts == [f"Off-site copy of your files failed: Copied 2 of 3 folders. X15/A first wasn't copied: {CANT_READ}"]
+        # not a night that's done: it's tried again, no old night is cleared out, and nothing is read back as if it were
+        assert _day() is None and os.path.isdir(there.path("files:versions/2020-01-01")) and "check" not in page["status"]
+        assert not [a for a in _args(there, ("purge", "hashsum"))]
+    # two that can't be copied, for one reason and for two
+    _fails(there, {"X15/A first": CANT_READ, "X15/C third": CANT_READ})
+    assert _night(cl)[1]["status"]["message"] == f"Copied 1 of 3 folders. X15/A first, X15/C third weren't copied: {CANT_READ}"
+    _fails(there, {"X15/A first": CANT_READ, "X15/C third": "can't copy - source file is being updated"})
+    assert _night(cl)[1]["status"]["message"] == f"Copied 1 of 3 folders. Not copied: X15/A first ({CANT_READ}); X15/C third (can't copy - source file is being updated)"
+    _fails(there, dict.fromkeys(("X15/A first", "X15/B second", "X15/C third"), CANT_READ))
+    assert _night(cl)[1]["status"]["message"] == f"X15/A first, X15/B second, X15/C third weren't copied: {CANT_READ}"
+    # the file can be read again: a night like any other
+    there.meanwhile = lambda args: None
+    alerts.clear()
+    went, page = _night(cl)
+    assert went and page["status"]["message"].startswith("Copied 3 folders in ") and not alerts
+    assert there.has() == ["X15/A first/kept.txt", "X15/B second/kept.txt", "X15/C third/kept.txt"]
+    assert _day() == date.today().isoformat() and not os.path.isdir(there.path("files:versions/2020-01-01"))
+
+
+def test_a_storage_that_has_gone_away_ends_the_round_at_the_first_folder(cl, there, monkeypatch):
+    """Each folder after it would only wait for the storage in its turn, three times over: with fifty folders that's the night."""
+    alerts = _three_folders(cl, there, monkeypatch)
+
+    def gone(args):
+        raise RuntimeError("Couldn't reach the storage (dial tcp: lookup b: no such host)")
+    there.meanwhile = gone
+    went, page = _night(cl)
+    assert went is False and page["status"]["message"] == "Couldn't reach the storage (dial tcp: lookup b: no such host)"
+    assert [a[2] for a in _args(there)] == ["files:current/X15/A first"] * 3 and len(alerts) == 1
+
+
+def test_a_hold_still_ends_the_round_after_a_folder_that_couldnt_be_copied(cl, there, monkeypatch):
+    from onenas import changes, db
+    alerts = _three_folders(cl, there, monkeypatch)
+
+    def cant_and_then_a_hold(args):
+        if args[0] == "sync" and args[2] == "files:current/X15/B second":
+            with db.connect() as c:
+                changes.hold(c, "300 files changed or disappeared in the last hour (0 gone).")
+        if args[0] == "sync" and args[2] == "files:current/X15/A first":
+            raise RuntimeError(CANT_READ)
+    there.meanwhile = cant_and_then_a_hold
+    went, page = _night(cl)
+    assert went is None and page["status"]["state"] == "held" and not alerts and _day() is None
+    assert [a[2] for a in _args(there)] == ["files:current/X15/A first"] * 3 + ["files:current/X15/B second"]
+    assert os.path.isdir(there.path("files:versions/2020-01-01"))
+
+
+def test_a_folder_whose_drive_went_away_isnt_one_that_couldnt_be_copied(cl, there, monkeypatch):
+    disk = Volume(monkeypatch)
+    alerts = _three_folders(cl, there, monkeypatch)
+    _choose(cl, "X15/A first", "X15Disk", "X15/C third")
+    assert _night(cl)[0]
+    disk.goes()
+    _fails(there, {"X15/A first": CANT_READ})
+    went, page = _night(cl)
+    assert went is False and page["missing"] == ["X15Disk"]
+    assert page["status"]["message"] == f"Copied 1 of 3 folders. X15/A first wasn't copied: {CANT_READ}" and len(alerts) == 1
+    assert there.has("files:current/X15Disk") == ["Film/a.mkv", "Photos/b.jpg"]

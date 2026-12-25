@@ -423,7 +423,7 @@ def test_a_stick_that_goes_while_its_copied_keeps_its_copy(cl, there, monkeypatc
     assert _night(cl)[0] and fails == [0]
     fails[0] = 3
     went, page = _night(cl)
-    assert went is False and fails == [0] and page["status"]["message"] == "can't copy - source file is being updated"
+    assert went is False and fails == [0] and page["status"]["message"] == "Copied 1 of 2 folders. X15Disk wasn't copied: can't copy - source file is being updated"
 
 
 def test_one_try_at_a_time_is_what_rclone_is_asked_for(cl, there, monkeypatch):
