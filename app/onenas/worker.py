@@ -199,6 +199,7 @@ def ai_loop():
         except Exception as e:
             log.exception("AI loop: %s", e)
             conn = db.reconnect(conn)
+            ai_ok = None                  # what's written down can be another database's now: a backup that was put in its place
             time.sleep(30)
 
 

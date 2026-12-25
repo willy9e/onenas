@@ -748,6 +748,32 @@ def test_nor_a_measurement_of_the_whole_volume(restarting, nas, monkeypatch):
     assert shown() is False
 
 
+def test_a_backup_in_its_place_doesnt_say_the_ai_is_away(restarting, nas, monkeypatch):
+    """One that was made at night, while the AI's computer slept. Put back by day, the pages said that the AI doesn't answer
+    and photos waited for their captions until OneNAS was restarted: the loop had written down that it does, before."""
+    from types import SimpleNamespace
+    from onenas import db, reading, tasks, worker
+    shown = lambda: nas.get("/api/sidebar").json()["ai_ok"]
+    rounds = []
+
+    def run(name, job, conn, *a):
+        rounds.append(shown())
+        if len(rounds) == 2:
+            with db._open() as c:
+                db.set_state(c, "ai_ok", "0")
+            assert shown() is False
+            _cut_everybody_off()
+            conn.execute("SELECT 1")
+        if len(rounds) == 4:
+            raise _Enough
+        return 0
+    monkeypatch.setattr(reading, "ai", lambda: SimpleNamespace(alive=lambda: True))
+    monkeypatch.setattr(tasks, "run", run)
+    with pytest.raises(_Enough):
+        worker.ai_loop()
+    assert rounds == [True] * 4
+
+
 @pytest.mark.parametrize("name", ["connections_loop", "long_loop", "ai_loop"])
 def test_nor_one_that_has_nothing_to_do(restarting, monkeypatch, name):
     """As they are most of the day: then they ask the database every ten seconds whether there's something new."""
