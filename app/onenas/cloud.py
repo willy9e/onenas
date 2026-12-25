@@ -150,7 +150,7 @@ def _rid(name):
 
 
 def write_conf(items, path):
-    cp = configparser.ConfigParser()
+    cp = configparser.ConfigParser(interpolation=None)         # a % in a token is just a %
     for r in items:
         sec = {"type": r["type"], "token": json.dumps(r["token"])}
         if r["type"] == "drive":
@@ -166,7 +166,7 @@ def write_conf(items, path):
 def _keep_refreshed(conn, path, r):
     """rclone writes a refreshed token back into its config; keep it, and change nothing else on the list: a first
     copy can run for hours, and drives are added and removed meanwhile."""
-    cp = configparser.ConfigParser()
+    cp = configparser.ConfigParser(interpolation=None)
     cp.read(path)
     try:
         tok = json.loads(cp[_rid(r["name"])].get("token", ""))

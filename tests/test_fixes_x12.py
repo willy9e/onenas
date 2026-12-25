@@ -19,7 +19,7 @@ import pytest
 from conftest import HOOKS, ROOT, client, reset_db
 from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture)
 from test_fixes_s6b import _until
-from test_fixes_v3 import T7, _add, _choose, _copy, _indexed, _mounted, _on_the_list, _program, _state, drive, nas, rclone, updater  # noqa: F401  (the last four too)
+from test_fixes_v3 import T7, _add, _choose, _copy, _indexed, _mounted, _on_the_list, _program, _state, _tokens, drive, nas, rclone, updater  # noqa: F401  (the last four too)
 from test_intake import _mail
 from test_round20 import NAS, _pdf, _put, _texts
 from test_round21 import _form
@@ -1050,6 +1050,19 @@ def test_a_cloud_drive_whose_folder_cant_be_made_doesnt_stop_the_others(nas, rcl
     assert rclone.asked == [("copy", "Work", "w")]
     said = _last(nas)
     assert said["Work"] == (True, None) and said["Photos"][0] is False and "Cloud/Photos" in said["Photos"][1], said
+
+
+def test_nor_does_one_with_an_odd_sign_in(nas, tmp_path, monkeypatch):
+    """With a % in a drive's token, the file that hands it to rclone couldn't be written: the copy ended there for all of
+    them, at every try, and Test was an Internal Server Error."""
+    _add(nas, "Photos", "p%3d")
+    _add(nas, "Work", "w")
+    _program(tmp_path / "bin", "rclone", f"""cat "$2" >> '{tmp_path}/seen'; sed -i.bak 's/"w"/"w%25"/' "$2"; echo 'INFO  : a.txt: Copied (new)' >&2\n""")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    _copy()
+    assert _last(nas) == {"Photos": (True, None), "Work": (True, None)}
+    assert '"access_token": "p%3d"' in (tmp_path / "seen").read_text() and _tokens() == {"Photos": "p%3d", "Work": "w%25"}       # a refreshed one too
+    assert nas.post("/api/cloud/Photos/test").json()["ok"] is True
 
 
 # what rclone says, from its own source: the first without internet, the second when the sign-in has run out
