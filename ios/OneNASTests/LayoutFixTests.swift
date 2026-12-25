@@ -39,6 +39,19 @@ final class LayoutFixTests: XCTestCase {
         XCTAssertEqual(FilesExtra.files(1204), "\(1204.formatted()) files")
     }
 
+    /// Two folders to a row on a phone, with names that break where they have to. On a wide screen
+    /// there's room for whole words, so tiles are wider before there are more of them.
+    func testTilesOnAWideScreenHaveRoomForTheirWords() {
+        func across(_ width: CGFloat, _ least: CGFloat = 158) -> Int { TileGrid.count(in: width, least: least, spacing: 10) }
+        XCTAssertEqual(across(288), 1)
+        XCTAssertEqual(across(370), 2)
+        XCTAssertEqual(across(370, 221), 1)
+        XCTAssertEqual(across(506), 2)          // three would fit, each with a word cut in two
+        XCTAssertEqual(across(720), 3)
+        XCTAssertEqual(across(832), 4)
+        XCTAssertEqual(across(.infinity), 1)
+    }
+
     /// A list's rows stand in the middle of the room between iOS's bars, whichever side those are at.
     func testAListsRowsStandInTheMiddle() {
         XCTAssertNil(ReadableRoom.margin(in: 390, most: 720, inset: 0))

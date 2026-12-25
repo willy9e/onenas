@@ -364,7 +364,7 @@ struct TileGrid: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let per = CardColumns.count(in: bounds.width, least: least, spacing: spacing)
+        let per = Self.count(in: bounds.width, least: least, spacing: spacing)
         let each = Self.tile(in: bounds.width, per: per, spacing: spacing)
         var y = bounds.minY
         for (row, height) in rows(of: subviews, in: bounds.width).enumerated() {
@@ -376,13 +376,20 @@ struct TileGrid: Layout {
         }
     }
 
+    /// How many tiles stand side by side. Two do as soon as they fit, or a phone would have one to a
+    /// row; on a wide screen a tile gets wider before there are more, so its words aren't cut in two.
+    nonisolated static func count(in width: CGFloat, least: CGFloat, spacing: CGFloat) -> Int {
+        max(min(2, CardColumns.count(in: width, least: least, spacing: spacing)),
+            CardColumns.count(in: width, least: least * 1.2, spacing: spacing))
+    }
+
     nonisolated static func tile(in width: CGFloat, per: Int, spacing: CGFloat) -> CGFloat {
         max(0, (width - spacing * CGFloat(per - 1)) / CGFloat(per))
     }
 
     /// How tall each row is: as tall as its tallest tile at the width a column has.
     private func rows(of subviews: Subviews, in width: CGFloat) -> [CGFloat] {
-        let per = CardColumns.count(in: width, least: least, spacing: spacing)
+        let per = Self.count(in: width, least: least, spacing: spacing)
         let each = Self.tile(in: width, per: per, spacing: spacing)
         return stride(from: 0, to: subviews.count, by: per).map { start in
             subviews[start..<min(start + per, subviews.count)]

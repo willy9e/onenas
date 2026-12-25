@@ -552,7 +552,7 @@ struct BrowseView: View {
     /// tallest, so a long name doesn't leave the row ragged. A row is built as it scrolls in: a
     /// music or photo folder can hold hundreds.
     private func folderRows(_ all: [BrowseFolder], in room: CGFloat, clear: CGFloat = 0) -> some View {
-        let per = CardColumns.count(in: room, least: tileWidth, spacing: 10)
+        let per = TileGrid.count(in: room, least: tileWidth, spacing: 10)
         let rows = stride(from: 0, to: all.count, by: per).map { Array(all[$0..<min($0 + per, all.count)]) }
         return ForEach(rows.indices, id: \.self) { row in
             HStack(alignment: .top, spacing: 10) {
