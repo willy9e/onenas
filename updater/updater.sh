@@ -217,7 +217,7 @@ addons_apply() {
     printf '{"services": {}}\n' > "$ST/addons.compose.yml.tmp"
   fi
   mv "$ST/addons.compose.yml.tmp" "$ST/addons.compose.yml"
-  echo "$ids" > "$ST/addons-pulling"
+  echo "$ids" > "$ST/addons-pulling"; size=$(long "$ST/update.log")
   # shellcheck disable=SC2086
   if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } \
         && { [ -z "$names" ] || docker compose pull -q $names >> "$ST/update.log" 2>&1; } \
@@ -225,7 +225,8 @@ addons_apply() {
     echo "$ids" | jq -R -s -c 'split("\n") | map(select(length > 0))' > "$ST/addons-applied"
     log "add-on services applied"
   else
-    tail -5 "$ST/update.log" > "$ST/addons-error"
+    since "$ST/update.log" "$size" | tail -5 > "$ST/addons-error"         # what was said this time, not what went wrong before
+    [ -s "$ST/addons-error" ] || echo "Docker didn't say why" > "$ST/addons-error"
   fi
   rm -f "$ST/addons-pulling"
 }

@@ -51,7 +51,8 @@ storage() {
   lsblk -J -b -o "$COLS" > "$out/lsblk-here.json" 2>/dev/null
   cat /proc/1/mountinfo > "$out/mountinfo" 2>/dev/null
   cat /proc/mdstat > "$out/mdstat" 2>/dev/null
-  awk '{print $5}' "$out/mountinfo" 2>/dev/null | sort -u | grep -Ev "$SKIPMP" | grep -v '\\' | while read -r mp; do
+  # The kernel writes a space in a path as \040 and a backslash as \134; one with a tab or a line end in it (\011, \012) is left out
+  awk '{print $5}' "$out/mountinfo" 2>/dev/null | sort -u | grep -Ev "$SKIPMP" | grep -v '\\01[12]' | sed 's/\\040/ /g; s/\\134/\\/g' | while IFS= read -r mp; do
     u=$(stat -f -c '%S %b %a' "/proc/1/root$mp" 2>/dev/null) && printf '%s\t%s\n' "$mp" "$u"
   done > "$out/usage"
   for d in /sys/fs/btrfs/*/; do

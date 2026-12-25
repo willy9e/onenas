@@ -19,7 +19,7 @@ import pytest
 from conftest import ROOT, client, reset_db
 from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture)
 from test_fixes_s6b import _until
-from test_fixes_v3 import T7, _add, _choose, _copy, _indexed, _mounted, _on_the_list, _program, drive, nas, rclone, updater  # noqa: F401  (the last four too)
+from test_fixes_v3 import T7, _add, _choose, _copy, _indexed, _mounted, _on_the_list, _program, _state, drive, nas, rclone, updater  # noqa: F401  (the last four too)
 from test_intake import _mail
 from test_round20 import NAS, _pdf, _put, _texts
 from test_round21 import _form
@@ -439,6 +439,38 @@ def test_a_restart_asked_for_long_ago_isnt_carried_out(box):
     box.turn()
     assert [x for x in box.asked() if "restart" in x.split()] == restarts and not any(r.exists() for r in requests)
     assert box.status()["state"] == "done"
+
+
+def test_an_add_ons_error_is_what_docker_said_this_time(box, monkeypatch):
+    """Docker says one line; the four above it in the log were about something else that had gone wrong before."""
+    from onenas import addon_services
+    monkeypatch.setenv("STATE_DIR", str(box.st))
+    said = "Error response from daemon: Get https://registry-1.docker.io/v2/: net/http: request canceled"
+    (box.app / "addons" / "docedit").mkdir(parents=True, exist_ok=True)
+    (box.app / "addons" / "docedit" / "compose.json").write_text('{"services": {"onlyoffice": {"image": "onlyoffice/documentserver"}}}')
+    box.docker(f'case "$*" in "compose pull "*) echo "{said}" >&2; exit 1 ;; esac')
+    box.leave("update.log", "".join(f"ERROR: failed to solve: step {n}\n" for n in range(9)))
+    box.leave("addons-services.json", {"ids": ["docedit"]})
+    box.leave("addons-request", "1")
+    box.turn()
+    assert addon_services.status("docedit")["error"] == said
+
+
+def test_a_volume_with_a_space_in_its_path_says_how_full_it_is(nas, tmp_path):
+    """The kernel writes the space as \\040, and the path was left out for the backslash."""
+    paths = ["/mnt/USB Disk", "/mnt/plain", "/mnt/back\\slash", "/mnt/two  spaces "]
+    _mounted(*paths)
+    here = os.environ["PATH"]
+    shutil.copy(_state("storage/mountinfo"), tmp_path / "mountinfo")
+    real = shutil.which("cat")
+    _program(tmp_path / "bin", "cat", f'[ "$1" = /proc/1/mountinfo ] && exec {real} "$HOME/mountinfo"; exec {real} "$@"\n')
+    _program(tmp_path / "bin", "stat", """for mp; do :; done; mp=${mp#/proc/1/root}; echo "4096 1000 ${#mp}"\n""")        # as much room as its path has letters
+    for name in ("lsblk", "nsenter"):
+        _program(tmp_path / "bin", name, "exit 1\n")
+    subprocess.run(["sh", os.path.join(ROOT, "health", "health.sh")], check=True, timeout=60,
+                   env={**os.environ, "PATH": f"{tmp_path}/bin:{here}", "HOME": str(tmp_path), "ST": _state(""), "ONCE": "1", "DRIVE_HEALTH": "off"})
+    room = {v["path"]: (v["total"], v["free"]) for v in nas.get("/api/storage").json()["volumes"]}
+    assert {p: room[p] for p in paths} == {p: (4096 * 1000, 4096 * len(p)) for p in paths}
 
 
 # ---------------------------------------------------------------- loops whose database is away for a moment
