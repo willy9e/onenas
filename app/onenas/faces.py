@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from . import accounts, config, db, sensitive, tasks
+from . import accounts, config, db, organize, sensitive, tasks
 from .routes.common import _id
 
 log = logging.getLogger("onenas.faces")
@@ -234,6 +234,8 @@ def merge(pid: int, body: dict = Body(...)):
         if not a or not b:
             raise HTTPException(404, "not found")
         with c.transaction():
+            # Also in the photos that are in the Trash. First: it takes the longest, and nothing else waits for it yet
+            organize.kept_faces(c, pid, into)
             c.execute("UPDATE faces SET person_id = %s WHERE person_id = %s", (into, pid))
             if not b["name"] and a["name"]:
                 c.execute("UPDATE people SET name = %s WHERE id = %s", (a["name"], into))

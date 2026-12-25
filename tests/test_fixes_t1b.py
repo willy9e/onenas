@@ -6,7 +6,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from test_fixes_t1 import cl, _at, _full, _kept, _known, _knows, _restore, _run, _trash, _write  # noqa: F401 (cl is the fixture)
+from test_fixes_t1 import cl, _at, _full, _kept, _known, _knows, _restore, _rows, _run, _trash, _write  # noqa: F401 (cl is the fixture)
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -145,3 +145,41 @@ def test_a_home_folder_renamed_with_a_file_only_just_back_knows_all_its_files(cl
     monkeypatch.setattr(files, "_finish_soon", files._finish)       # as quick as it can be
     assert cl.put(f"/api/accounts/{ann}", json={"name": "Bea"}).status_code == 200
     assert (_at("Users/Bea/a.jpg"), _at("Users/Bea/b.jpg")) == (a, b) and _knows(a) == before and _kept() == []
+
+
+def _faces(i):
+    """Whose the faces in a photo are, by the people's names: (name, set by hand)."""
+    return [(r["name"], r["manual"]) for r in _rows("""SELECT p.name, f.manual FROM faces f LEFT JOIN people p ON p.id = f.person_id
+                                                         WHERE f.item_id = %s ORDER BY f.id""", i)]
+
+
+def test_a_face_in_the_trash_goes_with_its_person_into_another(cl):
+    """Two people on the People page turn out to be one, and are merged, while a photo of the one who goes is in the
+    Trash. Put back, that face had no name: the person it was kept with wasn't there any more. It's the other one's
+    from the merge on, as every face of that person in the photos that weren't in the Trash."""
+    i, j, k = _known("T1/Family/pic.jpg"), _known("T1/Family/at home.jpg"), _known("T1/Family/party.jpg")
+    ana, ann, anna = (r["id"] for r in _rows("SELECT id FROM people ORDER BY id"))      # one each, all called Ana so far
+    _run("UPDATE people SET name = NULL WHERE id = %s", ann)                             # the one that stays has no name yet
+    _run("UPDATE people SET name = 'Zoe' WHERE id = %s", anna)                           # and somebody else, who isn't merged
+    assert _faces(i) == [("Ana", True), (None, False)] and _faces(j) == [(None, True), (None, False)]
+    before = _knows(i)
+    _trash(cl, i, k)
+    assert cl.post(f"/api/people/{ana}/merge", json={"into": ann}).json() == {"ok": True, "id": ann}
+    assert _faces(j) == [("Ana", True), (None, False)]       # the name went along, as before
+
+    assert _restore(cl, "_to_delete/T1/Family/pic.jpg", "_to_delete/T1/Family/party.jpg") == ["T1/Family/pic.jpg", "T1/Family/party.jpg"]
+    assert _faces(i) == [("Ana", True), (None, False)]       # the one with no person still has none
+    assert _rows("SELECT DISTINCT person_id FROM faces WHERE item_id = %s AND person_id IS NOT NULL", i) == [{"person_id": ann}]
+    assert _faces(k) == [("Zoe", True), (None, False)] and _kept() == []
+    for f in before[1]["faces"]:                            # and nothing else about the photo is another way than it was
+        f["person_id"] = f["person_id"] and ann
+    assert _knows(i) == before
+
+    # a name that's taken off on purpose doesn't come back this way, nor a person who went for good
+    _trash(cl, i, j)
+    assert cl.put(f"/api/people/{ann}", json={"name": ""}).status_code == 200
+    assert _restore(cl, "_to_delete/T1/Family/pic.jpg") == ["T1/Family/pic.jpg"]
+    assert _faces(i) == [(None, True), (None, False)]
+    _run("DELETE FROM people WHERE id = %s", ann)
+    assert _restore(cl, "_to_delete/T1/Family/at home.jpg") == ["T1/Family/at home.jpg"]
+    assert _faces(j) == [(None, True), (None, False)] and _rows("SELECT 1 FROM faces WHERE item_id = %s AND person_id IS NOT NULL", j) == []

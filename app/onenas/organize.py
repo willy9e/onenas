@@ -1015,3 +1015,18 @@ def forget_kept(conn, rel: str) -> None:
         conn.execute("DELETE FROM trash_kept WHERE path = %s OR path LIKE %s", _at_or_in(rel))
     except Exception as e:
         log.warning("couldn't clear what was kept about %s: %s", rel, e)
+
+
+def kept_faces(conn, was: int, now: int) -> None:
+    """Two people turned out to be one, and `was` is `now` from here on (faces.merge): also in the photos that are in
+    the Trash, or only just back from it. Left as they were kept, those faces came back without a name, since the
+    person they name is gone. (Every photo in the Trash is looked through for it: some seconds for tens of thousands.)"""
+    try:
+        with conn.transaction():
+            conn.execute("""UPDATE trash_kept k SET linked = jsonb_set(k.linked, '{faces}', (
+                                SELECT jsonb_agg(CASE WHEN f->'person_id' = to_jsonb(%(was)s::bigint) THEN f || jsonb_build_object('person_id', %(now)s::bigint)
+                                                      ELSE f END ORDER BY n)
+                                FROM jsonb_array_elements(k.linked->'faces') WITH ORDINALITY AS e(f, n)))
+                            WHERE k.linked->'faces' @> jsonb_build_array(jsonb_build_object('person_id', %(was)s::bigint))""", {"was": was, "now": now})
+    except Exception as e:
+        log.warning("a person's faces in photos that are in the Trash couldn't follow into the one they were merged with: %s", e)
