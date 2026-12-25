@@ -91,6 +91,14 @@ extension FilesExtra {
         return BulkResult(words: "\(words); \(left(reply.errors)) couldn't go there", why: why)
     }
 
+    /// Puts files in the Trash, and takes them out of Ask's answers. When some of them wouldn't go, the NAS
+    /// doesn't say which by their numbers: then the answers keep them all.
+    static func trash(_ ids: [Int], with client: OneNASClient) async throws -> BulkResult {
+        let result = try trashed(await client.trash(items: ids))
+        if result.why == nil { await Asking.Talk.shared.drop(Set(ids)) }
+        return result
+    }
+
     /// The NAS passes over what isn't there without a word: it went already, from here or from
     /// another device. When that's all there was, this is what to say, and not "Moved 0".
     private static let gone = APIError.notFound("That isn't there any more.")

@@ -47,6 +47,8 @@ final class Marks {
 
     /// Somebody has just marked these on this device, or taken the mark off.
     func mark(_ ids: some Sequence<Int>, _ on: Bool) {
+        let ids = Set(ids)
+        Asking.Talk.shared.mark(ids, on)
         for id in ids {
             veil?.mark(id, on)
             if asking != nil { meanwhile[id] = on }

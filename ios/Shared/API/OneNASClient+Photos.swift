@@ -193,6 +193,13 @@ struct PhotoFacts: Decodable, Sendable {
         return ""
     }
 
+    /// When it was taken, by the clock of the camera. The day its file has can be the one it came to the NAS on.
+    var taken: Date? {
+        // Some write it as the camera does, "2024:05:01 12:30:00"
+        let said = first("DateTimeOriginal", "exif:DateTimeOriginal")
+        return Dates.parse(said.prefix(10).replacing(":", with: "-") + String(said.dropFirst(10)))
+    }
+
     /// The camera's maker and model, without the maker twice ("Canon Canon EOS R6").
     var camera: String {
         let make = first("Make", "tiff:Make", "exif:Make"), model = first("Model", "tiff:Model", "exif:Model")

@@ -319,7 +319,7 @@ final class ShotDeeds {
 
     func trash(_ shots: [Shot], with session: Session, _ tell: @escaping Teller) {
         change(shots, "Moving \(FilesExtra.files(shots.count)) to the Trash…", means: .gone, with: session, tell) { client, ids in
-            try FilesExtra.trashed(await client.trash(items: ids))
+            try await FilesExtra.trash(ids, with: client)
         }
     }
 

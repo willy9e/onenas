@@ -47,7 +47,8 @@ final class AskFixTests: XCTestCase {
         XCTAssertTrue(clip.isVideo)
         XCTAssertFalse(clip.sensitive)
         // It comes without its folder and its day. Until the NAS has said them, neither is made up.
-        XCTAssertFalse(PhotoDetails.facts(for: photo).contains { $0.icon == "folder" })
+        XCTAssertFalse(PhotoDetails.facts(for: photo).contains { $0.icon == "folder" || $0.icon == "calendar" })
+        XCTAssertEqual(PhotoDetails.facts(for: photo, extra: PhotoFacts()).first?.text, "Undated")
         var facts = PhotoFacts()
         facts.path = "Photos/2024/IMG_1.jpg"
         facts.mtime = try XCTUnwrap(ISO8601DateFormatter().date(from: "2024-05-04T10:00:00Z"))
@@ -55,6 +56,33 @@ final class AskFixTests: XCTestCase {
         XCTAssertEqual(known.first { $0.icon == "folder" }?.text, "Photos/2024")
         XCTAssertEqual(known.first?.text, facts.mtime?.asLongMoment)
         XCTAssertEqual(photo.file(knowing: facts)?.path, "Photos/2024/IMG_1.jpg")
+
+        // A photo that was sent to the NAS has a file from that day, and says itself when it was taken
+        for (key, said) in [("DateTimeOriginal", "2019-05-03T18:20:00"), ("exif:DateTimeOriginal", "2019-05-03T18:20:00"), ("DateTimeOriginal", "2019:05:03 18:20:00")] {
+            facts.meta = [key: .text(said)]
+            XCTAssertEqual(facts.taken, Dates.parse("2019-05-03T18:20:00"), said)
+            XCTAssertEqual(PhotoDetails.facts(for: photo, extra: facts).first?.text, facts.taken?.asLongMoment)
+        }
+        facts.meta = ["DateTimeOriginal": .text("0000:00:00 00:00:00")]
+        XCTAssertNil(facts.taken)
+        XCTAssertEqual(PhotoDetails.facts(for: photo, extra: facts).first?.text, facts.mtime?.asLongMoment)
+    }
+
+    /// The same photo can be in several answers, and is marked or put in the Trash on a page of its own.
+    @MainActor func testEveryAnswerKnowsWhatBecameOfAPhoto() throws {
+        func answer(_ photos: String) throws -> Asking.Exchange {
+            let one = Asking.Exchange("Show me photos of a dog")
+            one.hear(try OneNASClient.decoder.decode(Asking.Line.self, from: Data(#"{"photos": [\#(photos)]}"#.utf8)), isOwner: true)
+            return one
+        }
+        let first = #"{"id": 7, "name": "a.jpg", "kind": "image", "sensitive": false}, {"id": 8, "name": "b.jpg", "kind": "image"}"#
+        let talk = Asking.Talk([try answer(first), try answer(#"{"id": 7, "name": "a.jpg", "kind": "image"}"#)])
+        talk.mark([7], true)
+        XCTAssertEqual(talk.exchanges.map { $0.pictures.map(\.sensitive) }, [[true, nil], [true]])
+        talk.mark([7, 8], false)
+        XCTAssertEqual(talk.exchanges.map { $0.pictures.map(\.sensitive) }, [[false, nil], [false]])
+        talk.drop([7])
+        XCTAssertEqual(talk.exchanges.map { $0.pictures.map(\.id) }, [[8], []])
     }
 
     /// How far a change has come whose answer got lost is seen by asking what is left of it to do.

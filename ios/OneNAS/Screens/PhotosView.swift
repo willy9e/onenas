@@ -1170,7 +1170,12 @@ struct PhotoDetails: View {
         func pick(_ own: String?, _ read: String?) -> String { own?.isEmpty == false ? own! : read ?? "" }
         var out: [Fact] = []
         let kind = [shot.isVideo ? "Video" : nil, shot.length, shot.isLive || extra?.liveId != nil ? "Live Photo" : nil].compactMap { $0 }.joined(separator: " · ")
-        out.append(Fact(icon: "calendar", text: (shot.taken ?? extra?.mtime)?.asLongMoment ?? "Undated", detail: kind, strong: true))
+        if let day = extra?.taken ?? shot.taken ?? extra?.mtime {
+            out.append(Fact(icon: "calendar", text: day.asLongMoment, detail: kind, strong: true))
+        } else if shot.file == nil || extra != nil {
+            // One of the NAS's own that came without its day isn't undated: that's for the NAS to say
+            out.append(Fact(icon: "calendar", text: "Undated", detail: kind, strong: true))
+        }
         let place = pick(shot.place, extra?.place)
         if !place.isEmpty { out.append(Fact(icon: "mappin.and.ellipse", text: place)) }
         let names = shot.people.isEmpty ? people : shot.people
@@ -1262,7 +1267,9 @@ struct PhotoDetails: View {
     private var reaches: Bool { shot.inAlbum == nil || extra != nil }
     /// Marking a picture is for the owner and editors, as on the web. The rest is for anyone.
     private var canMark: Bool { onMark != nil && session.canEdit && reaches }
-    private var hasActions: Bool { canMark || shot.link != nil || (shot.file != nil && onFile != nil && reaches) }
+    /// The file, once it's known where it is: without that its page would have it in the top folder.
+    private var goesTo: Item? { reaches ? shot.file(knowing: extra).flatMap { $0.path.isEmpty ? nil : $0 } : nil }
+    private var hasActions: Bool { canMark || shot.link != nil || (goesTo != nil && onFile != nil) }
 
     private var actions: some View {
         VStack(spacing: 0) {
@@ -1284,7 +1291,7 @@ struct PhotoDetails: View {
                     action("Open in Immich", icon: "arrow.up.forward.square").cardRow()
                 }
             }
-            if let file = shot.file(knowing: extra), let onFile, reaches {
+            if let file = goesTo, let onFile {
                 if canMark || shot.link != nil { CardDivider(inset: 48) }
                 Button { onFile(file) } label: {
                     action("Go to the file", icon: "doc", detail: "Open it, share it, keep it on this iPhone, add it to an album.")

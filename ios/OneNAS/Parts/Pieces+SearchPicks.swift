@@ -213,7 +213,7 @@ struct SearchPicking: ViewModifier {
     }
 
     private func trash(_ items: [Item]) {
-        change(items, "Moving \(FilesExtra.files(items.count)) to the Trash…") { client, ids in try FilesExtra.trashed(await client.trash(items: ids)) }
+        change(items, "Moving \(FilesExtra.files(items.count)) to the Trash…") { client, ids in try await FilesExtra.trash(ids, with: client) }
     }
 
     private func edit(_ what: FilesExtra.BulkChange) {

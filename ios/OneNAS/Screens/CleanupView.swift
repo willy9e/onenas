@@ -195,6 +195,7 @@ struct CleanupView: View {
                     outcome = done
                     for file in files where !done.waiting.contains(file.id) { picked[file.id] = nil }
                     let moved = done.result.trashed
+                    if done.stuck == 0 { Asking.Talk.shared.drop(Set(files.map(\.id)).subtracting(done.waiting + done.held.values.joined())) }
                     AccessibilityNotification.Announcement(moved > 0 ? "Moved \(moved.formatted()) to the Trash" : "Nothing was moved").post()
                     withAnimation { position.scrollTo(edge: .top) }
                 }

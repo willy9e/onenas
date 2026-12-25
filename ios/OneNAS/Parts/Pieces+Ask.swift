@@ -50,7 +50,7 @@ extension Asking {
             waiting = false
         }
 
-        fileprivate func hear(_ line: Line, isOwner: Bool) {
+        func hear(_ line: Line, isOwner: Bool) {
             if let files = line.sources { sources = files }
             if let found = line.photos { pictures = found }
             if let sum = line.totals { totals = sum }
@@ -154,7 +154,8 @@ extension Asking {
         /// How often the app has been left. An answer that was cut off meanwhile is asked for again.
         @ObservationIgnored private var leaves = 0
 
-        init() {
+        init(_ exchanges: [Exchange] = []) {
+            self.exchanges = exchanges
             NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.leaves += 1 }
             }
@@ -195,6 +196,19 @@ extension Asking {
         func keep(to folder: String, was: String) {
             chosen = folder
             if folder != was { startOver() }
+        }
+
+        /// Photos were marked sensitive on this device, or the mark was taken off, on whichever page: every
+        /// answer that has one of them goes by it. The conversation is kept, and the NAS isn't asked again.
+        func mark(_ ids: Set<Int>, _ on: Bool) {
+            for one in exchanges {
+                for i in one.pictures.indices where ids.contains(one.pictures[i].id) && (one.pictures[i].sensitive == true) != on { one.pictures[i].sensitive = on }
+            }
+        }
+
+        /// Photos went to the Trash from here: they're in no answer any more.
+        func drop(_ ids: Set<Int>) {
+            for one in exchanges where one.pictures.contains(where: { ids.contains($0.id) }) { one.pictures.removeAll { ids.contains($0.id) } }
         }
 
         /// Clears the conversation, but for a change to files that's being made this moment: how it

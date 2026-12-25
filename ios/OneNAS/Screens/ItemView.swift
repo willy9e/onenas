@@ -273,7 +273,10 @@ struct ItemView: View {
             Button("Move to Trash", role: .destructive) {
                 Task {
                     problem = await session.attempt { try await $0.trash(items: [it.id]).checked() }
-                    if problem == nil { dismiss() }
+                    if problem == nil {
+                        Asking.Talk.shared.drop([it.id])
+                        dismiss()
+                    }
                 }
             }
         }

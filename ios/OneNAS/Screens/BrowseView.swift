@@ -749,7 +749,7 @@ struct BrowseView: View {
     private func trash(_ what: Trashing) async {
         await changeOne(Said("Moved to the Trash", see: .trash, me: me), "Moving “\(what.name)” to the Trash…", file: what.file, folder: what.folder) { c in
             switch what {
-            case .file(let item): _ = try FilesExtra.trashed(await c.trash(items: [item.id]))
+            case .file(let item): _ = try await FilesExtra.trash([item.id], with: c)
             case .folder(let name): _ = try FilesExtra.trashed(await c.trash(folders: [join(name)]))
             }
         }
@@ -867,7 +867,7 @@ struct BrowseView: View {
     }
 
     private func trashPicked() {
-        change(chosen, "Moving \(FilesExtra.files(chosen.count)) to the Trash…") { client, ids in try FilesExtra.trashed(await client.trash(items: ids)) }
+        change(chosen, "Moving \(FilesExtra.files(chosen.count)) to the Trash…") { client, ids in try await FilesExtra.trash(ids, with: client) }
     }
 
     private func edit(_ what: FilesExtra.BulkChange) {
