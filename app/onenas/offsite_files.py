@@ -64,12 +64,17 @@ def _all_in(name: str) -> str:
     return re.sub(r"([\\*?\[\]{}])", r"\\\1", name) + "/**"
 
 
-def _linked(f: str) -> list[str]:
-    """The chosen folders that are in this one by a link, as patterns for rclone. Their own copies go to the same place there,
-    and as rclone skips links, this folder's would clear them out."""
+def _inside(f: str) -> list[str]:
+    """The chosen folders that are in this one by their names, each as it's called from here. Their own copies go to the same place
+    there, into this one's."""
     top = _name(f) + os.sep
-    inside = [n[len(top):] for n in map(_name, config.FILES_OFFSITE) if n.startswith(top) and _real(n) != os.path.join(_real(f), n[len(top):])]
-    return ["/" + _all_in(n) for n in inside]
+    return [n[len(top):] for n in map(_name, config.FILES_OFFSITE) if n.startswith(top)]
+
+
+def _linked(f: str) -> list[str]:
+    """The ones of them that are in it by a link, as patterns for rclone: as rclone skips links, this folder's copy would clear
+    theirs out."""
+    return ["/" + _all_in(n) for n in _inside(f) if _real(os.path.join(_name(f), n)) != os.path.join(_real(f), n)]
 
 
 def _at_top(conn, place: str) -> list[str]:
@@ -83,6 +88,13 @@ def _at_top(conn, place: str) -> list[str]:
         return sorted(n for n in os.listdir(os.path.join(config.DATA_ROOT, place)) if scanner.system_top(n))
     except OSError:
         return []
+
+
+def _is_own(rel: str, at_top: list[str]) -> bool:
+    """Whether something in a chosen folder, by where it is from there, is the NAS's own or in what is: what _own's patterns say of it."""
+    from . import scanner
+    parts = rel.split(os.sep)
+    return parts[0] in at_top or any(p in scanner.SYSTEM_DIRS for p in parts)
 
 
 def _own(conn, place: str) -> list[str]:
@@ -370,6 +382,8 @@ def _copied(conn, f: str, today: str) -> bool | None:
             return None
         try:
             how, linked = _how(conn, f, place), _linked(f)
+            # An app's data in @appdata can be chosen by itself: its copy is in this one's, in a place that this one leaves out
+            others_in_it = bool(linked) or any(_is_own(n, _at_top(conn, place)) for n in _inside(f))
             # A hold that comes while it's copied ends the copying: a big folder takes hours, in which good copies would go on being
             # replaced by what has just changed all at once. Where a file is there whole or not at all, that is: over SFTP rclone
             # writes straight into the file, and one that's cut off would stay in the copy as half of itself. There it's copied to its end.
@@ -380,8 +394,8 @@ def _copied(conn, f: str, today: str) -> bool | None:
                                  "--exclude", ".onenas-*",
                                  *[a for p in (*linked, *_own(conn, place)) for a in ("--exclude", p)],
                                  # What an older OneNAS sent there of the NAS's own goes like anything that's gone from the folder: kept
-                                 # for the days set. Not where a folder is left out for its own copy's sake, which would go with it.
-                                 *(["--delete-excluded"] if how == "sync" and not linked else []), "--retries", "1"], timeout=24 * 3600)
+                                 # for the days set. Not where another chosen folder's copy is in what's left out, which would go with it.
+                                 *(["--delete-excluded"] if how == "sync" and not others_in_it else []), "--retries", "1"], timeout=24 * 3600)
             return True
         except offsite.Stopped:              # for a hold, which the top of the loop finds and says; if it's lifted again by then, once more
             continue

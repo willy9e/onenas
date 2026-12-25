@@ -316,6 +316,27 @@ def test_what_a_copy_leaves_out_is_only_cleared_out_there_when_nothing_else_is_k
     assert _night(cl)[0] and [(a[0], "--delete-excluded" in a) for a in _args(there)] == [("copy", False)]
 
 
+def test_a_chosen_folder_in_one_of_the_nas_own_keeps_its_copy(cl, there, monkeypatch):
+    """An app's data can be chosen by itself, in the NAS's @appdata: that's meant. The copy of the volume it's on leaves @appdata
+    out, and cleared out there what it leaves out, the app's copy with it: each night all of it went to the deleted files and
+    was sent anew, and with an error in between there was no copy of it at all."""
+    Volume(monkeypatch)
+    _file("X15Disk/@appdata/cloud/the only one.db", "the app's data")
+    _file("X15Disk/@anything of the NAS's/mine/letter.txt")
+    _file("X15Disk/@docker/overlay2/3f9a/busybox", "the NAS's own")
+    _choose(cl, "X15Disk", "X15Disk/@appdata/cloud", "X15Disk/@anything of the NAS's/mine")
+    for _ in range(3):
+        assert _night(cl)[0]
+        assert there.has("files:current/X15Disk") == ["@anything of the NAS's/mine/letter.txt", "@appdata/cloud/the only one.db", "Film/a.mkv", "Photos/b.jpg"]
+        assert there.has("files:versions") == [], "a night took the copy of a chosen folder away"
+    by_folder = {a[2]: "--delete-excluded" in a for a in _args(there)}
+    assert by_folder == {"files:current/X15Disk": False, "files:current/X15Disk/@appdata/cloud": True, "files:current/X15Disk/@anything of the NAS's/mine": True}
+    # one that isn't in what's left out is no reason to keep what an older OneNAS sent there of the NAS's own
+    _choose(cl, "X15Disk", "X15Disk/Film")
+    there.asked.clear()
+    assert _night(cl)[0] and {a[2]: "--delete-excluded" in a for a in _args(there)} == {"files:current/X15Disk": True, "files:current/X15Disk/Film": True}
+
+
 # ---------------------------------------------------------------- a folder that can't be copied
 CANT_READ = "Failed to sync: failed to open source object: open /data/X15/A first/locked.db: permission denied"
 
