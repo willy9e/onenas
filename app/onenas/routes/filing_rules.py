@@ -38,7 +38,7 @@ def _priority(v):
     return n
 
 
-def _rule_body(body, kept=""):        # kept: the folder it has already
+def _rule_body(c, body, kept=""):        # kept: the folder it has already
     r = {
         "name": (body.get("name") or "").strip()[:100] or "Untitled rule",
         "enabled": bool(body.get("enabled", True)),
@@ -57,16 +57,20 @@ def _rule_body(body, kept=""):        # kept: the folder it has already
     except ValueError as e:
         raise HTTPException(400, str(e))
     if r["target_folder"] and r["target_folder"] != kept:
-        check_folder(r["target_folder"])
+        check_folder(c, r["target_folder"])
     return r
 
 
-def check_folder(folder):
+def check_folder(c, folder):
     """Refuses, in Browse's words, a folder that no rule may file into. One of OneNAS's own: what a rule put into the
     Trash was emptied with it, and what it put among the originals of scans dropped out of every list at the next scan.
-    Not asked of the folder a rule has had since before this was refused: it can still be switched off, or given
-    another one, and files nothing there any more (organize.propose)."""
+    A locked one: Review can't put anything there, so the rule found its files and suggested nothing, without a word
+    why, and one made from Review sent the waiting cards where Approve refuses each of them.
+    Not asked of the folder a rule has had since before this was refused, or since before the folder was locked: it
+    can still be switched off, or given another one, and files nothing there (organize.propose)."""
     files._not_ours(posixpath.join(folder, "x"))            # a file in it
+    if locked.is_locked(c, folder):
+        raise HTTPException(400, "That's in a locked folder")
 
 
 def _from(r):
@@ -107,7 +111,8 @@ def list_rules():
 
 @router.post("/api/rules")
 def create_rule(body: dict = Body(...)):
-    r = _rule_body(body)
+    with conn() as c:
+        r = _rule_body(c, body)
     fields, marks, values = ", ".join(RULE_FIELDS), ", ".join(["%s"] * len(RULE_FIELDS)), [r[k] for k in RULE_FIELDS]
     with conn() as c, c.transaction():
         rules.one_at_a_time(c)
@@ -123,7 +128,7 @@ def create_rule(body: dict = Body(...)):
 def update_rule(rid: int, body: dict = Body(...)):
     with conn() as c:
         had = c.execute("SELECT target_folder FROM rules WHERE id=%s", (rid,)).fetchone()
-        r = _rule_body(body, had["target_folder"] if had else "")
+        r = _rule_body(c, body, had["target_folder"] if had else "")
         row = c.execute(
             f"UPDATE rules SET {', '.join(k + '=%s' for k in RULE_FIELDS)} WHERE id=%s RETURNING *",
             [*[r[k] for k in RULE_FIELDS], rid]).fetchone()
@@ -143,9 +148,9 @@ def delete_rule(rid: int):
 
 @router.post("/api/rules/test")
 def test_rule(body: dict = Body(...)):
-    r = _rule_body(body)
-    where, params = rules.sql_where(r)
     with conn() as c:
+        r = _rule_body(c, body)
+        where, params = rules.sql_where(r)
         try:
             with c.transaction():
                 c.execute("SET LOCAL statement_timeout = '15s'")     # a slow pattern can't tie up the database

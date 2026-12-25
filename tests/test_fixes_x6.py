@@ -278,13 +278,12 @@ def test_a_rule_or_an_automation_may_still_name_a_private_folder(cl):
     for rel in ("X6/Bills", "X6Vault/Inner", "Users/Dad/Bills"):
         _folder(rel)
     _account(cl, "Dad")
+    made = lambda pattern, folder: cl.post("/api/rules", json={"name": "r", "field": "name", "match_type": "contains", "pattern": pattern, "target_folder": folder}).json()["id"]
+    water = made("water", "X6Vault/Inner")              # from before the folder was locked: after, such a rule is refused (test_fixes_y1.py)
     assert cl.post("/api/locked", json={"path": "X6Vault"}).status_code == 200
     ids = {n: _file(f"X6/Post/{n}.pdf", text_content=BILL) for n in ("electric bill", "water bill", "gas bill", "phone bill")}
-
-    def rule(pattern, folder):
-        rid = cl.post("/api/rules", json={"name": "r", "field": "name", "match_type": "contains", "pattern": pattern, "target_folder": folder}).json()["id"]
-        return cl.post(f"/api/rules/{rid}/apply").json()["suggested"]
-    assert rule("electric", "Users/Dad/Bills") == 1 and rule("water", "X6Vault/Inner") == 0      # Review can't move a file into that one
+    rule = lambda rid: cl.post(f"/api/rules/{rid}/apply").json()["suggested"]
+    assert rule(made("electric", "Users/Dad/Bills")) == 1 and rule(water) == 0      # Review can't move a file into that one
     assert _waiting() == {"X6/Post/electric bill.pdf": "Users/Dad/Bills/electric bill.pdf"}
     rules.invalidate()
 

@@ -205,6 +205,53 @@ def test_an_automation_moves_nothing_into_the_trash_either(cl):
     assert cl.put(f"/api/automations/{aid}", json={**now, "actions": {"folder": "_originals/flyers"}}).status_code == 400
 
 
+def test_a_rule_cant_be_made_to_file_into_a_locked_folder(cl):
+    """It was saved, and "Apply" found the files and suggested nothing, without a word why: Review can't put anything in
+    a locked folder. Made from Review's "Always file files like this", it sent the waiting cards there as well, where
+    Approve refuses each of them."""
+    _folder("Vault/Inner")
+    _folder("Bills")
+    assert cl.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    said = lambda r: (r.status_code, r.json().get("detail"))
+    no = (400, "That's in a locked folder")             # as Approve says it
+    # in Rules: made, tried while it's typed, and changed
+    assert said(cl.post("/api/rules", json=_rule("Vault/Inner", "water"))) == no
+    assert said(cl.post("/api/rules/test", json=_rule("Vault/Inner", "water"))) == no
+    assert said(cl.post("/api/rules", json=_rule("Vault", "water"))) == no
+    rid = cl.post("/api/rules", json=_rule("Bills", "water")).json()["id"]
+    assert said(cl.put(f"/api/rules/{rid}", json=_rule("Vault/Inner", "water"))) == no
+    assert [r["target_folder"] for r in _rows("SELECT target_folder FROM rules")] == ["Bills"]
+    # from Review: asked what the rule would be, and made
+    a, b = _file("In/Water works/water 1.pdf"), _file("In/Water works/water 2.pdf")
+    sa, sb = _suggest(a, "Bills/water 1.pdf"), _suggest(b, "Bills/water 2.pdf")
+    assert said(cl.get(f"/api/suggestions/{sa}/rule", params={"folder": "Vault/Inner"})) == no
+    assert said(cl.post(f"/api/suggestions/{sa}/rule", json={"folder": "Vault/Inner"})) == no
+    assert _waiting() == {"In/Water works/water 1.pdf": "Bills/water 1.pdf", "In/Water works/water 2.pdf": "Bills/water 2.pdf"}
+    assert len(_rows("SELECT 1 FROM rules")) == 1 and sb
+    # a folder that isn't locked is taken as before
+    assert cl.post(f"/api/suggestions/{sa}/rule", json={"folder": "Bills"}).status_code == 200
+
+
+def test_a_rule_from_before_its_folder_was_locked_is_still_listed_and_can_be_changed(cl):
+    _folder("Vault/Inner")
+    _folder("Bills")
+    old = cl.post("/api/rules", json=_rule("Vault/Inner", "water")).json()
+    assert cl.post("/api/locked", json={"path": "Vault"}).status_code == 200
+    assert [r["target_folder"] for r in cl.get("/api/rules").json()] == ["Vault/Inner"]
+    # switched off and on, as the list's switch does it: the whole rule goes back
+    for on in (False, True):
+        r = cl.put(f"/api/rules/{old['id']}", json={**old, "enabled": on})
+        assert r.status_code == 200 and (r.json()["enabled"], r.json()["target_folder"]) == (on, "Vault/Inner")
+    assert cl.put(f"/api/rules/{old['id']}", json={**old, "pattern": "water bill"}).status_code == 200
+    # it files nothing there, as before, and can be given a folder that isn't locked
+    _file("In/water bill.pdf")
+    assert cl.post(f"/api/rules/{old['id']}/apply").json() == {"matched": 1, "updated": 1, "suggested": 0}
+    assert cl.put(f"/api/rules/{old['id']}", json={**old, "target_folder": "Bills"}).json()["target_folder"] == "Bills"
+    assert cl.post(f"/api/rules/{old['id']}/apply").json()["suggested"] == 1
+    # and not the locked one again
+    assert cl.put(f"/api/rules/{old['id']}", json={**old, "target_folder": "Vault/Inner"}).status_code == 400
+
+
 # ---------------------------------------------------------------- people
 def _person(name, *photos):
     """Somebody the faces in these photos belong to. Their number, and the faces'."""
