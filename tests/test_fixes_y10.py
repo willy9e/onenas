@@ -491,3 +491,38 @@ def test_files_that_change_all_the_time_dont_have_the_storage_read_all_night(cl,
     went, st, alerts = _read_back(cl, there, monkeypatch, lambda what: what != "copied" and _saved_again(what, f"more of {what}"), names)
     assert (went, st["state"], alerts) == (True, "done", []) and st["check"] == {"ok": True, "checked": 0, "bad": []}
     assert len(_args(there, ("hashsum",))) == offsite_files.CHECK_FILES * 3
+
+
+# ---------------------------------------------------------------- links in a chosen folder
+def test_a_link_to_what_isnt_copied_is_said_on_the_page(cl, there):
+    """rclone passes over a link, and so it should: it may lead into a folder that's locked, or somebody else's. But the page said
+    "Copied 1 folder" and that the files read back matched, as if all that's in the folder were there now."""
+    _file("X15/Archive/Taxes/2025.pdf", "the tax return")
+    _file("X15/Archive/will.pdf", "the will")
+    os.symlink("../Archive/Taxes", f"{NAS}/X15/Docs/Taxes")            # a folder kept somewhere else, reached from Docs
+    os.symlink("../Archive/will.pdf", f"{NAS}/X15/Docs/will.pdf")
+    os.symlink("a.txt", f"{NAS}/X15/Docs/the same again.txt")          # what it leads to is copied: nothing is missing there
+    os.symlink("nowhere", f"{NAS}/X15/Docs/leads nowhere")
+    _file("X15/Docs/@eaDir/thumb.jpg")                                  # the NAS's own, which isn't copied anyway
+    os.symlink("../../Archive/will.pdf", f"{NAS}/X15/Docs/@eaDir/will.pdf")
+    went, page = _night(cl)
+    st = page["status"]
+    assert went and st["state"] == "done" and there.has() == ["X15/Docs/a.txt"]           # not followed, as before
+    assert st["message"].startswith("Copied 1 folder in ") and st["message"].endswith(
+        " s. 2 links in it lead to what isn't in a chosen folder, and that isn't copied: X15/Docs/Taxes, X15/Docs/will.pdf"), st["message"]
+    # the folder they lead into is chosen too: it's all there now
+    _choose(cl, "X15/Docs", "X15/Archive")
+    went, page = _night(cl)
+    assert went and page["status"]["message"].startswith("Copied 2 folders in ") and page["status"]["message"].endswith(" s")
+    assert there.has() == ["X15/Archive/Taxes/2025.pdf", "X15/Archive/will.pdf", "X15/Docs/a.txt"]
+    # a link that's chosen itself has a copy of its own (as before): the one beside it is still said
+    _choose(cl, "X15/Docs", "X15/Docs/Taxes")
+    went, page = _night(cl)
+    assert went and "X15/Docs/Taxes/2025.pdf" in there.has()
+    assert page["status"]["message"].endswith(" s. 1 link in them leads to what isn't in a chosen folder, and that isn't copied: X15/Docs/will.pdf")
+    # many of them: the first few by name
+    for i in range(5):
+        os.symlink("../Archive/will.pdf", f"{NAS}/X15/Docs/copy {i}.pdf")
+    _choose(cl, "X15/Docs")
+    assert _night(cl)[1]["status"]["message"].endswith(" s. 7 links in it lead to what isn't in a chosen folder, and that isn't copied: "
+                                                       "X15/Docs/Taxes, X15/Docs/copy 0.pdf, X15/Docs/copy 1.pdf and 4 more")

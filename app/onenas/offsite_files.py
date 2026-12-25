@@ -188,6 +188,35 @@ def restore_check(fs: list[str]) -> dict:
     return {"ok": not bad, "checked": checked, "bad": bad}
 
 
+def _links(done: list[str]) -> list[str]:
+    """The links in the folders that were copied which lead to something that isn't in one of them. rclone passes over a link,
+    and so it should (one may lead into a folder that's locked, or somebody else's), so what such a link leads to isn't off-site
+    at all, though it's in the folder for whoever looks into it. Each by where it is; where it leads is only looked at, not
+    gone into. Not the ones in what a copy leaves out, nor one that leads nowhere."""
+    from . import scanner
+    tops = [_real(f) for f in done]
+    out = []
+    for f in done:
+        top = _real(f)
+        at_top = _at_top(None, _place(f) or "")
+        folders = [top]
+        while folders:
+            d = folders.pop()
+            try:
+                inside = list(os.scandir(d))
+            except OSError:
+                continue
+            for e in inside:
+                if e.is_symlink():
+                    to = os.path.realpath(e.path)
+                    if os.path.exists(to) and not any(to == t or to.startswith(t + os.sep) for t in tops):
+                        out.append(os.path.join(_name(f), os.path.relpath(e.path, top)))
+                elif (e.is_dir(follow_symlinks=False) and not e.name.startswith(".onenas-") and e.name not in scanner.SYSTEM_DIRS
+                      and not (d == top and e.name in at_top)):
+                    folders.append(e.path)
+    return sorted(out)
+
+
 def _held(conn) -> str | None:
     """On hold (lots of files changed at once, or see changes.waits): the good copies there stay as they are. Says so
     on the page, and gives back what it said; None when a copy may go."""
@@ -419,14 +448,18 @@ def run(conn, force=False) -> bool | None:
             raise RuntimeError(_none_there())
         gone = prune()
         check = restore_check(done)
+        links = _links(done)
         with offsite._connection(conn) as c:
             db.set_state(c, "files_offsite_day", today)
         n, chosen = len(done), len(config.FILES_OFFSITE)
         what = f"{n} of {chosen} folders" if n < chosen else f"{n} folder{'s' if n != 1 else ''}"
         msg = f"Copied {what} in {max(1, int(time.time() - t0))} s"
-        _status(conn, state="done" if check["ok"] else "failed", message=msg if check["ok"] else
-                f"{msg}, but {len(check['bad'])} file(s) read back differently: {', '.join(check['bad'][:3])}",
-                folders=done, versions_removed=gone, check=check)
+        if not check["ok"]:
+            msg += f", but {len(check['bad'])} file(s) read back differently: {', '.join(check['bad'][:3])}"
+        if links:                        # or "Copied 1 folder" reads as if all that's in it were there now
+            msg += (f". {len(links)} link{'s' if len(links) != 1 else ''} in {'it' if n == 1 else 'them'} lead{'s' if len(links) == 1 else ''} to what isn't in a "
+                    f"chosen folder, and that isn't copied: {', '.join(links[:3])}{f' and {len(links) - 3} more' if len(links) > 3 else ''}")
+        _status(conn, state="done" if check["ok"] else "failed", message=msg, folders=done, versions_removed=gone, check=check)
         activity.log("system", f"Copied {n} folder(s) off-site", who="")
         if not check["ok"]:
             alert = "Off-site copy of your files didn't read back the same"
