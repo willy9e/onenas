@@ -435,6 +435,20 @@ def test_commands_and_buttons_are_only_offered_to_whom_the_nas_lets(cl):
         assert 0 < at - music.rindex(asks, 0, at) < 700 and "` : \"\"}" not in music[music.rindex(asks, 0, at):at], a
 
 
+def test_a_rule_is_only_offered_to_the_owner(cl):
+    """Review had "Make a rule" beside every suggestion, and asked for one after a file was sent to another folder, also with
+    an editor signed in. Rules are the owner's: an editor who wanted one read "Your account can't do that"."""
+    who = _people(cl)
+    assert who["Ed"].get("/api/suggestions").status_code == 200                     # the page is an editor's all the same
+    for t in who.values():
+        assert t.post("/api/suggestions/1/rule", json={}).status_code == 403
+    review, tips = _src("review.ts"), _src("tips.ts")
+    assert '${meRole() === "owner" ? `<button class="sm ghost" data-act="rvRule"' in review and review.count('data-act="rvRule"') == 1
+    assert 'if (v === "approve" && meRole() === "owner" && dir(went) !== dir(to.dataset.orig ?? ""))' in review
+    # and the line on top of the page, the first time, only tells the owner of it
+    assert "make a rule" not in _part(tips, "const TIPS: ", "\n};") and "OneNAS offers to make a rule" in _part(tips, "const OWNER_TIPS: ", " };\n")
+
+
 # ---------------------------------------------------------------- today's date
 def test_the_app_has_one_way_to_say_today():
     """Date boxes were filled in with toISOString(), which is the day in London: in the Americas in the evening that is

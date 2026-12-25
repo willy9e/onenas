@@ -189,7 +189,7 @@ export async function viewReview() {
           <div class="row" style="margin-top:4px"><span class="small muted">To</span><input class="grow rvto" data-id="${s.id}" data-orig="${esc(s.to_path)}" value="${esc(s.to_path)}" list="folderlist"></div>
           ${rvWhy(s)}</div>
         <div class="row wrap" style="flex-direction:column"><button class="sm primary" data-act="rvOne" data-v="approve" data-id="${s.id}">Approve</button><button class="sm" data-act="rvOne" data-v="reject" data-id="${s.id}">Reject</button>
-          <button class="sm ghost" data-act="rvRule" data-id="${s.id}" title="Always file files like this here">Make a rule</button></div>
+          ${meRole() === "owner" ? `<button class="sm ghost" data-act="rvRule" data-id="${s.id}" title="Always file files like this here">Make a rule</button>` : ""}</div>
       </div>`).join("") : `<div class="empty">Nothing waiting for review.</div>`}</div>`;
   // The page is drawn again after others were decided or a rule was made. A file that still waits keeps what was typed for it,
   // also one that couldn't go there: not the suggested place again, without a word
@@ -409,7 +409,7 @@ export const actions = {
       const row = $maybe(`[data-sid="${id}"]`);
       if (row) rvLess(row.dataset.g ?? "");
       // a corrected folder: offer to make it a rule, so the next ones go there by themselves
-      if (v === "approve" && dir(went) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, { folder: dir(went) }, row, true);
+      if (v === "approve" && meRole() === "owner" && dir(went) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, { folder: dir(went) }, row, true);
       else if (row) await rvGone(row);
     });
   },

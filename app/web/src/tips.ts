@@ -16,7 +16,7 @@ const TIPS: Record<string, string> = {
   albums: "A smart album fills itself: save any search as one.",
   library: "Tap a movie or episode to play it here. OneNAS remembers where you stopped, on every device.",
   automations: "“When a file like this arrives, do that.” Start from an example, and see what it would have done before you turn it on.",
-  review: "Approve what looks right. When you correct one, OneNAS offers to make a rule so it gets the next one right.",
+  review: "Approve what looks right, or correct the folder first.",
   tasks: "Everything OneNAS is doing or waiting to do. Pause or slow it down here when the NAS is busy.",
   cleanup: "Nothing here is deleted for good: it goes to the Trash first.",
   pdf: "Tap a page to sign it, type on it or black something out. Drag pages to reorder them.",
@@ -27,7 +27,8 @@ const TIPS: Record<string, string> = {
   deadlines: "Due dates come from your documents.",
 };
 /** What only the owner can do there, said after the tip */
-const OWNER_TIPS: Record<string, string> = { deadlines: "Subscribe from your phone's calendar in Settings → Connections." };
+const OWNER_TIPS: Record<string, string> = { deadlines: "Subscribe from your phone's calendar in Settings → Connections.",
+  review: "When you correct one, OneNAS offers to make a rule so it gets the next one right." };
 let now = "";
 
 export function showTip(route: string) {
