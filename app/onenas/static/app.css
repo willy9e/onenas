@@ -308,6 +308,7 @@ body.hasplayer .content{padding-bottom:150px}
 .palit{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:8px;cursor:pointer;min-width:0}.palit svg.i{width:17px;height:17px;color:var(--muted);flex:none}
 .palit .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.palit.on{background:var(--soft)}.palit.on svg.i{color:var(--accent)}
 .palfoot{display:flex;gap:16px;padding:8px 14px;border-top:1px solid var(--line)}.palfoot kbd{margin-right:3px}
+.askpics{margin-top:10px}.msg.me{scroll-margin-top:80px}
 .asktot{margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--field)}
 .asktot summary{cursor:pointer}
 .asktot table{width:100%;margin-top:8px;border-collapse:collapse}.asktot td{padding:4px 6px;border-top:1px solid var(--line)}

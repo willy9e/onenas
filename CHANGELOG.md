@@ -40,6 +40,9 @@ to setup or data, MINOR for new features, PATCH for fixes.
   set aside to make it searchable goes back.
 
 ### Fixed
+- Ask finds photos by what's in them. "Show me all photos with a dog in them" only looked through the words
+  kept about files, and said there was nothing; it now uses picture search, shows the photos themselves, and
+  knows the people you've named, and a month or year ("photos of Sam from June 2024").
 - A custom accent color is the exact color you picked, on buttons, bars and badges. It was turned into a paler or
   darker one. Only words get a shade of it, when the color itself couldn't be read on the page.
 - A move never replaces a file that turns up under the same name at the last moment.
