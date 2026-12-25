@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.26.0 - 2026-12-25
+
 ### Added
 - **See what's in the NAS's recycle bin.** Analytics → Recycle bin lists each recycle folder on the volume it
   measures, with its size and its largest and oldest files. In your main folder and the drives you've added, you can
