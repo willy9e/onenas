@@ -435,6 +435,24 @@ def test_run_on_files_already_here_takes_the_oldest_too(cl):
     assert _batch() == 0 and _tags(other) == []
 
 
+def test_the_form_counts_the_files_of_its_own_folder_while_thats_away(cl):
+    """An automation for the folder "Old " (with a space at the end), whose drive is unplugged: the form, and the question
+    of "Run on files already here", gave the number of its neighbour "Old", though saving it leaves its folder as it is."""
+    for name in ("Old /a.txt", "Old /b.txt", "Old/c.txt"):
+        _file(f"X8/{name}")
+    looks = lambda folder: {"name": "A", "match": {"field": "any", "match_type": "contains", "pattern": "", "folder": folder, "category": ""}, "actions": {"add_tags": ["seen"]}}
+    aid = cl.post("/api/automations", json=looks("X8/Old ")).json()["id"]
+    found = lambda body: sorted(x["path"] for x in cl.post("/api/automations/test", json=body).json()["sample"])
+    assert found(looks("X8/Old ")) == ["X8/Old /a.txt", "X8/Old /b.txt"]
+    os.rename(f"{NAS}/X8/Old ", f"{NAS}/X8/Away")
+    saved = next(a for a in cl.get("/api/automations").json() if a["id"] == aid)
+    assert saved["match"]["folder"] == "X8/Old "
+    assert found(looks("X8/Old ")) == ["X8/Old /a.txt", "X8/Old /b.txt"]            # as the forms send it: without saying which one it is
+    assert found(saved) == ["X8/Old /a.txt", "X8/Old /b.txt"]                       # as the list's button does
+    # what no automation has is still what was typed
+    assert found(looks("X8/Old  ")) == found(looks(" X8/Old/")) == ["X8/Old/c.txt"]
+
+
 # ---------------------------------------------------------------- answers that are kept (memo.py)
 def test_a_count_made_while_a_change_lands_isnt_kept(cl, monkeypatch):
     """The counter moves with a change to the files, and the change is there for others a moment later, when it's all

@@ -316,7 +316,9 @@ def remove(aid: int, request: Request):
 def test(body: dict = Body(...)):
     """How many files already here match."""
     _owner()
-    match = _clean({**body, "actions": {"notify": True}})[2]
+    with db.connect() as c:                               # a saved one keeps its folder while that's away (change), and nobody says here which one it is
+        kept = tuple(r["folder"] for r in c.execute("SELECT DISTINCT match->>'folder' AS folder FROM automations"))
+    match = _clean({**body, "actions": {"notify": True}}, kept)[2]
     w, p = _where(match)
     with db.connect() as c:
         try:
