@@ -254,6 +254,21 @@ def test_what_an_older_version_left_in_the_middle_is_put_right(nas):
     assert not (nas.st / "restore-swap").exists()
 
 
+def test_what_an_older_version_couldnt_go_back_to_is_still_there(nas):
+    """It had given what was kept the name of a restore that's under way, and left it there: the next one threw it away."""
+    pg = lambda q: nas.sql(q, "postgres")
+    name, before, new = nas.names
+    nas.add("d")
+    assert nas.script(nas.dump)[0]["state"] == "swapped"
+    pg(f'ALTER DATABASE "{before}" RENAME TO "{new}"')
+    said = '{"state":"failed","message":"Couldn\'t go back: ERROR:  database %s is being accessed by other users","items":0,"at":"2026-12-01T03:00:00Z"}' % name
+    for _ in range(2):                      # it's still what is said when the service starts another time
+        (nas.st / "restore-status.json").write_text(said)
+        nas.script()
+        assert _both(nas) == ("abc", "abcd") and (nas.st / "restore-status.json").read_text() == said
+    assert nas.script("undo")[0]["state"] == "swapped" and _both(nas) == ("abcd", "abc")
+
+
 def test_a_restore_asked_for_long_ago_isnt_carried_out_when_the_service_comes_back(nas):
     """Asked for just as the backup service stopped, and it was started again days later: OneNAS has gone on meanwhile."""
     asked = nas.st / "restore-request"

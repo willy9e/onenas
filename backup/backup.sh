@@ -230,6 +230,9 @@ cut_short() {
     rstatus failed "The backup service wasn't running when you asked for this, so it wasn't done and nothing was changed. Ask for it again if you still want it."
     return
   fi
+  # An older version of this script that couldn't go back had given what was kept the name of a restore that's under
+  # way. It gets its own name back, or the next restore would throw it away.
+  grep -q '"state":"failed","message":"Couldn.t go back: ' "$ST/restore-status.json" 2>/dev/null && [ -n "${PGDATABASE:-}" ] && note - undo
   [ ! -f "$ST/restore-swap" ] && [ ! -f "$ST/restore-request" ] && left_running restore-status.json || return 0
   # Up to the moment the two change places a restore only works next to what's here, and from then on there's a
   # note, by which settle says how it ended. An older version of this script made none. Whether they did change
