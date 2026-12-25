@@ -134,4 +134,12 @@ final class InsightFixTests: XCTestCase {
     func testNoExportFoundSaysWhatTheNASLooksFor() {
         XCTAssertEqual(ImportView.noneFound, "None found yet. OneNAS looks for files named takeout-….zip or iCloud ….zip, and the folders they were unpacked into (Takeout, iCloud Photos Part 1 of 3). They show up here after the next scan.")
     }
+
+    /// A folder that's only called iCloud Photos isn't on the list, though the NAS finds others an iCloud
+    /// export was unpacked into. Over the path the page says why, and that this one goes by its path too,
+    /// in the web's words (app/web/src/import.ts). It's the same with an older NAS, which lists none of them.
+    func testAFolderOnlyCalledICloudPhotosGoesByItsPath() {
+        let web = "For an unpacked folder that's only called iCloud Photos or iCloud Drive, too: those aren't listed, since a computer that keeps up with iCloud has folders of the same names."
+        XCTAssertEqual(ImportView.byItsPath, "Or name another: a .zip, .tgz or .tar file, or a folder one was unpacked into, by its path from the top of the NAS. " + web)
+    }
 }

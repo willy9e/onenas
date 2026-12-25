@@ -257,11 +257,16 @@ struct ImportView: View {
         .accessibilityAddTraits(ticked ? .isSelected : [])
     }
 
+    /// What's said over the path. The second sentence is the web app's, for whoever looks on the list
+    /// for a folder that's only called iCloud Photos. An older NAS lists no folder of iCloud's at all,
+    /// and takes one by its path as a newer one does.
+    nonisolated static let byItsPath = "Or name another: a .zip, .tgz or .tar file, or a folder one was unpacked into, by its path from the top of the NAS. For an unpacked folder that's only called iCloud Photos or iCloud Drive, too: those aren't listed, since a computer that keeps up with iCloud has folders of the same names."
+
     /// Any other export: its path as the web app has it typed, or a folder picked.
     private var byPath: some View {
         let typed = path.trimmingCharacters(in: .whitespaces)
         return VStack(alignment: .leading, spacing: 10) {
-            Insight.Note("Or name another: a .zip, .tgz or .tar file, or a folder one was unpacked into, by its path from the top of the NAS.")
+            Insight.Note(Self.byItsPath)
             HStack(spacing: 8) {
                 TextField("Path", text: $path, prompt: .standIn("Downloads/takeout-001.zip"))
                     .textInputAutocapitalization(.never)
