@@ -385,8 +385,8 @@ struct BrowseView: View {
     /// The screen's width, before it has been measured: an iPhone's.
     private var across: CGFloat { width > 0 ? width : 390 }
 
-    /// A list's rows keep to a comfortable width, in the middle of a wide screen.
-    private var listMargin: CGFloat { max(edge, (across - 720) / 2) }
+    /// How wide a list's rows are: see `readableWidth`.
+    private var rowsWidth: CGFloat { min(across - edge * 2, 720) }
 
     /// The folders as tiles, then the files as rows: each swipes, and holds a menu.
     private func list(_ here: BrowseResult) -> some View {
@@ -403,7 +403,7 @@ struct BrowseView: View {
                 Section {
                     // The list rounds off its sections' corners more than a tile's own: the first
                     // and last rows stand clear of that, so no tile's corner is shaved
-                    folderRows(group.folders, in: across - listMargin * 2, clear: 7)
+                    folderRows(group.folders, in: rowsWidth, clear: 7)
                         .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -438,9 +438,9 @@ struct BrowseView: View {
             if here.folders.isEmpty, here.files.isEmpty { Section { nothing } }
         }
         .themedList()
-        .contentMargins(.horizontal, listMargin, for: .scrollContent)
         .contentMargins(.top, 6, for: .scrollContent)
         .listSectionSpacing(.compact)
+        .readableWidth(margin: edge)
     }
 
     /// A file's row: it leads to the file, or, while files are being selected, a tap picks it.

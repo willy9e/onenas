@@ -38,4 +38,12 @@ final class LayoutFixTests: XCTestCase {
         XCTAssertEqual(FilesExtra.files(1), "1 file")
         XCTAssertEqual(FilesExtra.files(1204), "\(1204.formatted()) files")
     }
+
+    /// A list's rows stand in the middle of the room between iOS's bars, whichever side those are at.
+    func testAListsRowsStandInTheMiddle() {
+        XCTAssertNil(ReadableRoom.margin(in: 390, most: 720, inset: 0))
+        XCTAssertNil(ReadableRoom.margin(in: 750, most: 720, inset: 59))
+        XCTAssertEqual(ReadableRoom.margin(in: 860, most: 720, inset: 0), 70)
+        XCTAssertEqual(ReadableRoom.margin(in: 860, most: 720, inset: 84), 154)
+    }
 }

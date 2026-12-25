@@ -13,18 +13,40 @@ extension View {
 
     /// With room to spare (an iPhone on its side, a folding iPhone opened), a list's rows keep to a
     /// width that reads comfortably, in the middle. The list itself still scrolls from edge to edge.
-    func readableWidth(_ most: CGFloat = 720) -> some View { modifier(ReadableWidth(most: most)) }
+    /// `margin` is what they have at the sides otherwise; nil is a list's usual.
+    func readableWidth(_ most: CGFloat = 720, margin: CGFloat? = nil) -> some View { modifier(ReadableWidth(most: most, margin: margin)) }
 }
 
 private struct ReadableWidth: ViewModifier {
     var most: CGFloat
-    @State private var width: CGFloat = 0
+    var margin: CGFloat?
+    @State private var room = Room()
+
+    /// The width between the safe area's edges, and how far those are from the list's own.
+    private struct Room: Equatable {
+        var width: CGFloat = 0
+        var leading: CGFloat = 0
+        var trailing: CGFloat = 0
+    }
 
     func body(content: Content) -> some View {
+        // A list takes the larger of its margin and the safe area at each side, not both together. With
+        // iOS's bars down one side, a margin that leaves those out was lost to them there, and the cards
+        // ran up to the bars with their corners cut off.
         content
-            // nil leaves the list its usual margins
-            .contentMargins(.horizontal, width > most + 40 ? (width - most) / 2 : nil, for: .scrollContent)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .contentMargins(.leading, ReadableRoom.margin(in: room.width, most: most, inset: room.leading) ?? margin, for: .scrollContent)
+            .contentMargins(.trailing, ReadableRoom.margin(in: room.width, most: most, inset: room.trailing) ?? margin, for: .scrollContent)
+            .onGeometryChange(for: Room.self) {
+                Room(width: $0.size.width, leading: $0.safeAreaInsets.leading, trailing: $0.safeAreaInsets.trailing)
+            } action: { room = $0 }
+    }
+}
+
+enum ReadableRoom {
+    /// The margin at one side of a list whose rows are at most so wide, from the list's own edge.
+    /// `inset` is the safe area at that side. Nil when there's no room to spare, and the usual one will do.
+    nonisolated static func margin(in width: CGFloat, most: CGFloat, inset: CGFloat) -> CGFloat? {
+        width > most + 40 ? (width - most) / 2 + inset : nil
     }
 }
 
