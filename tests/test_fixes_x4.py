@@ -1137,6 +1137,11 @@ def test_a_number_at_the_end_of_a_name_isnt_taken_for_an_ending(cl):
                        ("Scan 10.30.05", "binary/octet-stream")):          # the last is how the iPhone app says "as it is"
         assert sent(name, kind) == name
     assert sent("Notes 1.2", "application/octet-stream", b"of no kind that's known") == "Notes 1.2"
+    # nor is it one after a letter, when what's sent is said to be a photo or a PDF. Without a word on that, it may be a part
+    assert sent("Invoice No.5", "application/pdf", b"%PDF-1.7 no. 5") == "Invoice No.5.pdf" and sent("Apt.12") == "Apt.12.jpg"
+    assert sent("Rechnung.Nr.7", "application/pdf", b"%PDF-1.7 no. 7") == "Rechnung.Nr.7.pdf"
+    film = b"\0\0\0\x20ftypisom" + b"\0" * 20
+    assert sent("film.001", "application/octet-stream", film) == "film.001" and sent("notes.final", "application/pdf", b"%PDF-1.7 f") == "notes.final"
 
 
 # ---------------------------------------------------------------- filing by itself
