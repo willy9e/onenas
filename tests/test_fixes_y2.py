@@ -1,8 +1,10 @@
 """Faults noted in passing by the ones who fixed the others, in importing a Google or Apple export (importer.py).
 Each test failed before its fix."""
+import io
 import json
 import os
 import shutil
+import tarfile
 import time
 import zipfile
 from datetime import datetime, timezone
@@ -226,7 +228,86 @@ def test_a_folder_somebody_made_for_what_they_unpacked_can_be_picked(imp):
     assert st["state"] == "done" and _tree("Imports/Loose") == ["Imports/Loose/Takeout", "Imports/Loose/b.txt"], (st, _tree("Imports"))
 
 
+@pytest.mark.parametrize("read", [False, True])
+def test_the_folder_with_the_folders_windows_made_can_be_picked(imp, read):
+    """Every part of an export unpacked on Windows into one folder, and that folder picked: Takeout is two folders down. Its
+    photos and files all went to other places, and once the worker had read them nothing of it was imported."""
+    c, year = imp, "Google Photos/Photos from 2019"
+    _unpack("Google export/takeout-20261201T000000Z-001/Takeout", {"Drive/Taxes/2023.txt": "t", f"{year}/IMG_1.jpg": _jpeg(), f"{year}/metadata.json": "{}",
+                                                                   f"{year}/IMG_2.jpg.supplemental-metadata.json": _record()})
+    _unpack("Google export/takeout-20261201T000000Z-002/Takeout", {"Drive/House/roof.jpg": _jpeg((4, 5, 6)), f"{year}/IMG_2.jpg": _jpeg((1, 2, 3)),
+                                                                   f"{year}/IMG_1.jpg.supplemental-metadata.json": _record()})
+    if read:
+        _read()
+    st = _run(c, ["Y2/Google export"])
+    assert st["state"] == "done" and not st["errors"], st
+    want = ["Imports/Google Drive/House/roof.jpg", "Imports/Google Drive/Taxes/2023.txt", "Photos/Imported/Google/2019/07/IMG_1.jpg", "Photos/Imported/Google/2019/07/IMG_2.jpg"]
+    assert _tree("Photos", "Imports") == want, (st["message"], _tree("Photos", "Imports"))
+    assert st["message"] == "Imported 4 files; 0 were already on the NAS; 3 of Google's own records (of the photos, the albums and the export) were left out"
+    # and with the next part in it as it was downloaded
+    _pack("Google export/takeout-20261201T000000Z-003.zip", {"Takeout/Drive/Taxes/2024.txt": "u"})
+    st = _run(c, ["Y2/Google export"])
+    assert (st["state"], st["imported"], st["duplicates"], st["errors"]) == ("done", 1, 4, []) and _tree("Photos", "Imports") == sorted([*want, "Imports/Google Drive/Taxes/2024.txt"]), st
+
+
+def test_two_peoples_takeouts_in_one_folder_each_keep_their_own_dates(imp):
+    """A Mac unpacks a second person's export beside the first one's as "Takeout 2". Both have an IMG_1.jpg among their
+    Photos from 2019, and with the folder they're in picked, one got the date of the other's."""
+    year, march = "Google Photos/Photos from 2019", datetime(2019, 3, 5, 12)
+    _unpack("Family", {f"Takeout/{year}/IMG_1.jpg": _jpeg(), f"Takeout/{year}/IMG_1.jpg.json": _record(),
+                       f"Takeout 2/{year}/IMG_1.jpg": _jpeg((1, 2, 3)), f"Takeout 2/{year}/IMG_1.jpg.json": _record(march)})
+    st = _run(imp, ["Y2/Family"])
+    assert st["state"] == "done" and _tree("Photos", "Imports") == ["Photos/Imported/Google/2019/03/IMG_1.jpg", "Photos/Imported/Google/2019/07/IMG_1.jpg"], (st, _tree("Photos"))
+    for month, whose in (("03", _jpeg((1, 2, 3))), ("07", _jpeg())):
+        with open(os.path.join(NAS, f"Photos/Imported/Google/2019/{month}/IMG_1.jpg"), "rb") as f:
+            assert f.read() == whose, month
+
+
+def test_a_folder_thats_only_called_takeout_isnt_an_export(imp):
+    """An album called Takeout, and the page of My Activity about Google's Takeout: with the folder around either picked, what's in
+    it was taken for an export of its own."""
+    c, album = imp, _unpack("Takeout/Google Photos", {"Takeout/IMG_1.jpg": _jpeg(), "Takeout/IMG_1.jpg.json": _record(), "Takeout/@eaDir/IMG_1.jpg/thumb.jpg": "the NAS's own"})
+    st = _run(c, [album])
+    assert st["state"] == "done" and _tree("Photos", "Imports") == ["Photos/Imported/Google/2019/07/IMG_1.jpg"], (st, _tree("Photos", "Imports"))
+    st = _run(c, [_unpack("Takeout/My Activity", {"Takeout/MyActivity.html": "a", "Drive/MyActivity.html": "b"})])
+    assert st["state"] == "done" and _tree("Imports") == ["Imports/My Activity/Drive/MyActivity.html", "Imports/My Activity/Takeout/MyActivity.html"], (st, _tree("Imports"))
+
+
 # ---------------------------------------------------------------- whose export it is
+@pytest.mark.parametrize("name, before", [("takeout-mine.zip", "takeout-20261201T000000Z-001/Takeout"), ("Google export.zip", "Google export/Takeout"),
+                                          ("Takeout 2.zip", "Takeout 2"), ("takeout-mine.tgz", "./Takeout")])
+def test_an_export_that_somebody_packed_again_is_googles_too(imp, name, before):
+    """Unpacked to have a look and packed again, by a Mac, by Windows or with tar, it has more before its paths than Google
+    puts there. Its photos went to Photos/Imported/Import, and Drive's pictures were sorted in with them, by date."""
+    files = {"Drive/Taxes/2023.txt": "t", "Drive/House/roof.jpg": _jpeg((4, 5, 6)), "Google Photos/Photos from 2019/IMG_1.jpg": _jpeg(),
+             "Google Photos/Photos from 2019/metadata.json": "{}", "Google Photos/Photos from 2019/IMG_1.jpg.json": _record()}
+    files = {f"{before}/{k}": v for k, v in files.items()}
+    if name.endswith(".tgz"):
+        with tarfile.open(os.path.join(NAS, "Y2", name), "w:gz") as t:
+            for path, body in files.items():
+                info = tarfile.TarInfo(path)
+                info.size = len(body)
+                t.addfile(info, io.BytesIO(body.encode() if isinstance(body, str) else body))
+    else:
+        _pack(name, {**files, f"__MACOSX/{before}/Drive/Taxes/._2023.txt": "a Mac's own"})
+    st = _run(imp, [f"Y2/{name}"])
+    assert st["state"] == "done" and not st["errors"], st
+    assert _tree("Photos", "Imports") == ["Imports/Google Drive/House/roof.jpg", "Imports/Google Drive/Taxes/2023.txt",
+                                          "Photos/Imported/Google/2019/07/IMG_1.jpg"], (st["message"], _tree("Photos", "Imports"))
+    assert (st["imported"], st["total"]) == (3, 3) and "; 2 of Google's own records" in st["message"], st
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_a_takeout_that_somebody_gave_another_name_is_googles_too(imp, read):
+    src = _unpack("From Google in 2026", {"Google Photos/Photos from 2019/IMG_1.jpg": _jpeg(), "Google Photos/Photos from 2019/IMG_1.jpg.json": _record(),
+                                          "Google Photos/Photos from 2019/metadata.json": "{}", "Keep/note.html": "n"})
+    if read:
+        _read()
+    st = _run(imp, [src])
+    assert st["state"] == "done" and st["imported"] == 2 and "Photos/Imported/Google/2019/07/IMG_1.jpg" in _tree("Photos"), (st["message"], _tree("Photos", "Imports"))
+    assert [os.path.basename(p) for p in _tree("Imports")] == ["note.html"], _tree("Imports")          # Google's own records stay out
+
+
 @pytest.mark.parametrize("unpacked", [False, True])
 def test_an_old_takeout_in_icloud_drive_doesnt_make_the_export_googles(imp, unpacked):
     """A folder called Takeout or Google Photos, however deep, made an export Google's. Apple's, with an old Takeout
@@ -240,12 +321,13 @@ def test_an_old_takeout_in_icloud_drive_doesnt_make_the_export_googles(imp, unpa
                    "Imports/iCloud Drive/Taxes/2023.txt"], f"they went to {got}"
 
 
-def test_a_takeout_at_the_top_of_somebodys_drive_is_a_folder_of_theirs(imp):
+@pytest.mark.parametrize("folder, into", [("iCloud Drive", "Imports/iCloud Drive"), ("iCloud Drive Part 1 of 2", "Imports/iCloud")])
+def test_a_takeout_at_the_top_of_somebodys_drive_is_a_folder_of_theirs(imp, folder, into):
     """Google saves an export to Drive, if asked to, in a folder called Takeout: right inside the one that's picked here."""
-    st = _run(imp, [_unpack("iCloud Drive", {"Takeout/Keep/note.txt": "n", "Taxes/2023.txt": "t"})])
+    st = _run(imp, [_unpack(folder, {"Takeout/Keep/note.txt": "n", "Taxes/2023.txt": "t"})])
     assert st["state"] == "done" and not st["errors"], st
     got = _tree("Photos", "Imports")
-    assert got == ["Imports/iCloud Drive/Takeout/Keep/note.txt", "Imports/iCloud Drive/Taxes/2023.txt"], f"they went to {got}"
+    assert got == [f"{into}/Takeout/Keep/note.txt", f"{into}/Taxes/2023.txt"], f"they went to {got}"
 
 
 def test_a_folder_of_ones_own_with_an_old_takeout_deep_inside_isnt_googles_either(imp):

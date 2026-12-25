@@ -53,13 +53,18 @@ PHOTOS = r"google (?:photos|fotos|foto|фото|снимки)|fotky google|zdję
 # (also in a folder of theirs that's called Google Photos), and the chats, tasks and places Google gives in no other form.
 OWN = re.compile(rf"^(?:(?!(?:icloud ?)?drive/)[^/]*/)*(?:(?:{PHOTOS})/.*\.json|takeout(?: \d+)?/archive_browser\.html)$", re.I)
 IN_PHOTOS = re.compile(rf"(^|/)(?:{PHOTOS})/", re.I)             # in a folder of one of those names
-TOP = re.compile(rf"(?:takeout|{PHOTOS})/", re.I)                # what the paths of Google's export begin with (kind_of)
+TAKEOUT = r"Takeout(?: \d+)?"          # the folder an export of Google's is in, and what a Mac calls the next one beside it
+# A folder in which a Takeout is somebody's own, and not an export to import: their Drive (Google saves an export there, if
+# asked to), also under the name Apple gives a part of it ("iCloud Drive Part 1 of 2")
+THEIRS = r"(?:google |icloud ?)?drive|icloud[^/]* \d+ [^/\d]+ \d+"
+# What the paths of Google's export begin with (kind_of): Takeout, or the folder Google Photos by itself. Or a folder with one of
+# those right in it: a Takeout that somebody gave another name, or an archive they made of what they had unpacked
+TOP = re.compile(rf"{TAKEOUT}/|(?:{PHOTOS})/|(?!(?:{THEIRS})/)[^/]+/(?:takeout-[^/]*/)?(?:{TAKEOUT}/[^/]+|{PHOTOS})/", re.I)
+PACKED = re.compile(rf"(?:(?!(?:{THEIRS}|\.\.)/)[^/]+/)?(?:takeout-[^/]*/)?{TAKEOUT}(?=/[^/]+/)", re.I)      # where it begins in such an archive (_plain)
 # What a Mac and Windows leave in the folders they've shown, and a Mac beside every file it has touched on a share ("._name").
 # Scans leave those out, so the ones an import brought were never seen, and counted as imported all the same
 LITTER = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db|\._[^/]*)$", re.I)
 DRIVE = re.compile(r"(^|/)(icloud ?)?drive(/|$)", re.I)           # in somebody's Google Drive or iCloud Drive
-THEIR_DRIVE = re.compile(r"(google |icloud ?)?drive$", re.I)      # a folder that is one, or that an import made of one
-INNER = re.compile(r"Takeout( \d+)?(?=/|$)", re.I)                # a Takeout right inside the folder that was picked (_folder)
 ARCHIVE = re.compile(r"\.(zip|tgz|tar\.gz|tar)$", re.I)
 EXPORT = r"^(takeout|icloud)[^/]*\.(zip|tgz|tar\.gz|tar)$"      # what Google and Apple call an export's archives, in lower case (for Postgres too)
 # The folder one was unpacked into, by the names Google and Apple give those: "Takeout 2", "iCloud Photos Part 1 of 3"
@@ -72,7 +77,6 @@ UNFINISHED = ".onenas-import"                # the file an import is unpacking, 
 # And what Google's and Apple's things become in there. An export that's in Imports beside those was put there by somebody
 FILLED = re.compile(r"^(?:Photos/Imported|Imports/(?:Google .+|iCloud|iCloud Drive))/")
 PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|/Takeout)$", re.I),      # takeout-…Z-001.zip (or …Z-2-001.zip), or the folder it was unpacked into
-         re.compile(r"^((?:.*/)?takeout-[^/]*?)(?:(?<=Z)-\d+)?-\d{3}$", re.I),            # or the folder around that one, as Windows makes it: takeout-…Z-001
          re.compile(r"^((?:.*/)?Takeout)(?: \d+)?$", re.I),                                # Takeout, "Takeout 2": the folders a Mac unpacks them into, side by side
          re.compile(r"^((?:.*?/)??)([^/]*icloud[^/]* )\d+( [^/\d]+ \d+)(?:\.zip|/\2\d+\3)?$", re.I))      # iCloud Photos Part 1 of 3.zip, or its folder (from Windows in another of that name)
 ICLOUD_DRIVE = ("icloud drive", "iclouddrive")      # the folder with somebody's own files in an iCloud export
@@ -85,6 +89,21 @@ class Entry:
         self.path, self.size, self.when, self.open = path, size, when, opener
 
 
+def _plain(entries: list[Entry]) -> list[Entry]:
+    """An archive that somebody made themselves, of what they had unpacked, can have more before the paths of the export: the
+    folder it was in ("My export/Takeout/Drive/…"), the number a Mac gave it ("Takeout 2/…"), the "./" that tar writes.
+    That's left off, since where a file goes is found by its path in the export (as for a folder: _takeouts, _folder).
+    Not with two Takeouts in it: they can be two people's, with photos of one name."""
+    for e in entries:
+        e.path = re.sub(r"^(\./)+", "", e.path)
+    tops = {m[0] for e in entries if not LITTER.search(e.path) and (m := PACKED.match(e.path))}
+    if len(tops) == 1 and (top := tops.pop()) != "Takeout":
+        for e in entries:
+            if e.path.startswith(f"{top}/"):
+                e.path = f"Takeout{e.path[len(top):]}"
+    return entries
+
+
 def _zip(full: str) -> tuple[list[Entry], Callable[[], None]]:
     z = zipfile.ZipFile(full)
 
@@ -92,7 +111,7 @@ def _zip(full: str) -> tuple[list[Entry], Callable[[], None]]:
         return lambda: z.open(i)
     out = [Entry(i.filename, i.file_size, time.mktime(i.date_time + (0, 0, -1)) if i.date_time[0] > 1980 else None, opener(i))
            for i in z.infolist() if not i.is_dir()]
-    return out, z.close
+    return _plain(out), z.close
 
 
 def _tar(full: str) -> tuple[list[Entry], Callable[[], None]]:
@@ -106,7 +125,7 @@ def _tar(full: str) -> tuple[list[Entry], Callable[[], None]]:
             return f
         return go
     out = [Entry(m.name, m.size, float(m.mtime) if m.mtime else None, opener(m)) for m in t.getmembers() if m.isfile()]
-    return out, t.close
+    return _plain(out), t.close
 
 
 def _archives(full: str) -> list[str]:
@@ -122,23 +141,42 @@ def _archives(full: str) -> list[str]:
         return []
 
 
+def _dirs(full: str) -> list[str]:
+    """The names of the folders in a folder. No links, no hidden ones, and none of the NAS's own (it puts an @eaDir into every
+    folder with pictures)."""
+    try:
+        with os.scandir(full) as those:
+            return sorted(d.name for d in those if d.is_dir(follow_symlinks=False) and d.name not in scanner.SYSTEM_DIRS and not d.name.startswith("."))
+    except OSError:                     # not a folder, or one that can't be read
+        return []
+
+
+def _takeouts(full: str) -> list[str]:
+    """The Takeouts in a folder that was chosen for an import, by their paths in it. Windows unpacks an archive into a folder
+    called after it, "takeout-…-001", with Takeout inside it, and some unpack theirs into a folder they made for that. Who
+    chose that folder got Drive's files in "Imports/Google takeout-…-001/Takeout/Drive". So each is imported as an
+    export of its own, like the archives in it (start), and as if it had been chosen itself: what goes together is
+    told by their names (_export), and two people's, side by side, don't get each other's dates.
+
+    Only one with folders in it, as Google's has one for each of its products: an album can be called Takeout too. And
+    not in somebody's Drive (THEIRS)."""
+    if re.fullmatch(THEIRS, os.path.basename(full), re.I):
+        return []
+    here = _dirs(full)
+    here += [f"{d}/{n}" for d in here if re.match("takeout-", d, re.I) for n in _dirs(os.path.join(full, d))]
+    return [p for p in here if re.fullmatch(TAKEOUT, posixpath.basename(p), re.I) and _dirs(os.path.join(full, p))]
+
+
 def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
     out: list[Entry] = []
-    others = set(_archives(full))       # exports of their own, not files of this one
+    others = {*_archives(full), *_takeouts(full)}       # exports of their own, not files of this one
     # A Mac unpacks every part of a Takeout beside the last one: Takeout, "Takeout 2", "Takeout 3". The number
     # is left off: where a file goes, and which record is a photo's, is found by its path in the export.
     top = re.sub(r"^(Takeout) \d+$", r"\1", os.path.basename(full), flags=re.I)
-    # Windows unpacks one into a folder called after the archive, "takeout-…-001", with Takeout inside it, and some
-    # unpack theirs into a folder they made for it. Who picked that folder got Drive's files in "Imports/Google
-    # takeout-…-001/Takeout/Drive". So a Takeout right inside the folder that was picked is read like one that was
-    # picked itself. Not in somebody's Drive, where it's a folder of theirs: Google saves an export there, if asked to.
-    above = top.lower() != "takeout" and not THEIR_DRIVE.match(top)
 
     def inside(p: str) -> str:
         """The path of a file or a folder in the export."""
-        rel = os.path.relpath(p, full)
-        m = INNER.match(rel) if above and (os.sep in rel or os.path.isdir(p)) else None      # a folder of that name, not a file
-        return os.path.normpath(f"Takeout{rel[m.end():]}" if m else os.path.join(top, rel))
+        return os.path.normpath(os.path.join(top, os.path.relpath(p, full)))
 
     def opener(p: str) -> Callable[[], IO[bytes]]:
         return lambda: open(p, "rb")
@@ -165,7 +203,8 @@ def _folder(full: str) -> tuple[list[Entry], Callable[[], None]]:
         # A drive keeps its own index and what was deleted in hidden folders. In somebody's Drive one is theirs
         # (.obsidian, .git) and comes along, as it does from the archive; what the NAS makes in every folder (@eaDir) doesn't.
         theirs = DRIVE.search(inside(dp))
-        dirs[:] = [d for d in dirs if d not in scanner.SYSTEM_DIRS and (theirs or not d.startswith("."))]
+        dirs[:] = [d for d in dirs if d not in scanner.SYSTEM_DIRS and (theirs or not d.startswith("."))
+                   and os.path.relpath(os.path.join(dp, d), full) not in others]
         for d in dirs:
             if os.path.islink(os.path.join(dp, d)):
                 unfollowed(os.path.join(dp, d))
@@ -201,9 +240,9 @@ def _why(ex: Exception) -> str:
 
 # ---------------------------------------------------------------- where each file goes, and its date
 def kind_of(paths: list[str]) -> str:
-    """Whose export this is. Google's has Takeout at its top (in an unpacked one _folder sees to that), or is the folder
-    Google Photos by itself. A folder of one of those names further in used to make it Google's as well: Apple's
-    export, with an old Takeout that somebody keeps in their iCloud Drive, went to "Imports/Google iCloud Drive"."""
+    """Whose export this is. Google's has Takeout at its top, or is the folder Google Photos by itself (TOP). A folder of one
+    of those names further in used to make it Google's as well: Apple's export, with an old Takeout that somebody keeps
+    in their iCloud Drive, went to "Imports/Google iCloud Drive"."""
     if any(TOP.match(p.replace("\\", "/").lstrip("/")) for p in paths):
         return "google"
     joined = "\n".join(paths[:2000]).lower()
@@ -877,7 +916,8 @@ def start(request: Request, body: dict = Body(...)):
         full = os.path.join(config.DATA_ROOT, rel or "")
         if not rel or not (os.path.isdir(full) or (os.path.isfile(full) and ARCHIVE.search(rel))):
             raise HTTPException(400, f"Not an export OneNAS can read: {p}")
-        srcs += [*(f"{rel}/{n}" for n in _archives(full)), rel]
+        for one in (*(f"{rel}/{n}" for n in _takeouts(full)), rel):
+            srcs += [*(f"{one}/{n}" for n in _archives(os.path.join(config.DATA_ROOT, one))), one]
     srcs = list(dict.fromkeys(srcs))      # one named twice would only be unpacked twice
     if not srcs:
         raise HTTPException(400, "Choose an export")
