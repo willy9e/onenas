@@ -33,6 +33,10 @@ MAX_EXTRACT_MB = int(env("MAX_EXTRACT_MB", "200"))
 OCR_IMAGES = env("OCR_IMAGES", "false").lower() == "true"
 MAX_TEXT_CHARS = int(env("MAX_TEXT_CHARS", "200000"))
 
+# Leave programs' own files (a Mac's Library in a backup, app data) out of the index: appfiles.py
+APP_FILES = env("APP_FILES", "skip").lower() != "index"
+APP_FILES_KEEP: list[str] = []
+
 # Ollama on this NAS or another computer (reach it over your LAN or a VPN like Tailscale)
 OLLAMA_URL = env("OLLAMA_URL", "").rstrip("/")             # empty = no AI (everything else still works)
 OLLAMA_MODEL = env("OLLAMA_MODEL", "gemma4:26b")
@@ -372,6 +376,8 @@ SETTINGS = {
     "suggest_min_confidence": ("SUGGEST_MIN_CONFIDENCE", lambda v: min(1.0, max(0.0, float(v))), False),
     "exclude_patterns": ("EXCLUDE", _as_list, False),
     "exclude_folders": ("EXCLUDE_FOLDERS", _folders, False),
+    "app_files": ("APP_FILES", _bool, False),
+    "app_files_keep": ("APP_FILES_KEEP", _folders, False),
     "scan_interval_min": ("SCAN_INTERVAL_MIN", lambda v: max(5, int(v)), False),
     "extract_workers": ("EXTRACT_WORKERS", lambda v: max(1, min(16, int(v))), False),
     "reader_rests": ("READER_RESTS", _bool, False),

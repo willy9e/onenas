@@ -414,6 +414,7 @@ def get_storage():
         info["pending"] = bool(drives or os.path.exists(os.path.join(STATE_DIR, "drives.json"))) and applied() != _digest(drives)
         info["offline"] = offline(c) if not info["pending"] else []
         info["exclude_folders"] = list(config.EXCLUDE_FOLDERS)
+        info["app_files"] = json.loads(db.get_state(c, "app_files") or "null")
         info["updater"] = os.path.exists(os.path.join(STATE_DIR, "updater-alive"))
         return info
 

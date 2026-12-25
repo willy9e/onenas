@@ -9,7 +9,7 @@ import stat
 import time
 from datetime import datetime, timezone
 
-from . import config, tasks
+from . import appfiles, config, tasks
 
 log = logging.getLogger("onenas.scanner")
 
@@ -63,12 +63,13 @@ def pseudo_mounts() -> frozenset[str]:
     return _pseudo[1]
 
 
-def walk(root, skip_paths=(), volumes=(), twice=None):
+def walk(root, skip_paths=(), volumes=(), twice=None, sorter: appfiles.Sorter | None = None):
     """Files under root. skip_paths: folders (relative to DATA_ROOT) to leave out entirely, like
     locked folders. volumes: the names of the volumes added beside the main folder. twice: a set that
     is given the places where the main folder itself turns up again inside one of those volumes (on a
     UGREEN /home is a part of /volume2, on a Synology /volume1/homes): it's the same folder by another
-    road, so it isn't walked, or everything in it would be indexed twice."""
+    road, so it isn't walked, or everything in it would be indexed twice. sorter: takes out programs' own
+    folders and files (appfiles.py)."""
     base = config.DATA_ROOT
     pseudo = pseudo_mounts()
     try:
@@ -78,6 +79,7 @@ def walk(root, skip_paths=(), volumes=(), twice=None):
         main = None
     for dirpath, dirnames, filenames in os.walk(root):
         tasks.beat()                        # a long first scan is still work getting done
+        there = set(dirnames)
         if main and volumes and dirpath != base and os.path.relpath(dirpath, base).split(os.sep)[0] in volumes:
             for d in list(dirnames):
                 try:
@@ -96,6 +98,9 @@ def walk(root, skip_paths=(), volumes=(), twice=None):
         if skip_paths:
             rel = os.path.relpath(dirpath, base)
             dirnames[:] = [d for d in dirnames if os.path.normpath(os.path.join(rel, d)).replace(os.sep, "/") not in skip_paths]
+        if sorter:
+            rel = os.path.relpath(dirpath, base).replace(os.sep, "/")
+            dirnames[:], filenames = sorter.sort("" if rel == "." else rel, dirnames, filenames, there)
         for f in filenames:
             if excluded(f):
                 continue
@@ -231,19 +236,53 @@ def index_one(conn, rel: str) -> int | None:
     return row["id"] if row else None
 
 
+def _keep_yours(cur, unseen: str, skip, volumes) -> None:
+    """Files the sorter took for a program's stay when you've done something with them: edited their
+    details, or put them in an album or playlist."""
+    cur.execute(f"""SELECT i.path FROM items i WHERE (i.locked OR EXISTS (SELECT 1 FROM album_items a WHERE a.item_id = i.id)
+                      OR EXISTS (SELECT 1 FROM playlist_items p WHERE p.item_id = i.id)) AND {unseen}""")
+    keep = []
+    for r in cur.fetchall():
+        p = r["path"] if isinstance(r, dict) else r[0]
+        parts = p.split("/")
+        if any(excluded(x) for x in parts) or config.in_library(p) or any(p.startswith(s + "/") for s in skip) \
+                or any(system_here("/".join(parts[:i]), parts[i], volumes) for i in range(len(parts) - 1)):
+            continue                    # left out for another reason
+        if os.path.lexists(os.path.join(config.DATA_ROOT, p)):
+            keep.append(p)
+    if keep:
+        cur.execute("INSERT INTO scan_seen SELECT unnest(%s::text[])", (keep,))
+
+
+def _still_there(rows, root) -> tuple[list, list[str]]:
+    """Of the files that left the index: (the ones gone from the disk, the paths only left out now)."""
+    gone, left = [], []
+    for r in rows:
+        p = r["path"] if isinstance(r, dict) else r[0]
+        if os.path.lexists(os.path.join(root, p)):
+            left.append(p)
+        else:
+            gone.append(r)
+    return gone, left
+
+
 def scan(conn, sub=None):
     """Pass over DATA_ROOT, or just the folder `sub` inside it. Returns number of files seen."""
     start = datetime.now(timezone.utc)
     root = config.DATA_ROOT
     top = os.path.join(root, sub) if sub else root
     batch, count = [], 0
-    from . import changes, locked, storage
+    from . import changes, db, locked, storage
     away = storage.offline(conn)
     left_out = set(config.EXCLUDE_FOLDERS)
     forget_excluded(conn)
     forget_system(conn)
     skip = set(locked.folders(conn)) | left_out | set(away)
     if sub and (locked.is_locked(conn, sub, skip) or any(sub == p or sub.startswith(p + "/") for p in left_out | set(away))):
+        return 0
+    volumes = {d["name"] for d in storage.configured(conn)}
+    sorter = appfiles.Sorter(volumes) if config.APP_FILES else None
+    if sub and sorter and not sorter.start(sub):
         return 0
     with conn.cursor() as cur:
         cur.execute("CREATE TEMP TABLE IF NOT EXISTS scan_seen (path text)")
@@ -254,7 +293,7 @@ def scan(conn, sub=None):
         except Exception as e:
             log.info("couldn't ask where the main folder is among the volumes: %s", e)
         skip |= twice
-        for full, st in walk(top, skip, {d["name"] for d in storage.configured(conn)}, twice):
+        for full, st in walk(top, skip, volumes, twice, sorter):
             rel = os.path.relpath(full, root)
             name = os.path.basename(rel)
             ext = os.path.splitext(name)[1].lower() or None
@@ -272,6 +311,8 @@ def scan(conn, sub=None):
         unseen = ("NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) "
                   # nor what's just being moved: its row, with its tags, follows it (organize.py)
                   "AND NOT EXISTS (SELECT 1 FROM moving m WHERE i.path = m.from_path OR starts_with(i.path, m.from_path || '/'))")
+        if sorter:
+            _keep_yours(cur, unseen, skip, volumes)
         if sub:
             cur.execute(f"DELETE FROM items i WHERE {unseen} AND (i.path = %s OR i.path LIKE %s) RETURNING i.path, i.size",
                         (sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
@@ -280,7 +321,10 @@ def scan(conn, sub=None):
             keep = " ".join("AND i.path NOT LIKE %s" for _ in away)
             likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in away]
             cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} RETURNING i.path, i.size", likes)
-        gone = cur.fetchall()
+        gone, left = _still_there(cur.fetchall(), root)
+        if left:                # not deletions, so not in What changed, and no part of the mass-change alarm
+            cur.execute("DELETE FROM file_events WHERE path = ANY(%s)", (left,))
+            log.info("left %d files out of the index that are still on the disk (programs' files, or left out in Settings)", len(left))
         removed = len(gone)
         cur.execute("TRUNCATE scan_seen")
         changes.record_scan(conn, start, gone)
@@ -288,6 +332,7 @@ def scan(conn, sub=None):
     log.info("scan done: %d files, %d removed, %.0f s", count, removed, took)
     if not sub:
         note_scan(conn, count, removed, took)
+        db.set_state(conn, "app_files", json.dumps(sorter.report()) if sorter else None)
     return count
 
 

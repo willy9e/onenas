@@ -20,6 +20,8 @@ export interface SettingValues {
   suggest_min_confidence: number;
   exclude_patterns: string[];
   exclude_folders: string[];
+  app_files: boolean;
+  app_files_keep: string[];
   scan_interval_min: number;
   extract_workers: number;
   reader_rests: boolean;

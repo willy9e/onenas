@@ -38,6 +38,19 @@ const chosen = (): DriveChoice[] => $$<HTMLInputElement>("#drvtable input[data-d
 
 const same = (a: DriveChoice[], b: DriveChoice[]) => JSON.stringify([...a].sort((x, y) => x.path.localeCompare(y.path))) === JSON.stringify([...b].sort((x, y) => x.path.localeCompare(y.path)));
 
+/** Programs' own folders and files, which scans leave out (app/onenas/appfiles.py) */
+function appFilesHTML() {
+  const on = S.st?.values.app_files !== false, keep = S.st?.values.app_files_keep ?? [], a = S.stor?.app_files, list = (a?.folders ?? []).filter(f => !keep.includes(f.path));
+  return `<h3>Files that belong to apps</h3>
+    <div class="field"><label>A Mac's Library folder in a backup, Python installs, hidden folders, the data of apps on the NAS</label>
+      <select data-k="app_files" data-bool="1"><option value="true" ${on ? "selected" : ""}>Leave them out of search, tags and filing</option><option value="false" ${on ? "" : "selected"}>Index them like everything else</option></select></div>
+    <p class="small muted" style="margin-top:-4px">Nothing on the disk changes. Photos and documents in an app's folder on the NAS stay, and so does any file whose details you've edited or that's in an album.</p>
+    ${on && a && (a.count || a.files) ? `<details class="small" style="margin-bottom:14px"><summary>The last scan left out ${a.count.toLocaleString()} folder${a.count === 1 ? "" : "s"} and ${a.files.toLocaleString()} single file${a.files === 1 ? "" : "s"}</summary>
+      <div class="list" style="margin-top:8px">${list.map(f => `<div class="it"><div class="grow"><div class="name">${esc(f.path)}</div><div class="path">${esc(f.why)}</div></div><button class="sm" data-act="drvKeep" data-v="${esc(f.path)}">Index it anyway</button></div>`).join("")}</div>
+      ${a.count > a.folders.length ? `<div class="muted" style="margin-top:6px">The first ${a.folders.length} are shown.</div>` : ""}</details>` : ""}
+    <div class="field"><label>App folders to index anyway (one per line)</label><textarea data-k="app_files_keep" data-list="lines" id="appkeep" rows="2">${esc(keep.join("\n"))}</textarea></div>`;
+}
+
 /** Settings → Drives & folders, and the wizard's step */
 export function drivesHTML() {
   const st = S.stor;
@@ -46,7 +59,7 @@ export function drivesHTML() {
     <div class="field"><label>Folders OneNAS doesn't index (one per line, from the top of the main folder or a drive, like <code>Backups/Old laptop</code>)</label>
       <textarea data-k="exclude_folders" data-list="lines" id="exclf" rows="4" placeholder="Downloads&#10;Backups/Old laptop">${esc(excl)}</textarea>
       ${(S.st?.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to leave it out:</div><div class="chips">${(S.st?.top_folders ?? []).filter(f => !(st?.exclude_folders ?? []).includes(f)).map(f => `<button class="chip" data-act="drvExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
-    <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use Settings → Rules → Organizing.</p>`;
+    <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use Settings → Rules → Organizing.</p>${appFilesHTML()}`;
   if (!st || !st.available) return `<p class="small muted">${st && !st.available ? "The list of drives comes from OneNAS's drive health service, which hasn't reported yet (or is turned off with DRIVE_HEALTH=off). If you just installed or updated, give it a minute. If it's still empty, run install.sh on the NAS once to add the service." : "Couldn't load the drives."} ${st ? '<button class="sm" data-act="drvRefresh">Check again</button>' : ""}</p>
     <p class="small">The main folder is <code>${esc(st?.main ?? "")}</code>.</p>${exclField}`;
   const sys = st.volumes.filter(v => v.system), showSys = !!S._drvSys;
@@ -110,6 +123,7 @@ function waitForRestart() {
 }
 
 export const actions: Actions = {
+  drvKeep: el => { const t = $<HTMLTextAreaElement>("#appkeep"), v = el.dataset.v ?? ""; const cur = t.value.split("\n").map(x => x.trim()).filter(Boolean); if (!cur.includes(v)) cur.push(v); t.value = cur.join("\n"); el.closest(".it")?.remove(); toast("Added. Save to apply at the next scan."); },
   drvApply: () => guard(() => applyDrives(chosen())),
   drvDetails: () => guard(async () => { const d = await api<{ text: string }>("/api/storage/details"); await copyText(d.text, "Copied. Paste it into an issue on GitHub if a volume is missing or looks wrong."); }),
   drvSys: () => { S._drvSys = !S._drvSys; const w = $maybe("#ws-drives") ?? $maybe("#wz"); if (w) w.innerHTML = drivesHTML(); },
