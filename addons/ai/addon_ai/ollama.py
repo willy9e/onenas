@@ -246,9 +246,12 @@ Answer false when unsure."""
 
 def _look(prompt, jpeg, **more):
     more["options"] = {"num_predict": 400, **more.get("options", {}), **_threads()}
-    r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(10, 300), json={
-        "model": config.vision_model(), "stream": False, "think": False, "keep_alive": _keep(), **more,
-        "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}]})
+    try:
+        r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(10, 300), json={
+            "model": config.vision_model(), "stream": False, "think": False, "keep_alive": _keep(), **more,
+            "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}]})
+    except ValueError as e:             # an address that can't be one, http://192.168.1..20 say: nobody's there, to whoever asked
+        raise requests.ConnectionError(str(e)) from e
     r.raise_for_status()
     return (r.json().get("message") or {}).get("content") or ""
 

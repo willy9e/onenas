@@ -621,3 +621,27 @@ def test_an_ollama_is_still_an_ollama(ai, monkeypatch):
     from onenas import config
     real = _ok(ai.post("/api/ai/test", json={"url": config.OLLAMA_URL}))
     assert real["ok"] and "gemma4:26b" in real["models"] and real["message"] == "Connected: 2 models installed"
+
+
+# ---------------------------------------------------------------- an address for the AI that can't be one
+def test_photos_wait_too_while_the_ais_address_has_a_mistake_in_it(ai, monkeypatch):
+    """With two dots in a row in the AI's address, files wait for it to be put right (tests/test_fixes_x7.py). Looking at
+    a photo, to describe it or to check it, asked the same address and ended in an error nobody was ready for: the
+    checking of photos broke off with it, every minute anew."""
+    import io
+
+    import requests
+    from PIL import Image
+    from addon_ai import ollama
+    from onenas import config, db, sensitive
+    pic = io.BytesIO()
+    Image.new("RGB", (64, 48), "navy").save(pic, "JPEG")
+    photo = _file("Photos/shore.jpg", pic.getvalue())
+    for attr, now in (("OLLAMA_URL", "http://192.168.1..20:11434"), ("SENSITIVE_CHECK", True)):
+        monkeypatch.setattr(config, attr, now)
+    for look in (ollama.caption, ollama.sensitive):
+        with pytest.raises(requests.ConnectionError):       # as from a computer that's off
+            look(pic.getvalue())
+    with db.connect() as c:
+        assert sensitive.next_batch(c) == 0
+    assert _rows("SELECT sensitive, sensitive_by FROM items WHERE id = %s", photo) == [{"sensitive": None, "sensitive_by": None}]
