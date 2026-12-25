@@ -282,11 +282,11 @@ def test_a_folder_thats_to_be_made_has_no_character_in_it_that_nobody_sees(cl):
     from onenas import db, organize
     _folder("Bills/a\tb")
     to = lambda folder: organize.build_target({"name": "scan.pdf"}, {"suggested_folder": folder, "suggested_name": ""})
-    assert to("Bills/Duke\tEnergy\n2024\n") == "Bills/Duke Energy 2024/scan.pdf"
+    assert to("Bills/Duke\tEnergy\n2024") == "Bills/Duke Energy 2024/scan.pdf"
     assert to("Bills/Duke\x00Energy") is None      # no disk takes that, and it isn't a name
     # one that's there under such a name is that one, and so is one that was saved before, whose drive may be away
     assert (to("Bills/a\tb"), to("Bills/a\tb/c\td")) == ("Bills/a\tb/scan.pdf", "Bills/a\tb/c d/scan.pdf")
-    assert (organize.picked("Away/a\tb", ["Away/a\tb"]), organize.picked("Away/a\tb")) == ("Away/a\tb", "Away/a b")
+    assert (organize.picked("Away/a\tb", ["Away/a\tb"]), organize.picked("Away/a\tb\n")) == ("Away/a\tb", "Away/a b")
     assert cl.post("/api/rules", json={"name": "Duke", "pattern": "duke", "target_folder": "Bills/Duke\tEnergy"}).json()["target_folder"] == "Bills/Duke Energy"
     i = _file("In/scan.pdf")
     with db.connect() as c:
