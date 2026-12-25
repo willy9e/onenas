@@ -21,7 +21,7 @@ from test_fixes_s6a import apps_dir  # noqa: F401  (a fixture, like the last thr
 from test_fixes_s6b import _until
 from test_fixes_v3 import T7, _choose, _indexed, _mounted, _on_the_list, drive, nas, updater  # noqa: F401
 from test_intake import _mail
-from test_round20 import NAS, _pdf, _put
+from test_round20 import NAS, _pdf, _put, _texts
 from test_round21 import _form
 from test_updates import _run
 
@@ -728,3 +728,26 @@ def test_a_form_with_more_boxes_than_are_listed_says_so(pdfs, monkeypatch):
     r = pdfs.post("/api/pdf/fill", json={"item": i, "values": {"applicant.name": "Ada"}, "name": "done"})
     assert r.status_code == 200, r.text
     assert {f["name"]: f["value"] for f in pdfs.get(f"/api/pdf/{r.json()['id']}/form").json()["fields"]}["applicant.name"] == "Ada"
+
+
+def test_a_pdf_request_that_makes_no_sense_is_refused_and_changes_nothing(pdfs):
+    """True is 1 in Python, so "replace: true" was file number 1. A number where a list belongs was a server error."""
+    from onenas import db
+    first = _put("X12/first.pdf", _pdf("the", "first"))
+    with db.connect() as c:                                             # the file true would stand for
+        c.execute("UPDATE items SET id = 1 WHERE id = %s", (first,))
+    a = _put("X12/a.pdf", _pdf("one", "two", "three"))
+    page = {"item": a, "page": 0}
+    for url, body, code in [
+            ("save", {"pages": [page], "replace": True}, 404), ("save", {"pages": [{**page, "item": True}], "name": "x"}, 400),
+            ("split", {"item": True, "every": 1}, 404), ("fill", {"item": True, "values": {}, "name": "x"}, 404),
+            ("split", {"item": a, "parts": 5}, 400), ("split", {"item": a, "parts": True}, 400), ("split", {"item": a, "parts": "ab"}, 400),
+            ("save", {"pages": 5, "name": "x"}, 400), ("save", {"pages": True, "replace": a}, 400),
+            ("save", {"pages": [{**page, "marks": 5}], "name": "x"}, 400), ("fill", {"item": a, "values": {}, "marks": 5, "name": "x"}, 400)]:
+        r = pdfs.post(f"/api/pdf/{url}", json=body)
+        assert r.status_code == code and isinstance(r.json()["detail"], str), (url, body, r.text)
+    assert sorted(os.listdir(f"{NAS}/X12")) == ["a.pdf", "first.pdf"]
+    assert _texts("X12/first.pdf") == ["the", "first"] and _texts("X12/a.pdf") == ["one", "two", "three"]
+    # and what does make sense still works
+    assert pdfs.post("/api/pdf/split", json={"item": a, "parts": [[0], [1, 2]]}).status_code == 200
+    assert pdfs.post("/api/pdf/save", json={"pages": [page], "replace": str(a)}).status_code == 200 and _texts("X12/a.pdf") == ["one"]

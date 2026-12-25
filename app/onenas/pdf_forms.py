@@ -363,16 +363,18 @@ def fill(pdf, values: dict[str, Any], marks: list[Any], lock: bool) -> None:
 def save(request: Request, body: dict = Body(...)):
     """{item, values: {name: answer}, marks (signatures), lock, name | replace: true}. With state (the form's
     `state` as it was opened), nothing is saved when the PDF has changed since."""
-    values = body.get("values") or {}
+    values, marks = body.get("values") or {}, body.get("marks") or []
     if not isinstance(values, dict) or len(values) > MAX_FIELDS:
         raise HTTPException(400, "bad answers")
+    if not isinstance(marks, list):
+        raise HTTPException(400, "bad mark")
     with db.connect() as c:
         it = pdf_tools._source(c, body.get("item"))
         if it["ext"] != ".pdf":
             raise HTTPException(400, "Only a PDF can have a form")
         pdf_tools.as_opened(it, body.get("state"))
         with pdf_tools._open(it) as pdf:
-            fill(pdf, values, body.get("marks") or [], bool(body.get("lock")))
+            fill(pdf, values, marks, bool(body.get("lock")))
             buf = io.BytesIO()
             pdf.save(buf)
         data = buf.getvalue()

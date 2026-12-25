@@ -73,9 +73,16 @@ def _still(it: dict[str, Any]) -> None:
         raise Changed(it["name"])
 
 
+def _number(iid) -> int:
+    """A file's number, as it was sent. True and 1.5 aren't one, though Python takes both for 1: that is somebody's file."""
+    if isinstance(iid, (bool, float)):
+        raise TypeError("not a file's number")
+    return int(iid)
+
+
 def _source(c, iid) -> dict[str, Any]:
     try:
-        it = c.execute("SELECT id, path, name, ext, kind, size, mtime, hash FROM items WHERE id = %s", (int(iid),)).fetchone()
+        it = c.execute("SELECT id, path, name, ext, kind, size, mtime, hash FROM items WHERE id = %s", (_number(iid),)).fetchone()
     except (TypeError, ValueError):
         it = None
     if not it or not accounts.in_scope(it["path"]):
@@ -286,6 +293,8 @@ def build(c, pages: list[Any], seen: dict[str, Any] | None = None) -> tuple[byte
     import pikepdf
     if not pages:
         raise HTTPException(400, "Keep at least one page")
+    if not isinstance(pages, list) or not all(isinstance(p, dict) and isinstance(p.get("marks") or [], list) for p in pages):
+        raise HTTPException(400, "bad page")
     if len(pages) > MAX_PAGES:
         raise HTTPException(400, f"A PDF made here can have {MAX_PAGES:,} pages at most, and this would have {len(pages):,}")
     srcs: dict[int, tuple[dict[str, Any], Any]] = {}
@@ -293,11 +302,11 @@ def build(c, pages: list[Any], seen: dict[str, Any] | None = None) -> tuple[byte
     blacked: dict[int, list[tuple[float, float, float, float]]] = {}
     stamped: dict[int, list[tuple[Any, tuple[float, float, float, float]]]] = {}
     n_marks = 0
-    black = any(m.get("kind") == "black" for p in pages if isinstance(p, dict) for m in p.get("marks") or [] if isinstance(m, dict))
+    black = any(m.get("kind") == "black" for p in pages for m in p.get("marks") or [] if isinstance(m, dict))
     try:
         for i, p in enumerate(pages):
             try:
-                iid, n, turn = int(p["item"]), int(p["page"]), int(p.get("turn") or 0)
+                iid, n, turn = _number(p["item"]), int(p["page"]), int(p.get("turn") or 0)
             except (KeyError, TypeError, ValueError):
                 raise HTTPException(400, "bad page")
             if iid not in srcs:
@@ -461,7 +470,7 @@ def split(request: Request, body: dict = Body(...)):
             parts = [list(range(i, min(n, i + k))) for i in range(0, n, k)]
         else:
             parts = body.get("parts") or []
-            if not all(isinstance(p, list) and p and all(isinstance(x, int) and 0 <= x < n for x in p) for p in parts):
+            if not isinstance(parts, list) or not all(isinstance(p, list) and p and all(isinstance(x, int) and 0 <= x < n for x in p) for p in parts):
                 raise HTTPException(400, "bad pages")
         if not 2 <= len(parts) <= 500:
             raise HTTPException(400, "That makes one file, or more than 500")
