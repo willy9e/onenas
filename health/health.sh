@@ -13,6 +13,7 @@ ST=${ST:-/state}
 EVERY=${EVERY_MIN:-60}
 case "$EVERY" in ''|*[!0-9]*) EVERY=60 ;; esac
 ONCE=${ONCE:-}
+SYS=${SYS:-/sys}; DEV=${DEV:-/dev}         # somewhere else in the tests
 mkdir -p "$ST/smart"
 
 check() {
@@ -48,6 +49,14 @@ storage() {
   if nsenter -t 1 -m -- lsblk -J -b -o "$COLS" > "$out/lsblk.json" 2>/dev/null && good "$out/lsblk.json"; then echo nas > "$out/lsblk-from"
   elif lsblk --sysroot /proc/1/root -J -b -o "$COLS" > "$out/lsblk.json" 2>/dev/null && good "$out/lsblk.json"; then echo outside > "$out/lsblk-from"
   else lsblk -J -b -o "$COLS" > "$out/lsblk.json" 2>/dev/null; echo here > "$out/lsblk-from"; fi
+  # Without the NAS's own, only ours says which filesystem is on a device, going by this container's /dev. That has what there
+  # was when the container started: a stick that was plugged in since gets its place in there too, or nobody could tell which
+  # one it is (storage.py goes by that).
+  [ "$(cat "$out/lsblk-from")" = nas ] || for d in "$SYS"/class/block/*/dev; do
+    n=${d%/dev}; n=${n##*/}
+    { IFS=: read -r major minor < "$d"; } 2>/dev/null || continue
+    [ "$(stat -c %t:%T "$DEV/$n" 2>/dev/null)" = "$(printf %x:%x "$major" "$minor")" ] || { rm -f "$DEV/$n"; mknod "$DEV/$n" b "$major" "$minor"; } 2>/dev/null
+  done
   lsblk -J -b -o "$COLS" > "$out/lsblk-here.json" 2>/dev/null
   cat /proc/1/mountinfo > "$out/mountinfo" 2>/dev/null
   cat /proc/mdstat > "$out/mdstat" 2>/dev/null

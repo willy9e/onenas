@@ -240,10 +240,213 @@ def test_without_the_health_service_a_drive_goes_by_its_place_as_before(cl, monk
     with db.connect() as c:
         storage.wait_for_look(c)
         assert storage.offline(c) == ["X15Disk"]                        # a scan that waited in vain reads the rest, and leaves it
-        monkeypatch.setattr(storage, "_asked", time.time() - storage.LOOK_WAIT - 1)
+        monkeypatch.setattr(storage, "_asked", time.monotonic() - storage.LOOK_WAIT - 1)
         assert storage.offline(c) == []
     page = cl.get("/api/storage").json()
     assert page["pending"] is False and page["offline"] == []
+
+
+def test_a_health_service_thats_busy_isnt_one_that_isnt_there(cl, monkeypatch, tmp_path):
+    """Every hour it reads the drives' SMART data, which takes minutes when they have to wake up, and looks at what's mounted
+    where after that. When it hadn't looked within three minutes, a drive went by its place again, whatever disk was in it."""
+    from onenas import db, storage
+    _stick(cl, monkeypatch, tmp_path)
+    alive = tmp_path / "state" / "health-alive"
+    alive.write_text(str(int(time.time())))
+    monkeypatch.setattr(storage, "_BORN", time.time() + 5)
+
+    def away(asked, said):
+        """The drives that aren't there, for a OneNAS that asked for a look that long ago, when the service last said that it's there this long ago."""
+        monkeypatch.setattr(storage, "_asked", time.monotonic() - asked)
+        os.utime(alive, (time.time() - said,) * 2)
+        with db.connect() as c:
+            return storage.offline(c)
+    assert away(storage.LOOK_WAIT + 1, 240) == ["X15Disk"]
+    assert away(storage.LOOK_WAIT + 1, storage.LOOK_MOST + 1) == []         # it's stopped
+    assert away(storage.LOOK_MOST + 1, 5) == []                             # it never manages to look: not for good
+    # and the inbox's container can't see any of this, so it has nothing to wait for
+    monkeypatch.setattr(storage, "STATE_DIR", str(tmp_path / "none"))
+    assert away(1, 5) == []
+
+
+def _only_read(m, state):
+    """What the worker can do with this folder (docker-compose.yml): look."""
+    import errno
+    from onenas import storage
+
+    def opens(file, mode="r", *more, **opts):
+        if mode != "r" and str(file).startswith(str(state)):
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(file))
+        return open(file, mode, *more, **opts)
+    m.setattr(storage, "open", opens, raising=False)
+
+
+def test_a_scan_has_the_web_app_ask_for_the_look(cl, monkeypatch, tmp_path):
+    """Scans are the worker's, and it can only read the folder where a look is asked for. So none came, but for the health
+    service's own every five minutes: the first scan after a start waited for it, and passed the drives by till the next hour's."""
+    import inspect
+    from onenas import api, db, scanner, storage
+    state = tmp_path / "state"
+    pass_on = getattr(storage, "pass_on", lambda: None)
+    _stick(cl, monkeypatch, tmp_path)
+    _file("X15Disk/Photos/new.jpg", "put on it while the NAS was off")
+    monkeypatch.setattr(storage, "_BORN", time.time() + 5)
+    monkeypatch.setattr(storage, "_asked", 0.0)
+    slept = []
+
+    def meanwhile(seconds):
+        slept.append(seconds)
+        monkeypatch.setattr(storage, "open", open, raising=False)           # the web app's turn: it can write there
+        pass_on()
+        if (state / "storage-request").exists():                            # and the health service's
+            (state / "storage-request").unlink()
+            monkeypatch.setattr(storage, "_BORN", time.time() - 5)
+            _plugged_in(state, "AAAA-1111")
+        _only_read(monkeypatch, state)
+    _only_read(monkeypatch, state)
+    monkeypatch.setattr(storage.time, "sleep", meanwhile)
+    with db.connect() as c:
+        scanner.scan(c)
+        assert db.get_state(c, "scan_requested") != "1"
+    assert slept == [2] and _known() == {**FIRST, "X15Disk/Photos/new.jpg": []}
+    # it's asked for once, by whoever wanted it
+    monkeypatch.setattr(storage, "open", open, raising=False)
+    pass_on()
+    assert not (state / "storage-request").exists()
+    assert "tasks.OFTEN.append(storage.pass_on)" in inspect.getsource(api.lifespan)         # what it does every few seconds
+
+
+def test_a_scan_comes_again_for_the_drives_it_passed_by(cl, monkeypatch, tmp_path):
+    """When the look takes longer than a scan waits for it: the drives are left alone, and read as soon as it's there."""
+    from onenas import db, scanner, storage
+    _stick(cl, monkeypatch, tmp_path)
+    _file("X15Disk/Photos/new.jpg", "put on it while the NAS was off")
+    monkeypatch.setattr(storage, "_BORN", time.time() + 5)
+    monkeypatch.setattr(storage, "_asked", 0.0)
+    monkeypatch.setattr(storage.time, "sleep", lambda seconds: None)
+    asked = lambda c: db.get_state(c, "scan_requested")
+    with db.connect() as c:
+        db.set_state(c, "scan_requested", "0")
+        scanner.scan(c)
+        assert _known() == FIRST and asked(c) == "1"
+        db.set_state(c, "scan_requested", "0")                  # the worker starts it, and by now it's known
+        monkeypatch.setattr(storage, "_BORN", time.time() - 5)
+        _plugged_in(tmp_path / "state", "AAAA-1111")
+        scanner.scan(c)
+        assert _known() == {**FIRST, "X15Disk/Photos/new.jpg": []} and asked(c) == "0"
+
+
+def _has_mounted(monkeypatch, tmp_path, number):
+    """What OneNAS's own container was started with, by its list of mounts."""
+    from onenas import config, storage
+    (tmp_path / "mountinfo").write_text(f"650 600 0:52 / / rw - overlay overlay rw\n700 650 8:1 /data {os.path.realpath(config.DATA_ROOT)} rw - ext4 /dev/sda1 rw\n"
+                                        f"701 700 {number} / {os.path.realpath(config.DATA_ROOT)}/X15Disk rw - exfat /dev/sdc1 rw\n")
+    monkeypatch.setattr(storage, "MOUNTS", str(tmp_path / "mountinfo"))
+
+
+def test_a_stick_that_was_put_back_isnt_there_until_onenas_starts_again(cl, monkeypatch, tmp_path):
+    """OneNAS keeps what was mounted when it was started. With another stick in the socket then, and the first one back in it
+    since, the NAS says that all is as it was, and what OneNAS has there is still the other one: a scan read that, and took
+    every file of the first one for deleted."""
+    from onenas import db, scanner, storage
+    state = tmp_path / "state"
+    disk = _stick(cl, monkeypatch, tmp_path)
+    _another_stick(disk, tmp_path)
+    _has_mounted(monkeypatch, tmp_path, "8:33")
+    away = lambda: cl.get("/api/storage").json()["offline"]
+    assert away() == ["X15Disk"]
+
+    def back(number, device):
+        """The first stick is in the socket, and the NAS has it as this device now."""
+        _plugged_in(state, "AAAA-1111")
+        for name in ("mountinfo", "lsblk.json"):
+            f = state / "storage" / name
+            f.write_text(f.read_text().replace("8:33", number).replace("sdc", device))
+    back("8:49", "sdd")                             # as long as OneNAS has the other one mounted, its number isn't given to another
+    with db.connect() as c:
+        scanner.scan(c)
+        assert storage.offline(c) == ["X15Disk"]
+    assert _known() == FIRST and _deleted() == [] and away() == ["X15Disk"]
+    v = _volume(cl, USB)
+    assert "other" not in v and v["how"] == ("Indexed as the folder “X15Disk”. It was connected after OneNAS had started, and OneNAS sees it when it's started again: "
+                                             "Settings → Updates → Restart OneNAS")
+    # one that has no disk written down yet doesn't get this one's either: it isn't the one that was read
+    with db.connect() as c:
+        was = db.get_state(c, "drives")
+        db.set_state(c, "drives", json.dumps([{"path": USB, "name": "X15Disk"}]))
+        storage.read_in(c, [])
+        assert storage.configured(c) == [{"path": USB, "name": "X15Disk"}]
+        db.set_state(c, "drives", was)
+    # it has started again
+    _has_mounted(monkeypatch, tmp_path, "8:49")
+    disk.comes()
+    with db.connect() as c:
+        scanner.scan(c)
+    assert away() == [] and _known() == FIRST and _deleted() == [] and _volume(cl, USB)["how"] == "Indexed as the folder “X15Disk”"
+    # a NAS that lets go of a drive nobody uses, till somebody asks for it: OneNAS has it all the same
+    f = state / "storage" / "mountinfo"
+    f.write_text(f.read_text().replace(f"8:49 / {USB} rw - exfat /dev/sdd1 rw", f"0:60 / {USB} rw - autofs systemd-1 rw"))
+    assert "autofs" in f.read_text() and away() == []
+
+
+def test_the_new_disk_is_mounted_when_its_said_to_be_the_one(cl, monkeypatch, tmp_path):
+    """The stick was changed for another one while OneNAS was running. "It's the new one" left the list as it was, so Docker had
+    nothing to do: the page said "Drives are ready" at once, and the drive stayed "not connected"."""
+    from test_fixes_x12 import _Box
+    state, box = tmp_path / "state", _Box(tmp_path / "box")
+    pending = lambda: cl.get("/api/storage").json()["pending"]
+
+    def updater():
+        """The updater's turn: how it has Docker start OneNAS."""
+        box.turn(ST=str(state))
+        did = [x for x in (state / "docker.log").read_text().splitlines() if x.startswith("compose up ")]
+        (state / "docker.log").unlink()
+        return did
+    try:
+        disk = _stick(cl, monkeypatch, tmp_path)
+        assert updater() == ["compose up -d --no-deps web worker intake"] and not pending()
+        _another_stick(disk, tmp_path)
+        assert cl.post("/api/storage/drives", json={"drives": [{"path": USB, "name": "X15Disk", "other": True}]}).status_code == 200
+        assert pending()
+        assert updater() == ["compose up -d --no-deps --force-recreate web worker intake"] and not pending()
+        # the same list once more, with nothing new about it
+        assert cl.post("/api/storage/drives", json={"drives": [{"path": USB, "name": "X15Disk"}]}).status_code == 200 and not pending()
+        assert updater() == ["compose up -d --no-deps web worker intake"] and not pending()
+    finally:
+        box.sock.close()
+
+
+def test_a_stick_plugged_in_later_is_read_on_a_nas_without_an_lsblk(tmp_path):
+    """Synology has none, and the health service's own goes by its container's /dev, which has the devices there were when that
+    was started: which filesystem is on a stick that was plugged in since was never known, so the drive went by its place."""
+    st, bin_, sys_, dev = (tmp_path / d for d in ("st", "bin", "sys", "dev"))
+    for d in (st, bin_, dev):
+        d.mkdir()
+    for name, number in (("sda", "8:0"), ("sdb1", "8:17"), ("sdc1", "65:33")):
+        (sys_ / "class" / "block" / name).mkdir(parents=True)
+        (sys_ / "class" / "block" / name / "dev").write_text(number + "\n")
+    (dev / "sda").write_text("8:0")                              # there since the start, as is what sdb1 was then: another device
+    (dev / "sdb1").write_text("8:21")
+    for name, does in (("nsenter", f"[ -f {st}/its-own ] && echo '{{\"blockdevices\": [{{\"name\": \"sda\"}}]}}'"),
+                       ("lsblk", "echo '{\"blockdevices\": [{\"name\": \"sda\"}]}'"), ("smartctl", "exit 0"),
+                       ("mknod", f'[ "$2" = b ] && printf "%x:%x" "$3" "$4" > "$1"; echo "$*" >> {st}/made'),
+                       ("stat", f'[ "$1 $2" = "-c %t:%T" ] && [ -f "$3" ] && cat "$3"')):
+        (bin_ / name).write_text(f"#!/bin/sh\n{does}\n")
+        (bin_ / name).chmod(0o755)
+
+    def looks():
+        (st / "storage-request").write_text("")
+        subprocess.run(["sh", os.path.join(ROOT, "health", "health.sh")], check=True, timeout=30, capture_output=True,
+                       env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "ST": str(st), "SYS": str(sys_), "DEV": str(dev), "ONCE": "1"})
+        made = (st / "made").read_text().splitlines() if (st / "made").exists() else []
+        (st / "made").unlink(missing_ok=True)
+        return (st / "storage" / "lsblk-from").read_text().strip(), made
+    (st / "its-own").write_text("")
+    assert looks() == ("nas", [])                                # a NAS that has its own says it all by itself
+    (st / "its-own").unlink()
+    assert looks() == ("outside", [f"{dev}/sdb1 b 8 17", f"{dev}/sdc1 b 65 33"])
+    assert looks() == ("outside", [])                            # and they're there from then on
+    assert [(dev / n).read_text() for n in ("sda", "sdb1", "sdc1")] == ["8:0", "8:11", "41:21"]
 
 
 @pytest.mark.parametrize("share", [True, False])

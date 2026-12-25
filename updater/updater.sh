@@ -189,8 +189,11 @@ drives_apply() {
     || { echo "The list of drives couldn't be read" > "$ST/drives-error"; return 0; }
   had=$(cat "$ST/drives.compose.yml" 2>/dev/null || echo '{"services": {}}')
   mv "$ST/drives.compose.yml.tmp" "$ST/drives.compose.yml"; size=$(long "$ST/update.log")
+  # The same places as before, and not applied yet: there's another disk in one of them, and it's the one to go on with. Docker
+  # leaves a container alone whose settings haven't changed, and it would go on with the disk that it was started with.
+  anew=""; [ -f "$ST/drives-applied" ] || [ "$(cat "$ST/drives.compose.yml")" != "$had" ] || anew=1
   if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; }) \
-      && start_up "" "$ST/update.log" docker compose up -d --no-deps web worker intake; then
+      && start_up "" "$ST/update.log" docker compose up -d --no-deps ${anew:+--force-recreate} web worker intake; then
     [ -f "$ST/drives-error" ] || jq -r '.digest // ""' "$ST/drives.json" > "$ST/drives-applied"       # it's there when one of them had to be left out
     log "drives applied"
   else

@@ -197,7 +197,7 @@ def overview(conn=None) -> dict[str, Any]:
     main = host_root()
     drives = configured(conn) if conn is not None else []
     added = {d["path"]: d["name"] for d in reversed(drives)}          # one that's in twice goes by its first name, as in scans
-    other = another(drives)
+    other, since = another(drives), changed_since(drives)
     vols: dict[str, dict[str, Any]] = {}
     inside: dict[str, str] = {}         # the volumes that are mounted somewhere inside the main folder as well, and where in it
     cands: dict[str, list[tuple[dict[str, str], dict[str, Any] | None]]] = {}
@@ -255,6 +255,8 @@ def overview(conn=None) -> dict[str, Any]:
                 v["other"] = True
                 v["how"] = (f"On the list as the folder “{added[mp]}”, but another disk is in its place now. OneNAS leaves this one alone, and keeps what "
                             f"it knows of the one that was added until that's back. To index this one instead, give its folder another name")
+            elif added[mp] in since:
+                v["how"] += ". It was connected after OneNAS had started, and OneNAS sees it when it's started again: Settings → Updates → Restart OneNAS"
             # One that was added before OneNAS noticed: which of its two places is to go is for you to say, the tags are on
             # the files of each. (Said only where OneNAS sees the two as one folder, and neither is left out already.)
             elif mp in inside and _one_folder(added[mp], inside[mp]) and not any(_within(f"/{f}", f"/{e}") for f in (added[mp], inside[mp]) for e in config.EXCLUDE_FOLDERS if e):
@@ -514,28 +516,64 @@ def _digest(drives: list[dict[str, str]]) -> str:
 # without one, a share on another computer or one that was added before this, goes by its place alone.
 _BORN = time.time()        # OneNAS's containers keep what was mounted when they started: a look from before that says nothing about it
 LOOK_WAIT = 180            # seconds the health service has for a look that's asked of it (it takes half a minute at most): after that it isn't there
+LOOK_MOST = 900            # or it says that it is, and is waiting for drives that have to wake up: then it has this long
 SCAN_WAIT = 60             # and a scan waits this long for it
-_asked = 0.0               # when this process asked it to look
+_asked = 0.0               # when this process asked it to look (time.monotonic(): a NAS often sets its clock just after it came on)
 
 
-def _uuids() -> dict[str, str]:
-    """The UUID of the filesystem at each place the NAS has one mounted, as far as the health service's list tells."""
+def _disks() -> dict[str, tuple[str, str]]:
+    """The UUID of the filesystem at each place the NAS has one mounted, as far as the health service's list tells, and the
+    number the NAS has it under now ("8:33")."""
     blocks = _blocks()
     by_path = {str(b.get("path")): b for b in blocks if b.get("path")}
     by_mm = {str(b.get("maj:min")): b for b in blocks if b.get("maj:min")}
     by_name = {str(b.get("name")): b for b in blocks if b.get("name")}
-    out: dict[str, str] = {}
+    out: dict[str, tuple[str, str]] = {}
     for m in parse_mountinfo(_file("mountinfo") or ""):
         b = by_path.get(m["source"]) or by_mm.get(m["majmin"]) or by_name.get(os.path.basename(m["source"])) or {}
-        out[m["mp"]] = str(b.get("uuid") or "")              # the last that was mounted at a place is the one that's seen there
-    return {mp: u for mp, u in out.items() if u}
+        out[m["mp"]] = str(b.get("uuid") or ""), m["majmin"]              # the last that was mounted at a place is the one that's seen there
+    return {mp: d for mp, d in out.items() if d[0]}
+
+
+def _uuids() -> dict[str, str]:
+    return {mp: uuid for mp, (uuid, _) in _disks().items()}
+
+
+def _looks() -> bool:
+    """Whether the health service is there. It says so at each of its turns, and one takes minutes when drives have to wake up."""
+    try:
+        return time.time() - os.path.getmtime(os.path.join(STATE_DIR, "health-alive")) < LOOK_MOST
+    except OSError:
+        return False
+
+
+def _ask() -> None:
+    """Has the health service look now. The worker, which does the scans, can only read the folder where that's asked for: it
+    leaves word in the database, and the web app passes it on (pass_on)."""
+    try:
+        open(os.path.join(STATE_DIR, "storage-request"), "w").close()
+    except OSError:
+        with contextlib.suppress(Exception), db.connect() as c:
+            db.set_state(c, "look_wanted", "1")
+
+
+def pass_on() -> None:
+    """In the web app, every few seconds: the look that the worker wants (_ask)."""
+    with db.connect() as c:
+        if db.get_state(c, "look_wanted") != "1":
+            return
+        db.set_state(c, "look_wanted", "0")
+    open(os.path.join(STATE_DIR, "storage-request"), "w").close()
 
 
 def _knows() -> str:
     """Whether the health service's list tells which disks OneNAS was started with: "yes" when it has looked since then;
     "wait" while a look that was asked for is still to come; "no" when none came, as the service isn't running: a volume goes
-    by its place alone then, as it did before, since "not connected" for good would be worse."""
+    by its place alone then, as it did before, since "not connected" for good would be worse. (The same for the inbox's
+    container, which can't see the list.)"""
     global _asked
+    if not os.path.isdir(STATE_DIR):
+        return "no"
     looked = None
     for d in ("storage", "storage.old"):
         try:
@@ -546,12 +584,10 @@ def _knows() -> str:
     if looked is not None and looked >= int(_BORN):
         return "yes"
     if not _asked:
-        _asked = time.time()
-        try:
-            open(os.path.join(STATE_DIR, "storage-request"), "w").close()
-        except OSError:
-            pass
-    return "wait" if time.time() - _asked < LOOK_WAIT else "no"
+        _asked = time.monotonic()
+        _ask()
+    waited = time.monotonic() - _asked
+    return "wait" if waited < LOOK_WAIT or waited < LOOK_MOST and _looks() else "no"
 
 
 def unsure(drives: list[dict[str, str]]) -> bool:
@@ -567,14 +603,31 @@ def another(drives: list[dict[str, str]]) -> set[str]:
     return {d["name"] for d in drives if d.get("uuid") and now.get(d["path"], d["uuid"]) != d["uuid"]}
 
 
+def _has_another(d: dict[str, str], now: dict[str, tuple[str, str]]) -> bool:
+    """Whether what OneNAS has mounted for a volume is something else than the disk that's in its place on the NAS `now`."""
+    here = _mount_on(os.path.join(config.DATA_ROOT, d["name"])) if d["path"] in now else None
+    return here is not None and here["majmin"] != now[d["path"]][1]
+
+
+def changed_since(drives: list[dict[str, str]]) -> set[str]:
+    """The volumes whose disk was put in its place, or put back there, after OneNAS had started. OneNAS keeps what it was
+    started with: another stick, or what's left of one that was pulled out, which can be listed for a while yet. So they
+    count as not there until it has started again, or a scan would take what it doesn't find there for deleted."""
+    if not any(d.get("uuid") for d in drives) or _knows() != "yes":
+        return set()
+    now = _disks()
+    return {d["name"] for d in drives if d.get("uuid") and _has_another(d, now)}
+
+
 def _note_disks(conn, away: list[str]) -> None:
     """After a full scan: writes down the disk of each volume that has none yet (it was added before OneNAS kept them, or the
     health service couldn't read it then) and that the scan has read, so not of those in `away`. It's the one in its place."""
     drives = configured(conn)
     if all(d.get("uuid") for d in drives) or _knows() != "yes":
         return
-    now = _uuids()
-    new = [{**d, "uuid": now[d["path"]]} if not d.get("uuid") and d["name"] not in away and now.get(d["path"]) else d for d in drives]
+    now = _disks()
+    new = [{**d, "uuid": now[d["path"]][0]} if not d.get("uuid") and d["name"] not in away and d["path"] in now and not _has_another(d, now) else d
+           for d in drives]
     if new != drives:
         db.set_state(conn, "drives", json.dumps(new))
 
@@ -644,11 +697,12 @@ def wait_for_look(conn) -> None:
 
 
 def offline(conn) -> list[str]:
-    """Added volumes that aren't there right now (unplugged, not mounted yet, or with another disk in their place): the
-    scanner leaves their files in the index instead of counting them as deleted. One that has its disk written down counts
-    as not there yet for as long as the health service hasn't said which disks OneNAS was started with."""
+    """Added volumes that aren't there right now (unplugged, not mounted yet, with another disk in their place, or connected
+    since OneNAS has started): the scanner leaves their files in the index instead of counting them as deleted. One that has
+    its disk written down counts as not there yet for as long as the health service hasn't said which disks OneNAS was
+    started with."""
     drives = configured(conn)
-    other = {d["name"] for d in drives if d.get("uuid")} if unsure(drives) else another(drives)
+    other = {d["name"] for d in drives if d.get("uuid")} if unsure(drives) else another(drives) | changed_since(drives)
     out = []
     for d in drives:
         full = os.path.join(config.DATA_ROOT, d["name"])
@@ -813,6 +867,11 @@ def set_drives(request: Request, body: dict = Body(...)):
             for name in off:               # they leave the index now, not as deletions on the next scan, and with them what a failed try left
                 forget(c, name)
         finally:
+            if taken:
+                # The places are as they were, so the list would count as applied already. It is once the updater has started
+                # OneNAS again: until then what's mounted here is the disk from before
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(STATE_DIR, "drives-applied"))
             request_apply(want)            # the list is saved: the updater has to have it, also when the database went away meanwhile
     activity.log("settings", "Indexed volumes: " + (", ".join(f"{d['name']} ({d['path']})" for d in want) or "only the main folder"), request)
     return {"ok": True, "pending": True}

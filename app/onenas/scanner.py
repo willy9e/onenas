@@ -312,6 +312,7 @@ def scan(conn, sub=None):
     count = 0
     from . import changes, locked, storage
     storage.wait_for_look(conn)          # which disk is in each volume's place: asked when OneNAS has just started
+    early = storage.unsure(storage.configured(conn))
     away = storage.offline(conn)
     note_away(conn, away)
     vols = [d["name"] for d in storage.configured(conn)]            # in their order: walk goes by it
@@ -432,6 +433,9 @@ def scan(conn, sub=None):
     if not sub:
         storage.read_in(conn, away)
         note_scan(conn, count, removed, took)
+        if early:            # they were passed by, and may well be there: again as soon as that's known, not in an hour
+            from . import db
+            db.set_state(conn, "scan_requested", "1")
     return count
 
 
