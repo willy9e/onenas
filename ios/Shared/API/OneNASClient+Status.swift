@@ -60,6 +60,10 @@ extension Insight {
         /// PDFs nobody has looked at yet, to see whether they're scans.
         var pdfUnchecked: Int
 
+        /// Something needs looking after. The NAS goes on saying why the last check of the mailbox failed when
+        /// email is off by now.
+        var isTroubled: Bool { !online || (mailEnabled && mailError != nil) }
+
         private enum Keys: String, CodingKey {
             case online, inbox, inInbox, autoFile, mailEnabled, mailLast, mailError, mailEmails, mailFiles, ocr, pdfUnchecked
         }

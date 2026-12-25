@@ -18,7 +18,7 @@ struct StatusInboxCard: View {
     var checkScans: () -> Void
 
     var body: some View {
-        TitledCard(title: "Inbox", warn: !intake.online || intake.mailError != nil) {
+        TitledCard(title: "Inbox", warn: intake.isTroubled) {
             if !intake.online {
                 VStack(alignment: .leading, spacing: 8) {
                     warning("OneNAS's intake container isn't running, so nothing comes in by itself. It may be restarting; if this stays, look at Apps.")

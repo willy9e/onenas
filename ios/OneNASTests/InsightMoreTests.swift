@@ -176,6 +176,15 @@ final class InsightMoreTests: XCTestCase {
         XCTAssertEqual(off.inbox, "")
         XCTAssertFalse(off.mailEnabled)
         XCTAssertEqual(StatusInboxCard.waiting(off), "1 file waiting")
+        // Why the last check of the mailbox failed is told after email was switched off, too: that's no trouble
+        func troubled(online: Bool = true, mail: Bool, error: String) throws -> Bool {
+            let one: Insight.Intake = try decode(#"{"online": \#(online), "inbox": "Inbox", "in_inbox": 0, "auto_file": false, "mail_enabled": \#(mail), "mail_error": "\#(error)", "ocr": {}}"#)
+            return one.isTroubled
+        }
+        XCTAssertTrue(try troubled(mail: true, error: "The mail server said no"))
+        XCTAssertFalse(try troubled(mail: false, error: "The mail server said no"))
+        XCTAssertFalse(try troubled(mail: true, error: ""))
+        XCTAssertTrue(try troubled(online: false, mail: false, error: ""))
         XCTAssertThrowsError(try decode(#"{"detail": "Not found"}"#) as Insight.Intake)
     }
 
