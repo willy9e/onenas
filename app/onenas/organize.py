@@ -1554,6 +1554,7 @@ def reopen(conn, suggestion_id):
     s = conn.execute("SELECT * FROM suggestions WHERE id=%s", (suggestion_id,)).fetchone()
     if not s or s["status"] == "pending":
         raise MoveError("nothing to undo: this suggestion is already waiting in Review")
+    _not_locked(conn, s)        # nor does anything wait in Review to go into a locked folder, or it would be named there (locked.forget)
     if conn.execute("SELECT 1 FROM suggestions WHERE item_id=%s AND status='pending' AND id<>%s",
                     (s["item_id"], suggestion_id)).fetchone():
         raise MoveError("this file already has another suggestion waiting in Review")

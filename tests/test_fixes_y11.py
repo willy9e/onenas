@@ -569,6 +569,29 @@ def test_undo_of_many_leaves_out_those_in_a_locked_folder_and_says_why(cl):
     assert [r["status"] for r in _rows("SELECT status FROM suggestions ORDER BY id")] == ["approved", "pending"]
 
 
+def test_a_decision_to_file_into_a_folder_locked_since_doesnt_wait_in_review_again(cl):
+    """Undo of one that was rejected, or had failed, moves nothing: it put it back in Review. There it named what was to go into
+    the locked folder, without the password, for a move that can't be made. The next scan dropped it, and then it was gone
+    from the decisions too."""
+    from onenas import db
+    os.makedirs(_full("Docs/Vault"))
+    status = ("rejected", "failed", "approved")                 # the last one's move was undone in History
+    with db.connect() as c:
+        ids = [c.execute("INSERT INTO suggestions (item_id, from_path, to_path, status, confidence, decided_at) VALUES (%s, %s, %s, %s, 0.9, now()) RETURNING id",
+                         (_file(f"In/{st}.txt", st.encode()), f"In/{st}.txt", f"Docs/Vault/{st} secret.txt", st)).fetchone()["id"] for st in status]
+    _lock(cl, "Docs/Vault")
+    for opened in (False, True):                                # as for a file: the password is for looking into it
+        for n in ids:
+            r = cl.post(f"/api/suggestions/{n}/undo")
+            assert (r.status_code, r.json().get("detail")) == (409, "That's in a locked folder"), n
+        assert cl.post("/api/suggestions/undo", json={"ids": ids}).json()["done"] == 0 and cl.get("/api/suggestions").json() == []
+        _scan()
+        assert [r["status"] for r in _rows("SELECT status FROM suggestions ORDER BY id")] == list(status)
+        assert cl.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
+    assert cl.post("/api/locked/remove", json={"path": "Docs/Vault", "password": TEST_PASSWORD}).json() == {"folders": []}
+    assert cl.post("/api/suggestions/undo", json={"ids": ids}).json()["done"] == 3 and len(cl.get("/api/suggestions").json()) == 3
+
+
 @pytest.mark.parametrize("which", [0, 2, 4])
 def test_undo_leaves_a_file_where_it_is_when_the_folder_was_locked_while_it_waited(cl, monkeypatch, which):
     from onenas import organize
