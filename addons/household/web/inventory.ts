@@ -31,13 +31,16 @@ export async function viewInventory() {
 export function invForm(item: Partial<InventoryItem> | null | undefined) {
   const f = $maybe("#invform"); if (!f) return; const it = item || {};
   const v = (k: keyof InventoryItem) => esc(it[k] ?? "");
+  // The category that's set stays on offer when it isn't on the list, and so does none at all, which is what the iPhone app starts
+  // with: the next Save made it the first of the list. And the notes may have more lines than one: those ran into each other
+  const cats = S.inv?.categories ?? [], own = it.id && !cats.includes(it.category ?? "") ? `<option value="${v("category")}" selected>${v("category") || "(none)"}</option>` : "";
   f.innerHTML = `<div class="card" style="padding:16px;margin-bottom:14px"><h4 style="margin-top:0">${it.id ? `Edit ${esc(it.name)}` : "Add to the inventory"}</h4>
     <div class="grid2"><div class="field"><label>What it is</label><input id="ivName" value="${v("name")}" maxlength="200"></div>
-      <div class="field"><label>Category</label><select id="ivCat">${(S.inv?.categories ?? []).map(c => `<option ${it.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></div></div>
+      <div class="field"><label>Category</label><select id="ivCat">${own}${cats.map(c => `<option ${it.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></div></div>
     <div class="grid2"><div class="field"><label>Brand or store</label><input id="ivBrand" value="${v("brand")}"></div><div class="field"><label>Model</label><input id="ivModel" value="${v("model")}"></div></div>
     <div class="grid2"><div class="field"><label>Serial number</label><input id="ivSerial" value="${v("serial")}"></div><div class="field"><label>Room</label><input id="ivRoom" value="${v("room")}" placeholder="Garage, office…"></div></div>
     <div class="grid2"><div class="field"><label>Bought</label><input id="ivBought" type="date" value="${v("purchased")}"></div><div class="field"><label>Price</label><input id="ivPrice" inputmode="decimal" value="${v("price")}"></div></div>
-    <div class="grid2"><div class="field"><label>Warranty until</label><input id="ivWarr" type="date" value="${v("warranty_until")}"></div><div class="field"><label>Notes</label><input id="ivNotes" value="${v("notes")}"></div></div>
+    <div class="grid2"><div class="field"><label>Warranty until</label><input id="ivWarr" type="date" value="${v("warranty_until")}"></div><div class="field"><label>Notes</label><textarea id="ivNotes" rows="2">${v("notes")}</textarea></div></div>
     <div class="field"><label>Receipts, photos, manuals</label><div id="ivFiles" class="chips">${(it.file_rows || (it.files || []).map((id): Pick<Item, "id" | "name" | "title"> => ({ id, name: `file ${id}` }))).map(x => `<span class="chip">${esc(x.title || x.name)} <a href="javascript:void 0" data-act="ivUnlink" data-id="${x.id}" aria-label="Remove">✕</a></span>`).join("")}${it.hidden_files ? `<span class="chip">${it.hidden_files} hidden from this account</span>` : ""}</div>
       <div class="row" style="margin-top:6px"><input id="ivFind" placeholder="Search for a receipt or photo to link"><button class="sm" data-act="ivFindGo">Find</button></div><div id="ivHits" class="list"></div></div>
     <div class="row" style="margin-top:12px">${it.id ? `<button class="sm" data-act="invDelete" data-id="${it.id}">Delete</button>` : ""}<span class="right row"><button class="sm" data-act="invCancel">Cancel</button><button class="primary sm" data-act="invSave" data-id="${it.id || ""}">Save</button></span></div></div>`;
@@ -57,7 +60,7 @@ export const actions = {
   ivLink: el => { const id = Number(el.dataset.id); if (!S.ivFiles.includes(id)) { S.ivFiles.push(id); $("#ivFiles").insertAdjacentHTML("beforeend", `<span class="chip">${esc(el.dataset.name)} <a href="javascript:void 0" data-act="ivUnlink" data-id="${id}">✕</a></span>`); } el.remove(); },
   invSave: el => guard(async () => {
     const body = { name: $<HTMLInputElement>("#ivName").value, category: $<HTMLInputElement>("#ivCat").value, brand: $<HTMLInputElement>("#ivBrand").value, model: $<HTMLInputElement>("#ivModel").value, serial: $<HTMLInputElement>("#ivSerial").value, room: $<HTMLInputElement>("#ivRoom").value,
-      purchased: $<HTMLInputElement>("#ivBought").value || null, price: $<HTMLInputElement>("#ivPrice").value, warranty_until: $<HTMLInputElement>("#ivWarr").value || null, notes: $<HTMLInputElement>("#ivNotes").value, files: S.ivFiles };
+      purchased: $<HTMLInputElement>("#ivBought").value || null, price: $<HTMLInputElement>("#ivPrice").value, warranty_until: $<HTMLInputElement>("#ivWarr").value || null, notes: $<HTMLTextAreaElement>("#ivNotes").value, files: S.ivFiles };
     const here = sameAddress();
     if (el.dataset.id) await api(`/api/inventory/${el.dataset.id}`, { method: "PUT", body }); else await api("/api/inventory", { method: "POST", body });
     toast("Saved"); if (here()) viewInventory(); }),

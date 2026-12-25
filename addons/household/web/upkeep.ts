@@ -34,13 +34,16 @@ export async function viewUpkeep() {
 }
 
 function taskForm(t: Partial<UpkeepTask> = {}) {
-  const s = U.d;
+  const s = U.d, places = [...(s?.places ?? [])];
+  // the house that's set stays on offer when it isn't on the list: a property that has another name since, or is gone. The box said
+  // Home for it, and the next Save made it that
+  if (t.place && !places.includes(t.place)) places.unshift(t.place);
   return `<div class="card" style="padding:16px;margin-bottom:14px"><div class="grid2">
     <div class="field"><label>Job</label><input id="upName" value="${esc(t.name ?? "")}" placeholder="Replace the furnace filter"></div>
     <div class="field"><label>Every (months)</label><input id="upEvery" type="number" min="1" max="240" value="${t.every_months ?? 12}"></div>
     <div class="field"><label>Last done</label><input id="upLast" type="date" value="${t.last_done ?? ""}"></div>
     <div class="field"><label>For (from the inventory)</label><select id="upItem"><option value="">Nothing in particular</option>${(s?.items ?? []).map(i => `<option value="${i.id}" ${i.id === t.inventory_id ? "selected" : ""}>${esc(i.name)}</option>`).join("")}</select></div>
-    ${s?.places.length ? `<div class="field"><label>Which house</label><select id="upPlace"><option value="">Home</option>${s.places.map(p => `<option ${p === t.place ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></div>` : ""}
+    ${places.length ? `<div class="field"><label>Which house</label><select id="upPlace"><option value="">Home</option>${places.map(p => `<option value="${esc(p)}" ${p === t.place ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></div>` : ""}
     <div class="field"><label>Notes (filter size, who to call)</label><input id="upNotes" value="${esc(t.notes ?? "")}"></div></div>
     <div class="row"><button class="primary sm" data-act="upSave" data-id="${t.id ?? ""}">Save</button><button class="sm" data-act="upCancel">Cancel</button>${t.id ? `<button class="sm ghost right" data-act="upDel" data-id="${t.id}">Delete</button>` : ""}</div></div>`;
 }

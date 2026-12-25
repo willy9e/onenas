@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "57601b0aec3fa3e29a0918e77f1cf3345df6a5f89f5704af9ae4e67b830a7586"
+      "sha256": "d436d7f59f303dff2d6165e9d9db4b94c0df0572fd998fd076746864e55352d5"
     },
     {
       "id": "recipes",
@@ -79,7 +79,7 @@
       "icon": "briefcase",
       "summary": "Every resume and cover letter on the NAS by person, what changed between versions, a check against a job posting, and your applications.",
       "description": "Finds the resumes, CVs and cover letters on the NAS and groups them by person, newest first, with the current one marked. Compare two versions to see what changed, and paste a job posting to see which of its keywords your resume covers and which it's missing. Track your applications (company, role, date, status, the resume and cover letter you sent), with follow-ups and interviews in Coming up.",
-      "sha256": "ab4da323cfbd7efff97e285607434c6d4f0ea9d2cf2d990359e0411871995ebe"
+      "sha256": "da738431dc0069245b1014cddc2c070f5118ee8a05ba3c5614c1ba74ce06d1a3"
     },
     {
       "id": "shipping",

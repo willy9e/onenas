@@ -109,6 +109,32 @@ def test_none_thats_picked_takes_a_hidden_resume_off_the_application(tmp_path, m
     assert "offered: true }" in _part(_page("resumes", "resumes"), "  jaSave: ", "  jaDel: ") and "offered:!0}" in _built("resumes")
 
 
+def test_a_form_shows_what_is_set_and_its_save_keeps_it():
+    """The same with other forms. A job in Upkeep for a house that has another name by now said "Home", a thing that was added
+    on the iPhone without a category said "Electronics", and an application whose status was picked in the list had the one from
+    before in its form: the next Save made it that, whatever else was changed. Notes of more lines than one ran into each other.
+    (Tried in a browser.)"""
+    form = _part(_page("household", "upkeep"), "function taskForm(", "\n}\n")
+    _in_turn(form, "places = [...(s?.places ?? [])];", "if (t.place && !places.includes(t.place)) places.unshift(t.place);", "${places.length ? ",
+             '<option value="">Home</option>${places.map(p => `<option value="${esc(p)}" ${p === t.place ? "selected" : ""}>')
+    form = _part(_page("household", "inventory"), "export function invForm(", "\n}\n")
+    _in_turn(form, 'own = it.id && !cats.includes(it.category ?? "") ? `<option value="${v("category")}" selected>${v("category") || "(none)"}</option>` : "";',
+             '<select id="ivCat">${own}${cats.map(', '<textarea id="ivNotes" rows="2">${v("notes")}</textarea>')
+    status = _part(_page("resumes", "resumes"), "  if (el.dataset.jastatus) {", "\n  }\n")
+    _in_turn(status, "if (x) x.status = el.value;", '$<HTMLSelectElement>("#jaStatus").value = el.value;', "await api(")
+    assert "(none)" in _built("household") and 'id="ivNotes" rows="2"' in _built("household")
+    # and the NAS takes what they send back
+    reset_db()
+    ad = client(addons=("household",))
+    job = ad.post("/api/upkeep", json={"name": "Gutters", "place": "12 Oak St"}).json()["id"]
+    assert ad.get("/api/upkeep").json()["places"] == []
+    assert ad.put(f"/api/upkeep/{job}", json={"name": "Gutters", "every_months": 6, "place": "12 Oak St", "notes": "ladder"}).json()["place"] == "12 Oak St"
+    words = "from grandma\ndon't wind it on Sundays"
+    clock = ad.post("/api/inventory", json={"name": "Clock", "category": "", "notes": words}).json()["id"]
+    kept = ad.put(f"/api/inventory/{clock}", json={"name": "Clock", "category": "", "room": "Hall", "notes": words}).json()
+    assert (kept["category"], kept["room"], kept["notes"]) == ("", "Hall", words)
+
+
 # ---------------------------------------------------------------- Household: receipts that are hidden from an account
 def _file(rel, **cols):
     from onenas import config, db

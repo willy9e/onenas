@@ -84,7 +84,12 @@ document.addEventListener("change", e => {
   const el = e.target as HTMLInputElement;
   if (el.dataset.rspick) { const id = Number(el.dataset.rspick); R.pick = el.checked ? [...R.pick.filter(x => x !== id), id].slice(-2) : R.pick.filter(x => x !== id);
     $$<HTMLInputElement>("input[data-rspick]").forEach(c => { c.checked = R.pick.includes(Number(c.dataset.rspick)); }); }
-  if (el.dataset.jastatus) guard(async () => { await api(`/api/job-apps/${el.dataset.jastatus}`, { method: "PUT", body: { status: el.value } }); toast("Saved", 1200); });
+  if (el.dataset.jastatus) {
+    // What the form is filled in from goes along, and so does the form when it's open: its next Save put the status from before back
+    const id = Number(el.dataset.jastatus), x = R.apps?.apps.find(a => a.id === id); if (x) x.status = el.value;
+    if ($maybe(`#jaform [data-act="jaSave"][data-id="${id}"]`)) $<HTMLSelectElement>("#jaStatus").value = el.value;
+    guard(async () => { await api(`/api/job-apps/${id}`, { method: "PUT", body: { status: el.value } }); toast("Saved", 1200); });
+  }
 });
 
 export const actions = {

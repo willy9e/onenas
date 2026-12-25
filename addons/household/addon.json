@@ -10,6 +10,6 @@
     "addon_household/inventory.py": "756b70c6946140980549205061650e103eb61edbdef45aad4bb9dc1fc8cc69a5",
     "addon_household/schema.sql": "467cd4d2610f574506ef400ee21326c03e86c8ce07ded82adfd486ac72a823c8",
     "addon_household/upkeep.py": "e0752663522fb04b0b63afc3065c4f47c28562ec43a6b66a5e5063541cada299",
-    "web.js": "78883d680c525b9e2933a4bb5930da6c0866bb4d6cbbde359a3a46c2da6ddd50"
+    "web.js": "d609c63111f1512659bc9cd9eb43f9535f1eb08ebc772b02bd8133773c9abf4f"
   }
 }
