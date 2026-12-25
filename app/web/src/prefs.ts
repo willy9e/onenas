@@ -76,6 +76,13 @@ const DUE_SOURCES: Opt[] = [["document", "Documents"], ["inventory", "Warranties
 export const DUE_LEADS: Opt[] = [["passport", "Passports"], ["license", "IDs and licenses"], ["vehicle", "Vehicle registration"], ["insurance", "Insurance"],
   ["warranty", "Warranties"], ["lease", "Leases"], ["membership", "Memberships"], ["card", "Cards"], ["vaccine", "Vaccines"], ["upkeep", "Upkeep"], ["trip", "Trips"]];
 export const HOME_CARDS: Opt[] = [["review", "Review"], ["due", "Coming up"], ["storage", "Storage & backups"], ["addons", "Add-on cards"], ["recent", "Recently added"]];
+/** The page each of Home's cards leads to, where that isn't a page everybody has. An account that can't open it gets no such card (home.ts),
+ *  and no box to hide it with. */
+export const HOME_LEADS: Record<string, string> = { review: "review", due: "deadlines", storage: "status" };
+/** Whether the account a form is about can open a page: its own, or the one the owner is setting up. menu-settings.ts says, which knows the
+ *  kinds of account and their pages. This module can't ask them itself: every page is loaded after it. */
+let formOpens: (page: string) => boolean = () => true;
+export const setFormOpens = (fn: typeof formOpens) => { formOpens = fn; };
 export const STATUS_CARDS: Opt[] = [["stats", "Numbers at the top"], ["connections", "Connections"], ["inbox", "Inbox"], ["integrity", "Bit-rot check"], ["pools", "Storage pools"],
   ["drives", "Drives"], ["backups", "Backups"], ["details", "Key details"], ["kinds", "Storage by type"], ["categories", "Categories"], ["errors", "Recent errors"]];
 export const ANALYTICS_PARTS: Opt[] = [["forecast", "When it will be full"], ["hero", "Space used"], ["tiles", "Numbers"], ["backups", "Backups"], ["cleanup", "Where to free space"], ["types", "By file type"],
@@ -84,7 +91,7 @@ export const ANALYTICS_PARTS: Opt[] = [["forecast", "When it will be full"], ["h
 export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
   ["home", "Home", [
     { k: "home.greeting", label: "Greeting", opts: yes("Show “Good morning” and the date", "Hide it") },
-    { k: "home.hidden", label: "Cards to hide", list: "check", choices: () => HOME_CARDS },
+    { k: "home.hidden", label: "Cards to hide", list: "check", choices: () => HOME_CARDS.filter(([c]) => !HOME_LEADS[c] || formOpens(HOME_LEADS[c])) },
     { k: "home.recent", label: "Recently added: how many", unit: "files (0 hides them)" },
     { k: "home.tip", label: "The keyboard tip at the bottom", opts: yes("Show it", "Hide it") },
     { k: "addons.home_hidden", label: "Add-ons' cards to hide", list: "check", choices: () => (S.cfg.addons ?? []).map(x => [x.id, x.name] as Opt) },

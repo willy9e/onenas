@@ -7,7 +7,7 @@ import { PREF_DEFAULTS } from "./prefs-types";
 import { addonNav } from "./addons";
 import { $$, $maybe, api, esc, guard, icon, toast } from "./dom";
 import { GROUPS, MERGES, MERGE_TAB, NAV, groupOf, meRole, navAll, opens, parseHash } from "./router";
-import { type Field, fieldHTML, inTurn, pref, sectionHTML, setPrefs } from "./prefs";
+import { type Field, fieldHTML, inTurn, pref, sectionHTML, setFormOpens, setPrefs } from "./prefs";
 import { S } from "./state";
 
 interface PrefsReply { prefs: PrefValues; locked: Record<string, unknown>; name: string }
@@ -52,6 +52,7 @@ const formRole = () => {
   const a = (S.accts ?? []).find(x => x.id === t.id);
   return !a ? "owner" : a.folders.length ? "limited" : a.role;
 };
+setFormOpens(page => opens(formRole(), page));          // for the options that are about a page (prefs.ts), like Home's cards
 
 /** The pages the form is about: the ones that account can open. Another one as a phone tab wouldn't show for it, and
  *  as the start page would land it on Home. */

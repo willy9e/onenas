@@ -157,3 +157,55 @@ def test_a_toolbars_buttons_go_on_to_a_second_line_when_they_dont_fit():
     assert '\n      <span class="right row">${layoutButtons()}' in bar and bar.count("<div") == 1
     for name in ("albums.ts", "search.ts", "trash.ts", "pdf.ts", "status.ts", "people.ts"):
         assert '<span class="right row">' in _src(name), name
+
+
+# ---------------------------------------------------------------- Home
+def test_home_has_a_card_only_for_whoever_can_open_its_page(cl):
+    """On Home every account got the owner's cards. "Storage & backups" leads to Status, the owner's page, and "Review"
+    is not for an account that only looks: pressed, they led straight back to Home. What they are made of was asked
+    for all the same, and the drives and the bit-rot check were refused each time Home opened."""
+    for name, role in (("Vera", "viewer"), ("Ed", "editor")):
+        assert cl.post("/api/accounts", json={"name": name, "role": role, "folders": "", "password": OTHER}).status_code == 200
+    vera, ed = _signin("Vera"), _signin("Ed")
+    for who in (vera, ed):
+        assert who.get("/api/drives").status_code == who.get("/api/integrity").status_code == 403
+    assert cl.get("/api/drives").status_code == cl.get("/api/integrity").status_code == 200
+
+    # which page each card leads to, and who has it (router.ts)
+    prefs, nav = _src("prefs.ts"), _part(_src("router.ts"), "export const ROLE_NAV: ", "};")
+    assert 'export const HOME_LEADS: Record<string, string> = { review: "review", due: "deadlines", storage: "status" };' in prefs
+    pages = {role: re.findall(r'"(\w+)"', nav[nav.index(f"{role}: ["):].split("]")[0]) for role in ("viewer", "editor")}
+    assert "status" not in pages["viewer"] + pages["editor"] and "review" in pages["editor"] and "review" not in pages["viewer"]
+    assert "deadlines" in pages["viewer"] and "deadlines" in pages["editor"]
+
+    home = _part(_src("home.ts"), "export async function viewHome()", "\n}\n")
+    assert "const mine = (c: string) => !HOME_LEADS[c] || mayOpen(HOME_LEADS[c]);" in home
+    # nothing is asked for a card that isn't drawn
+    for card, asked in (("review", 'api<SuggestionGroups>("/api/suggestions/groups?by=to")'), ("due", "api<Due[]>(`/api/deadlines?days=${dueDays}&past=0`)"),
+                        ("storage", 'api<DriveHealth>("/api/drives")'), ("storage", 'api<Integrity>("/api/integrity")')):
+        assert f'mine("{card}") ? {asked}' in home, asked
+    assert home.count('api<') == home.count('.catch(')                         # and each still has its answer for when the NAS says no
+    assert ".filter(c => mine(c) && !hide.has(c) && " in home
+    assert 'if (mine("review")) S.pending = g.total;' in home                  # the menu's count of what waits in Review is theirs who have it
+
+    # Options: the boxes that hide a card are the cards that account has, whoever's form it is (its own, or the owner's for it)
+    assert "choices: () => HOME_CARDS.filter(([c]) => !HOME_LEADS[c] || formOpens(HOME_LEADS[c]))" in prefs
+    assert "export const setFormOpens = (fn: typeof formOpens) => { formOpens = fn; };" in prefs
+    assert "setFormOpens(page => opens(formRole(), page));" in _src("menu-settings.ts")
+
+
+def test_an_addons_card_isnt_asked_for_by_an_account_that_cant_use_the_addon():
+    """The same on Home for the add-ons' cards: one whose pages are the owner's alone was asked for by every account
+    each time Home opened, and refused."""
+    reset_db()
+    owner = client(addons=("subscriptions",))
+    assert owner.post("/api/accounts", json={"name": "Vera", "role": "viewer", "folders": "", "password": OTHER}).status_code == 200
+    assert owner.get("/api/subscriptions").status_code == 200
+    assert _signin("Vera").get("/api/subscriptions").status_code == 403
+    with open(os.path.join(ROOT, "addons", "subscriptions", "web", "index.ts")) as f:
+        index = f.read()
+    assert "home: subscriptionsHome," in index and "roles:" not in index       # a card, and no page for anyone but the owner
+    # the cards go by the rule the add-ons' buttons in a file's details go by: for whoever can open the add-on's pages
+    assert "addonHome(pref(\"addons.home_hidden\"), meRole())" in _part(_src("home.ts"), "export async function viewHome()", "\n}\n")
+    cards = _part(_src("addons.ts"), "export async function addonHome(", "\n}\n")
+    assert "ADDONS.filter(x => !hidden.includes(x.id) && (role === \"owner\" || (role !== \"limited\" && x.roles?.[role]?.length)))" in cards

@@ -8,9 +8,9 @@ import { canManage } from "./browse";
 import { api, esc, fmtBytes, guard, icon, toast } from "./dom";
 import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
-import { renderNav, sidebarData } from "./router";
+import { mayOpen, meRole, renderNav, sidebarData } from "./router";
 import { S, onPage, view } from "./state";
-import { optsButton, pref } from "./prefs";
+import { HOME_LEADS, optsButton, pref } from "./prefs";
 
 /** A card on Home (add-ons use it for theirs) */
 export const homeCard = (title: string, href: string, body: string, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
@@ -24,14 +24,20 @@ function lockedHTML(files: { id: number; name: string; path: string }[]) {
 
 export async function viewHome() {
   const here = onPage("home"), hide = new Set(pref("home.hidden")), nRecent = pref("home.recent"), dueDays = pref("due.days");
-  const [side, g, due, recent, addonCards, health] = await Promise.all([sidebarData(), api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): Pick<SuggestionGroups, "total" | "groups"> => ({ total: 0, groups: [] })),
-    api<Due[]>(`/api/deadlines?days=${dueDays}&past=0`).catch((): Due[] => []), nRecent && !hide.has("recent") ? api<SearchResult>(`/api/search?sort=newest&limit=${nRecent}`).catch((): Pick<SearchResult, "results"> => ({ results: [] })) : Promise.resolve({ results: [] } as Pick<SearchResult, "results">),
-    hide.has("addons") ? Promise.resolve("") : addonHome(pref("addons.home_hidden")), api<DriveHealth>("/api/drives").catch(() => null)]);
-  const [ig, lockedPdfs] = await Promise.all([api<Integrity>("/api/integrity").catch(() => null),
+  // A card is for an account that can open the page it leads to. Everyone got them all: "Storage & backups" and, for an account that only
+  // looks, "Review" led straight back here, and what they're made of was asked for each time (the drives and the bit-rot check, to be refused).
+  const mine = (c: string) => !HOME_LEADS[c] || mayOpen(HOME_LEADS[c]);
+  const [side, g, due, recent, addonCards, health] = await Promise.all([sidebarData(),
+    mine("review") ? api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): Pick<SuggestionGroups, "total" | "groups"> => ({ total: 0, groups: [] })) : Promise.resolve({ total: 0, groups: [] } as Pick<SuggestionGroups, "total" | "groups">),
+    mine("due") ? api<Due[]>(`/api/deadlines?days=${dueDays}&past=0`).catch((): Due[] => []) : Promise.resolve([] as Due[]),
+    nRecent && !hide.has("recent") ? api<SearchResult>(`/api/search?sort=newest&limit=${nRecent}`).catch((): Pick<SearchResult, "results"> => ({ results: [] })) : Promise.resolve({ results: [] } as Pick<SearchResult, "results">),
+    hide.has("addons") ? Promise.resolve("") : addonHome(pref("addons.home_hidden"), meRole()), mine("storage") ? api<DriveHealth>("/api/drives").catch(() => null) : Promise.resolve(null)]);
+  const [ig, lockedPdfs] = await Promise.all([mine("storage") ? api<Integrity>("/api/integrity").catch(() => null) : Promise.resolve(null),
     canManage() ? api<{ files: { id: number; name: string; path: string }[] }>("/api/locked-pdfs").then(r => r.files).catch(() => []) : Promise.resolve([])]);
   const hold = S.cfg.move_waiting || S.cfg.hold ? (await api<Changes>("/api/changes?days=1&limit=1").catch(() => null))?.hold ?? null : null;
   if (!here()) return;
-  S.pending = g.total; renderNav("home");
+  if (mine("review")) S.pending = g.total;
+  renderNav("home");
   const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   const pct = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
   const drives = health && health.drives || [], badDrives = drives.filter(d => d.status !== "ok");
@@ -55,7 +61,7 @@ export async function viewHome() {
   cards.recent = `<section class="hrecent"><a class="hhead" href="#/search?sort=newest"><h3>Recently added</h3>${icon("arrow")}</a>
       ${(recent.results || []).length ? `<div class="hthumbs">${recent.results.map(it => `<a href="javascript:void 0" data-act="open" data-id="${it.id}" title="${esc(it.name)}"><span class="tn">${thumbHTML(it)}</span><span class="small">${esc(it.title || it.name)}</span></a>`).join("")}</div>`
         : `<div class="hempty">${icon("folder")}<span>Nothing indexed yet. OneNAS looks for new files every few minutes.</span></div>`}</section>`;
-  const order = [...pref("home.cards").filter(c => c in cards), ...Object.keys(cards).filter(c => !pref("home.cards").includes(c))].filter(c => !hide.has(c) && !(c === "recent" && !nRecent));
+  const order = [...pref("home.cards").filter(c => c in cards), ...Object.keys(cards).filter(c => !pref("home.cards").includes(c))].filter(c => mine(c) && !hide.has(c) && !(c === "recent" && !nRecent));
   const grid = order.filter(c => c !== "recent").map(c => cards[c]).join(""), wide = order.includes("recent") ? cards.recent : "";
   view().innerHTML = `<div class="home">${pref("home.greeting") ? `<div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span><span class="right">${optsButton("home")}</span></div>` : `<div class="toolbar"><span class="right">${optsButton("home")}</span></div>`}
     ${holdHTML(hold)}
