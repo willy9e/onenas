@@ -509,3 +509,16 @@ def test_a_word_where_file_numbers_belong_is_answered_in_a_sentence(cl):
     carl = _person("Carl", p2)
     assert cl.post(f"/api/people/{carl}/merge", json={"into": str(anna)}).json() == {"ok": True, "id": anna}
     assert cl.post("/api/duplicates/resolve", json={"keep_id": str(a), "remove_ids": [str(b)]}).json()["moved"] == ["_to_delete/X5/N/b.txt"]
+
+
+# ---------------------------------------------------------------- A file's page: its identical copies
+def test_an_empty_files_page_lists_no_identical_copies(cl):
+    """Every empty file has the same in it: nothing. The page of one listed up to ten others, from anywhere on the
+    NAS, as its identical copies. Duplicates and the clean-up never counted empty files as copies."""
+    nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"         # what the NAS knows every empty file by
+    empties = [_copy(f"X5/E/{n}", nothing, size=0) for n in (".gitkeep", "new file.txt", "sub/__init__.py")]
+    letters = [_copy(f"X5/E/{n}", "letter", size=2000) for n in ("letter.pdf", "letter (1).pdf")]
+    for e in empties:
+        assert cl.get(f"/api/items/{e}").json()["copies"] == []                          # the other two were listed
+    assert [c["path"] for c in cl.get(f"/api/items/{letters[0]}").json()["copies"]] == ["X5/E/letter (1).pdf"]
+    assert cl.get("/api/duplicates").json()["total_groups"] == 1

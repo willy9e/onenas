@@ -21,7 +21,7 @@ def item(item_id: int):
         accounts.check_path(row["path"])
         sensitive.check_details(c, item_id)
         row["copies"] = []
-        if row["hash"]:
+        if row["hash"] and row["size"]:      # not for an empty file: they all have the same in them, and aren't each other's copies (Duplicates counts none either)
             sc, sp = accounts.scope_sql()
             row["copies"] = c.execute(
                 f"SELECT id, path FROM items WHERE hash=%s AND id<>%s {sc}{sensitive.sql()} LIMIT 10",
