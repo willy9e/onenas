@@ -128,7 +128,7 @@ def shown() -> dict[str, Any] | None:
     if not st:
         return st
     if st.get("state") == "swapped" and int(st.get("tries") or 0) >= STUCK:
-        st = {**st, "state": "failed", "message": f"{st.get('message') or 'Restored'}, but this version of OneNAS can't bring it up to date: "
+        st = {**st, "state": "failed", "stuck": True, "message": f"{st.get('message') or 'Restored'}, but this version of OneNAS can't bring it up to date: "
               f"{str(st.get('error') or 'it failed').rstrip('. ')}. If it was made by a newer OneNAS, update this one, and it goes on by itself. "
               "If not, go back to what was here before."}
     return {k: v for k, v in st.items() if k not in ("tries", "error")}

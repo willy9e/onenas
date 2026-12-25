@@ -1648,6 +1648,7 @@ class RestoreStatus(TypedDict):
     message: str
     items: int
     at: NotRequired[str]
+    stuck: NotRequired[bool]       # failed only now: the backup is in place, and what was here before it is kept
 
 
 class MoveFolder(TypedDict):

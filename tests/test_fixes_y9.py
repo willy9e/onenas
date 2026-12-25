@@ -473,7 +473,7 @@ def test_keeping_one_of_similar_photos_says_how_many_were_gone_already(cl):
     keep = _between(_page("similar.ts"), "  simKeep: el =>", "\n  simSkip:")
     assert 'failed?: { id: number; error: string }[]; gone?: number }>("/api/similar/keep"' in keep
     assert 'const done = `Kept one; ${r.trashed} in the Trash${r.gone ? ` · ${r.gone} ${r.gone === 1 ? "was" : "were"} already gone` : ""}`;' in keep
-    assert "if (!stuck.length) { toast(done); simLess(card); card?.remove(); return; }" in keep
+    assert "if (!stuck.length) { toast(done); simLess(card); card?.remove(); await simNext(); return; }" in keep
     assert "toast(`${done} · ${stuck.length} couldn't be moved: ${stuck[0]?.error}`, 9000);" in keep
 
 

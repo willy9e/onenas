@@ -245,12 +245,12 @@ export const actions = {
     playQueue([x], 0); if (S.player) S.player.resumeAt = x.position; }),
   plAdd: el => guard(() => pickPlaylist([Number(el.dataset.id)])),
   plPick: el => guard(async () => {
-    const id = el.dataset.id; let name: string;
+    const id = el.dataset.id, box = el.closest(".modal-bg"); let name: string;      // the box it was asked for in: by the time the NAS answers another song's may be open
     if (id === "new") { name = ($<HTMLInputElement>("#plname").value || "").trim(); if (!name) { $("#plname").focus(); return; }
       await api("/api/music/playlists", { method: "POST", body: { name, ids: S.plPending } }); }
     else { const r = await api<{ added: number }>(`/api/music/playlists/${id}/add`, { method: "POST", body: { ids: S.plPending } }); name = el.querySelector(".name")?.textContent ?? "the playlist";
-      if (!r.added) { $(".modal-bg")?.remove(); toast(`Already in ${name}`); return; } }
-    $(".modal-bg")?.remove(); toast(`Added to ${name}`);
+      if (!r.added) { box?.remove(); toast(`Already in ${name}`); return; } }
+    box?.remove(); toast(`Added to ${name}`);
   }),
   plNew: () => guard(async () => { const n = prompt("Name the playlist"); if (!n || !n.trim()) return;
     const here = sameAddress(), p = await api<Playlist>("/api/music/playlists", { method: "POST", body: { name: n.trim() } }); if (here()) location.hash = `#/music?playlist=${p.id}`; }),

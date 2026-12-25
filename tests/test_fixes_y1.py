@@ -727,9 +727,11 @@ def test_reviews_saved_filters_on_a_folder_an_account_cant_see_arent_given_to_it
     assert cl.put("/api/review/views", json=[*views(cl), *spaced]).status_code == 200
     assert views(bob) == [unsure, bobs] and views(ann) == [unsure, anns, small, spaced[0]] and views(cl)[-2:] == spaced
     assert cl.put("/api/review/views", json=views(cl)[:-2]).json() == [unsure, anns, bobs, locked, small]
-    # the list holds thirty in all, as before: the ones he isn't given count
-    more = [{"name": f"View {n}"} for n in range(40)]
-    assert bob.put("/api/review/views", json=[unsure, bobs, *more]).json() == [unsure, bobs, *more[:25]]
+    # the list holds thirty in all, as before: the ones he isn't given count. One more is refused, in words
+    more = [{"name": f"View {n}"} for n in range(26)]
+    r = bob.put("/api/review/views", json=[unsure, bobs, *more])
+    assert r.status_code == 400 and "room for 30 saved views" in r.json()["detail"] and views(bob) == [unsure, bobs]
+    assert bob.put("/api/review/views", json=[unsure, bobs, *more[:25]]).json() == [unsure, bobs, *more[:25]]
     assert len(views(cl)) == 30 and [v for v in views(cl) if v in (anns, locked, small)] == [anns, locked, small]
     # the settings file carries all of them
     assert cl.post("/api/config-backup/export", json={}).json()["review_views"] == views(cl)

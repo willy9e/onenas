@@ -575,7 +575,7 @@ def test_a_similar_photos_card_says_what_its_button_frees_by_now():
     assert keep.index("g.photos = g.photos.filter(") < keep.index("sayFrees(el, g)") and pick.index("g.best = ") < pick.index("sayFrees(el, g)")
     frees = _between(js, "const frees = (", ";\n")
     assert "g.photos" in frees and "p.id === g.best ? 0 : p.size" in frees
-    assert "bytes_saved" not in js and "${frees(g)}" in _between(js, "export async function viewSimilar()", "\n}\n")
+    assert "bytes_saved" not in js and "${frees(g)}" in _between(js, "export async function viewSimilar(", "\n}\n")
 
 
 def test_what_a_card_frees_is_what_the_nas_says(cl):

@@ -1,6 +1,6 @@
-"""Four things seen on the screen: a picture marked as sensitive that stayed sharp where it stood, a switch without its
-knob, a shadow with nothing to cast it, and a wrong setting that was refused by a name that's on no page. And what's left
-of a cloud drive's copy that is ended in the middle of its files."""
+"""Things seen on the screen (a picture marked as sensitive that stayed sharp where it stood, a switch without its knob, a
+shadow with nothing to cast it, a wrong setting refused by a name that's on no page), what's left of a cloud drive's copy
+that is ended in the middle of its files, a nightly backup that fails, and small faults of the web app's own pages."""
 import json
 import os
 import re
@@ -83,7 +83,7 @@ def test_a_wrong_setting_is_refused_by_the_name_on_the_page(cl):
     assert _src("security.ts").count("saveSettings(") == 2 and '"/api/settings", {' not in _src("security.ts")
 
 
-# a stand-in for rclone: four films on their way, of which one is through before it's told to end, and one is only read
+# a stand-in for rclone: four films on their way, of which one is through before it's told to end, beside a file that's whole
 FOUR = """for f in a b c d; do printf 'the first half of %s' $f > "$5/$f.mkv"; done; echo whole > "$5/e.txt"; said "e.txt: Copied (new)"
 printf ', and the rest' >> "$5/d.mkv"; said "d.mkv: Copied (new)"; touch '{at}/half'
 [ -f '{at}/whole' ] && for f in a b c; do printf 'the first half of %s, and the rest' $f > "$5/$f.mkv"; said "$f.mkv: Copied (new)"; done && exit 0
@@ -213,3 +213,94 @@ def test_a_backup_that_can_be_made_again_later_the_same_day_is(tmp_path):
     dumps = _nights(tmp_path, 20, "[ $m -lt 5 ]")
     assert len(dumps) == 3 and 16 <= dumps[2] <= 17, dumps
     assert json.loads((tmp_path / "st" / "backup-status.json").read_text())["state"] == "done"
+
+
+def _action(page, name):
+    """What a button of that page does, up to the next one."""
+    src = _src(page)
+    at = src.index(f"\n  {name}: ")
+    return src[at:re.compile(r"\n  \w+: ").search(src, at + 5).start()]
+
+
+def test_a_view_saved_in_review_meanwhile_isnt_wiped_by_the_next_one(cl):
+    """The saved views are one list for everybody, and a page sent back the list it had when it was opened: what somebody else had
+    saved since was gone. And a 31st was left out without a word."""
+    src = _src("review.ts")
+    change = src[src.index("const changeViews ="):]
+    change = change[:change.index("\n});\n")]
+    assert "inTurn(" in change and 'method: "PUT", body: how(await api<ReviewView[]>("/api/review/views"))' in change
+    assert src.count('"/api/review/views", { method') == 1
+    for name in ("rvViewSave", "rvViewDel"):
+        assert "await changeViews(now => " in _action("review.ts", name)
+    thirty = [{"name": f"View {n}"} for n in range(30)]
+    assert cl.put("/api/review/views", json=thirty).json() == thirty
+    r = cl.put("/api/review/views", json=[*thirty, {"name": "One more"}])
+    assert r.status_code == 400 and "Delete one first" in r.json()["detail"]
+    assert cl.get("/api/review/views").json() == thirty
+
+
+def test_a_restore_that_cant_be_brought_up_says_what_the_way_back_leads_to(monkeypatch):
+    """The link to go back stood beside "What was here before an earlier restore is still kept", as if another one were meant."""
+    from onenas import movein
+    st = {"state": "swapped", "message": "Restored", "items": 3, "tries": movein.STUCK, "error": "relation already exists"}
+    monkeypatch.setattr(movein, "status", lambda: dict(st))
+    told = movein.shown()
+    assert told["state"] == "failed" and told["stuck"] is True and "can't bring it up to date" in told["message"]
+    st["tries"] = 0
+    assert "stuck" not in movein.shown() and movein.shown()["state"] == "swapped"                        # still at it
+    st.update(state="failed", message="The backup can't be read")
+    assert "stuck" not in movein.shown()                                                                # nothing was changed: an earlier one is meant
+    assert 'st?.state === "done" || settling || st?.stuck ? ' in _src("movein.ts")
+
+
+def test_duplicates_and_similar_photos_go_on_after_the_last_card():
+    """They show the first hundred sets, and the first sixty groups. With the last of those settled the page was empty, under a
+    line that said how many are left."""
+    dupes, similar = _src("review.ts"), _src("similar.ts")
+    assert 'if (dupNow.sets && $maybe("#dgroups") && !$maybe(".dgroup")) await viewDupes();' in dupes
+    assert "await dupNext();" in _action("review.ts", "dupResolve")
+    # and after "in every set below", beside those that couldn't be moved: but not when none could, or it would go round and round
+    assert 'if (n && $maybe("#dgroups") && dupNow.sets > $$(".dgroup").length) await guard(viewDupes);' in _action("review.ts", "dupAuto")
+    assert "await simNext();" in _action("similar.ts", "simKeep") and "await simNext(); })" in similar[similar.index("\n  simSkip: "):]
+    # the groups that were left for now don't come back at once: they're asked for on top, and taken out
+    assert "/api/similar?limit=${Math.min(500, 60 + simLeft.size)}" in similar and "d.groups.filter(g => !simLeft.has(simKey(g)))" in similar
+
+
+def test_folders_with_the_same_files_keep_up_with_the_sets_below_them():
+    """Their numbers stayed as they were when the page was opened, also once nothing was in both any more."""
+    src = _src("review.ts")
+    again = src[src.index("function pairsAgain("):]
+    again = again[:again.index("\n}\n")]
+    assert 'if (card.querySelector("button:disabled")) continue;' in again and "card.outerHTML = pairHTML(p);" in again
+    assert "card.remove()" not in again                       # nothing moves under a mouse on its way to the next set
+    assert "pairsAgain();" in _action("review.ts", "dupResolve") and _action("review.ts", "dupAuto").count("pairsAgain();") == 1
+
+
+def test_small_faults_of_the_web_apps_pages():
+    router, css = _src("router.ts"), _css()
+    # the arrow of a folded heading, whose pages are shown all the same while one of them is open
+    assert 'class="navgroup ${away(g) ? "shut" : ""}"' in router
+    # Live Photos as stills, in a file's details too
+    assert 'it.live_id && pref("photos.live")) media = ' in _src("preview.ts")
+    # thirty days back from the day it is here, and not from London's
+    assert "const back = localDay(new Date(Date.now() - 30 * 864e5));" in _src("drive.ts")
+    # Clean-up's bar comes with the first tick
+    assert ".cubar[hidden] { display: none; }" in css and css.index(".cubar {") < css.index(".cubar[hidden]")
+    # the box a song was added from, and not the one that's open by the time the NAS answers
+    pick = _action("music.ts", "plPick")
+    assert 'box = el.closest(".modal-bg")' in pick and '$(".modal-bg")' not in pick and pick.count("box?.remove();") == 2
+    # one press, one link; and it can be pressed again when it failed
+    share = _action("security.ts", "shMake")
+    assert share.index("el.disabled = true;") < share.index('"/api/shares"') < share.index(".finally(() => { el.disabled = false; });")
+    # "Show older" goes on from the log that was drawn with the rest of Settings
+    assert "loads.push(actLoad());" in _src("settings.ts") and "actURL" not in _src("settings.ts")
+    load = _src("security.ts")
+    load = load[load.index("export async function actLoad("):]
+    assert "n = ++actAsked" in load[:400] and "if (n === actAsked) { act.d = d; actShown = n; }" in load[:600]
+    # Rename waits for the names of what's typed
+    names = _src("rename.ts")
+    assert "const refresh = () => { clearTimeout(t); $<HTMLInputElement>(\"#rngo\", bg).disabled = true;" in names and "p !== pat.value" in names
+    # a guest who drops a folder isn't sent to look at the network
+    with open(os.path.join(ROOT, "app", "onenas", "static", "drop.js"), encoding="utf-8") as h:
+        drop = h.read()
+    assert "x.onerror = () => (f.size ? f.slice(0, 1) : f).arrayBuffer().then(" in drop and "If it's a folder" in drop

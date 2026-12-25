@@ -1,7 +1,7 @@
 // One drive in full: what its health means, its numbers and how they've changed, its self-tests,
 // and every reading it reports (Status → click a drive)
 import type { Actions, DriveDay, DriveDetail } from "./types";
-import { api, esc, fmtBytes, fmtDate, fmtDateTime, guard, toast } from "./dom";
+import { api, esc, fmtBytes, fmtDate, fmtDateTime, guard, localDay, toast } from "./dom";
 import { onPage, view } from "./state";
 
 const ST: Record<string, [string, string]> = { ok: ["Healthy", ""], warn: ["Needs attention", "due soon"], fail: ["Failing", "due over"], unknown: ["No health data", "lock"] };
@@ -21,7 +21,7 @@ function spark(rows: DriveDay[], k: keyof DriveDay, label: string, unit = "") {
 
 /** How a reading changed over the last 30 days of history */
 function trend(rows: DriveDay[], k: "reallocated" | "pending" | "uncorrectable") {
-  const back = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  const back = localDay(new Date(Date.now() - 30 * 864e5));
   const old = rows.find(r => r.day >= back && r[k] != null), now = rows[rows.length - 1];
   if (!old || !now || now[k] == null || old.day === now.day) return "";
   const dlt = Number(now[k]) - Number(old[k]);

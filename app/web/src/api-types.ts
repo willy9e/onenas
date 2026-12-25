@@ -1677,6 +1677,7 @@ export interface RestoreStatus {
   message: string;
   items: number;
   at?: string;
+  stuck?: boolean;
 }
 
 export interface MoveFolder {

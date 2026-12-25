@@ -238,7 +238,7 @@ def test_an_automations_count_and_a_renames_new_names_stay_in_their_own_window()
     assert 'catch (e) { if (!late()) t.innerHTML = `<span class="err">' in test and test.count("t.innerHTML =") == 2
     win = _between(_page("rename.ts"), "const refresh = () => {", "}, 200); };")
     ask = win.index("await api<RenamePreview>(")
-    assert "const p = pat.value, late = () => p !== last || !bg.isConnected; last = p; if (late()) return;" in win[:ask]
+    assert "const p = pat.value, late = () => p !== pat.value || !bg.isConnected; if (late()) return;" in win[:ask]
     came, failed = win[ask:].split("} catch (e) {")
     assert came.index("if (late()) return;") < came.index("innerHTML =") and failed.lstrip().startswith("if (late()) return;")
 
@@ -473,7 +473,7 @@ def test_the_top_line_of_duplicates_and_similar_photos_counts_down_as_sets_are_s
 
     # Similar photos: "N groups" in a place of its own, one less when a group's others have gone to the Trash
     sim = _page("similar.ts")
-    draw = _between(sim, "export async function viewSimilar() {", "\n}\n")
+    draw = _between(sim, "export async function viewSimilar(", "\n}\n")
     assert "simNow = d.total;" in draw and draw.index("simNow = d.total;") < draw.index("view().innerHTML = ")
     assert '<span id="simtotal">${simTotal()}</span>' in draw and "${d.total} group" not in sim
     keep, skip = _between(sim, "  simKeep: ", "\n  simSkip: "), next(l for l in sim.splitlines() if l.startswith("  simSkip: "))

@@ -4,7 +4,7 @@ import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateT
 import { thumbHTML } from "./items";
 import { mayOpen, meRole, renderNav } from "./router";
 import { ensureFolderList } from "./search";
-import { pref } from "./prefs";
+import { inTurn, pref } from "./prefs";
 import { S, onPage, view } from "./state";
 
 export const RV_BY: Record<string, string> = { to: "Where they'd go", from: "Where they are now", category: "Category" };
@@ -320,21 +320,49 @@ export async function viewDupes() {
   folderPairs();
 }
 
+/** The page holds the first hundred sets. Once the last of them is settled the next ones come: it was empty under a line that said
+ *  how many are left, until it was opened again */
+const dupNext = async () => { if (dupNow.sets && $maybe("#dgroups") && !$maybe(".dgroup")) await viewDupes(); };
+
+type FolderPair = FolderPairs["pairs"][number];
+const pairName = (f: string) => esc(f || "(top folder)");
+const pairHTML = (p: FolderPair) => {
+  const note = p.a_inside_b && p.b_inside_a ? "The same files in both" : p.a_inside_b ? `Everything in the first is also in the second` : p.b_inside_a ? "Everything in the second is also in the first" : "Some files in both";
+  return `<div class="card fpair" data-a="${esc(p.a)}" data-b="${esc(p.b)}"><div class="row"><b>${p.files.toLocaleString()} file${p.files === 1 ? "" : "s"} in both</b><span class="muted small">${fmtBytes(p.bytes)} · ${note}</span></div>
+      <div class="small" style="margin-top:6px">${icon("folder")} ${pairName(p.a)} <span class="muted">(${p.a_files.toLocaleString()} files)</span><br>${icon("folder")} ${pairName(p.b)} <span class="muted">(${p.b_files.toLocaleString()} files)</span></div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm" data-act="fpKeep" data-keep="${esc(p.a)}" data-remove="${esc(p.b)}">Keep the first; set aside the second's copies</button>
+      <button class="sm" data-act="fpKeep" data-keep="${esc(p.b)}" data-remove="${esc(p.a)}">Keep the second; set aside the first's copies</button></div></div>`;
+};
+
+/** Sets were settled below: the folders' cards say what's in both now. Asked for a moment later, once for sets settled one after the
+ *  other. No card is taken off the page, or the sets would move under a mouse on its way to the next. One whose own button is at work
+ *  stays as it is: at its end the page is drawn anew. */
+let pairsSoon: ReturnType<typeof setTimeout> | undefined;
+function pairsAgain() {
+  clearTimeout(pairsSoon);
+  const box = $maybe(".fpairs"); if (!box) return;
+  pairsSoon = setTimeout(async () => {
+    const d = await api<FolderPairs>("/api/duplicates/folders?limit=200").catch(() => null);
+    if (!d || !box.isConnected) return;
+    for (const card of $$(".fpair", box)) {
+      if (card.querySelector("button:disabled")) continue;
+      const p = d.pairs.find(x => x.a === card.dataset.a && x.b === card.dataset.b);
+      if (p) card.outerHTML = pairHTML(p);
+      else if (d.pairs.length < 200) {                    // (else it's only not among the ones that take the most)
+        $("b", card).textContent = "No files in both any more"; $maybe("b + .muted", card)?.remove();
+        card.querySelectorAll("button").forEach(b => { b.disabled = true; });
+      }
+    }
+  }, 1500);
+}
+
 /** Folders that hold the same files (a backup copied twice, one phone imported into two places) */
 async function folderPairs() {
   // They stand above the sets they were asked for with. The page left and opened again meanwhile asks for its own: with these too it had them twice
   const sets = $("#dgroups"), d = await api<FolderPairs>("/api/duplicates/folders").catch((): FolderPairs => ({ pairs: [] }));
   if (!d.pairs.length || !sets.isConnected) return;
-  const name = (f: string) => esc(f || "(top folder)");
-  const row = (p: FolderPairs["pairs"][number]) => {
-    const note = p.a_inside_b && p.b_inside_a ? "The same files in both" : p.a_inside_b ? `Everything in the first is also in the second` : p.b_inside_a ? "Everything in the second is also in the first" : "Some files in both";
-    return `<div class="card fpair"><div class="row"><b>${p.files.toLocaleString()} files in both</b><span class="muted small">${fmtBytes(p.bytes)} · ${note}</span></div>
-      <div class="small" style="margin-top:6px">${icon("folder")} ${name(p.a)} <span class="muted">(${p.a_files.toLocaleString()} files)</span><br>${icon("folder")} ${name(p.b)} <span class="muted">(${p.b_files.toLocaleString()} files)</span></div>
-      <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm" data-act="fpKeep" data-keep="${esc(p.a)}" data-remove="${esc(p.b)}">Keep the first; set aside the second's copies</button>
-      <button class="sm" data-act="fpKeep" data-keep="${esc(p.b)}" data-remove="${esc(p.a)}">Keep the second; set aside the first's copies</button></div></div>`;
-  };
   sets.insertAdjacentHTML("beforebegin", `<h3>Folders with the same files</h3><p class="muted small">Pairs of folders holding identical files, across drives too. Setting copies aside moves only the files the other folder also has to the Trash; anything only that folder has stays.</p>
-    <div class="fpairs">${d.pairs.slice(0, 12).map(row).join("")}</div><h3>Each set of copies</h3>`);
+    <div class="fpairs">${d.pairs.slice(0, 12).map(pairHTML).join("")}</div><h3>Each set of copies</h3>`);
 }
 
 /** A button that sets copies aside. Files over 64 MB are compared from start to end before one goes, which can take
@@ -420,6 +448,12 @@ export function ruleForm(r: Partial<Rule> = {}) {
   };
 }
 
+/** The views saved in Review are one list for everybody who has the page, and the NAS takes it whole. So it's read again first: one that
+ *  was saved or deleted meanwhile, in another browser, on a phone or by somebody else, stays so */
+const changeViews = (how: (now: ReviewView[]) => ReviewView[]) => inTurn(async () => {
+  S.rvViews = await api<ReviewView[]>("/api/review/views", { method: "PUT", body: how(await api<ReviewView[]>("/api/review/views")) });
+});
+
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   fpKeep: el => guard(async () => {
@@ -494,12 +528,13 @@ export const actions = {
   rvViewSave: () => guard(async () => {
     const name = (prompt("Name this view", [RV_KIND.find(k => k[0] === S.rv.kind && k[0])?.[1], S.rv.src && `in ${S.rv.src}`, S.rv.max < 1 && `under ${Math.round(S.rv.max * 100)}%`, S.rv.min > 0 && `${Math.round(S.rv.min * 100)}%+`, S.rv.q && `"${S.rv.q}"`].filter(Boolean).join(" ") || "My view") || "").trim();
     if (!name) return;
-    S.rvViews = await api<ReviewView[]>("/api/review/views", { method: "PUT", body: [...(S.rvViews ?? []), { name, by: S.rv.by, min: S.rv.min, max: S.rv.max, kind: S.rv.kind, src: S.rv.src, q: S.rv.q }] });
+    const v = { name, by: S.rv.by, min: S.rv.min, max: S.rv.max, kind: S.rv.kind, src: S.rv.src, q: S.rv.q };
+    await changeViews(now => [...now, v]);
     viewReview();
   }),
   rvViewDel: el => guard(async () => {
-    const views = S.rvViews ?? [], v = views[Number(el.dataset.i)]; if (!v || !confirm(`Delete the view "${v.name}"? Nothing waiting changes.`)) return;
-    S.rvViews = await api<ReviewView[]>("/api/review/views", { method: "PUT", body: views.filter(x => x !== v) });
+    const v = S.rvViews?.[Number(el.dataset.i)]; if (!v || !confirm(`Delete the view "${v.name}"? Nothing waiting changes.`)) return;
+    await changeViews(now => { const at = now.findIndex(x => JSON.stringify(x) === JSON.stringify(v)); return now.filter((_, i) => i !== at); });
     viewReview();
   }),
   rvBulk: async el => {
@@ -514,7 +549,7 @@ export const actions = {
       await viewReview();
     });
   },
-  dupResolve: el => guard(async () => { const r = await comparing(el, () => resolveGroup(el.dataset.hash ?? "")); toast(asideText(r.moved.length, r.failed), r.failed.length ? 9000 : undefined); }),
+  dupResolve: el => guard(async () => { const r = await comparing(el, () => resolveGroup(el.dataset.hash ?? "")); toast(asideText(r.moved.length, r.failed), r.failed.length ? 9000 : undefined); pairsAgain(); await dupNext(); }),
   dupAuto: async el => {
     const hashes = $$(".dgroup").map(g => g.dataset.hash ?? ""); if (!hashes.length) return;
     if (!confirm(`Keep ${KEEP_LABEL[pref("dupes.keep")]} in ${hashes.length} sets and move the rest to the Trash?`)) return;
@@ -525,6 +560,9 @@ export const actions = {
       for (const { h, keep, g } of sets) { const r = await resolveGroup(h, keep, g).catch((e: unknown) => ({ moved: [], failed: [{ error: errText(e) }] })); n += r.moved.length; stuck.push(...r.failed); }
     });
     toast(asideText(n, stuck), stuck.length ? 9000 : undefined);
+    pairsAgain();
+    // The next hundred, beside those that couldn't be moved. (With nothing moved at all they'd be the same ones again.)
+    if (n && $maybe("#dgroups") && dupNow.sets > $$(".dgroup").length) await guard(viewDupes);
   },
   ruleEdit: el => ruleForm(el.dataset.id ? S.rules[el.dataset.id] : {}),
   ruleToggle: el => guard(async () => { const r = need(S.rules[el.dataset.id ?? ""], "The rule"); await api(`/api/rules/${r.id}`, { method: "PUT", body: { ...r, enabled: !r.enabled } }); viewRules(); }),

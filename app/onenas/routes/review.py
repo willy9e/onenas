@@ -167,12 +167,18 @@ def review_views():
 @router.put("/api/review/views")
 def save_review_views(body: list = Body(...)):
     """The named filter sets shown above Review (at most 30). The pages send the whole list as they have it: the
-    views this account isn't given (_views) stay as they are and where they are, and count among the thirty."""
+    views this account isn't given (_views) stay as they are and where they are, and count among the thirty.
+    One more than that is refused, and not left out without a word."""
+    full = "There's room for 30 saved views, everybody's together. Delete one first, then save this one again"
+    if len(body) > 30:
+        raise HTTPException(400, full)
     out = clean_review_views(body)
     with conn() as c:
         kept, given = _views(c)
         rest = [(at, v) for at, v in enumerate(kept) if not given(v)]
-        out = [v for v in out if given(v)][:max(0, 30 - len(rest))]
+        out = [v for v in out if given(v)]
+        if len(out) + len(rest) > 30:
+            raise HTTPException(400, full)
         kept = list(out)
         for at, v in rest:
             kept.insert(min(at, len(kept)), v)

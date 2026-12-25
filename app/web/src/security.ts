@@ -46,6 +46,12 @@ export async function actReload(more = false) {
   const b = $("#actbox"); if (b) b.outerHTML = actHTML();
 }
 
+/** The newest of them for a page of Settings that's being drawn, with the filter as it stands */
+export async function actLoad() {
+  const act = S.act = { ...S.act, offset: 0 }, n = ++actAsked, d = await api<NonNullable<ActivityState["d"]>>(actURL());
+  if (n === actAsked) { act.d = d; actShown = n; }          // else the filter was changed meanwhile, and that one's answer is on its way or here
+}
+
 export async function secReload() { S.sec = await api<SecurityState>("/api/security"); const a = $("#ws-twofa"), b = $("#ws-sessions");
   if (a) a.innerHTML = a.querySelector(".wsech") ? a.innerHTML.replace(/<div id="twofa">[\s\S]*$/, need(WZ["twofa"])()) : need(WZ["twofa"])();
   if (b) { const h = b.querySelector(".wsech")?.outerHTML || "", sub = b.querySelector(".wsecsub")?.outerHTML || ""; b.innerHTML = h + sub + need(WZ["sessions"])(); } }
@@ -336,7 +342,8 @@ export const actions = {
   shareFolder: el => { const path = el.dataset.path ?? ""; shareDialog({ path, label: path.split("/").pop() || path }); },
   shMake: el => guard(async () => {
     const t = need(S.shTarget, "The share"), box = el.closest(".modal-bg"), d = $<HTMLInputElement>("#shDays").value;
-    const r = await api<Share>("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $<HTMLInputElement>("#shDl").value === "1", note: $<HTMLInputElement>("#shNote").value } });
+    el.disabled = true;                  // pressed twice it made two links, of which only one was shown
+    const r = await api<Share>("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $<HTMLInputElement>("#shDl").value === "1", note: $<HTMLInputElement>("#shNote").value } }).finally(() => { el.disabled = false; });
     const out = box?.isConnected ? $maybe("#shOut", box) : null;          // the box it was asked for in: another file's may be open by now, and this isn't the link to that
     if (!out) { toast(`The link was made. ${accounts_owner() ? "You find it" : "The owner finds it"} in Settings → People & sharing.`, 5000); return; }   // the box was closed meanwhile
     out.innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>

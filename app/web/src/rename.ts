@@ -22,11 +22,12 @@ export function openRename(ids: number[]) {
   bg.onclick = e => { if (e.target === bg) bg.remove(); };
   document.body.appendChild(bg);
   const pat = $<HTMLInputElement>("#rnpat");
-  let t: ReturnType<typeof setTimeout> | undefined, last = "";
+  let t: ReturnType<typeof setTimeout> | undefined;
   // The names come a moment after the typing. By then more may be typed, or this window may be closed and another one open for
   // other files: what came for these isn't shown there, as if it were what its button does
-  const refresh = () => { clearTimeout(t); t = setTimeout(async () => {
-    const p = pat.value, late = () => p !== last || !bg.isConnected; last = p; if (late()) return;
+  // Until they have come its button waits: pressed at once it gave names other than the ones that stood there
+  const refresh = () => { clearTimeout(t); $<HTMLInputElement>("#rngo", bg).disabled = true; t = setTimeout(async () => {
+    const p = pat.value, late = () => p !== pat.value || !bg.isConnected; if (late()) return;
     try {
       const r = await api<RenamePreview>("/api/rename/preview", { method: "POST", body: { ids, pattern: p } });
       if (late()) return;
