@@ -194,15 +194,15 @@ def keep(request: Request, body: dict = Body(...)):
         # The others go only while the one that stays is really there. A photo deleted from the share since
         # the last scan, or on a drive that's unplugged, is still in the list: then the others are all there is.
         k = c.execute("SELECT id, path, size, mtime, hash FROM items WHERE id = %s AND kind = 'image'", (best,)).fetchone()
-        if not k or not accounts.in_scope(k["path"]):
+        seen = accounts.seen(c, [best, *remove])        # nor does a picture the account hides count as the one that stays
+        if not k or best not in seen:
             raise HTTPException(404, "The photo to keep isn't there any more")
         if not on_disk(k):
             raise HTTPException(409, "The photo you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
         if damaged(c, k):
             raise HTTPException(409, "The bit-rot check found that the photo you're keeping may be damaged, so nothing was moved. Settle that under Status first")
-        remove = accounts.seen(c, remove)
         aside = Aside(c)
-        for i in remove:
+        for i in seen[1:]:              # after the one that stays, those to go, in the order they were named
             row = c.execute("SELECT id, path, size, mtime, hash FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
             if not row or config.in_library(row["path"]):
                 continue

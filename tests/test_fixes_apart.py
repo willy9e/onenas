@@ -567,3 +567,17 @@ def test_what_isnt_there_for_an_account_isnt_put_in_an_album_or_shared_by_it(cl)
         r = who.post("/api/shared/folders", json={"path": "Apart/IDs", "users": [bob]})
         assert (r.status_code, r.json()["detail"]) == (400, "Locked folders can't be shared")
     assert bobs.get("/api/shared").json()["folders"] == [] and cl.post("/api/shared/folders", json={"path": "Apart", "users": [bob]}).status_code == 200
+
+
+def test_a_picture_the_account_hides_isnt_the_one_thats_kept_for_one_it_sees(cl):
+    """Similar photos puts the others in the Trash as long as the one that stays is there. Asked by its number, it took a
+    picture the owner hides from the account for that one, so the last one the account could see was gone, and the answer
+    said that there is such a picture. Duplicates looked, this didn't."""
+    teen = _account(cl, "Teen")
+    assert cl.put(f"/api/accounts/{teen}/prefs", json={"locked": {"photos.sensitive": "hide"}}).status_code == 200
+    beach, party = _photo("Apart/beach.jpg"), _photo("Apart/party.jpg", "blue", sensitive=True)
+    teens = _signin("Teen")
+    r, never = (teens.post("/api/similar/keep", json={"keep": k, "remove": [beach]}) for k in (party, 987654321))
+    assert (r.status_code, r.json()) == (never.status_code, never.json()) == (404, {"detail": "The photo to keep isn't there any more"})
+    assert os.path.isfile(os.path.join(_root(), "Apart/beach.jpg"))
+    assert cl.post("/api/similar/keep", json={"keep": party, "remove": [beach]}).json() == {"trashed": 1, "failed": []}
