@@ -405,6 +405,30 @@ def test_compact_database(cl, monkeypatch):
     assert "compact.run(conn)" in w and 'if ai_ok is None and db.get_state(conn, "ai_ok") == "0":' in w
 
 
+def test_empty_room_counts_the_indexes_and_not_long_texts(cl):
+    from onenas import compact, db
+    def items(c):
+        return compact.look(c)["tables"][0]
+    with db.connect() as c:
+        # long texts are kept apart from their rows, and pg_stats' widths leave them out: they aren't empty room
+        c.execute("""INSERT INTO items (path, name, size, text_content) SELECT 'D/' || i, i::text, 1,
+                     (SELECT string_agg(md5((i * 1000 + g)::text), ' ') FROM generate_series(1, 300) g) FROM generate_series(1, 1500) i""")
+        c.execute("VACUUM ANALYZE items")
+        r = c.execute(compact.ROWS, ("items",)).fetchone()
+        assert r["pieces"] > 0 and r["long"] > 10 * r["heap"]
+        assert items(c)["free"] == 0
+        # files that came and went: the rows at the end of the table give their room back by themselves, the indexes don't
+        c.execute("TRUNCATE items CASCADE")
+        c.execute("INSERT INTO items (path, name, size, hash) SELECT 'V/' || md5(i::text), md5(i::text), i, md5(i::text) FROM generate_series(1, 30000) i")
+        c.execute("DELETE FROM items WHERE size > 300")
+        c.execute("VACUUM ANALYZE items")
+        r, full = c.execute(compact.ROWS, ("items",)).fetchone(), items(c)
+        assert r["heap"] < 1_000_000 and full["free"] > 5_000_000
+        compact.run(c)
+        now = items(c)
+        assert now["free"] == 0 and full["free"] <= full["size"] - now["size"]             # never promises more than it wins back
+
+
 def test_diagnostics_says_what_is_waiting_and_the_add_ons_real_version(monkeypatch):
     reset_db()
     cl = client(addons=("ai",))
