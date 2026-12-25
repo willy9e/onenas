@@ -4,6 +4,13 @@
    person picks, with its lightness fixed per mode and its chroma capped (see tameAccent in app.js),
    so it always reads well. html[data-mode] and --accent are set before first paint (index.html). */
 :root{--r:10px;--side:236px;--accent:#4f5ca7;--accent-ink:#ffffff}
+/* The squid's three arms (the logo): each fades from the squid's own color into a color made from the
+   accent: the accent's hue for the middle arm and the hues 55 degrees to either side of it for the
+   other two, light on the accent in light and deeper in dark. A gray accent gives near-gray arms.
+   A browser that can't work a color out from another one draws the arms in the squid's color. */
+:root{--arm-l:.86;--arm-k:4;--arm-c:.12;--arm1:var(--accent-ink);--arm2:var(--accent-ink);--arm3:var(--accent-ink)}
+html[data-mode="dark"]{--arm-l:.52;--arm-k:6;--arm-c:.17}
+@supports (color:oklch(from red l c h)){:root{--arm1:oklch(from var(--accent) var(--arm-l) min(c*var(--arm-k),var(--arm-c)) calc(h - 55));--arm2:oklch(from var(--accent) var(--arm-l) min(c*var(--arm-k),var(--arm-c)) h);--arm3:oklch(from var(--accent) var(--arm-l) min(c*var(--arm-k),var(--arm-c)) calc(h + 55))}}
 :root,html[data-mode="light"]{--bg:#f4f4f2;--card:#ffffff;--ink:#18181b;--muted:#6b6b73;--line:#e6e6e3;--field:#f4f4f2;--mark:#fbe6a2;--warn:#b4432a;--ring:0 0 0 1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04);--shadow:0 1px 2px rgba(0,0,0,.05),0 12px 32px rgba(0,0,0,.09);color-scheme:light}
 html[data-mode="dark"]{--bg:#0d0d0f;--card:#161619;--ink:#ededf0;--muted:#8e8e98;--line:#27272c;--field:#1f1f23;--mark:#5a4a12;--warn:#f08a6c;--ring:0 0 0 1px rgba(255,255,255,.06);--shadow:0 12px 32px rgba(0,0,0,.55);color-scheme:dark}
 :root{--soft:color-mix(in srgb,var(--accent) 12%,var(--card));--chip:color-mix(in srgb,var(--accent) 8%,var(--card))}
@@ -34,7 +41,7 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stro
 .app{display:grid;grid-template-columns:var(--side) 1fr;min-height:100vh}
 .side{position:sticky;top:0;height:100vh;overflow:auto;padding:18px 12px 12px;background:var(--bg);display:flex;flex-direction:column}
 .brand{font-weight:650;font-size:15.5px;letter-spacing:-.02em;padding:2px 10px 20px;display:flex;gap:8px;align-items:center}
-.brand .logo{width:26px;height:26px;flex:none}.brand .logo rect{fill:var(--accent)}.brand .logo path{fill:none;stroke:var(--accent-ink);stroke-width:4.2;stroke-linecap:round}.brand .logo .body{fill:var(--accent-ink);stroke-width:1.4;stroke-linejoin:round}.brand .logo circle{fill:var(--accent)}
+.brand .logo{width:26px;height:26px;flex:none}.brand .logo rect,.brand .logo .eye{fill:var(--accent)}.brand .logo .body{fill:var(--accent-ink)}.brand .logo .arm{fill:none;stroke-width:26;stroke-linecap:round}.brand .logo .s0{stop-color:var(--accent-ink)}.brand .logo .a1{fill:var(--arm1);stop-color:var(--arm1)}.brand .logo .a2{fill:var(--arm2);stop-color:var(--arm2)}.brand .logo .a3{fill:var(--arm3);stop-color:var(--arm3)}
 .brand span:first-of-type{letter-spacing:-.01em}
 .nav a{display:flex;align-items:center;gap:11px;padding:7px 10px;border-radius:8px;color:var(--ink);font-weight:450}
 .nav a svg.i{width:17px;height:17px;color:var(--muted)}
