@@ -857,7 +857,7 @@ def test_a_slow_disk_holds_up_the_upload_and_nobody_else(cl, monkeypatch):
     class Slow(io.FileIO):              # a disk that takes its time: until somebody else has got their page
         def write(self, b):
             stuck.set()
-            waited.append(answered.wait(3))
+            waited.append(answered.wait(20))    # it's set in a moment, however busy the machine is; never, if this is the loop
             return super().write(b)
     monkeypatch.setattr(os, "fdopen", lambda fd, mode: Slow(fd, mode))
 
