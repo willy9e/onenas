@@ -14,6 +14,7 @@ from test_backups import SCRIPT as BACKUP, _env as _backup_env
 from test_drive_details import drives  # noqa: F401  (a fixture: a hard drive and an SSD in the latest check, and the owner)
 from test_fixes_s6b import _index, _restored
 from test_fixes_t3 import nas  # noqa: F401  (a fixture: a small database of its own, and the backup script working on it)
+from test_fixes_x1 import _cut_short
 from test_fixes_x15 import NAS, Rclone, Volume, _choose, _file, _night, cl, there  # noqa: F401  (cl and there are fixtures)
 
 USB = "/volumeUSB1/usbshare"
@@ -822,6 +823,64 @@ def test_a_page_opened_during_a_restore_goes_on_asking_how_it_ends():
     group, welcome = _function(settings, "export async function viewSettingsGroup("), next(x for x in settings.splitlines() if "moveHTML(true)" in x)
     assert group.index("view().innerHTML =") < group.index('if (parts.includes("move")) followMove();')
     assert welcome.index("moveHTML(true)") < welcome.index(".then(followMove);")
+
+
+def test_going_back_a_second_time_says_that_it_leads_to_the_backup(nas, tmp_path, monkeypatch):
+    """Once somebody has gone back, the backup is what's kept, and going back again leads to it. The page asked then, as the first
+    time, whether "the backup you restored makes way for what OneNAS had before it", and said "Back to how it was before the
+    restore" afterwards: the opposite of what happened."""
+    import psycopg
+    from psycopg.rows import dict_row
+    from onenas import accounts, backups, db, movein
+    monkeypatch.setattr(accounts, "is_owner", lambda: True)
+    monkeypatch.setattr(backups, "STATE_DIR", str(nas.st))
+    monkeypatch.setattr(db, "connect", lambda: psycopg.connect(host=nas.env["PGHOST"], port=nas.env["PGPORT"], user=nas.env["PGUSER"], password=nas.env["PGPASSWORD"],
+                                                               dbname=nas.db, row_factory=dict_row, autocommit=True))
+
+    def page():
+        d = movein.info()                                       # what /api/move answers, with the two databases as the script leaves them
+        return d["kept"], d.get("went_back")
+    here = lambda: nas.sql("SELECT string_agg(path, '' ORDER BY id) FROM items")
+    status = lambda: json.loads((nas.st / "restore-status.json").read_text())
+    nas.add("d")
+    assert page() == (False, False)
+    before, backup = ("Back to how it was before the restore", "abcd"), ("Back to the backup you restored", "abc")
+    for ask, (said, files), went_back in ((nas.dump, ("Restored", "abc"), False), ("undo", before, True), ("undo", backup, False), ("undo", before, True)):
+        nas.script(ask)
+        assert (status()["state"], status()["message"], here(), page()) == ("swapped", said, files, (True, went_back))
+        # one that came to nothing since says nothing of what's kept, and changes nothing about it
+        nas.script("onenas-2001-01-01_0000.dump")
+        assert (status()["state"], page()) == ("failed", (True, went_back))
+        _cut_short(nas, tmp_path, "undo", 1)
+        assert (status()["state"], status()["message"]) == ("running", "Putting back the backup you restored" if went_back else "Putting back what was here before")
+        nas.script()
+        assert (status()["state"], here(), page()) == ("failed", files, (True, went_back))
+        # (stopped before it had begun with them, it leaves only that message behind)
+        (nas.st / "restore-status.json").write_text(json.dumps({"state": "running", "message": "Putting back the backup you restored" if went_back else "Putting back what was here before",
+                                                                "items": 0}, separators=(",", ":")))
+        nas.script()
+        assert status()["message"].startswith("Going back was interrupted") and (here(), page()) == (files, (True, went_back))
+    # another restore: what's kept is what was here before that one
+    nas.script(nas.dump)
+    assert (status()["message"], here(), page()) == ("Restored", "abc", (True, False))
+
+
+def test_the_page_words_going_back_by_where_it_leads(own, tmp_path, monkeypatch):
+    from onenas import movein
+    js = _page("movein.ts")
+    asks = js[js.index("  mvUndo: "):js.index("  mvLook: ")]
+    # the first time as ever
+    assert 'put("undo", "Go back to what was here?", "The backup you restored makes way for what OneNAS had before it.")' in asks
+    assert asks.index("mv?.went_back") < asks.index('put("undo", "Go to the restored backup again?"') < asks.index('put("undo", "Go back to what was here?"')
+    link = next(x for x in js.splitlines() if 'data-act="mvUndo"' in x)
+    assert '${d.went_back ? "Go to it again" : "Go back to it"}</a>' in link and link.count("d.went_back ?") == 3 and "What was here before is kept." not in link
+    # and so is what's written down about it (Settings → Security)
+    st = _service(tmp_path, monkeypatch)
+    for kept, said in (("before", "Undid a restore"), ("backup", "Went to the restored backup again")):
+        monkeypatch.setattr(movein, "_kept", lambda conn, kept=kept: kept)
+        assert own.post("/api/move/restore", json={"file": "undo", "password": TEST_PASSWORD}).json() == {"ok": True}
+        os.unlink(st / "restore-status.json")
+        assert own.get("/api/activity").json()["rows"][0]["detail"] == said
 
 
 # ---------------------------------------------------------------- the backup service

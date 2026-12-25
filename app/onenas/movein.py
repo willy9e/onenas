@@ -55,6 +55,15 @@ def waiting(conn) -> bool:
     return db.get_state(conn, "move_waiting") == "1"
 
 
+def _kept(conn) -> str | None:
+    """What there is to go back to (backup/backup.sh keeps it): what was here "before" the last restore that worked, whatever
+    came of one after it, or the "backup" itself, once somebody has gone back. That's the one of the two that was made
+    later, and databases are numbered as they're made."""
+    r = conn.execute("""SELECT k.oid > d.oid AS later FROM pg_database d JOIN pg_database k ON k.datname = d.datname || '_before_restore'
+                        WHERE d.datname = current_database()""").fetchone()
+    return None if r is None else "backup" if r["later"] else "before"
+
+
 def status() -> dict[str, Any] | None:
     try:
         with open(_p("restore-status.json")) as f:
@@ -218,10 +227,9 @@ def info():
                 here = _scanned(c, sorted(d for d in os.listdir(config.DATA_ROOT) if not d.startswith((".", "@", "#")) and os.path.isdir(os.path.join(config.DATA_ROOT, d))))[:200]
             except OSError:
                 pass
-        # what the last restore that worked took the place of (backup/backup.sh), whatever came of one after it
-        kept = c.execute("SELECT 1 FROM pg_database WHERE datname = current_database() || '_before_restore'").fetchone() is not None
+        kept = _kept(c)
     return {"online": bk["online"], "backups": bk["files"], "status": shown(), "waiting": w, "folders": fs,
-            "found": _found(fs), "here": here, "kept": kept,
+            "found": _found(fs), "here": here, "kept": kept is not None, "went_back": kept == "backup",
             "uploaded": os.path.isfile(_p("restore/upload.dump")), "data_root": config.DATA_ROOT}
 
 
@@ -303,6 +311,10 @@ def restore(request: Request, body: dict = Body(...)):
             raise HTTPException(409, "Pick the backup file first")
     elif what != "undo" and what not in {b["file"] for b in bk["files"]}:
         raise HTTPException(404, "That backup isn't there any more")
+    doing = "Started restoring a backup"
+    if what == "undo":
+        with db.connect() as c:
+            doing = "Went to the restored backup again" if _kept(c) == "backup" else "Undid a restore"
     with _turn:
         if (status() or {}).get("state") == "running":
             raise HTTPException(409, "A restore is already running")
@@ -317,7 +329,7 @@ def restore(request: Request, body: dict = Body(...)):
         with open(tmp, "w") as f:
             f.write(what)
         os.replace(tmp, _p("restore-request"))
-    activity.log("security", "Undid a restore" if what == "undo" else "Started restoring a backup", request)
+    activity.log("security", doing, request)
     return {"ok": True}
 
 

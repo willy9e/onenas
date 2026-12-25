@@ -1630,6 +1630,7 @@ class MoveState(TypedDict):
     found: int
     here: list[str]
     kept: bool                     # what was here before a restore is still there to go back to
+    went_back: bool                # somebody has: what's kept is the backup that was restored
     uploaded: bool
     data_root: str
 

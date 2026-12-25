@@ -42,7 +42,7 @@ export function moveHTML(wizard = false): string {
     <div class="card">${wizard ? "" : `<h3 style="margin-top:0">2. On the new NAS</h3>`}<p class="small muted">${wizard ? "On the old NAS, open Settings → Backups → Move to a new NAS and download its backup (<code>onenas-….dump</code>). Choose that file here, then" : "Install OneNAS there, then give it that file here, on this same page. It takes the place of what that OneNAS has now. Then"} sign in with your old password.</p>
       ${d.online ? `<div class="row wrap"><button class="sm ${wizard ? "primary" : ""}" data-act="mvPick" ${busy || settling ? "disabled" : ""}>${icon("upload")} Choose the backup file…</button><input type="file" id="mvFile" accept=".dump" hidden><span id="mvUp" class="small"></span></div>
         ${d.backups.length ? `<details style="margin-top:12px" class="small"><summary>Or put back one of the ${d.backups.length} backups on this NAS</summary><div class="list" style="margin-top:8px">${d.backups.map(b => `<div class="it"><div class="grow"><div class="name">${esc(b.day)} ${esc(b.time)}</div><div class="path">${fmtBytes(b.bytes)}</div></div><button class="sm" data-act="mvPut" data-f="${esc(b.file)}" ${busy || settling ? "disabled" : ""}>Put back</button></div>`).join("")}</div></details>` : ""}
-        ${d.kept && !busy ? `<p class="small muted" style="margin-top:10px">${st?.state === "done" || settling ? `${esc(st.message)}. What was here before is kept.` : "What was here before an earlier restore is still kept."} <a href="javascript:void 0" data-act="mvUndo">Go back to it</a></p>` : ""}`
+        ${d.kept && !busy ? `<p class="small muted" style="margin-top:10px">${st?.state === "done" || settling ? `${esc(st.message)}. ${d.went_back ? "The backup you restored" : "What was here before"} is kept.` : `${d.went_back ? "The backup from" : "What was here before"} an earlier restore is still kept.`} <a href="javascript:void 0" data-act="mvUndo">${d.went_back ? "Go to it again" : "Go back to it"}</a></p>` : ""}`
       : `<p class="small">The backup service isn't running on this NAS, and it does the restoring. Run <code>install.sh</code> once to add it.</p>`}</div></div>`;
 }
 
@@ -70,7 +70,8 @@ export const actions = {
   mvPick: () => { if (sending) { toast("A backup file is on its way already. Wait for it to finish, or reload the page to stop it.", 5000); return; }
     const f = $<HTMLInputElement>("#mvFile"); f.onchange = () => { const x = f.files?.[0]; if (x) send(x); f.value = ""; }; f.click(); },
   mvPut: el => guard(() => put(el.dataset.f ?? "", "Put this backup back?", "OneNAS goes back to how it was then: tags, albums, settings and accounts from after it are gone from view, but kept, so you can go back. Your files aren't touched.")),
-  mvUndo: () => guard(() => put("undo", "Go back to what was here?", "The backup you restored makes way for what OneNAS had before it.")),
+  mvUndo: () => guard(() => mv?.went_back ? put("undo", "Go to the restored backup again?", "The backup you restored takes the place of what OneNAS has now, which is kept, so you can go back to it.")
+    : put("undo", "Go back to what was here?", "The backup you restored makes way for what OneNAS had before it.")),
   mvLook: () => redraw(),
   mvReady: () => guard(async () => {
     if (telling) return;          // pressed twice: the first press is still telling the NAS

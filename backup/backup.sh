@@ -163,6 +163,12 @@ new="${PGDATABASE:-}_restoring"; before="${PGDATABASE:-}_before_restore"; older=
 # A database's own number, which it keeps whatever it's called
 number() { psql -d postgres -qAtc "SELECT oid FROM pg_database WHERE datname = '$1'" 2>/dev/null; }
 
+# Going back a second time leads to the restored backup again. Of the two that change places then it's the one with the
+# higher number: they count up, and it was made after what was here before it.
+is_backup() {  # is_backup NUMBER NAME: whether the database with that number is, rather than the one of that name
+  other=$(number "$2"); [ -n "$other" ] && [ "$1" -gt "$other" ]
+}
+
 # Which one is about to take OneNAS's place, written to the disk at once (sync): after a power cut this note has
 # to be there, and the request for the restore has to be gone, or it would be done a second time. On a full disk
 # there's none rather than an empty one, which would say that what's in $new can go.
@@ -214,8 +220,9 @@ SQL
   if [ "$1" = "$now" ]; then
     # Said before anything is cleared away, which can take a moment for something big: stopped in between, the
     # backup would be in place and nothing would say so.
-    if [ "$2" = undo ]; then rstatus swapped "Back to how it was before the restore"
-    else rstatus swapped "Restored" "${3:-0}"; rm -rf "$ST/restore"; fi
+    if [ "$2" != undo ]; then rstatus swapped "Restored" "${3:-0}"; rm -rf "$ST/restore"
+    elif is_backup "$1" "$before"; then rstatus swapped "Back to the backup you restored"
+    else rstatus swapped "Back to how it was before the restore"; fi
   else
     why=$(tail -c 200 "$ST/restore.log" 2>/dev/null); why=${why:-it was interrupted. Start it again.}
     [ "$2" = undo ] || dropdb --if-exists --force "$new" 2>/dev/null
@@ -245,7 +252,8 @@ restore() {  # restore FILE | undo
   if [ "$1" = undo ]; then
     kept=$(number "$before") || { rstatus failed "The database doesn't answer, so nothing was changed. Try again in a few minutes."; return 1; }
     [ -n "$kept" ] || { rstatus failed "There's nothing to go back to."; return 1; }
-    rstatus running "Putting back what was here before"
+    if is_backup "$kept" "${PGDATABASE:-}"; then rstatus running "Putting back the backup you restored"
+    else rstatus running "Putting back what was here before"; fi
     swap "$before" undo; return
   fi
   case "$1" in
@@ -307,7 +315,7 @@ cut_short() {
   # it again would throw away what was kept from before it.
   how=restore
   case "$(cat "$ST/restore-status.json")" in
-    *'"message":"Putting back what was here before"'*) how=undo; rstatus failed "Going back was interrupted when the backup service restarted." ;;
+    *'"message":"Putting back '*) how=undo; rstatus failed "Going back was interrupted when the backup service restarted." ;;
     *'"message":"Changing places"'*) rstatus failed "The restore was interrupted when the backup service restarted, just as the two changed places. If OneNAS asks here whether your files are on this NAS, the backup is in place. If not, start it again." ;;
     *) rstatus failed "The restore was interrupted when the backup service restarted, so nothing was changed. Start it again." ;;
   esac

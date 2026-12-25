@@ -1651,6 +1651,7 @@ export interface MoveState {
   found: number;
   here: string[];
   kept: boolean;
+  went_back: boolean;
   uploaded: boolean;
   data_root: string;
 }
