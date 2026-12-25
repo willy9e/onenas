@@ -5,7 +5,7 @@ import os
 import shutil
 import time
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -375,3 +375,87 @@ def test_a_link_to_a_folder_in_an_unpacked_export_is_told(imp):
     assert _tree("Imports") == ["Imports/Google Drive/a.txt", "Imports/Google Drive/sub/c.txt"], _tree("Imports")
     assert (st["imported"], st["failed"], st["done"], st["total"]) == (2, 2, 4, 4), st
     assert st["message"] == "Imported 2 files; 0 were already on the NAS"
+
+
+# ---------------------------------------------------------------- a photo whose record was in a part that couldn't be read
+def _cut(rel):
+    """Leaves half of an archive, as a download that broke off does. Gives back all of it, to make it whole again."""
+    with open(os.path.join(NAS, rel), "rb") as f:
+        whole = f.read()
+    _put(rel, whole[:len(whole) // 2])
+    return whole
+
+
+def _date(rel):
+    return os.path.getmtime(os.path.join(NAS, rel))
+
+
+def test_a_photo_whose_record_was_in_a_part_that_couldnt_be_read_goes_to_its_month_when_that_part_is_imported(imp):
+    """A photo that says nothing itself goes by Google's record of it, which can be in another part of the export. When
+    that part couldn't be read (half downloaded, say), the photo went to the month of the download, with that date.
+    Importing the part later, with the others, didn't put it right: the photo was "already on the NAS", and stayed."""
+    c, g = imp, "Photos/Imported/Google"
+    now, y2018, spring = f"{g}/{datetime.now():%Y/%m}", "Takeout/Google Photos/Photos from 2018", datetime(2018, 3, 5, 12)
+    photos = {f"{YEAR}/IMG_{n}.jpg": _jpeg((n, n, n)) for n in range(1, 6)}
+    photos[f"{y2018}/IMG_1.jpg"] = _jpeg((50, 60, 70))               # another photo of that name: it became "IMG_1 (2).jpg"
+    parts = [_pack("takeout-20261201T000000Z-001.zip", {**photos, "Takeout/Drive/Trip/IMG_9.jpg": _jpeg((9, 9, 9))}),
+             _pack("takeout-20261201T000000Z-002.zip", {**{f"{k}.supplemental-metadata.json": _record(spring if k.startswith(y2018) else AT) for k in photos},
+                                                        "Takeout/Drive/Trip/IMG_9.jpg.json": _record()})]
+    whole = _cut(parts[1])
+    st = _run(c, parts)
+    assert st["state"] == "failed" and (st["imported"], st["dated"]) == (7, 0), st
+    assert _tree("Photos") == sorted([f"{now}/IMG_1 (2).jpg", *(f"{now}/IMG_{n}.jpg" for n in range(1, 6))]), _tree("Photos")
+    _read()
+    # meanwhile somebody has given one another name, moved one out of the import's folders and given one another date
+    os.rename(os.path.join(NAS, f"{now}/IMG_2.jpg"), os.path.join(NAS, f"{now}/beach.jpg"))
+    os.makedirs(os.path.join(NAS, "Photos/2026"))
+    os.rename(os.path.join(NAS, f"{now}/IMG_3.jpg"), os.path.join(NAS, "Photos/2026/IMG_3.jpg"))
+    os.utime(os.path.join(NAS, f"{now}/IMG_4.jpg"), (datetime(2020, 1, 1, 12).timestamp(),) * 2)
+    _read()
+    before = {p: _date(p) for p in (f"{now}/beach.jpg", "Photos/2026/IMG_3.jpg", f"{now}/IMG_4.jpg", "Imports/Google Drive/Trip/IMG_9.jpg")}
+
+    _put(parts[1], whole)                    # downloaded again, and imported with the others, as the page ticks them
+    st = _run(c, parts)
+    assert st["state"] == "done" and not st["errors"], st
+    got = _tree("Photos")
+    assert got == sorted([f"{g}/2018/03/IMG_1.jpg", f"{g}/2019/07/IMG_1.jpg", f"{g}/2019/07/IMG_5.jpg",
+                          f"{now}/beach.jpg", "Photos/2026/IMG_3.jpg", f"{now}/IMG_4.jpg"]), f"{st['message']}: {got}"
+    assert [_date(f"{g}/2018/03/IMG_1.jpg"), _date(f"{g}/2019/07/IMG_1.jpg"), _date(f"{g}/2019/07/IMG_5.jpg")] == [spring.timestamp(), AT.timestamp(), AT.timestamp()]
+    # the ones that somebody has touched since are as they were, and so is the picture in Drive, which the record of its name is not for
+    assert {p: _date(p) for p in before} == before
+    assert (st["imported"], st["duplicates"], st["dated"]) == (1, 7, 3), st          # the .json in Drive is somebody's own, and new
+    assert st["message"] == ("Imported 1 files; 7 were already on the NAS; 3 photos that were here under the date of the download got the date they were taken and "
+                             "went to that month's folder (History shows each move); 6 of Google's own records (of the photos, the albums and the export) were left out")
+    assert "Photos/Imported" in st["folders"]
+    # the list knows where they are, and History shows the moves, as one that can be undone
+    from onenas import db
+    with db.connect() as conn:
+        listed = sorted(r["path"] for r in conn.execute("SELECT path FROM items WHERE path ~ '^Photos/Imported/Google/201'"))
+    assert listed == [f"{g}/2018/03/IMG_1.jpg", f"{g}/2019/07/IMG_1.jpg", f"{g}/2019/07/IMG_5.jpg"]
+    moves = c.get("/api/moves").json()
+    assert sorted((m["from_path"], m["to_path"]) for m in moves) == sorted([(f"{now}/IMG_1 (2).jpg", f"{g}/2018/03/IMG_1.jpg"), (f"{now}/IMG_1.jpg", f"{g}/2019/07/IMG_1.jpg"),
+                                                                            (f"{now}/IMG_5.jpg", f"{g}/2019/07/IMG_5.jpg")])
+    batch = {m["batch"] for m in moves}
+    assert len(batch) == 1 and all(m["item_id"] for m in moves) and str(min(batch)).startswith("import-"), moves
+    _read()
+    # undone in History, they stay where somebody wants them: the next import doesn't move them again
+    r = c.post(f"/api/moves/batch/{min(batch)}/undo")
+    assert r.status_code == 200 and r.json() == {"done": 3, "skipped": []}, r.text
+    back = sorted([f"{now}/IMG_1 (2).jpg", f"{now}/IMG_1.jpg", f"{now}/IMG_5.jpg", f"{now}/beach.jpg", "Photos/2026/IMG_3.jpg", f"{now}/IMG_4.jpg"])
+    assert _tree("Photos") == back
+    st = _run(c, parts)
+    assert (st["state"], st["imported"], st["dated"]) == ("done", 0, 0) and "History" not in st["message"] and _tree("Photos") == back, (st, _tree("Photos"))
+
+
+def test_a_photo_that_goes_by_the_list_in_another_part_of_icloud_photos_is_put_right_too(imp):
+    c, i, part = imp, "Photos/Imported/iCloud", "iCloud Photos Part {} of 2"
+    parts = [_pack(f"{part.format(1)}.zip", {f"{part.format(1)}/Photos/IMG_0005.PNG": _jpeg((5, 5, 5))}),
+             _pack(f"{part.format(2)}.zip", {f"{part.format(2)}/Photos/Photo Details.csv": 'imgName,originalCreationDate\nIMG_0005.PNG,"Thursday July 4,2019 12:00 PM GMT"\n'})]
+    whole = _cut(parts[1])
+    st = _run(c, parts)
+    assert st["state"] == "failed" and _tree("Photos") == [f"{i}/{datetime.now():%Y/%m}/IMG_0005.PNG"], (st, _tree("Photos"))
+    _read()
+    _put(parts[1], whole)
+    st = _run(c, parts)
+    assert st["state"] == "done" and st["dated"] == 1 and _tree("Photos") == [f"{i}/2019/07/IMG_0005.PNG"], (st["message"], _tree("Photos"))
+    assert datetime.fromtimestamp(_date(f"{i}/2019/07/IMG_0005.PNG"), timezone.utc) == datetime(2019, 7, 4, 12, tzinfo=timezone.utc)
