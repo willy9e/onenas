@@ -46,24 +46,7 @@ def _rel(full):
     return os.path.relpath(full, config.DATA_ROOT)
 
 
-def match_owner(path, ref):
-    """New files get the owner and permissions of `ref` (the folder or the file they replace),
-    so you can still edit and delete them over SMB."""
-    try:
-        st = os.stat(ref)
-    except OSError:
-        return
-    try:
-        os.chown(path, st.st_uid, st.st_gid)
-    except OSError:
-        pass                    # not running as root (PUID is set): the owner stays, the permissions still go on
-    try:
-        mode = st.st_mode & 0o777
-        if os.path.isdir(ref):
-            mode &= 0o666
-        os.chmod(path, mode or 0o644)
-    except OSError:
-        pass
+match_owner = organize.match_owner
 
 
 # ---------------------------------------------------------------- searchable PDFs
@@ -244,7 +227,7 @@ def process_inbox(conn, limit=5):
     inbox = inbox_rel()
     if not inbox:
         return 0
-    os.makedirs(_full(inbox), exist_ok=True)
+    organize.make_dirs(_full(inbox))
     files = settled_files(conn, inbox)
     done = 0
     for rel in files[:limit]:

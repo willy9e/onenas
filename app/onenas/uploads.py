@@ -156,7 +156,7 @@ async def receive(token: str, request: Request, name: str = Query(..., max_lengt
                 if not os.path.isdir(os.path.join(config.DATA_ROOT, link["folder"])) or not _reaches(c, link, rel):
                     raise HTTPException(409, "The folder this link points to isn't there any more")
                 full = files._into(c, rel)
-            os.makedirs(full, exist_ok=True)
+            organize.make_dirs(full)
             return link, full, max(0, min(link["max_bytes"] - link["bytes"], shutil.disk_usage(full).free - KEEP_FREE))
         link, full, room = await pool(begin)
         fname = files._name(name)
@@ -177,7 +177,7 @@ async def receive(token: str, request: Request, name: str = Query(..., max_lengt
                                       WHERE id = %s AND revoked_at IS NULL AND bytes + %s <= max_bytes RETURNING id""", (size, link["id"], size)).fetchone()
                     if not ok:
                         raise HTTPException(413, "That's more than this link has room for")
-                    os.chmod(tmp, 0o644)
+                    organize.match_owner(tmp, full)
                     dest = organize.place(tmp, os.path.join(full, fname))
                     rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
                     scanner.index_one(c, rel)

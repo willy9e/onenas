@@ -197,7 +197,7 @@ def new_folder(request: Request, body: dict = Body(...)):
     if os.path.exists(dest):
         raise HTTPException(409, "There's already something with that name here")
     with _disk():
-        os.makedirs(dest)
+        organize.make_dirs(dest, exist_ok=False)
     activity.log("move", f"Made the folder {posixpath.join(rel, name)}", request)
     return {"path": posixpath.join(rel, name)}
 
@@ -592,7 +592,7 @@ def restore(request: Request, body: dict = Body(...)):
             try:
                 rel, full = _in_trash(p)
                 dst = organize._unique(os.path.join(_root(), _was_in(c, rel)), folder=os.path.isdir(full))
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                organize.make_dirs(os.path.dirname(dst))
                 _mv(full, dst)
                 _drop_empty(full)
                 c.execute("INSERT INTO moves (item_id, from_path, to_path) VALUES (NULL, %s, %s)", (rel, os.path.relpath(dst, _root())))

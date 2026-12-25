@@ -115,8 +115,9 @@ def home_of(u=None) -> str | None:
 
 def ensure_home(name: str) -> None:
     """Make an account's home folder (the web container can write; it's fine if it already exists)."""
+    from . import organize
     try:
-        os.makedirs(os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(name)), exist_ok=True)
+        organize.make_dirs(os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(name)))
     except OSError as e:
         log.warning("couldn't make the home folder for %s: %s", name, e)
 

@@ -230,7 +230,7 @@ def save(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         files._into(c, folder)
     dest_dir = os.path.join(config.DATA_ROOT, folder)
-    os.makedirs(dest_dir, exist_ok=True)            # a folder that isn't there yet is made, at the top too
+    organize.make_dirs(dest_dir)                    # a folder that isn't there yet is made, at the top too
     # Letter-ish resolution: a page about 8.5 inches wide
     dpi = max(150, min(400, int(done[0].width / 8.5)))
     # Made under a name of its own: two scans saved at once are often called the same, after the minute it is
@@ -238,7 +238,7 @@ def save(request: Request, body: dict = Body(...)):
     try:
         with os.fdopen(fd, "w+b") as out:
             done[0].save(out, "PDF", save_all=True, append_images=done[1:], resolution=dpi)
-        os.chmod(tmp, 0o644)
+        organize.match_owner(tmp, dest_dir)
         dest = organize.place(tmp, os.path.join(dest_dir, name + ".pdf"))
     except BaseException:
         with contextlib.suppress(OSError):

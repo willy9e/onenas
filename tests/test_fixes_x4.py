@@ -4,6 +4,7 @@ import contextlib
 import errno
 import io
 import os
+import stat
 import threading
 import zipfile
 
@@ -664,3 +665,123 @@ def test_an_upload_link_reaches_no_further_than_who_made_it(cl):
     assert (send(trip, "c.txt").status_code, send(trip, "c.txt").json()) == gone and _names("Users/Ann/Trip") == ["b.txt"]
     # the owner's goes wherever the owner says
     assert send(_link(cl, "Users/Ann/Trip"), "d.txt").status_code == 200 and _names("Users/Ann/Trip") == ["b.txt", "d.txt"]
+
+
+# ---------------------------------------------------------------- whose it is
+def _mode(rel):
+    return stat.S_IMODE(os.stat(_full(rel)).st_mode)
+
+
+def _whose(monkeypatch, refused=False):
+    """What OneNAS gives to somebody: {path: their uid and gid}. As root it may; as another user it's told no."""
+    given = {}
+
+    def chown(path, uid, gid, **k):
+        folder, name = os.path.split(path)
+        given[os.path.relpath(os.path.join(os.path.realpath(folder), name), os.path.realpath(_root()))] = (uid, gid)
+        if refused:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+    monkeypatch.setattr(os, "chown", chown)
+    return given
+
+
+def _scanned(cl, folder, monkeypatch, tmp_path_factory):
+    page = _page(cl, monkeypatch, tmp_path_factory)
+    return cl.post("/api/capture/save", json={"pages": [page], "name": "Lease", "folder": folder}).json()["path"]
+
+
+def _filed(cl, rel):
+    """A file that Review files there."""
+    from onenas import db
+    doc = _file("Docs/bill.pdf", _pdf("one"))
+    with db.connect() as c:
+        s = c.execute("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) VALUES (%s, 'Docs/bill.pdf', %s, 'x', 1) RETURNING id", (doc, rel)).fetchone()["id"]
+    assert cl.post(f"/api/suggestions/{s}/approve").json() == {"to_path": rel}
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_a_folder_onenas_makes_belongs_to_who_the_folder_around_it_does(cl, monkeypatch, tmp_path_factory, root):
+    """A folder OneNAS made was its own user's, root's on most, and only for that one to change: over the NAS's own file
+    sharing nobody could put anything into it, rename it or delete it."""
+    from onenas import config, intake
+    monkeypatch.setattr(config, "INBOX_FOLDER", "In/Inbox/New")
+    _write("In/Gone/was.txt")
+    gone = _file("In/Gone/was.txt")
+    assert cl.post("/api/fs/trash", json={"item_ids": [gone]}).json()["trashed"] == 1
+    os.rmdir(_full("In/Gone"))
+    for made in ("Users", "Photos", "Imports"):
+        os.makedirs(_full(made))
+        os.chmod(_full(made), 0o775)
+    os.chmod(_full("In"), 0o775)
+    was, me = set(_all_there()), (os.getuid(), os.getgid())
+    given = _whose(monkeypatch, refused=not root)
+    assert cl.post("/api/fs/folder", json={"path": "In", "name": "New"}).json() == {"path": "In/New"}
+    _filed(cl, "In/Taxes/2026/bill.pdf")
+    assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/In/Gone/was.txt"]}).json()["paths"] == ["In/Gone/was.txt"]
+    assert _anon().put(_link(cl, ask_name=True), params={"name": "a.txt", "who": "Kit"}, content=b"x").status_code == 200
+    assert _anon().post("/api/send", params={"name": "a.txt"}, content=b"x", headers=_phone(cl, "In/Phones/Kit's")).status_code == 200
+    assert _scanned(cl, "In/Scans/Paper", monkeypatch, tmp_path_factory) == "In/Scans/Paper/Lease.pdf"
+    assert cl.post("/api/accounts", json={"name": "Kit", "password": OTHER, "role": "editor"}).status_code == 200
+    _imported(cl)
+    from onenas import db
+    with db.connect() as c:
+        intake.process_inbox(c)
+    made = [p for p in _all_there() if p not in was and os.path.isdir(_full(p)) and p != "Docs"]
+    assert made == ["Imports/Google Drive", "In/Gone", "In/Inbox", "In/Inbox/New", "In/Kit", "In/New", "In/Phones", "In/Phones/Kit's", "In/Scans", "In/Scans/Paper",
+                    "In/Taxes", "In/Taxes/2026", "Users/Kit"]
+    assert {p: oct(_mode(p)) for p in made} == dict.fromkeys(made, oct(0o775))
+    whose = {p: (os.stat(_full(os.path.dirname(p))).st_uid, os.stat(_full(os.path.dirname(p))).st_gid) for p in made}
+    assert {p: given.get(p) for p in made} == whose and whose["In/New"][0] == me[0]
+    # nothing that was there is given to anybody, and the Trash stays OneNAS's own
+    assert not set(given) & (was | {"In", ".", "_to_delete"})
+    given.clear()
+    assert cl.post("/api/fs/trash", json={"item_ids": [_file("In/New/b.txt")]}).json()["trashed"] == 1
+    assert given == {} and _mode("_to_delete/In/New") == 0o755
+    # a name that's taken is still refused, and a folder that's there is still no trouble
+    r = cl.post("/api/fs/folder", json={"path": "In", "name": "New"})
+    assert (r.status_code, r.json()) == (409, {"detail": "There's already something with that name here"})
+    assert _scanned(cl, "In/Scans/Paper", monkeypatch, tmp_path_factory) == "In/Scans/Paper/Lease (2).pdf"
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_a_file_that_comes_in_belongs_to_who_its_folder_does(cl, monkeypatch, tmp_path_factory, root):
+    """What came from a phone, through an upload link, from a scan or out of an export was OneNAS's own user's, and could
+    be read by everybody on the NAS and changed by nobody."""
+    os.makedirs(_full("Imports/Google Drive"))
+    for folder, rights in (("In", 0o770), ("Imports/Google Drive", 0o750)):
+        os.chmod(_full(folder), rights)
+    given = _whose(monkeypatch, refused=not root)
+    assert _anon().put(_link(cl), params={"name": "link.txt"}, content=b"x").status_code == 200
+    assert _anon().post("/api/send", params={"name": "phone.txt"}, content=b"x", headers=_phone(cl)).status_code == 200
+    scan, imported = _scanned(cl, "In", monkeypatch, tmp_path_factory), _imported(cl)
+    assert [(p, oct(_mode(p))) for p in ("In/link.txt", "In/phone.txt", scan, imported)] == \
+        [("In/link.txt", "0o660"), ("In/phone.txt", "0o660"), ("In/Lease.pdf", "0o660"), ("Imports/Google Drive/a.txt", "0o640")]
+    # it's given away while it still has its hidden name, so nobody meets it as somebody else's
+    whose = [(os.stat(_full(f)).st_uid, os.stat(_full(f)).st_gid) for f in ("In", "In", "In", "Imports/Google Drive")]
+    assert [(os.path.dirname(p), w) for p, w in given.items()] == list(zip(("In", "In", "In", "Imports/Google Drive"), whose))
+    assert all(os.path.basename(p).startswith(".onenas-") for p in given)
+
+
+def test_what_is_moved_to_another_drive_stays_whose_it_was(cl, monkeypatch):
+    """There it's copied, and the copy was OneNAS's own user's: a file or folder that was moved to an added drive, or
+    deleted from one and put back, could no longer be changed by whoever it belonged to."""
+    doc = _file("In/a.txt")
+    _write("In/Box/Sub/b.txt")
+    os.symlink("Sub/b.txt", _full("In/Box/link"))
+    os.makedirs(_full("Drive"))
+    real, drive = os.rename, os.path.realpath(_full("Drive")) + os.sep
+
+    def rename(src, dst, **k):
+        if os.path.realpath(src).startswith(drive) != os.path.realpath(dst).startswith(drive):
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+        return real(src, dst, **k)
+    monkeypatch.setattr(os, "rename", rename)
+    given = _whose(monkeypatch)
+    assert cl.post("/api/fs/move", json={"item_ids": [doc], "folders": ["In/Box"], "to": "Drive"}).json() == {"moved": 2, "errors": []}
+    st = os.stat(_full("Drive/a.txt"))
+    assert {p.split("/", 2)[2]: w for p, w in given.items()} == dict.fromkeys(("a.txt", "Box", "Box/Sub", "Box/Sub/b.txt"), (st.st_uid, st.st_gid))
+    assert _names("In") == [] and _names("Drive/Box") == ["Sub", "link"] and os.readlink(_full("Drive/Box/link")) == "Sub/b.txt"
+    # refused, as it is for any user but root: they're moved all the same
+    _whose(monkeypatch, refused=True)
+    assert cl.post("/api/fs/move", json={"item_ids": [doc], "folders": ["Drive/Box"], "to": "In"}).json() == {"moved": 2, "errors": []}
+    assert _names("In") == ["Box", "a.txt"] and _read("In/Box/Sub/b.txt") == b"x"

@@ -184,7 +184,7 @@ def save(msg, files):
     """Write attachments into the inbox. Returns relative paths."""
     inbox = intake.inbox_rel()
     folder = intake._full(inbox)
-    os.makedirs(folder, exist_ok=True)
+    intake.organize.make_dirs(folder)
     try:
         day = parsedate_to_datetime(msg.get("Date")).date().isoformat()
     except (TypeError, ValueError):

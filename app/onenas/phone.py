@@ -218,7 +218,7 @@ async def send(request: Request, name: str = ""):
                 full = files._into(c, d["folder"])
             finally:
                 accounts.CURRENT.reset(tok)
-        os.makedirs(full, exist_ok=True)
+        organize.make_dirs(full)
         return d, full
     d, full = await pool(begin)
     ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
@@ -282,7 +282,7 @@ async def send(request: Request, name: str = ""):
                 dest = _earlier(os.path.join(full, fname), size, whole.hexdigest())
                 again = dest is not None        # already here from an earlier try: answered as then, and not stored twice
                 if dest is None:
-                    os.chmod(tmp, 0o644)
+                    organize.match_owner(tmp, full)
                     mtime = os.stat(tmp).st_mtime_ns    # the file's own time, which it keeps under its new name
                     dest = organize.place(tmp, os.path.join(full, fname))
                     placed = True

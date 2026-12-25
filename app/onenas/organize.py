@@ -3,6 +3,7 @@ import errno
 import os
 import posixpath
 import shutil
+import stat
 import tempfile
 import threading
 from contextlib import contextmanager, suppress
@@ -199,6 +200,53 @@ def place(tmp, want):
         return dst
 
 
+def match_owner(path, ref):
+    """New files get the owner and permissions of `ref` (the folder or the file they replace),
+    so you can still edit and delete them over SMB."""
+    try:
+        st = os.stat(ref)
+    except OSError:
+        return
+    try:
+        os.chown(path, st.st_uid, st.st_gid)
+    except OSError:
+        pass                    # not running as root (PUID is set): the owner stays, the permissions still go on
+    try:
+        mode = st.st_mode & 0o777
+        if os.path.isdir(ref):
+            mode &= 0o666
+        os.chmod(path, mode or 0o644)
+    except OSError:
+        pass
+
+
+def make_dirs(full, exist_ok=True):
+    """Make a folder, and those above it that aren't there. Each gets the owner and the permissions of the one it's in:
+    left as OneNAS's own user's, which is root's on most, nobody could put anything into it, rename it or delete it over
+    SMB. One that was there stays whose it is. (Those in the Trash stay OneNAS's: things are put back or deleted here.)"""
+    if exist_ok and os.path.isdir(full):
+        return
+    above = os.path.dirname(full)
+    if not os.path.isdir(above):
+        make_dirs(above)
+    try:
+        os.mkdir(full)
+    except OSError:
+        if exist_ok and os.path.isdir(full):    # somebody else has made it meanwhile
+            return
+        raise
+    if _trashed(os.path.relpath(full, config.DATA_ROOT) + "/"):
+        return
+    with suppress(OSError):
+        st = os.stat(above)
+        with suppress(OSError):                 # not running as root
+            os.chown(full, st.st_uid, st.st_gid)
+        # Only when it has others: where a share goes by a list of who may what, which a new folder takes over from the
+        # one it's in, setting them could end that. (None at all is what such a list looks like from here.)
+        if (rights := stat.S_IMODE(st.st_mode)) and rights != stat.S_IMODE(os.stat(full).st_mode):
+            os.chmod(full, rights)
+
+
 def _same_file(a_rel, b_rel):
     """Do two paths lead to one and the same file? Also when they're spelled differently and the disk
     takes them for the same (capitals, on a Mac's or a Windows drive; a second name for the file)."""
@@ -216,7 +264,7 @@ def _move(src_rel, dst_rel):
     dst = _unique(os.path.join(root, dst_rel))
     if not os.path.isfile(src):
         raise MoveError(f"source no longer exists: {src_rel}")
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    make_dirs(os.path.dirname(dst))
     try:
         _rename(src, dst)
     except OSError:                         # another drive, or a no that _carry gets too, and says
@@ -296,6 +344,14 @@ def _copy(src, dst, was):
         # move something there. A file's date has to be right, though: it may be all that tells when a photo was taken
         if e.errno not in NO_RIGHTS or not (folder or link) and abs(os.lstat(dst).st_mtime - os.lstat(src).st_mtime) >= 2:
             raise
+    _same_owner(src, dst)
+
+
+def _same_owner(src, dst):
+    """The copy that takes the place of a file or a folder is whose that was, as it is after a move on one drive."""
+    with suppress(OSError):                     # not running as root
+        st = os.lstat(src)
+        os.chown(dst, st.st_uid, st.st_gid, follow_symlinks=False)
 
 
 def _stamps(path, folder):
@@ -478,7 +534,7 @@ def _move_folder(conn, src_rel, dst_rel):
     if locked.is_locked(conn, dst_rel, storage.offline(conn)):
         raise MoveError("The drive it was on isn't connected right now")
     dst = os.path.join(config.DATA_ROOT, dst_rel)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    make_dirs(os.path.dirname(dst))
     files._mv(os.path.join(config.DATA_ROOT, src_rel), dst)
     return dst_rel
 

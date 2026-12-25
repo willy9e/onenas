@@ -556,7 +556,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         # used to be chosen first, from the archive's date, and the photo read only afterwards.)
                         undated = media and not when and plain.startswith("Photos/Imported/")
                         folder = os.path.join(root, plain.rsplit("/", 2)[0] if undated else posixpath.dirname(dest_rel))
-                        os.makedirs(folder, exist_ok=True)
+                        organize.make_dirs(folder)
                         tmp = os.path.join(folder, ".onenas-import")      # one at a time, so one name does: its own with more to it can be too long
                         if os.path.lexists(tmp):
                             os.unlink(tmp)      # not written over: an import cut off at the wrong moment left it as a second name of its last file
@@ -587,7 +587,9 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             stay += h in there
                             st["duplicates"] += 1
                         else:
-                            os.makedirs(os.path.dirname(dest), exist_ok=True)
+                            into = os.path.dirname(dest)
+                            organize.make_dirs(into)
+                            organize.match_owner(tmp, into)
                             dest = organize.place(tmp, dest)        # never over a file that took the name a moment ago
                             have.add(h)
                             if when and media:
