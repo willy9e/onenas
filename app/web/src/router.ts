@@ -194,9 +194,11 @@ export function renderNav(route: string) {
     const by = new Map<string, string[][]>();
     for (const it of items) { const g = groups ? groupOf(it[0]) : addons.has(it[0]) ? "Add-ons" : ""; by.set(g, [...(by.get(g) ?? []), it]); }
     const names = groups ? GROUPS.filter(g => by.has(g)) : ["", "Add-ons"].filter(g => by.has(g));
+    // the pages of a folded group are there all the same while one of them is open, and the heading tells a screen reader so
+    const away = (g: string) => collapsed.has(g) && !by.get(g)!.some(i => i[0] === cur);
     $("#nav").innerHTML = names.map(g => !g ? by.get(g)!.map(link).join("")
-      : `<button class="navgroup ${collapsed.has(g) ? "shut" : ""}" data-act="navGroup" data-g="${esc(g)}" aria-expanded="${collapsed.has(g) ? "false" : "true"}">${esc(g)}<span class="chev">▾</span></button>
-         <div class="navgrp" ${collapsed.has(g) && !by.get(g)!.some(i => i[0] === cur) ? "hidden" : ""}>${by.get(g)!.map(link).join("")}</div>`).join("");
+      : `<button class="navgroup ${collapsed.has(g) ? "shut" : ""}" data-act="navGroup" data-g="${esc(g)}" aria-expanded="${away(g) ? "false" : "true"}">${esc(g)}<span class="chev">▾</span></button>
+         <div class="navgrp" ${away(g) ? "hidden" : ""}>${by.get(g)!.map(link).join("")}</div>`).join("");
   } else {
     $("#nav").innerHTML = items.map(link).join("");
   }

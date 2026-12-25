@@ -374,8 +374,11 @@ def test_a_heading_of_the_menu_says_folded_when_it_is_folded():
     fold = _part(_src("main.ts"), "  navGroup: el => guard(async () => {", "\n  }),")
     assert 'el.classList.toggle("shut", shut); el.setAttribute("aria-expanded", String(!shut));' in fold
     assert fold.index("aria-expanded") < fold.index("await inTurn(")                     # at once, as the pages go, not when the NAS has answered
-    # as the menu itself says it when it is drawn
-    assert 'aria-expanded="${collapsed.has(g) ? "false" : "true"}"' in _part(_src("router.ts"), "export function renderNav(", "\n}\n")
+    # as the menu itself says it when it is drawn: whether the pages under the heading are there. Those of a folded group are, while one of them is
+    # open, and the heading said "collapsed" over them
+    nav = _part(_src("router.ts"), "export function renderNav(", "\n}\n")
+    assert "const away = (g: string) => collapsed.has(g) && !by.get(g)!.some(i => i[0] === cur);" in nav
+    assert 'aria-expanded="${away(g) ? "false" : "true"}"' in nav and '<div class="navgrp" ${away(g) ? "hidden" : ""}>' in nav
 
 
 def test_testing_stays_on_the_button_until_the_offsite_test_has_answered(cl):
