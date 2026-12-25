@@ -432,6 +432,25 @@ def test_a_place_onenas_suggested_itself_goes_as_its_written(cl):
     assert (r.status_code, r.json()) == (200, {"to_path": "Y9/Bills/Tax: 2024/scan.pdf"})
 
 
+def test_changing_a_cards_file_name_doesnt_question_the_folder_onenas_suggested(cl):
+    """A rule's folder can have such a name ("Tax: 2024"), and approving the card as it stands makes it. With only the
+    file's name changed on the card it was refused, for a name nobody had typed."""
+    os.makedirs(_full("Y9/Bills"))
+    card = lambda n, folder: _suggest(_file(f"Y9/In/scan{n}.pdf", b"%PDF-1.7 " + str(n).encode()), f"{folder}/scan{n}.pdf")
+    yes = lambda sid, to: (lambda r: (r.status_code, r.json().get("detail") or r.json()["to_path"]))(cl.post(f"/api/suggestions/{sid}/approve", json={"to_path": to}))
+    names = 'Names can\'t be empty or use \\ / : * ? " < > |'
+    # what's typed is checked as before: a folder in that one, another one beside it, and the same words in another place
+    sid = card(1, "Y9/Bills/Tax: 2024")
+    assert yes(sid, "Y9/Bills/Tax: 2024/Q1: spring/scan1.pdf") == yes(sid, "Y9/Bills/Tax: 2025/scan1.pdf") == (400, names)
+    assert yes(sid, "Y9/Bills/Old/Tax: 2024/scan1.pdf") == (400, names) and os.listdir(_full("Y9/Bills")) == []
+    # the suggested one isn't: with another name for the file, with none, or with a new folder in it
+    preview = cl.get(f"/api/suggestions/{sid}/rule", params={"to": "Y9/Bills/Tax: 2024/Receipt.pdf"})        # "Always file ones like this here"
+    assert (preview.status_code, preview.json().get("folder")) == (200, "Y9/Bills/Tax: 2024")
+    assert yes(sid, "Y9/Bills/Tax: 2024/Receipt.pdf") == (200, "Y9/Bills/Tax: 2024/Receipt.pdf") and os.path.isfile(_full("Y9/Bills/Tax: 2024/Receipt.pdf"))
+    assert yes(card(2, "Y9/Bills/Who?"), "Y9/Bills/Who?/") == (200, "Y9/Bills/Who?/scan2.pdf")
+    assert yes(card(3, "Y9/Bills/What?"), "Y9/Bills/What?/2024/scan3.pdf") == (200, "Y9/Bills/What?/2024/scan3.pdf")
+
+
 def test_keeping_one_of_similar_photos_says_how_many_were_gone_already(cl):
     """Similar photos' list can be minutes old on the page. A photo on it that went to the Trash meanwhile (in another
     tab, by somebody else) was passed over without a word: a card of three answered "Kept one; 1 in the Trash"."""
