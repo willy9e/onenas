@@ -453,7 +453,7 @@ the storage is laid out (for Drives & folders); for that it shares the NAS's pro
 the NAS: the `.zip` or `.tgz` files, or a folder you unpacked them into. Photos and videos go to
 `Photos/Imported/Google` or `Photos/Imported/iCloud`, in a folder per year and month, dated when
 they were taken (from Google's `.json` beside each photo or iCloud's `Photo Details.csv`, then the
-photo's own EXIF). Google Drive and iCloud Drive keep their folders under `Imports/`, and other
+photo or video itself). Google Drive and iCloud Drive keep their folders under `Imports/`, and other
 Google products go to `Imports/Google <product>`. Anything already on the NAS is skipped, so a
 second export or an album that repeats a photo adds nothing twice. The exports themselves stay
 where they are.
