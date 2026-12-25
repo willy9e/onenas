@@ -390,7 +390,7 @@ def test_a_scan_that_cant_go_back_either_is_said_to_be_in_originals(cl, monkeypa
 
 def test_a_scan_that_went_back_is_still_known_to_a_scan_of_the_nas_that_was_under_way(cl, monkeypatch):
     """The NAS was being looked through just when the scan was in _originals: it isn't forgotten, with its tags."""
-    from onenas import db, intake, scanner
+    from onenas import config, db, intake, scanner
     scan = _file("Docs/scan.pdf", b"%PDF-1.4 a scan without text", tags=["rent"])
     _file("Docs/list.txt", b"a shopping list")
     _ocr(monkeypatch)
@@ -399,7 +399,7 @@ def test_a_scan_that_went_back_is_still_known_to_a_scan_of_the_nas_that_was_unde
 
     def kept(rel):
         original = keep(rel)
-        met.extend(walk(_full("")))                 # what the scan meets on its way: not this one
+        met.extend(walk(config.DATA_ROOT))          # what the scan meets on its way: not this one
         return original
 
     def meanwhile(*a, **k):
@@ -579,9 +579,11 @@ def test_files_that_cant_be_checked_go_to_the_back_of_the_line(cl, tmp_path_fact
     assert (st["checked"], st["files"], st["due"], st["issues"]) == (1, 207, 0, [])
     _a_day_later()
     assert _check(2) == [200, 6]                                # tried again a day later, and it was no check
+    for n in range(25):                                         # (a main folder that's nearly empty all at once is asked about first)
+        _write(f"New/{n}.txt", b"there")
     with db.connect() as c:                                     # the scan forgets what's gone, and reads what was saved
         scanner.scan(c)
-    assert [r["path"] for r in _rows("SELECT path FROM items ORDER BY path")] == ["Docs/notes.txt", "Docs/will.txt"]
+    assert [r["path"] for r in _rows("SELECT path FROM items WHERE path NOT LIKE 'New/%%' ORDER BY path")] == ["Docs/notes.txt", "Docs/will.txt"]
 
 
 # ---------------------------------------------------------------- auto-filing, and an automation that asks first

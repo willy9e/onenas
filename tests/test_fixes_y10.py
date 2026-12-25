@@ -556,7 +556,7 @@ def test_the_nas_own_folders_in_a_chosen_volume_arent_copied_off_site(cl, there,
     with db.connect() as c:
         scanner.scan(c)
         indexed = sorted(r["path"][len("X15Disk/"):] for r in c.execute("SELECT path FROM items WHERE path LIKE 'X15Disk/%%'"))
-    assert indexed == [f for f in yours if "_to_delete" not in f]           # what scans take for yours (the Trash's name aside)
+    assert indexed == yours                                 # what scans take for yours
     # what an older OneNAS sent there of the NAS's own
     for rel in OWN[:3]:
         os.makedirs(os.path.dirname(there.path(f"files:current/X15Disk/{rel}")), exist_ok=True)
