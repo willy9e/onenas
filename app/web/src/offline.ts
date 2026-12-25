@@ -40,8 +40,8 @@ export async function keep(items: { id: number; name: string; kind?: string | nu
   // What was fetched has to be on the list, also when this stops halfway: what isn't there can't be removed again
   const listed = () => saveList([...have.filter(h => !done.some(d => d.id === h.id)), ...done]);
   // No answer at all (the NAS is restarting, the Wi-Fi dropped) stops this as a sign-in that ran out does, and so does a file that breaks off
-  // halfway, or one there's no room for here. The connection is a TypeError to the browser, and is said in OneNAS's words
-  const stopped = async (e: unknown): Promise<never> => { await listed(); if (e instanceof TypeError) noAnswer(); throw e; };
+  // halfway, or one there's no room for here. The connection is a TypeError to fetch and a NetworkError to Chrome's cache: it's said in OneNAS's words
+  const stopped = async (e: unknown): Promise<never> => { await listed(); if (e instanceof Error && /^(Type|Network|Abort)Error$/.test(e.name)) noAnswer(); throw e; };
   for (const it of items) {
     const r = await get(`/api/file/${it.id}`).catch(stopped);
     if (r.status === 401) { await listed(); await toSignIn(r); return; }
