@@ -492,3 +492,45 @@ def test_the_request_for_a_restore_is_never_there_half_written(own, tmp_path, mo
     # nothing of the writing stays beside it, and it's new: the service drops a request that's a quarter of an hour old
     assert sorted(f.name for f in st.iterdir()) == ["backup-alive", "restore-request", "restore-status.json"]
     assert time.time() - asked.stat().st_mtime < 60
+
+
+def test_a_backup_file_coming_in_keeps_nobody_waiting_for_the_disk(own, tmp_path, monkeypatch):
+    """The pieces were written aside already. But the folder was made and listed, half-sent files cleared, the temporary file
+    made and the finished one put in place on the one loop that answers everybody: on a disk that has to wake up first, every
+    page waited for that."""
+    import asyncio
+    import tempfile
+    st = _service(tmp_path, monkeypatch)
+    (st / "restore").mkdir()
+    (st / "restore" / ".upload-dead1.part").write_bytes(b"PGDMP half of one that never ended")
+    on_the_loop = []
+
+    def watched(mod, name):
+        real = getattr(mod, name)
+
+        def does(*a, **k):
+            if str(k.get("dir") or (a and a[0]) or "").startswith(str(st)):       # the folder the file comes into: nothing else's business
+                try:
+                    asyncio.get_running_loop()
+                    on_the_loop.append(name)
+                except RuntimeError:        # on a thread of its own
+                    pass
+            return real(*a, **k)
+        monkeypatch.setattr(mod, name, does)
+    for mod, name in ((os, "makedirs"), (os, "listdir"), (os, "unlink"), (os, "replace"), (shutil, "disk_usage"), (tempfile, "mkstemp"), (os.path, "exists")):
+        watched(mod, name)
+    assert own.put("/api/move/upload", content=b"PGDMP all of it").json() == {"ok": True, "bytes": 15}
+    assert (st / "restore" / "upload.dump").read_bytes() == b"PGDMP all of it" and os.listdir(st / "restore") == ["upload.dump"]
+    # one that's turned down goes again as before, and takes nobody's time either
+    assert own.put("/api/move/upload", content=b"not one").status_code == 400 and os.listdir(st / "restore") == ["upload.dump"]
+    assert on_the_loop == []
+
+    # given up half-way, with nothing more to wait for (the tab was closed): what had come of it still goes
+    async def given_up():
+        import anyio
+        from onenas import movein
+        from test_fixes_s6b import _Sent
+        with anyio.move_on_after(0.3):
+            await movein.upload(_Sent(b"PGDMP aaaa", b"-tail", wait=asyncio.Event()))
+        return movein._arriving
+    assert asyncio.run(given_up()) is None and os.listdir(st / "restore") == ["upload.dump"]

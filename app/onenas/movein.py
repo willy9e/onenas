@@ -13,6 +13,7 @@ with its tags, and the off-site copy would clear out what's there.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -240,17 +241,26 @@ async def upload(request: Request):
     if _arriving and time.monotonic() - _arriving["at"] < QUIET:
         raise HTTPException(409, "A backup file is already being sent to this NAS. Wait for it to finish.")
     mine = _arriving = {"at": time.monotonic()}      # nothing waits between the look and this, so two can't both get in
-    tmp, size = "", 0
-    try:
-        d = _p("restore")
+    d, tmp, size = _p("restore"), "", 0
+
+    def begin() -> tuple[int, str, int]:
         os.makedirs(d, exist_ok=True)
         for old in os.listdir(d):                    # the half-sent files of sends that never ended: they'd take up the room
             if old.startswith(".upload") and old.endswith(".part"):
                 os.unlink(os.path.join(d, old))
         room = shutil.disk_usage(d).free - (1 << 30)
         # a file of its own (made so that only OneNAS can read it): two sends never write into the same one
-        fd, tmp = tempfile.mkstemp(dir=d, prefix=".upload-", suffix=".part")
-        with os.fdopen(fd, "wb") as f:
+        return (*tempfile.mkstemp(dir=d, prefix=".upload-", suffix=".part"), room)
+
+    def clear() -> None:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+    try:
+        # What waits for the disk is done on a thread, not only the writing: this runs on the one loop that answers
+        # everybody, and with a disk that has to wake up first every page waited along
+        fd, tmp, room = await pool(begin)
+        f = os.fdopen(fd, "wb")
+        try:
             async for chunk in request.stream():
                 mine["at"] = time.monotonic()
                 if not size and not chunk.startswith(b"PGDMP"):
@@ -260,16 +270,22 @@ async def upload(request: Request):
                     raise HTTPException(413, "There isn't enough free space on this NAS for that file")
                 await pool(f.write, chunk)
                 mine["at"] = time.monotonic()
+        finally:
+            await pool(f.close)
         if not size:
             raise HTTPException(400, "Nothing was sent")
         if _arriving is not mine:
             raise HTTPException(409, "This file stopped arriving for a while, and another backup file was sent to this NAS meanwhile. If this is the one you want, send it again.")
-        os.replace(tmp, os.path.join(d, "upload.dump"))
+        await pool(os.replace, tmp, os.path.join(d, "upload.dump"))
     finally:
-        if tmp and os.path.exists(tmp):
-            os.unlink(tmp)
-        if _arriving is mine:
-            _arriving = None
+        try:
+            await pool(clear)
+        except asyncio.CancelledError:               # the request was given up meanwhile: then here, rather than leave it lying
+            clear()
+            raise
+        finally:
+            if _arriving is mine:
+                _arriving = None
     return {"ok": True, "bytes": size}
 
 
