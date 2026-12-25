@@ -300,14 +300,15 @@ class Guard:
                     h.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
                 for k, v in SECURITY_HEADERS.items():
                     h.setdefault(k, v)
-                if user is not None and "max-age" in h.get("cache-control", ""):
-                    # A small picture, say, that the browser may keep for days: it's kept for the cookie it came with.
-                    # Signed out, or signed in as somebody else, the browser asks again, and is told no.
-                    h.add_vary_header("Cookie")
                 if path.startswith("/api/") and h.get("content-type", "").startswith("application/json"):
                     # An answer is for now. The page somebody goes Back to takes the ones the browser still has, without
                     # asking: "nobody is signed in" from before they signed in, or a list of whoever was before them.
                     h.setdefault("Cache-Control", "no-store")
+                if user is not None and "no-store" not in h.get("cache-control", ""):
+                    # A small picture, say, that the browser may keep for days, or a file, which it asks about each time
+                    # but not when somebody goes Back to it or opens a closed tab again: it's kept for the cookie it came
+                    # with. Signed out, or signed in as somebody else, the browser asks again, and is told no.
+                    h.add_vary_header("Cookie")
                 if user is not None and msg["status"] < 400:
                     note = _to_record(request, path)
                     if note:

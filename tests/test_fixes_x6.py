@@ -430,6 +430,23 @@ def test_a_browser_keeps_small_pictures_for_the_sign_in_they_were_fetched_with(c
     assert vary("/static/brand/icon-192.png") == (200, True, [])
 
 
+def test_a_file_that_was_opened_isnt_there_again_after_signing_out(cl):
+    """The browser asks about a file each time, only not when somebody goes Back to it or opens a closed tab again: then it
+    showed the one it had, after signing out too."""
+    pic, pdf = _picture("X6/a.jpg"), _file("X6/letter.pdf", b"%PDF-1.4 a letter")
+    aid = cl.post("/api/albums", json={"name": "Trip", "items": [pic]}).json()["id"]
+    told = lambda r: (r.status_code, r.headers["cache-control"], "cookie" in r.headers.get("vary", "").lower())
+    for url in (f"/api/file/{pic}", f"/api/file/{pdf}", f"/api/albums/{aid}/file/{pic}"):
+        r = cl.get(url)
+        assert told(r) == (200, "private, no-cache", True), url
+        assert told(cl.get(url, headers={"If-None-Match": r.headers["etag"]})) == (304, "private, no-cache", True), url      # still not sent twice
+    # On a page of its own a browser keeps the page itself, whatever it was told about the file: not at all, then.
+    # A PDF is also shown in the preview's frame, and isn't to be sent again each time for that.
+    page = {"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"}
+    assert told(cl.get(f"/api/file/{pic}", headers=page))[:2] == told(cl.get(f"/api/albums/{aid}/file/{pic}", headers=page))[:2] == (200, "private, no-store")
+    assert told(cl.get(f"/api/file/{pdf}", headers=page)) == (200, "private, no-cache", True)
+
+
 def test_back_brings_no_page_and_no_answer_from_before_the_signing_out(cl):
     """A browser keeps the pages that were left in its memory. Back showed them again as they were: the pictures of whoever
     had signed out to who had signed in since, and the sign-in page with the password in it. The page it loads anew takes

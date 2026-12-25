@@ -90,7 +90,10 @@ def file_reply(request: Request, path: str, **kw: Any) -> Response:
     that's told "not changed" goes by the kind it kept: page.html, only ever saved, may be called page.txt by now,
     and shown, and would then run its scripts as a page of OneNAS."""
     r = FileResponse(path, stat_result=os.stat(path), **kw)
-    r.headers["cache-control"] = "private, no-cache"
+    # Opened on a page of its own, it isn't to be kept at all: Back would show that page out of the browser's memory, without
+    # asking. (Not so a PDF: its viewer's page isn't kept, and the preview shows PDFs in a frame, which asks the same way.)
+    alone = "text/html" in request.headers.get("accept", "") and r.media_type != "application/pdf"
+    r.headers["cache-control"] = "private, no-store" if alone else "private, no-cache"
     sent_as = f"{r.media_type} {r.headers.get('content-disposition', '').split(';')[0]}"
     r.headers["etag"] = f'{r.headers["etag"][:-1]}-{hashlib.sha1(sent_as.encode()).hexdigest()[:8]}"'
     has = [tag.strip().removeprefix("W/") for tag in request.headers.get("if-none-match", "").split(",")]
