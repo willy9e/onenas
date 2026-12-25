@@ -116,11 +116,21 @@ def home_of(u=None) -> str | None:
 
 
 def ensure_home(name: str) -> None:
-    """Make an account's home folder (the web container can write; it's fine if it already exists)."""
+    """Make an account's home folder (the web container can write; it's fine if it already exists). One that's there as kim
+    for the account Kim, on a disk that takes the two for one, becomes Kim: its files are listed by the name the disk has
+    for it, and under any but its own an account doesn't find them. (Up to v0.23.19 a new name for an account left it so.)"""
     from . import organize
+    top, home = os.path.join(config.DATA_ROOT, config.HOMES_FOLDER), home_name(name)
     try:
-        organize.make_dirs(os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(name)))
-    except OSError as e:
+        organize.make_dirs(os.path.join(top, home))
+        there = os.listdir(top)
+        was = [] if home in there else [n for n in there if n.casefold() == home.casefold() and _one_folder(os.path.join(top, n), os.path.join(top, home))]
+        if was:
+            with db.connect() as c:
+                organize.move(c, f"{config.HOMES_FOLDER}/{was[0]}", f"{config.HOMES_FOLDER}/{home}", "home", unique=False)
+    except organize.Taken:
+        pass                                    # it had been getting that name when OneNAS stopped, and has it by now (organize._begin)
+    except (organize.MoveError, OSError) as e:
         log.warning("couldn't make the home folder for %s: %s", name, e)
 
 
@@ -421,7 +431,12 @@ def _home_renamed(conn, old: str, new: str) -> None:
                          SELECT jsonb_agg(s || jsonb_build_object({to}) ORDER BY n) FROM jsonb_array_elements(linked->'suggestions') WITH ORDINALITY AS e(s, n)))
                      WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(linked->'suggestions') s WHERE s->>'from_path' LIKE %(like)s OR s->>'to_path' LIKE %(like)s)""", was)
     follow = (new, len(old) + 1, _esc(old) + "/%")
-    conn.execute("DELETE FROM folder_shares WHERE path || '/' LIKE %s", (_esc(new) + "/%",))        # of an earlier folder with that name
+    # What's shared under the new name is of an earlier folder that had it. (Not where kim has become Kim on a disk that takes
+    # the two for one: it's this very folder's. There it goes only when the same people have it by the old spelling as well.)
+    same = _one_folder(os.path.join(config.DATA_ROOT, old), os.path.join(config.DATA_ROOT, new))
+    conn.execute("""DELETE FROM folder_shares d WHERE path || '/' LIKE %s
+                    AND (NOT %s OR EXISTS (SELECT 1 FROM folder_shares o WHERE o.path = %s || substr(d.path, %s) AND o.user_id = d.user_id))""",
+                 (_esc(new) + "/%", same, old, len(new) + 1))
     for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path"),
                        ("upload_links", "folder"), ("shares", "path"), ("folder_shares", "path"), ("device_keys", "folder"), ("rules", "target_folder")):
         conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", follow)
@@ -528,8 +543,10 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
     v = _clean(body, False, had["folders"] if had else ())
     if not v:
         raise HTTPException(400, "nothing to change")
+    links: dict[str, list[int]] = {}
+    left: str | None = None
     with db.connect() as c, contextlib.ExitStack() as turn:
-        old = c.execute("SELECT name, role, folders FROM users WHERE id = %s", (uid,)).fetchone()
+        old = c.execute("SELECT name, role, folders, disabled, pw_hash FROM users WHERE id = %s", (uid,)).fetchone()
         if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):
             # Its home folder will have another name: in its turn, and before anything is changed. What's being put back
             # from the Trash at this very moment would go into the one of the old name, which is nobody's then.
@@ -542,21 +559,17 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
             _home_free(c, v["name"], uid)
         sets = ", ".join(f"{k} = %s" for k in v)
         try:
-            r = c.execute(f"UPDATE users SET {sets} WHERE id = %s RETURNING {COLS}", (*v.values(), uid)).fetchone()
+            with c.transaction():
+                r = c.execute(f"UPDATE users SET {sets} WHERE id = %s RETURNING {COLS}", (*v.values(), uid)).fetchone()
+                if old and r and r["name"] != old["name"]:           # the links it made are known by its name
+                    for t in ("shares", "upload_links"):
+                        links[t] = [x["id"] for x in c.execute(f"UPDATE {t} SET created_by = %s WHERE created_by = %s RETURNING id", (r["name"], old["name"]))]
         except Exception as e:
             if "users_name_key" in str(e):
                 raise HTTPException(409, "There's already an account with that name")
             raise
         if not r:
             raise HTTPException(404, "no such account")
-        if old and r["name"] != old["name"]:           # the links it made are known by its name
-            for t in ("shares", "upload_links"):
-                c.execute(f"UPDATE {t} SET created_by = %s WHERE created_by = %s", (r["name"], old["name"]))
-        # The forms send what the account can do and its folders with every Save, so being sent isn't
-        # being changed: a new name alone, or nothing new at all, leaves the person signed in.
-        same = bool(old) and v.get("role", old["role"]) == old["role"] and set(v.get("folders", old["folders"])) == set(old["folders"])
-        if "pw_hash" in v or v.get("disabled") or not same:
-            c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
         if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):    # the home folder follows the name
             a, b, *others = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n))
                              for n in (old["name"], v["name"], *_same_home(c, old["name"], uid)))
@@ -568,9 +581,27 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
                     organize.move(c, was, now, "home", unique=False)            # and all that goes by its name follows (_home_renamed)
             except (organize.MoveError, OSError) as e:
                 log.warning("couldn't rename the home folder: %s", e)
-            ensure_home(v["name"])
+                why = getattr(e, "strerror", None) or str(e)
+                # Its files are where they were. With the new name the account wouldn't see one of them, so it keeps the old one.
+                # (But when its move is still written down, that's finished as soon as it can be, and for the new name.)
+                if not c.execute("SELECT 1 FROM moving WHERE what = 'home' AND from_path = %s AND to_path = %s", (was, now)).fetchone():
+                    with c.transaction():
+                        c.execute(f"UPDATE users SET {sets} WHERE id = %s", (*(old[k] for k in v), uid))
+                        for t, ids in links.items():
+                            c.execute(f"UPDATE {t} SET created_by = %s WHERE id = ANY(%s)", (old["name"], ids))
+                    raise HTTPException(409, f"The folder {was} couldn't be renamed on the NAS ({why}), so nothing was changed.") from None
+                left = f"The account is {v['name']} now, but its folder {was} couldn't be renamed on the NAS yet ({why}). OneNAS goes on trying."
+            else:
+                ensure_home(v["name"])
+        # The forms send what the account can do and its folders with every Save, so being sent isn't
+        # being changed: a new name alone, or nothing new at all, leaves the person signed in.
+        same = bool(old) and v.get("role", old["role"]) == old["role"] and set(v.get("folders", old["folders"])) == set(old["folders"])
+        if "pw_hash" in v or v.get("disabled") or not same:
+            c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
     what = ", ".join({"pw_hash": "password", "disabled": "turned " + ("off" if v.get("disabled") else "on")}.get(k, k) for k in v)
     activity.log("security", f"Changed the account {r['name']} ({what})", request)
+    if left:
+        raise HTTPException(409, left)
     return r
 
 

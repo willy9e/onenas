@@ -353,6 +353,7 @@ def _same_file(a_rel, b_rel):
 
 # ---------------------------------------------------------------- on the disk
 TMP = ".onenas-moving-"         # and the note's number: a hidden folder beside the new place, with a copy that isn't finished in it
+BETWEEN = "-name"               # and this after it: what something of yours is called for a moment, when only the spelling of its name changes
 CHUNK = 4 * 1024 * 1024
 # What a disk answers when something can't be moved in one step: the new place is on another drive, or this one can't
 # do it at all. After any other no (it's full, it doesn't take that name, no rights) a copy wouldn't get further.
@@ -413,6 +414,21 @@ def _rename(src: str, dst: str) -> None:
             os.rename(src, dst)
 
 
+def _respell(src: str, dst: str, between: str) -> None:
+    """Give something the other spelling of its own name (_respelled) where asking for it changes nothing: Linux takes the two
+    for names of one file, says yes and leaves it as it was. It gets there by way of a name in between. If it can't have the
+    new one it has the old one back. (And when the disk refuses that too, it's in between: _waits.)"""
+    _rename(src, between)
+    try:
+        _rename(between, dst)
+    except OSError:
+        if os.path.lexists(between):            # else it was done all the same, and only the answer got lost (_left)
+            _rename(between, src)
+            raise
+    if os.path.basename(dst) not in os.listdir(os.path.dirname(dst)):
+        raise MoveError("the disk it's on has a spelling of its own for that name")      # and lists it by that one, before and after
+
+
 def _transfer(src: str, dst: str, tmp: str) -> None:
     """What's at `src` becomes `dst`, also on another drive, where it has to be copied. The copy is made in the hidden
     folder `tmp` beside its new place and gets its name in one step, when all of it is there: one that stops half way (the
@@ -422,12 +438,16 @@ def _transfer(src: str, dst: str, tmp: str) -> None:
     more with every try. (But for a network drive that stops answering, and may have done it all the same: _left.)"""
     folder = os.path.isdir(src) and not os.path.islink(src)
     try:
-        return _rename(src, dst)
+        _rename(src, dst)
     except OSError as e:
         if isinstance(e, PermissionError) and not folder:
             raise MoveError(e.strerror or str(e)) from e
         if e.errno not in COPY_INSTEAD:
             raise
+    else:
+        if _respelled(src, dst):                # still
+            _respell(src, dst, tmp + BETWEEN)
+        return
     if folder and (os.path.realpath(dst) + os.sep).startswith(os.path.realpath(src) + os.sep):
         raise OSError("can't move a folder into itself")
     # Said before hours of copying. Copied all the same, there would be a whole copy more with each try, and the original where it was
@@ -751,7 +771,8 @@ def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, uni
                 _looked(m, look)
         except BaseException as e:
             if not _left(src, m["to_path"]):
-                _call_off(conn, m)
+                if not _waits(m):               # else the note stays, for recover()
+                    _call_off(conn, m)
                 raise
             failed = e          # it went all the same: a network drive has done it and its answer got lost, or it can't go back
         # What people did meanwhile counts too, when all this took a while: a big folder's files are kept for seconds
@@ -790,6 +811,13 @@ def _go(conn, m: dict[str, Any], to: str | Callable[[], str], unique: bool = Tru
 
 def _tmp(m: dict[str, Any], beside: str) -> str:
     return os.path.join(os.path.dirname(beside), f"{TMP}{m['id']}")
+
+
+def _waits(m: dict[str, Any]) -> str | None:
+    """Where it is when it has neither its old name nor its new one: only the spelling was to change, and that stopped half way
+    (_respell). No list shows it there, and scans leave it out."""
+    at = _tmp(m, _full(m["from_path"])) + BETWEEN
+    return at if os.path.lexists(at) else None
 
 
 def _looked(m: dict[str, Any], look: Callable[[str], Any]) -> None:
@@ -1142,6 +1170,21 @@ def _settle_original(conn, m: dict[str, Any], here: bool, there: bool) -> str:
     return f"Making {src} searchable was cut short. " + ("Both it and its original were left alone" if here else "It's missing")
 
 
+def _settle_name(conn, m: dict[str, Any], at: str) -> str:
+    """Something that's still in between two spellings of its name gets the new one, or one beside that when something else
+    has it by now."""
+    want = _full(m["to_path"])
+    if m["what"] == "home":
+        with suppress(OSError):                 # an empty one, made for the account when it had none
+            os.rmdir(want)
+    place = _unique(want, os.path.isdir(at))
+    _rename(at, place)
+    m["to_path"] = os.path.relpath(place, config.DATA_ROOT)
+    _record(conn, m, True)
+    _after(conn, m)
+    return f"Recorded a move that was cut short: {m['from_path']} to {m['to_path']}"
+
+
 def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
     """One move that was cut short. Only what's plain from the disk is acted on; no file of yours is removed. What to say of
     it, "" when nothing had happened. None when it has to wait: it had to do with a drive that's away, and isn't plainly at
@@ -1151,6 +1194,8 @@ def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
     if what == "renamed":
         _home_done(conn, m)
         return f"Finished the new name of a private folder: {names}"
+    if at := _waits(m):
+        return _settle_name(conn, m, at)
     off = {p for p in _places(m) if p.split("/")[0] in away}
     here, there = _ends(m, off)
     if off and (what in ("original", "unconvert") or not (there or now and here)):

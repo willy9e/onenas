@@ -479,6 +479,48 @@ def test_a_private_folder_that_was_getting_its_new_name(nas, other, monkeypatch)
             assert _at(f"Users/{new}/{x}.jpg") == i and _knows(i) == known[i], (at, x)
 
 
+def test_a_folder_that_was_getting_another_spelling_of_its_name(nas, other, monkeypatch):
+    """kim that is to be Kim, on Linux and on a disk that takes the two for one: it says yes to that and does nothing, so the
+    folder goes there by way of a name in between (organize._respell), which is where it is when OneNAS stops half way."""
+    from onenas import accounts
+    _write("Same/x.txt")
+    if not os.path.isdir(_full("sAME")):
+        pytest.skip("this disk tells capitals from small letters")
+    linux = """
+import os
+real = os.rename
+def rename(a, b):
+    try:
+        if os.path.samefile(a, b):
+            return
+    except OSError:
+        pass
+    real(a, b)
+os.rename = rename
+"""
+    for n, at in enumerate(("_begin+", "_rename+", "_rename+ 2", "_rename+ 3", "_home_done")):
+        old, new = f"kim{n}", f"Kim{n}"
+        uid = nas.post("/api/accounts", json={"name": old, "password": "Another-Strong-Pass-88", "role": "editor"}).json()["id"]
+        a, b, c = (_known(f"Users/{old}/{x}.jpg") for x in ("a", "Box/b", "c"))
+        d = _known(f"F{n}/trip/d.jpg")
+        known = {i: _renamed(_knows(i), old, new) for i in (a, b, c)} | {d: _renamed(_knows(d), "trip", "Trip")}
+        _trash(nas, c)
+        stops(other, nas, at, linux + f"cl.put('/api/accounts/{uid}', json={{'name': '{new}'}})")
+        if at != "_home_done":
+            stops(other, nas, at, linux + f"cl.post('/api/fs/rename', json={{'path': 'F{n}/trip', 'name': 'Trip'}})")
+        else:
+            assert nas.post("/api/fs/rename", json={"path": f"F{n}/trip", "name": "Trip"}).status_code == 200
+        accounts.ensure_homes()                                             # it starts again: who has no folder gets one
+        _scan()
+        _settle(monkeypatch)
+        if at in ("_begin+", "_rename+"):                                   # a folder of nobody's own stays as it is then
+            assert nas.post("/api/fs/rename", json={"path": f"F{n}/trip", "name": "Trip"}).status_code == 200, at
+        assert new in os.listdir(_full("Users")) and old not in os.listdir(_full("Users")) and os.listdir(_full(f"F{n}")) == ["Trip"], at
+        assert nas.post("/api/trash/restore", json={"paths": [f"_to_delete/Users/{old}/c.jpg"]}).json()["paths"] == [f"Users/{new}/c.jpg"], at
+        for i, rel in ((a, f"Users/{new}/a.jpg"), (b, f"Users/{new}/Box/b.jpg"), (c, f"Users/{new}/c.jpg"), (d, f"F{n}/Trip/d.jpg")):
+            assert _at(rel) == i and _knows(i) == known[i], (at, rel)
+
+
 # ---------------------------------------------------------------- what's new, and gets its place when all of it is there
 def test_an_upload_is_there_whole_or_not_at_all(nas, other, monkeypatch):
     for n, (at, there) in enumerate((("place", 0), ("_give", 0), ("_give+", 1), ("place+", 1))):
