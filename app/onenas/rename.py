@@ -8,9 +8,9 @@ import re
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import accounts, config, db, organize
+from . import accounts, activity, config, db, organize
 from .routes.common import _id
 
 router = APIRouter()
@@ -94,8 +94,12 @@ def preview(body: dict = Body(...)):
     return {"rows": rows, "changes": sum(1 for r in rows if r["to"] and not r.get("same")), "tokens": TOKENS}
 
 
+def _files(n):
+    return f"{n:,} file{'s' if n != 1 else ''}"
+
+
 @router.post("/api/rename/apply")
-def apply(body: dict = Body(...)):
+def apply(request: Request, body: dict = Body(...)):
     batch = "rename-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     done, skipped = 0, []
     with db.connect() as c:
@@ -114,12 +118,24 @@ def apply(body: dict = Body(...)):
             c.execute("INSERT INTO moves (item_id, from_path, to_path, batch) VALUES (%s, %s, %s, %s)",
                       (r["id"], r["from"], final, batch))
             done += 1
+    if done:
+        activity.log("move", f"Renamed {_files(done)} in bulk", request)
     return {"done": done, "skipped": skipped, "batch": batch if done else None}
 
 
 @router.post("/api/moves/batch/{batch}/undo")
+def undo(batch: str, request: Request):
+    r = undo_batch(batch)
+    done, left = r["done"], len(r["skipped"])
+    if done:
+        some = f"{done:,} of " if left else ""
+        activity.log("move", f"Undid a bulk rename or move ({some}{_files(done + left)})", request)
+    return r
+
+
 def undo_batch(batch: str):
-    """Undo every move of one rename, newest first. One that can't be undone is skipped."""
+    """Undo every move of one rename, newest first. One that can't be undone is skipped. (Ask's own Undo comes here
+    too, and writes a line of its own in the activity log.)"""
     if not re.fullmatch(r"[\w-]{1,80}", batch):
         raise HTTPException(400, "bad batch")
     done, skipped = 0, []

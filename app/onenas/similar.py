@@ -219,5 +219,6 @@ def keep(request: Request, body: dict = Body(...)):
                 n += 1
             except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone
                 failed.append({"id": i, "error": getattr(e, "strerror", None) or str(e)})
-    activity.log("delete", f"Moved {n} similar photo{'s' if n != 1 else ''} to the Trash", request)
+    if n:
+        activity.log("delete", f"Moved {n} similar photo{'s' if n != 1 else ''} to the Trash", request)
     return {"trashed": n, "failed": failed, **({"gone": gone} if gone else {})}

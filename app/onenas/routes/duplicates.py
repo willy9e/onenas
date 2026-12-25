@@ -5,9 +5,9 @@ import stat
 import tempfile
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from .. import accounts, config, extract, memo, organize
+from .. import accounts, activity, config, extract, memo, organize
 from .common import _id, _ids, conn
 
 router = APIRouter()
@@ -261,8 +261,12 @@ def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=
     return {"groups": groups, "total_groups": tot["groups"], "total_wasted": tot["wasted"], "trash_days": config.TRASH_DAYS}
 
 
+def _copies(n: int) -> str:
+    return f"{n:,} duplicate cop{'y' if n == 1 else 'ies'}"
+
+
 @router.post("/api/duplicates/resolve")
-def resolve_duplicates(body: dict = Body(...)):
+def resolve_duplicates(request: Request, body: dict = Body(...)):
     """body: {keep_id, remove_ids}: extra copies go to _to_delete (undoable)."""
     keep = _id(body, "keep_id")
     remove = [i for i in _ids(body, "remove_ids", None) if i != keep]
@@ -288,6 +292,8 @@ def resolve_duplicates(body: dict = Body(...)):
                 moved.append(aside.move(r, [k]))
             except (organize.MoveError, OSError) as e:
                 failed.append({"id": rid, "error": getattr(e, "strerror", None) or str(e)})
+    if moved:
+        activity.log("delete", f"Moved {_copies(len(moved))} to the Trash", request)
     return {"moved": moved, "failed": failed}
 
 
@@ -321,7 +327,7 @@ def folder_pairs(limit: int = Query(40, ge=1, le=200)):
 
 
 @router.post("/api/duplicates/folders/resolve")
-def resolve_folder(body: dict = Body(...)):
+def resolve_folder(request: Request, body: dict = Body(...)):
     """{keep, remove}: the files in `remove` that `keep` also has go to _to_delete (undoable).
     Files only `remove` has stay where they are."""
     from .search import PARENT
@@ -352,4 +358,6 @@ def resolve_folder(body: dict = Body(...)):
                 moved.append(aside.move(r, kept))
             except (organize.MoveError, OSError) as e:
                 failed.append({"id": r["id"], "error": getattr(e, "strerror", None) or str(e)})
+    if moved:
+        activity.log("delete", f"Moved {_copies(len(moved))} from {rem or 'the top'} to the Trash", request)
     return {"moved": moved, "failed": failed}

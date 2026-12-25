@@ -180,18 +180,14 @@ def _cross_site(request: Request):
 
 
 # What goes in the activity log, by request: (method, path pattern, kind, description). Sign-ins,
-# password and two-step changes, and settings are logged where they happen (setup.py).
+# password and two-step changes, and settings are logged where they happen (setup.py). So is what's done to many
+# files at once (Review in bulk, Tidy names, Duplicates): that answers also when it could be done to none of them.
 import re as _re
 
 ACTIVITY = [(m, _re.compile(p), k, d) for m, p, k, d in (
     ("POST", r"^/api/suggestions/(\d+)/approve$", "move", "Approved a filing suggestion (#{0})"),
-    ("POST", r"^/api/suggestions/bulk$", "move", "Approved or rejected suggestions in bulk"),
     ("POST", r"^/api/suggestions/(\d+)/undo$", "move", "Undid a Review decision (#{0})"),
-    ("POST", r"^/api/suggestions/undo$", "move", "Undid Review decisions in bulk"),
     ("POST", r"^/api/moves/(\d+)/undo$", "move", "Undid a move (#{0})"),
-    ("POST", r"^/api/moves/batch/([\w-]+)/undo$", "move", "Undid a bulk rename or move"),
-    ("POST", r"^/api/rename/apply$", "move", "Renamed files in bulk"),
-    ("POST", r"^/api/duplicates/resolve$", "delete", "Moved duplicate copies to the Trash"),
     ("POST", r"^/api/rules$", "settings", "Made a filing rule"),
     ("PUT", r"^/api/rules/(\d+)$", "settings", "Changed a filing rule (#{0})"),
     ("DELETE", r"^/api/rules/(\d+)$", "settings", "Deleted a filing rule (#{0})"),

@@ -4,9 +4,9 @@ import os
 import posixpath
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from .. import accounts, config, db, files, organize, rules
+from .. import accounts, activity, config, db, files, organize, rules
 from .common import conn
 from .filing_rules import check_folder, sees_typed
 
@@ -387,7 +387,7 @@ def reject(sid: int):
 
 
 @router.post("/api/suggestions/bulk")
-def bulk(body: dict = Body(...)):
+def bulk(request: Request, body: dict = Body(...)):
     """Approve or reject the given ids, or a whole group: {"group": {"by", "key", "min_conf"}}. With "upto" (the
     groups' `newest`), only what was waiting when they were counted: files go on coming in while Review is open."""
     action, ids = body.get("action"), body.get("ids") or []
@@ -423,6 +423,8 @@ def bulk(body: dict = Body(...)):
                 done.append(sid)
             except Exception as e:
                 failed.append({"id": sid, "error": str(getattr(e, "detail", e))})
+    if done:
+        activity.log("move", f"{'Approved' if action == 'approve' else 'Rejected'} {len(done):,} filing suggestion{'s' if len(done) != 1 else ''}", request)
     return {"done": done, "failed": failed}
 
 
@@ -470,7 +472,7 @@ BULK_UNDO_MAX = 5000
 
 
 @router.post("/api/suggestions/undo")
-def undo_decisions(body: dict = Body(...)):
+def undo_decisions(request: Request, body: dict = Body(...)):
     """Undo many Review decisions: {"ids": [...]} or {"filter": {"status", "q"}} (everything History
     shows for that filter). Newest first; one that can't be undone is skipped, not fatal."""
     ids, flt = body.get("ids"), body.get("filter")
@@ -497,6 +499,8 @@ def undo_decisions(body: dict = Body(...)):
                 done += 1
             except (organize.MoveError, OSError) as e:
                 skipped.append({"id": r["id"], "reason": str(e)})
+    if done:
+        activity.log("move", f"Undid {done:,} Review decision{'s' if done != 1 else ''}", request)
     return {"ok": True, "done": done, "moved_back": moved, "skipped": len(skipped), "why": skipped[:5]}
 
 

@@ -650,3 +650,84 @@ def test_the_clean_up_says_which_were_ticked_under_similar_photos(cl):
     assert r.status_code == 400 and "“similar” is a list of file numbers" in r.json()["detail"]
     press = _between(_page("cleanup.ts"), "cuTrash:", "toast(")
     assert 'g.key === "similar"' in press and "picked.has(id)" in press and "body: { ids: [...picked], similar }" in press
+
+
+# ---------------------------------------------------------------- the activity log: what was done, not what was asked for
+def _logged():
+    """The activity log's lines about files, the first one first."""
+    return [r["detail"] for r in _rows("SELECT detail FROM activity WHERE kind IN ('move', 'delete') ORDER BY id")]
+
+
+def _said(cl, url, body, done):
+    """Asks for something, sees that this many were done, and gives what the activity log says of it."""
+    had = _logged()
+    r = cl.post(url, json=body)
+    assert r.status_code == 200, r.text[:300]
+    n = r.json()[next(k for k in ("moved", "trashed", "done") if k in r.json())]
+    assert (len(n) if isinstance(n, list) else n) == done, r.text[:300]
+    return _logged()[len(had):]
+
+
+def _saved_again(*rels):
+    """Edited over the share since OneNAS last looked: what it's asked to do with these now, it refuses."""
+    for rel in rels:
+        with open(_full(rel), "ab") as f:
+            f.write(b", and a page more")
+
+
+def test_the_activity_log_says_how_many_copies_were_moved_and_nothing_when_none_were(cl):
+    """ "Moved duplicate copies to the Trash" was written down whenever Duplicates was asked to, also when it refused each
+    copy. A folder's copies set aside for another folder's weren't written down at all."""
+    copy = lambda rel, x="d": _file(rel, b"%PDF a deed", hash=x * 64)
+    keep, one, two = copy("Y9/Docs/deed.pdf"), copy("Y9/Desktop/deed.pdf"), copy("Y9/Downloads/deed.pdf")
+    _saved_again("Y9/Desktop/deed.pdf", "Y9/Downloads/deed.pdf")
+    ask = {"keep_id": keep, "remove_ids": [one, two]}
+    assert _said(cl, "/api/duplicates/resolve", ask, 0) == []
+    copy_back = lambda rel: open(_full(rel), "wb").write(b"%PDF a deed")
+    copy_back("Y9/Desktop/deed.pdf")
+    assert _said(cl, "/api/duplicates/resolve", ask, 1) == ["Moved 1 duplicate copy to the Trash"]
+    more = [copy(f"Y9/Old/{n}/deed.pdf") for n in range(3)]
+    assert _said(cl, "/api/duplicates/resolve", {"keep_id": keep, "remove_ids": more}, 3) == ["Moved 3 duplicate copies to the Trash"]
+
+    # two folders with the same files
+    for x in "abc":
+        copy(f"Y9/Phone/{x}.pdf", x), copy(f"Y9/Backup/Phone/{x}.pdf", x)
+    folders = {"keep": "Y9/Phone", "remove": "Y9/Backup/Phone"}
+    _saved_again(*(f"Y9/Backup/Phone/{x}.pdf" for x in "abc"))
+    assert _said(cl, "/api/duplicates/folders/resolve", folders, 0) == []
+    copy_back("Y9/Backup/Phone/a.pdf"), copy_back("Y9/Backup/Phone/b.pdf")
+    assert _said(cl, "/api/duplicates/folders/resolve", folders, 2) == ["Moved 2 duplicate copies from Y9/Backup/Phone to the Trash"]
+
+
+def test_the_activity_log_has_no_line_for_what_wasnt_done(cl):
+    """The same for the other things that are done to many files at once, and answer how many they were done to."""
+    pdf = lambda n: _file(f"Y9/In/{n}.pdf", b"%PDF", title=f"Bill {n}")
+    # Review: approving, rejecting and undoing many. The files of the first two are gone from the disk
+    waiting = [_suggest(pdf(n), f"Y9/Bills/{n}.pdf") for n in range(5)]
+    for n in (0, 1):
+        os.remove(_full(f"Y9/In/{n}.pdf"))
+    bulk = lambda action, ids: ("/api/suggestions/bulk", {"action": action, "ids": ids})
+    assert _said(cl, *bulk("approve", waiting[:2]), 0) == []
+    assert _said(cl, *bulk("approve", waiting[1:4]), 2) == ["Approved 2 filing suggestions"]
+    assert _said(cl, *bulk("reject", waiting[2:4]), 0) == []                 # approved by now: too late to reject
+    assert _said(cl, *bulk("reject", waiting[4:]), 1) == ["Rejected 1 filing suggestion"]
+    undo = lambda ids: ("/api/suggestions/undo", {"ids": ids})
+    assert _said(cl, *undo(waiting[2:5]), 3) == ["Undid 3 Review decisions"]
+    assert _said(cl, *undo(waiting[2:5]), 0) == []
+
+    # Tidy names, and undoing that. Of the first three files two are gone from the disk
+    ids = [r["id"] for r in _rows("SELECT id FROM items WHERE path LIKE 'Y9/In/%%' ORDER BY path")]
+    tidy = lambda ids: ("/api/rename/apply", {"ids": ids, "pattern": "{title} tidy"})
+    assert _said(cl, *tidy(ids[:2]), 0) == []
+    assert _said(cl, *tidy(ids), 3) == ["Renamed 3 files in bulk"]
+    batch = _rows("SELECT batch FROM moves WHERE batch IS NOT NULL LIMIT 1")[0]["batch"]
+    os.remove(_full("Y9/In/Bill 4 tidy.pdf"))
+    assert _said(cl, f"/api/moves/batch/{batch}/undo", None, 2) == ["Undid a bulk rename or move (2 of 3 files)"]
+    assert _said(cl, f"/api/moves/batch/{batch}/undo", None, 0) == []
+
+    # Similar photos and the clean-up said "Moved 0"
+    _retaken(SHOT, BACKUP)
+    row = {r["path"]: r["id"] for r in _rows("SELECT id, path FROM items WHERE kind = 'image'")}
+    _saved_again(SHOT, BACKUP)
+    assert _said(cl, "/api/similar/keep", {"keep": row[RETAKE], "remove": [row[SHOT], row[BACKUP]]}, 0) == []
+    assert _said(cl, "/api/cleanup/trash", {"ids": [row[SHOT], row[BACKUP]]}, 0) == []
