@@ -735,3 +735,23 @@ CREATE TABLE IF NOT EXISTS watch_told (
     search_id   BIGINT NOT NULL REFERENCES saved_searches(id) ON DELETE CASCADE,
     PRIMARY KEY (item_id, search_id)
 );
+
+-- ---- a Live Photo's video is as sensitive as its photo (sensitive.py) ----
+-- The video is a file with a row of its own (routes/common.py _live_pairs: the short one of the same name beside the
+-- photo). Marking the photo left it as it was: in Browse and Search, and playing, also for an account made to hide such
+-- pictures. Both are marked now; the videos of the photos marked before are marked here, once. Not one that somebody
+-- said isn't sensitive, and not a film beside its poster.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_live_sensitive') THEN
+    UPDATE items v SET sensitive = true, sensitive_by = h.sensitive_by
+      FROM (SELECT DISTINCT ON (p.id) m.id, p.sensitive_by
+              FROM items p
+              CROSS JOIN LATERAL (SELECT left(p.path, length(p.path) - length(p.ext)) AS stem) s
+              JOIN items m ON m.path IN (s.stem || '.mov', s.stem || '.MOV', s.stem || '.mp4', s.stem || '.MP4')
+             WHERE p.sensitive AND p.ext IN ('.heic', '.heif', '.jpg', '.jpeg', '.avif')
+               AND (m.size IS NULL OR m.size < 50000000) AND coalesce(m.meta->>'Length', '0:00') LIKE '0:0%'
+             ORDER BY p.id, lower(m.path), m.path) h
+     WHERE v.id = h.id AND v.sensitive IS NOT TRUE AND v.sensitive_by IS DISTINCT FROM 'you';
+    INSERT INTO state (key, value) VALUES ('migrated_live_sensitive', '1');
+  END IF;
+END $$;
