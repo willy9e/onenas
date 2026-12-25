@@ -204,7 +204,8 @@ def test_what_files_by_itself_has_its_turn_again(nas, monkeypatch, why):
             return automations.next_batch(c), intake.auto_file(c)
     with monkeypatch.context() as m:
         if to == DISK:
-            m.setattr(storage, "away", lambda c, rel: rel.startswith(DISK + "/"))
+            m.setattr(storage, "away", lambda c, rel: rel.split("/")[0] == DISK)
+            m.setattr(automations, "matches", lambda *a: pytest.fail("the files are read, with all their text, every ten seconds until it's back"))
         else:
             folder = Hold(m, organize, "_go", lambda c, mv, *x: mv["from_path"] == "C/Box")
             one = threading.Thread(target=carry_out, args=(FOLDER["rename"], nas))

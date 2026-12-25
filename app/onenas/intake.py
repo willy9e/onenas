@@ -8,6 +8,7 @@ This is the only background process with write access to your files, and all it 
   - file inbox items when you've turned on auto-filing (undo from History, like any move)
 It never deletes anything of yours: originals go to _originals/ or the Trash.
 """
+import functools
 import itertools
 import logging
 import os
@@ -301,9 +302,9 @@ def auto_file(conn):
     # One from before such places were left out waits for somebody's yes or no in Review. A rule's says in its reason
     # that it's theirs. And one to a drive that isn't connected waits for that, as one to a folder that's just going
     # elsewhere does, without holding up the others.
-    moving = organize.noted(conn)
+    moving, away = organize.noted(conn), functools.cache(lambda top: storage.away(conn, top))
     rows = list(itertools.islice((r for r in rows if organize.allowed(
-        conn, r["from_path"], r["to_path"], by_rule=(r["reason"] or "").startswith("Rule: ")) and not moving(r["to_path"]) and not storage.away(conn, r["to_path"])), 50))
+        conn, r["from_path"], r["to_path"], by_rule=(r["reason"] or "").startswith("Rule: ")) and not moving(r["to_path"]) and not away(r["to_path"].split("/")[0])), 50))
     n = 0
     for r in rows:
         try:

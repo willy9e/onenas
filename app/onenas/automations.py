@@ -106,8 +106,11 @@ def _where(match: dict[str, Any]) -> tuple[str, list[Any]]:
 
 # ---------------------------------------------------------------- doing it (the intake container)
 def next_batch(conn) -> int:
+    from . import storage
     done = 0
     for a in conn.execute("SELECT * FROM automations WHERE enabled ORDER BY id").fetchall():
+        if a["actions"].get("folder") and storage.away(conn, a["actions"]["folder"]):
+            continue                              # to a drive that isn't connected: that may be for weeks, and it goes on when it's back
         # a category comes from the AI, so one that asks for it waits until the file is tagged
         ready = ("done", "error") if a["match"].get("category") else ("done", "error", "extracted")
         # a file from before 0.10 doesn't say when it came: only "Run on files already here", which goes back to EPOCH, is for it
@@ -135,16 +138,15 @@ def next_batch(conn) -> int:
 
 class Later(Exception):
     """Not now: somebody is deciding on this file's suggestion in Review at this moment, or has since this round began. Or its
-    folder, or the one it's to go into, is on its way elsewhere, which can take hours, or is on a drive that isn't connected."""
+    folder, or the one it's to go into, is on its way elsewhere, which can take hours."""
 
 
 def _make_way(conn, it: dict[str, Any], target: str) -> None:
     """Take away what waits in Review for a file, for the automation's own move. Each under the suggestion's own lock
     (organize._deciding): one that somebody is approving at this moment, a long copy to another drive, was taken away
     under them. Their approval ended in a server error although the file had moved, with no line in History to undo it."""
-    from . import storage
-    moving, to = organize.noted(conn), posixpath.join(target, it["name"])
-    if moving(it["path"]) or moving(to) or storage.away(conn, to):
+    moving = organize.noted(conn)
+    if moving(it["path"]) or moving(posixpath.join(target, it["name"])):
         raise Later()
     for s in conn.execute("SELECT id FROM suggestions WHERE item_id = %s AND status = 'pending'", (it["id"],)).fetchall():
         try:
