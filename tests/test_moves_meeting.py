@@ -198,3 +198,58 @@ def test_what_was_kept_for_a_move_that_came_too_late(nas, monkeypatch):
     files._settle_moves()
     now = _at("C/In/scan.jpg")
     assert now not in (None, x) and _rows("SELECT sensitive, title FROM items WHERE id = %s", now) == [{"sensitive": None, "title": None}]
+
+
+# ---------------------------------------------------------------- what isn't there right now
+@pytest.mark.parametrize("many", [True, False], ids=["a big library", "a small one"])
+@pytest.mark.parametrize("kind", ["filed", "folder_renamed", "folder_trashed", "folder_put_back"])
+def test_the_main_folder_isnt_there_yet_after_a_power_cut(nas, other, monkeypatch, kind, many):
+    """It's encrypted, and opened with a password that somebody has to type: until then the NAS has an empty folder in its place. The
+    file that was on its way is neither here nor there then, and what's written down about that has to wait."""
+    from onenas import config, db, files, organize
+    for n in range(25 if many else 0):
+        _write(f"Old/{n}.txt")
+    way = KINDS[kind][0](nas, "K0", "")
+    known = getattr(way, "known", None) or {i: way.knows(i) for i in way.files}
+    _scan()
+    _run("UPDATE items SET added_at = now() - interval '1 year' WHERE path LIKE 'Old/%%'")
+    stops(other, nas, "_record", way.do)
+    root = config.DATA_ROOT
+    os.rename(root, root + "-shut")
+    os.makedirs(root)
+    if many:
+        _write("Inbox/sent meanwhile.txt")
+    for _ in range(3):
+        with db.connect() as c:
+            assert organize.recover(c) == 0
+        files._settle_moves()
+        assert files.empty_old() == 0
+    shutil.rmtree(root)
+    os.rename(root + "-shut", root)
+    _settle(monkeypatch, kind.startswith("folder"))
+    _settled(nas, way, known, "", False)
+
+
+def test_what_was_on_a_drive_doesnt_wait_for_the_main_folder(nas, monkeypatch):
+    """Somebody has all the files on an added drive, and nothing in the main folder. A file that was cut short there, and that they have
+    deleted from another computer since, isn't on its way for ever: a scan would keep it on the list."""
+    from onenas import db, organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: True)
+    shutil.rmtree(_full("T1"))
+    _rows("INSERT INTO moving (what, from_path, to_path) VALUES ('file', %s, %s) RETURNING id", f"{DISK}/a.jpg", f"{DISK}/b.jpg")
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": DISK}]))
+        assert os.listdir(_full("")) == [DISK] and organize.recover(c) == 1
+    assert _rows("SELECT * FROM moving") == []
+
+
+def test_the_biggest_folder_of_all_had_just_got_another_name(nas, other, monkeypatch):
+    """None of the files that OneNAS has known longest is where it was, then. The main folder is there all the same."""
+    from onenas import changes, db, organize, scanner
+    ids = [_known(f"Everything/{n}.jpg") for n in range(25)]
+    _write("Else/x.txt")
+    stops(other, nas, "_record", "cl.post('/api/fs/rename', json={'path': 'Everything', 'name': 'All of it'})")
+    with db.connect() as c:
+        scanner.look_first(c)
+        assert not changes.held(c) and organize.recover(c) == 1
+    assert [_at(f"All of it/{n}.jpg") for n in range(25)] == ids

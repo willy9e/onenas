@@ -461,9 +461,11 @@ def main_away(conn) -> dict | None:
 
 def main_there(conn) -> bool:
     """A quick look, without a scan: is any of the files there that OneNAS knows in the main folder? It goes by the 200 it has
-    known longest, and none from the last hour: what has just arrived is there also when the main folder isn't."""
+    known longest, and none from the last hour: what has just arrived is there also when the main folder isn't. Nor any that's
+    being moved, or was when OneNAS was stopped: the biggest folder of all can have another name by now."""
     from . import storage
     rows = conn.execute(f"""SELECT i.path FROM items i WHERE {ON_MAIN} AND (i.added_at IS NULL OR i.added_at < now() - interval '1 hour')
+                              AND NOT EXISTS (SELECT 1 FROM moving m WHERE i.path = m.from_path OR starts_with(i.path, m.from_path || '/'))
                             ORDER BY i.id LIMIT 200""", ([d["name"] for d in storage.configured(conn)],)).fetchall()
     return len(rows) < MAIN_FEW or any(os.path.lexists(os.path.join(config.DATA_ROOT, r["path"])) for r in rows)
 

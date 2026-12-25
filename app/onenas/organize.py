@@ -1180,10 +1180,20 @@ def _one_drive(src: str, dst: str) -> bool:
     return a == b
 
 
+def _main_away(conn, m: dict[str, Any]) -> bool:
+    """Had it to do with the main folder, and isn't that there at all? After a power cut a NAS may have an empty one in its place: an
+    encrypted folder is only opened when somebody has typed its password. What was being moved isn't missing then."""
+    from . import scanner, storage
+    drives = {d["name"] for d in storage.configured(conn)}
+    if all(p.split("/")[0] in drives for p in (m["from_path"], m["to_path"])):
+        return False
+    return drives | scanner.ALWAYS_SKIP >= set(os.listdir(config.DATA_ROOT)) or not scanner.main_there(conn)
+
+
 def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
     """One move that was cut short. Only what's plain from the disk is acted on; no file of yours is removed. What to say of
-    it, "" when nothing had happened. None when it has to wait: it had to do with a drive that's away, and isn't plainly at
-    its new place. (`now`: somebody needs its old place, and it's still there.)"""
+    it, "" when nothing had happened. None when it has to wait: it had to do with a drive that's away, or with the main folder
+    itself, and isn't plainly at its new place. (`now`: somebody needs its old place, and it's still there.)"""
     what, src, dst = m["what"], m["from_path"], m["to_path"]
     names = f"{src} to {dst}"
     if what == "renamed":
@@ -1191,6 +1201,8 @@ def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
         return f"Finished the new name of a private folder: {names}"
     off = {p for p in _places(m) if p.split("/")[0] in away}
     here, there = _ends(m, off)
+    if not here and not there and _main_away(conn, m):
+        return None
     if off and (what in ("original", "unconvert") or not (there or now and here)):
         return None
     for end in (src, dst):
