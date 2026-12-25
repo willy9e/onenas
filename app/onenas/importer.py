@@ -367,6 +367,11 @@ def video_date(path: str) -> float | None:
         return None
 
 
+def _inside(path: str, ext: str) -> float | None:
+    """When a photo or a video was taken, as it says itself."""
+    return video_date(path) if ext.lower() in VIDEO else exif_date(path)
+
+
 # ---------------------------------------------------------------- the job
 def status(conn) -> dict[str, Any] | None:
     try:
@@ -380,12 +385,25 @@ def _save(conn, st: dict[str, Any]) -> None:
     db.set_state(conn, "import_status", json.dumps(st))
 
 
-def _spot(full: str, size: int, h: str, when: float | None, half: bool) -> tuple[str, bool]:
-    """Where a file goes that's bound for `full`: there, or under a numbered name when that's taken ("name (2).jpg",
-    as organize._unique names them). And whether this very file is at one of those already. The list of what's on
-    the NAS only has the files the worker has read, and after a big import that takes it hours. An import started
-    again before then (after Stop, a full disk, or a restart of OneNAS in the middle) brought each of those files a
-    second time.
+def _together(other: str, tmp: str, ext: str, when: float | None) -> bool:
+    """Is a photo or clip on the NAS of the same moment as the one that's being imported (tmp, going by `when`): the other
+    half of its Live Photo? By the dates the two go by, give or take a minute, since Apple's lists have no seconds. Or by
+    what they say themselves: from two parts of an export one half can go by Apple's list and the other by the clock of
+    the phone, and on a journey that's hours away from it. Without a date it's nobody's other half: a picture that was
+    saved from the web has nothing to do with somebody's video of that name."""
+    if when and abs(os.path.getmtime(other) - when) < 64:
+        return True
+    mine = _inside(tmp, ext)
+    its = _inside(other, os.path.splitext(other)[1]) if mine else None
+    return bool(mine and its and abs(mine - its) < 5)
+
+
+def _spot(full: str, tmp: str, size: int, h: str, when: float | None, half: bool) -> tuple[str, bool]:
+    """Where a file (unpacked as tmp) goes that's bound for `full`: there, or under a numbered name when that's taken
+    ("name (2).jpg", as organize._unique names them). And whether this very file is at one of those already. The list of
+    what's on the NAS only has the files the worker has read, and after a big import that takes it hours. An import
+    started again before then (after Stop, a full disk, or a restart of OneNAS in the middle) brought each of those files
+    a second time.
 
     A photo and a clip of one name are one Live Photo to OneNAS. So for either of those (half) a name is taken too when
     another picture's photo or clip has it, one that isn't of the same moment. Two phones have an IMG_7 in one month:
@@ -399,7 +417,7 @@ def _spot(full: str, size: int, h: str, when: float | None, half: bool) -> tuple
         else:
             stem = os.path.splitext(p)[0]
             others = [o for x in (*STILL, *CLIP) for o in (stem + x, stem + x.upper()) if os.path.exists(o)] if half else []
-            if not free and (not when or all(abs(os.path.getmtime(o) - when) < 5 for o in others)):
+            if not free and all(_together(o, tmp, ext, when) for o in others):
                 free = p
             if not others:
                 return free, False
@@ -539,16 +557,17 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         size = os.path.getsize(tmp)
                         h = extract.file_hash(tmp, size)
                         if media and not when and (h not in have or stem in live):
-                            inside = exif_date(tmp) if ext not in VIDEO else None if stem in live else video_date(tmp)
+                            inside = None if stem in live and ext in VIDEO else _inside(tmp, ext)
                             when = inside or (_photo_date(others, posixpath.basename(e.path)) if kind == "icloud" else None)
                             if undated:
                                 dest_rel = _place(e.path, kind, when or e.when)
                         if stem in live and _half(plain, STILL):
                             live[stem] = when or live[stem]
                         dest, known = os.path.join(root, dest_rel), h in have or h in there
-                        if not known:
-                            half = _half(dest_rel, STILL + CLIP)
-                            dest, known = _spot(dest, size, h, when, half)
+                        half = _half(dest_rel, STILL + CLIP)
+                        if not known or half and not when:
+                            dest, here = _spot(dest, tmp, size, h, when, half)
+                            known = known or here
                             if half and not when:        # no moment to tell its other half by: that's the one with its name in the export
                                 beside = given.get(stem, "") + os.path.splitext(dest)[1]
                                 if not known and os.path.dirname(beside) == os.path.dirname(dest) and not os.path.exists(beside):

@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -495,6 +495,61 @@ def test_a_clip_finds_its_photo_in_another_part_by_the_date_in_it(imp, tmp_path)
                     _pack(f"hers/{part(1)}.zip", {f"{part(1)}/IMG_7.JPG": _jpeg(exif=_exif("2019:07:20 09:15:02")) + b"phone 2"}),
                     _pack(f"hers/{part(2)}.zip", {f"{part(2)}/IMG_7.MOV": _video(tmp_path, "7.mov", clock="2019-07-20T09:15:00-0700") + b"2"})])
     assert _whose("Photos/Imported/iCloud/2019/07") == {"IMG_7.JPG": 1, "IMG_7 (2).JPG": 2, "IMG_7 (2).MOV": 2}, st
+
+
+def _listed(at, *names):
+    """Apple's list of when photos were taken: in GMT, and to the minute."""
+    at = at.astimezone(timezone.utc)
+    return "imgName,fileChecksum,favorite,hidden,deleted,originalCreationDate,viewCount,importDate\n" + "".join(
+        f'{name},abc,no,no,no,"{at:%A %B} {at.day},{at:%Y %I:%M %p} GMT",1,\n' for name in names)
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="no ffmpeg here")
+@pytest.mark.parametrize("hours", [0, 6])
+def test_a_live_photo_in_two_parts_stays_together_whatever_each_half_goes_by(imp, tmp_path, hours):
+    """Its photo in one part of an iCloud export and its clip in the next: only one of them goes by the list that's in
+    that part. The other goes by the phone's clock, which is up to a minute later than what the list says, and hours
+    away from it on a journey. The two were taken for strangers, and the clip became "IMG_1 (2).MOV"."""
+    c, exports = imp, []
+    for phone, day in ((1, 10), (2, 20)):                          # and a second phone, with photos of the same names in that month
+        at, part = datetime(2019, 7, day, 9, 15, 42), lambda n: f"iCloud Photos Part {n} of 3"
+        clip = _video(tmp_path, f"{phone}.mov", clock=f"{at - timedelta(seconds=1):%Y-%m-%dT%H:%M:%S}-0500")
+        said = lambda n: _listed(at - timedelta(hours=hours), f"IMG_{n}.JPG")         # the first photo is listed beside it, the second beside its clip, the third in a third part
+        os.makedirs(os.path.join(NAS, "X13", f"phone {phone}"))
+        for n, files in ((1, {f"IMG_{k}.JPG": _jpeg(exif=_exif(f"{at:%Y:%m:%d %H:%M:%S}")) + b"%d%d" % (k, phone) for k in (1, 2, 3)}),
+                         (2, {f"IMG_{k}.MOV": clip + b"%d%d" % (k, phone) for k in (1, 2, 3)}), (3, {})):
+            exports.append(_pack(f"phone {phone}/{part(n)}.zip", {f"{part(n)}/Photos/{name}": body for name, body in {**files, "Photo Details.csv": said(n)}.items()}))
+    st = _run(c, exports)
+    assert (st["state"], st["errors"]) == ("done", []) and _whose("Photos/Imported/iCloud/2019/07") == {
+        f"IMG_{k}{more}{ext}": phone for k in (1, 2, 3) for phone, more in ((1, ""), (2, " (2)")) for ext in (".JPG", ".MOV")}, st
+    before = _tree("Photos")
+    assert _run(c, exports)["imported"] == 0 and _tree("Photos") == before
+
+
+@pytest.mark.parametrize("one, two, want", [
+    (["IMG_12.MP4"], ["IMG_12.JPG"], {"IMG_12.MP4": 1, "IMG_12 (2).JPG": 2}),
+    (["IMG_12.JPG"], ["IMG_12.MP4"], {"IMG_12.JPG": 1, "IMG_12 (2).MP4": 2}),
+    (["IMG_12.MOV"], ["IMG_12.MOV", "IMG_12.JPG"], {"IMG_12.MOV": 1, "IMG_12 (2).JPG": 2, "IMG_12 (2).MOV": 2})])
+def test_what_has_no_date_isnt_put_beside_somebody_elses(imp, one, two, want):
+    """What was saved from a message has no date in it, and all of that goes in the month of the download, from every phone.
+    One's picture came beside the other's video of that name, and OneNAS showed the two as one Live Photo: the video was gone."""
+    c, month, exports = imp, f"Photos/Imported/iCloud/{datetime.now():%Y/%m}", []
+    for phone, names in ((1, one), (2, two)):
+        os.makedirs(os.path.join(NAS, "X13", f"phone {phone}"))
+        exports.append(_pack(f"phone {phone}/iCloud Photos.zip", {f"iCloud Photos/{n}": (_jpeg() if n.endswith("JPG") else b"") + f"{n} of {phone}".encode() for n in names}))
+    st = _run(c, exports)
+    assert (st["state"], st["imported"], st["errors"]) == ("done", len(want), []) and _whose(month) == want, _whose(month)
+    # again, before the worker has read what's there and after, and when the last file of it is missing: each has its own place
+    for read in (False, True):
+        if read:
+            _read()
+        assert _run(c, exports)["imported"] == 0 and _whose(month) == want, _whose(month)
+        os.unlink(os.path.join(NAS, month, list(want)[-1]))
+        if read:
+            from onenas import db
+            with db.connect() as conn:
+                conn.execute("DELETE FROM items WHERE name = %s", (list(want)[-1],))
+        assert _run(c, exports)["imported"] == 1 and _whose(month) == want, (read, _whose(month))
 
 
 def test_unpacked_icloud_exports_are_offered_too(imp):
