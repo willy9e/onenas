@@ -630,6 +630,19 @@ def test_a_photo_thats_given_a_rating_keeps_its_words(cl, monkeypatch):
     assert (before, go()["receipt.jpg"]) == ("ladder 89.00", "ladder 89.00")
 
 
+def test_songs_with_new_tags_dont_hold_up_a_recording(cl, monkeypatch):
+    """Songs aren't put into words. They were passed over twenty at a time, with a minute's rest or two after each lot, and now
+    that a changed file comes by again, so does a whole library when its tags are put in order."""
+    from onenas import db, media_text
+    _looking(monkeypatch)
+    _file("Notes/memo.m4a", b"call the plumber", mtime="2026-02-01T10:00:00+00:00")
+    for i in range(45):
+        _file(f"Music/{i:02d}.mp3", meta='{"Artist": "Band", "Album": "LP"}')
+    with db.connect() as c:
+        assert (media_text.transcribe_next(c), media_text.transcribe_next(c)) == (1, 0)
+    assert _rows("SELECT transcript_state AS s, count(*) AS n FROM items GROUP BY 1 ORDER BY 1") == [{"s": "done", "n": 1}, {"s": "skipped", "n": 45}]
+
+
 def test_what_an_older_version_lost_is_looked_for_once_more(cl, monkeypatch):
     go, then = _looking(monkeypatch), "2026-03-01T10:00:00+00:00"
     _file("Photos/changed.jpg", b"ladder 89.00", photo_text_checked=True, changed_at=then)
