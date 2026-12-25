@@ -12,6 +12,7 @@ import itertools
 import logging
 import os
 import posixpath
+import re
 import subprocess
 import tempfile
 import threading
@@ -44,6 +45,13 @@ def _full(rel):
 
 def _rel(full):
     return os.path.relpath(full, config.DATA_ROOT)
+
+
+def _size(rel):
+    try:
+        return os.path.getsize(_full(rel))
+    except OSError:                 # it isn't there (any more)
+        return None
 
 
 match_owner = organize.match_owner
@@ -155,8 +163,8 @@ def convert_item(conn, item):
         "UPDATE items SET path=%s, name=%s, ext='.pdf', size=%s, mtime=%s, hash=NULL, status='new', "
         "ocr_state='done', ocr_error=NULL, ocr_source=NULL, seen_at=now(), updated_at=now() WHERE id=%s",     # seen_at: or a scan under way forgets it
         (new_rel, os.path.basename(new_rel), st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), item["id"]))
-    conn.execute("INSERT INTO conversions (item_id, path, original) VALUES (%s, %s, %s)",
-                 (item["id"], new_rel, original))
+    conn.execute("INSERT INTO conversions (item_id, path, original, size) VALUES (%s, %s, %s, %s)",
+                 (item["id"], new_rel, original, st.st_size))
     _remember(conn, new_rel, "converted")
     log.info("made searchable: %s", new_rel)
     return True
@@ -173,22 +181,33 @@ def restore(conn, conv_id):
     # The copy may have been filed or renamed since it was made, and another file can have its first name by now: it's
     # where the index has it. One that isn't listed any more isn't looked for, and the original goes where it came from.
     it = conn.execute("SELECT path FROM items WHERE id=%s", (c["item_id"],)).fetchone()
-    at, name = it["path"] if it else c["path"], posixpath.basename(c["original"])
-    if posixpath.basename(at) != posixpath.basename(c["path"]):         # it was given another name, which the original gets now
-        name = os.path.splitext(posixpath.basename(at))[0] + os.path.splitext(name)[1]
-    back = posixpath.join(posixpath.dirname(at), name)
+    at = it["path"] if it else c["path"]
+    stem, ext = os.path.splitext(posixpath.basename(c["original"]))
+    first, now = (os.path.splitext(posixpath.basename(p))[0] for p in (c["path"], at))
+    if now != first or re.fullmatch(re.escape(first) + r" \(\d+\)", stem):
+        stem = now          # the copy was given another name, or the number is from _originals: there was one of its name there
+    back = posixpath.join(posixpath.dirname(at), stem + ext)
     if locked.is_locked(conn, back, storage.offline(conn)):
         raise organize.MoveError("The drive it's on isn't connected right now")
-    if it and os.path.exists(_full(at)):
-        organize.set_aside(conn, at)
-    final = organize._move(c["original"], back)
+    iid, size = c["item_id"], _size(at) if it else None
+    # What's listed there can be another file all the same: somebody took the copy away over the network, and the next
+    # scan got its name before OneNAS had looked again. Or the copy was changed since. Neither has to go for the
+    # original, which gets a place beside it, as a file of its own.
+    if size is not None and c["size"] is not None and size != c["size"]:
+        final = organize._move(c["original"], back)
+        iid = scanner.index_one(conn, final)
+    else:
+        if size is not None:
+            organize.set_aside(conn, at)
+        final = organize._move(c["original"], back)
     st = os.stat(_full(final))
     ext = os.path.splitext(final)[1].lower() or None
     conn.execute(
         "UPDATE items SET path=%s, name=%s, ext=%s, size=%s, mtime=%s, hash=NULL, status='new', ocr_state='skipped', "
         "seen_at=now(), updated_at=now() WHERE id=%s",
-        (final, os.path.basename(final), ext, st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), c["item_id"]))
+        (final, os.path.basename(final), ext, st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), iid))
     conn.execute("UPDATE conversions SET restored_at=now() WHERE id=%s", (conv_id,))
+    _remember(conn, final, "put back")          # in the inbox it would be a new scan, and made searchable again
     return final
 
 
@@ -237,7 +256,8 @@ def process_inbox(conn, limit=5):
             try:
                 new_rel, original = make_searchable(rel)
                 if new_rel:
-                    conn.execute("INSERT INTO conversions (path, original) VALUES (%s, %s)", (new_rel, original))
+                    conn.execute("INSERT INTO conversions (path, original, size) VALUES (%s, %s, %s)",
+                                 (new_rel, original, _size(new_rel)))
                     log.info("inbox: made searchable %s", new_rel)
                     rel, result = new_rel, "converted"
                 else:

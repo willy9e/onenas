@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS conversions (
     at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     restored_at TIMESTAMPTZ
 );
+ALTER TABLE conversions ADD COLUMN IF NOT EXISTS size BIGINT;     -- of the searchable copy, which another file can take the name of later (NULL: from before this was kept)
 
 -- ---- camera RAW files are photos; retry the ones that failed as "documents", once ----
 -- (It used to run on every start, so a RAW file that really can't be read was retried forever.)

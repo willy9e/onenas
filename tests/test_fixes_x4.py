@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import threading
+import time
 import zipfile
 
 import pytest
@@ -369,6 +370,74 @@ def test_the_original_of_a_scan_whose_copy_is_gone_sends_nobody_elses_file_to_th
     r = cl.post(f"/api/conversions/{conv}/restore")
     assert (r.status_code, r.json()["detail"]) == (409, "The drive it's on isn't connected right now")
     assert _names("USB") == [] and _read("_originals/Inbox/lease.jpg") == JPEG and _read("Inbox/lease.pdf") == b"%PDF-1.7 with text"
+
+
+def _scanner(monkeypatch):
+    """A scanner that saves into the inbox, and OneNAS as it makes what comes in there searchable. What saves a scan."""
+    from onenas import config, intake
+    monkeypatch.setattr(config, "INBOX_FOLDER", "Inbox")
+    monkeypatch.setattr(config, "OCR_INBOX", True)
+    monkeypatch.setattr(intake, "pdf_needs_ocr", lambda full: b"with text" not in open(full, "rb").read())
+    monkeypatch.setattr(intake, "_ocrmypdf", lambda src, dst, image=False: _write(os.path.relpath(dst, _root()), b"%PDF-1.7 with text of " + os.path.basename(src).encode()
+                                                                                  + (b"" if image else open(src, "rb").read())))
+
+    def scanned(rel, body):
+        _write(rel, body)
+        os.utime(_full(rel), (time.time() - 120,) * 2)          # it's all there: nothing has come for a while
+    return scanned
+
+
+def test_an_original_thats_put_back_in_the_inbox_stays_as_it_is(cl, monkeypatch):
+    """In the inbox the intake took it for the next scan, and made it searchable again a few seconds after it was put back."""
+    from PIL import Image
+    from onenas import db, intake
+    scanned, photo = _scanner(monkeypatch), io.BytesIO()
+    Image.new("RGB", (40, 40), "white").save(photo, "PNG")
+    scanned("Inbox/lease.pdf", b"%PDF-1.7 a picture of a page")
+    scanned("Inbox/photo.png", photo.getvalue())
+    with db.connect() as c:
+        assert intake.process_inbox(c) == 2 and _names("Inbox") == ["lease.pdf", "photo.pdf"]
+        ids = {r["path"]: r["id"] for r in c.execute("SELECT id, path FROM items")}
+        for name, was in (("lease.pdf", "lease.pdf"), ("photo.pdf", "photo.png")):
+            conv = cl.get(f"/api/items/{ids['Inbox/' + name]}").json()["conversion"]["id"]
+            assert cl.post(f"/api/conversions/{conv}/restore").json() == {"ok": True, "path": f"Inbox/{was}"}
+        assert intake.process_inbox(c) == 0
+        assert _names("Inbox") == ["lease.pdf", "photo.png"] and _read("Inbox/lease.pdf") == b"%PDF-1.7 a picture of a page"
+        # one that's saved there after it, under the same name, is a scan like every other
+        scanned("Inbox/lease.pdf", b"%PDF-1.7 a picture of the next page")
+        assert intake.process_inbox(c) == 1 and _read("Inbox/lease.pdf").startswith(b"%PDF-1.7 with text")
+
+
+def test_the_next_scan_of_the_same_name_isnt_taken_for_the_copy(cl, monkeypatch):
+    """The copy was taken out of the inbox over the network, and the scanner had saved the next scan under its name before
+    OneNAS looked again: for the index that's the same file. "Put the original back" sent the new scan to the Trash."""
+    from onenas import db, intake, scanner
+    scanned = _scanner(monkeypatch)
+    scanned("Inbox/scan.pdf", b"%PDF-1.7 page one")
+    with db.connect() as c:
+        assert intake.process_inbox(c) == 1
+        doc = c.execute("SELECT id FROM items WHERE path = 'Inbox/scan.pdf'").fetchone()["id"]
+        os.rename(_full("Inbox/scan.pdf"), _full("In/Lease.pdf"))
+        scanned("Inbox/scan.pdf", b"%PDF-1.7 page two, with text of the scanner's own")
+        intake.process_inbox(c)
+        scanner.scan(c)
+        assert c.execute("SELECT id FROM items WHERE path = 'Inbox/scan.pdf'").fetchone()["id"] == doc
+        conv = cl.get(f"/api/items/{doc}").json()["conversion"]["id"]
+        assert cl.post(f"/api/conversions/{conv}/restore").json()["path"] == "Inbox/scan (2).pdf"
+        assert _read("Inbox/scan.pdf") == b"%PDF-1.7 page two, with text of the scanner's own" and _read("Inbox/scan (2).pdf") == b"%PDF-1.7 page one"
+        assert not os.path.exists(_full("_to_delete")) and cl.get(f"/api/items/{doc}").json()["path"] == "Inbox/scan.pdf"
+        assert c.execute("SELECT ocr_state FROM items WHERE path = 'Inbox/scan (2).pdf'").fetchone()["ocr_state"] == "skipped"
+        assert intake.process_inbox(c) == 0
+
+        # two that were both made searchable under that name: the page has the last one's original, and no other after it
+        scanned("Inbox/scan.pdf", b"%PDF-1.7 page three")
+        assert intake.process_inbox(c) == 1
+        os.rename(_full("Inbox/scan.pdf"), _full("In/Three.pdf"))
+        scanned("Inbox/scan.pdf", b"%PDF-1.7 page four")
+        assert intake.process_inbox(c) == 1
+        conv = cl.get(f"/api/items/{doc}").json()["conversion"]["id"]
+        assert cl.post(f"/api/conversions/{conv}/restore").json()["path"] == "Inbox/scan.pdf" and _read("Inbox/scan.pdf") == b"%PDF-1.7 page four"
+        assert cl.get(f"/api/items/{doc}").json()["conversion"] is None
 
 
 # ---------------------------------------------------------------- scans

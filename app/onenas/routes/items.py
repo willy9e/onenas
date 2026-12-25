@@ -26,8 +26,9 @@ def item(item_id: int):
             row["copies"] = c.execute(
                 f"SELECT id, path FROM items WHERE hash=%s AND id<>%s {sc}{sensitive.sql()} LIMIT 10",
                 (row["hash"], item_id, *sp)).fetchall()
+        # The newest only: once that one's original is back, one from before is of another scan that had this name
         row["conversion"] = c.execute(
-            "SELECT id, original, at FROM conversions WHERE item_id=%s AND restored_at IS NULL ORDER BY id DESC LIMIT 1",
+            "SELECT id, original, at FROM (SELECT * FROM conversions WHERE item_id=%s ORDER BY id DESC LIMIT 1) newest WHERE restored_at IS NULL",
             (item_id,)).fetchone()
         # Its original is kept under the folder the file was in then, which may be a private one. Only the owner puts it back.
         if row["conversion"] and not accounts.in_view(c, row["conversion"]["original"].removeprefix(intake.ORIGINALS + "/")):
