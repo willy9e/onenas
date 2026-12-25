@@ -1546,6 +1546,7 @@ export interface UploadLink {
   last_used: string | null;
   live: boolean;
   url: string | null;
+  stopped?: string;
 }
 
 export interface PhoneKey {

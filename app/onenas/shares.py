@@ -35,6 +35,21 @@ def _live(conn, token):
     return s if s and accounts.link_stands(conn, s["created_by"], s["path"], "/api/shares") else None
 
 
+def say_stopped(conn, rows, at, making):
+    """In a list of links, why nobody can use one that hasn't ended: its maker couldn't make it today (accounts.link_stands).
+    One from before links went along with an account's new name has the old one still. Which account that was is kept
+    nowhere, so it goes on being refused."""
+    makers = {n: accounts.link_maker(conn, n, making) for n in {r["created_by"] for r in rows if r["live"]}}
+    off = {u["name"]: u["disabled"] for u in conn.execute("SELECT name, disabled FROM users")}
+    for r in rows:
+        name = r["created_by"]
+        if not r["live"] or (makers[name] and accounts.in_scope(r[at], makers[name])):
+            continue
+        r["stopped"] = (f"Nobody can use it while {name}'s account can't open what it points to." if makers[name] else
+                        f"Nobody can use it: no account is called “{name}” any more. Turn it off and make a new one." if name not in off else
+                        f"Nobody can use it while {name}'s account {'is turned off' if off[name] else 'may not make links'}.")
+
+
 # ---------------------------------------------------------------- making and listing links
 @router.post("/api/shares")
 def make(request: Request, body: dict = Body(...)):
@@ -87,9 +102,11 @@ def list_shares(request: Request, path: str = Query("", max_length=4000)):
                             FROM shares WHERE (%s OR created_by = %s) AND (%s = '' OR path = %s)
                             ORDER BY live DESC, created_at DESC LIMIT 500""",
                          (u["role"] == "owner", u["name"], path, path)).fetchall()
+        say_stopped(c, rows, "path", "/api/shares")
     base = _base(request)
     for r in rows:
-        r["url"] = f"{base}/s/{r.pop('token')}" if r["live"] else None
+        token = r.pop("token")
+        r["url"] = f"{base}/s/{token}" if r["live"] and "stopped" not in r else None
     return rows
 
 

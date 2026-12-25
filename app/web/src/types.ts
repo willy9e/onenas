@@ -55,7 +55,7 @@ export interface SettingsState {
 
 
 export interface Account { id: number; name: string; role: "viewer" | "editor"; folders: string[]; disabled: boolean; created_at: ISOTime; last_login: ISOTime | null; signed_in?: number }
-export interface Share { id: number; url: string | null; path: string; is_dir: boolean; note: string; download: boolean; created_at: ISOTime; created_by: string; expires_at: ISOTime | null; revoked_at: ISOTime | null; views: number; last_used: ISOTime | null; live: boolean }
+export interface Share { id: number; url: string | null; path: string; is_dir: boolean; note: string; download: boolean; created_at: ISOTime; created_by: string; expires_at: ISOTime | null; revoked_at: ISOTime | null; views: number; last_used: ISOTime | null; live: boolean; stopped?: string }
 export interface Passkey { id: number; name: string; rp_id: string; created_at: ISOTime; last_used: ISOTime | null }
 export interface Session { id: string; ip: string | null; agent: string | null; created: ISOTime; last_seen: ISOTime; current: boolean; who?: string }
 export interface ActivityRow { id: number; at: ISOTime; kind: string; detail: string; ip: string | null; agent: string | null; who: string }

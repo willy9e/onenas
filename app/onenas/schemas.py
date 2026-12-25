@@ -1517,6 +1517,7 @@ class UploadLink(TypedDict):
     last_used: str | None
     live: bool
     url: str | None
+    stopped: NotRequired[str]       # it hasn't ended, but nobody can use it, and why
 
 
 class PhoneKey(TypedDict):

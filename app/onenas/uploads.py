@@ -74,9 +74,11 @@ def list_links(request: Request):
                                    (revoked_at IS NULL AND expires_at > now()) AS live
                             FROM upload_links WHERE %s OR created_by = %s ORDER BY live DESC, created_at DESC LIMIT 300""",
                          (u["role"] == "owner", u["name"])).fetchall()
+        shares.say_stopped(c, rows, "folder", "/api/upload-links")
     base = shares._base(request)
     for r in rows:
-        r["url"] = f"{base}/u/{r.pop('token')}" if r["live"] else None
+        token = r.pop("token")
+        r["url"] = f"{base}/u/{token}" if r["live"] and "stopped" not in r else None
     return rows
 
 

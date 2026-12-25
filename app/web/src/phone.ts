@@ -11,8 +11,8 @@ export const loadPhones = async () => { ph = await api<Phones>("/api/phone").cat
 
 export function uploadsHTML(): string {
   const live = ups.filter(x => x.live), old = ups.filter(x => !x.live);
-  const row = (x: UploadLink) => `<div class="it"><div class="tn">${icon("upload")}</div><div class="grow"><div class="name">${esc(x.title)}</div><div class="path">into <code>${esc(x.folder)}</code> · ${x.files ? `${x.files} file${x.files === 1 ? "" : "s"}, ${fmtBytes(x.bytes)}, last ${fmtDateTime(x.last_used)}` : "nothing sent yet"} · ${x.live ? "until" : "ended"} ${fmtDate(x.expires_at)}</div></div>
-    ${x.url ? `<button class="sm" data-act="copyText" data-v="${esc(x.url)}">Copy link</button><button class="sm" data-act="ulEnd" data-id="${x.id}">Turn off</button>` : ""}</div>`;
+  const row = (x: UploadLink) => `<div class="it"><div class="tn">${icon("upload")}</div><div class="grow"><div class="name">${esc(x.title)}</div><div class="path">into <code>${esc(x.folder)}</code> · ${x.files ? `${x.files} file${x.files === 1 ? "" : "s"}, ${fmtBytes(x.bytes)}, last ${fmtDateTime(x.last_used)}` : "nothing sent yet"} · ${x.live ? "until" : "ended"} ${fmtDate(x.expires_at)}</div>${x.stopped ? `<div class="err small">${esc(x.stopped)}</div>` : ""}</div>
+    ${x.url ? `<button class="sm" data-act="copyText" data-v="${esc(x.url)}">Copy link</button>` : ""}${x.live ? `<button class="sm" data-act="ulEnd" data-id="${x.id}">Turn off</button>` : ""}</div>`;
   return `<div id="ulbox"><p class="small muted">A link someone without an account can use to put files into one folder: a tenant's move-in photos, a contractor's invoices, papers for a lender. They can add files and nothing else, and can't see what's already there.</p>
     ${live.length ? `<div class="list">${live.map(row).join("")}</div>` : ""}<button class="primary sm" data-act="ulNew" style="margin-top:10px">New upload link</button>
     ${old.length ? `<details style="margin-top:10px"><summary class="small muted">${old.length} ended</summary><div class="list">${old.slice(0, 50).map(row).join("")}</div></details>` : ""}</div>`;

@@ -690,3 +690,89 @@ def test_nor_is_its_neighbour_suggested(cl, away):
         organize.propose(c, it, {"confidence": 0.9, "suggested_folder": "Docs/New", "suggested_name": "", "reason": "It's a bill"})
         assert _suggested() == ["Docs/New/bill.txt"]
 
+
+# ---------------------------------------------------------------- links whose maker isn't known any more
+OLD_NAME = "Nobody can use it: no account is called “Kit” any more. Turn it off and make a new one."
+
+
+@pytest.fixture()
+def kits(cl):
+    """Kit's links into a folder: one to send files with, one to see them. And who signed in as Kit."""
+    from onenas import auth
+    _file("Trip/a.txt")
+    word = "Pa55-word-of-hers"
+    assert cl.post("/api/accounts", json={"name": "Kit", "password": word, "role": "editor"}).status_code == 200
+    auth.reset_limits()
+    kit = _anon()
+    assert kit.post("/api/login", json={"name": "Kit", "password": word}).status_code == 200
+    see = kit.post("/api/shares", json={"path": "Trip"}).json()["url"]
+    return SimpleNamespace(kit=kit, send=_link(kit, "Trip"), see=see[see.index("/s/"):], id=cl.get("/api/accounts").json()[0]["id"])
+
+
+LISTS = ("/api/upload-links", "/api/shares")
+
+
+def _said(who):
+    """What the two lists of links say of each link: whether it's live, and why nobody can use it all the same. Its address
+    is there to copy for as long as it works, and no longer."""
+    lists = [who.get(at).json() for at in LISTS]
+    assert not [x for rows in lists for x in rows if "token" in x or bool(x["url"]) != (x["live"] and "stopped" not in x)]
+    return [[(x["live"], x.get("stopped")) for x in rows] for rows in lists]
+
+
+def _work(links):
+    """Whether they do: the page to send files with, a file sent, and the page that shows some."""
+    return [_anon().get(links.send.removesuffix("/file")).status_code, _anon().put(links.send, params={"name": "b.txt"}, content=b"b").status_code,
+            _anon().get(links.see).status_code]
+
+
+def test_the_lists_say_when_nobody_knows_any_more_who_made_a_link(cl, kits):
+    """A link knows its maker by the name. Before links went along with an account's new name, it was left with the old one: it's
+    refused, and rightly, as nobody knows whose it was. But the lists went on calling it live, with its address to copy."""
+    assert _work(kits) == [200, 200, 200] and _said(cl) == _said(kits.kit) == [[(True, None)]] * 2
+    _rows("UPDATE users SET name = 'Kitty' RETURNING 1")        # the way an older OneNAS did it: the links stayed behind
+    owners = _link(cl, "Trip")                  # has nothing to do with it
+    assert _work(kits) == [404] * 3 and _said(cl) == [[(True, None), (True, OLD_NAME)], [(True, OLD_NAME)]]
+    assert _anon().put(owners, params={"name": "c.txt"}, content=b"c").status_code == 200
+    for at in LISTS:                            # as it says: it can be turned off, and nothing is said of it then
+        assert cl.post(f"{at}/{cl.get(at).json()[-1]['id']}/end").status_code == 200
+    assert _said(cl) == [[(True, None), (False, None)], [(False, None)]]
+
+
+def test_and_while_its_maker_may_not_make_one(cl, kits):
+    """That's so for a while, and it works again after it."""
+    change = lambda **to: cl.put(f"/api/accounts/{kits.id}", json=to).status_code
+    for to, back, why in (({"disabled": True}, {"disabled": False}, "is turned off"), ({"role": "viewer"}, {"role": "editor"}, "may not make links"),
+                          ({"folders": ["Trip"]}, {"folders": []}, "may not make links")):
+        assert change(**to) == 200 and _work(kits) == [404] * 3 and _said(cl) == [[(True, f"Nobody can use it while Kit's account {why}.")]] * 2
+        assert change(**back) == 200 and _work(kits) == [200] * 3 and _said(cl) == [[(True, None)]] * 2
+
+
+def test_and_when_what_it_points_to_isnt_shared_with_its_maker_any_more(cl, kits):
+    """The third thing a link stops by without having ended."""
+    _file("Users/Ann/Trip/a.txt")
+    _rows("INSERT INTO folder_shares (path, user_id, from_who) VALUES ('Users/Ann/Trip', %s, 'owner') RETURNING 1", kits.id)
+    assert cl.post("/api/accounts", json={"name": "Ann", "password": "An0ther-word-of-his", "role": "viewer"}).status_code == 200
+    into = _link(kits.kit, "Users/Ann/Trip")
+    send = lambda: _anon().put(into, params={"name": "b.txt"}, content=b"b").status_code
+    assert send() == 200 and _said(cl) == [[(True, None)] * 2, [(True, None)]]
+    _rows("DELETE FROM folder_shares RETURNING 1")
+    assert send() == 409 and _said(cl) == [[(True, "Nobody can use it while Kit's account can't open what it points to."), (True, None)], [(True, None)]]
+
+
+@pytest.mark.parametrize("renamed", [False, True], ids=["a new account", "one that gets another name"])
+def test_links_left_under_a_name_arent_whose_it_is_next(cl, kits, renamed):
+    """They're somebody else's. They would have worked again, for whatever is in the next one's folders by those names."""
+    from onenas import auth
+    word = "An0ther-word-of-his"
+    _rows("UPDATE users SET name = 'Kitty' RETURNING 1")
+    assert _work(kits) == [404] * 3
+    uid = cl.post("/api/accounts", json={"name": "Bob" if renamed else "Kit", "password": word, "role": "editor"}).json()["id"]
+    auth.reset_limits()
+    him = _anon()
+    assert him.post("/api/login", json={"name": "Bob" if renamed else "Kit", "password": word}).status_code == 200
+    his = _link(him, "Trip")
+    if renamed:
+        assert cl.put(f"/api/accounts/{uid}", json={"name": "Kit"}).status_code == 200
+    assert _work(kits) == [404] * 3 and _said(cl) == _said(him) == [[(True, None), (False, None)], [(False, None)]]
+    assert _anon().put(his, params={"name": "c.txt"}, content=b"c").status_code == 200

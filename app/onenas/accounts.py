@@ -142,6 +142,14 @@ def _home_free(conn, name: str, but: int | None = None) -> None:
         raise HTTPException(409, f"That name would share its private folder ({config.HOMES_FOLDER}/{home_name(same[0])}) with the account {same[0]}. Pick another name.")
 
 
+def _end_old_links(conn, name: str) -> None:
+    """For an account that's about to get this name: a link knows its maker by the name, and didn't always go along with a new
+    one. What was left under this one is refused while no account has it (shares.say_stopped), and isn't this account's either."""
+    for t in ("shares", "upload_links"):
+        conn.execute(f"""UPDATE {t} SET revoked_at = now() WHERE created_by = %s AND revoked_at IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM users WHERE name = created_by)""", (name,))
+
+
 def _one_folder(a: str, b: str) -> bool:
     """Are these two the same folder on this disk? One that doesn't tell Ann from ann says so here; to most
     they are two, however alike the names are."""
@@ -508,6 +516,7 @@ def add_account(request: Request, body: dict = Body(...)):
         if c.execute("SELECT count(*) AS n FROM users").fetchone()["n"] >= 50:
             raise HTTPException(400, "That's the most accounts OneNAS keeps (50)")
         _home_free(c, v["name"])
+        _end_old_links(c, v["name"])
         try:
             r = c.execute(f"INSERT INTO users (name, role, folders, pw_hash) VALUES (%s, %s, %s, %s) RETURNING {COLS}",
                           (v["name"], v["role"], v["folders"], v["pw_hash"])).fetchone()
@@ -542,6 +551,7 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
                 raise HTTPException(409, str(e)) from None
         if old and "name" in v and v["name"] != old["name"]:      # the form sends the name with every change: only a new one is looked at
             _home_free(c, v["name"], uid)
+            _end_old_links(c, v["name"])
         sets = ", ".join(f"{k} = %s" for k in v)
         # The forms send what the account can do and its folders with every Save, so being sent isn't
         # being changed: a new name alone, or nothing new at all, leaves the person signed in.
