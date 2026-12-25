@@ -213,6 +213,11 @@ def _rescan(conn):
     db.set_state(conn, "scan_requested", "1")
 
 
+def _listed(conn, rel: str) -> bool:
+    """Whether the index has something at this place, or in it."""
+    return bool(conn.execute("SELECT 1 FROM items WHERE path = %s OR path LIKE %s LIMIT 1", organize._at_or_in(rel)).fetchone())
+
+
 def _scans_keep(conn, rel: str) -> bool:
     """Whether scans keep a file at this path in the index. One they leave out by its name (.DS_Store, ._x)
     or by a folder above it (one called docker or @eaDir, the folders left out in Settings) mustn't be put
@@ -322,6 +327,7 @@ def move(request: Request, body: dict = Body(...)):
     ids = _ids(body, "item_ids")
     folders = [str(f) for f in (body.get("folders") or [])][:200]
     done, missing, errors = 0, 0, []
+    gone: list[str] = []
     with db.connect() as c:
         _guard(c, to)
         if not os.path.isdir(to_full):
@@ -342,13 +348,17 @@ def move(request: Request, body: dict = Body(...)):
                 organize.move(c, rel, posixpath.join(to, posixpath.basename(rel)), item_id=i)
                 done += 1
             except (HTTPException, organize.MoveError, OSError) as e:
+                if isinstance(e, organize.Gone):
+                    gone.append(it["path"])
                 errors.append(f"{it['path']}: {getattr(e, 'detail', e)}")
         for f in folders:
             try:
                 rel, full = _abs(f)
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
-                    missing += bool(rel)                    # the top of the NAS is there, and stays
+                    if rel:                                 # the top of the NAS is there, and stays
+                        missing += 1
+                        gone.append(rel)
                     continue
                 _whole(c, rel)
                 if to == rel or to.startswith(rel + "/"):
@@ -364,7 +374,8 @@ def move(request: Request, body: dict = Body(...)):
                 missing += 1
             except (HTTPException, organize.MoveError, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
-        if done:
+        # What isn't there but still listed was renamed or deleted over the network: Browse shows it until the next scan
+        if done or any(_listed(c, rel) for rel in gone):
             _rescan(c)
     if done:
         activity.log("move", f"Moved {done} item{'s' if done != 1 else ''} to {to or 'the top'}", request)

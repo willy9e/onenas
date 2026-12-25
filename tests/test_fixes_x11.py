@@ -353,6 +353,24 @@ def test_a_move_that_moved_nothing_has_nothing_looked_through_again(cl):
     assert move(item_ids=[i], to="Else") == (1, "1") and move(folders=["Docs/Sub"], to="Else") == (1, "1")
 
 
+def test_what_a_move_finds_gone_is_looked_for_though_nothing_was_moved(cl):
+    """Renamed over the network since the last look through the NAS: it's said not to be there any more, and Browse would go
+    on showing it until the next one, up to an hour later. One that has another name in OneNAS too is no reason to look."""
+    from onenas import db
+    a, b, c = _file("Docs/a.txt"), _file("Docs/b.txt"), _file("Docs/Sub/c.txt")
+    _file("Docs/Old/d.txt")
+    _folder("Else")
+    assert cl.post("/api/fs/rename", json={"path": "Docs/Old", "name": "New"}).status_code == 200
+    os.rename(_full("Docs/a.txt"), _full("Docs/z.txt"))
+    os.rename(_full("Docs/Sub"), _full("Docs/Sub 2"))
+    for asked, look in (({"item_ids": [a]}, "1"), ({"item_ids": [c]}, "1"), ({"folders": ["Docs/Sub"]}, "1"),
+                        ({"item_ids": [b], "folders": ["Docs/Old"]}, "0")):
+        with db.connect() as conn:
+            db.set_state(conn, "scan_requested", "0")
+        assert cl.post("/api/fs/move", json={"to": "Docs" if b in asked.get("item_ids", ()) else "Else", **asked}).json()["moved"] == 0
+        assert _rows("SELECT value FROM state WHERE key = 'scan_requested'") == [{"value": look}], asked
+
+
 def test_a_folder_that_isnt_there_any_more_is_said_to_be_gone(cl, monkeypatch):
     """Renamed, or put in the Trash, a moment ago on another device. The answer was the same as for a folder that's in its
     place already, and that's what the page said it was."""
