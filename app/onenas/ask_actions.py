@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import accounts, activity, config, db, files, organize, scanner, sensitive
+from . import accounts, activity, config, db, files, locked, organize, scanner, sensitive
 
 router = APIRouter()
 LIMIT = 2000
@@ -240,9 +240,11 @@ def _target(c, kind: str, target: str, whole: str = "") -> str:
         folder = organize.safe_rel(target.strip().strip("/"))
         if not folder:
             raise HTTPException(400, f"“{target}” isn't a folder OneNAS can use")
-        # "To My Documents", "to The Beatles": the folder called so when there is one. "To my Taxes" is Taxes when there isn't
+        # "To My Documents", "to The Beatles": the folder called so when there is one. "To my Taxes" is Taxes when there isn't.
+        # A locked one is there for the owner only: to another account "the Vault" is Vault, though The Vault is there too
         named = organize.safe_rel(whole.strip().strip("/")) if whole else None
-        if named and os.path.isdir(os.path.join(config.DATA_ROOT, _there(named).split("/")[0])):
+        top = _there(named).split("/")[0] if named else ""
+        if named and os.path.isdir(os.path.join(config.DATA_ROOT, top)) and (accounts.is_owner() or not locked.is_locked(c, top)):
             folder = named
         folder = _there(folder)
         if not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):

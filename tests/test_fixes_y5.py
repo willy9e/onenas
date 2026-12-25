@@ -537,6 +537,18 @@ def _refused(c, text):
     return r.json()["detail"]
 
 
+def _account(cl, name, role="editor"):
+    """Somebody else's account on this NAS, signed in."""
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    word = "Another-Strong-Pass-88"
+    _ok(cl.post("/api/accounts", json={"name": name, "password": word, "role": role}))
+    auth.reset_limits()
+    t = TestClient(api.app)
+    _ok(t.post("/api/login", json={"name": name, "password": word}))
+    return t
+
+
 def test_a_folder_called_my_documents_is_meant_by_its_whole_name(ai):
     """ "Move the Duke bills to My Documents": the My was taken for a word of the sentence. Ask said that there was no
     folder called Documents, or offered to put the bills into Documents where there was such a folder as well."""
@@ -562,11 +574,14 @@ def test_a_folder_called_my_documents_is_meant_by_its_whole_name(ai):
     _dirs("Vault")
     assert _ok(ai.post("/api/locked", json={"path": "The Vault"}))["folders"] == ["The Vault"]
     assert "locked folder" in _refused(ai, "move the Duke bills to The Vault") and _plan(ai, "move the Duke bills to Vault")["target"] == "Vault"
+    # to another account, which isn't shown a locked folder, it isn't there
+    ann = _account(ai, "Ann")
+    for said, there in (("to the Vault", "Vault"), ("to Vault", "Vault"), ("to My Documents", "My Documents")):
+        assert _plan(ann, f"move the Duke bills {said}")["target"] == there, said
     # and the files go where the list said
     done = _ok(ai.post("/api/ask/apply", json={"text": "move the Duke bills to My Documents", "ids": [bill]}))
     assert done["message"] == "Moved 1 file into My Documents" and _rows("SELECT path FROM items WHERE id = %s", bill) == [{"path": "My Documents/duke.pdf"}]
     assert _tree("My Documents") == ["duke.pdf"] and _tree("Documents") == []
-
 
 
 # ---------------------------------------------------------------- the document editor
