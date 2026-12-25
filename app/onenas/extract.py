@@ -233,7 +233,11 @@ def _save(conn, row, out):
     sets += ["text_content = CASE WHEN pdf_lock = 'open' AND %s::text IS NOT NULL AND hash = %s THEN text_content ELSE %s END",
              "pdf_lock = CASE WHEN %s::text IS NOT NULL AND pdf_lock IS NOT NULL AND hash = %s THEN pdf_lock ELSE %s::text END"]
     params += [out["pdf_lock"], out["digest"], out["text"], out["pdf_lock"], out["digest"], out["pdf_lock"]]
-    sets += ["hash=%s", "meta=%s", "mime=%s", "status=%s", "error=NULL", "updated_at=now()"]
+    # What's looked for in a file only after this went with the old text, or was found in it, and is looked for again: the
+    # words in a photo (photo_text), what's said in a recording (media_text), what the AI sees in a scan (reading), the
+    # date something expires (expiry)
+    sets += ["hash=%s", "meta=%s", "mime=%s", "status=%s", "error=NULL", "updated_at=now()",
+             "photo_text_checked=false", "transcript_state=NULL", "ocr_source=NULL", "expiry_checked=false"]
     params += [out["digest"], json.dumps(out["meta"], default=str), out["mime"],
                "done" if out["done"] else "extracted"]
     conn.execute(f"UPDATE items SET {', '.join(sets)} WHERE id=%s", [*params, row["id"]])
@@ -305,9 +309,28 @@ def after_a_stop(conn) -> None:
         db.set_state(conn, "reading_now", "[]")
 
 
+def _look_again(conn) -> None:
+    """Once: files that changed since they were first seen. The words in a photo, a recording's transcript and the like used
+    to be looked for only once, so a file that was read again lost them for good. (Since then _save sees to it.) Only what
+    isn't there is looked for, and no date in a file whose details were changed by hand: it may have been taken away.
+    Nothing on a locked drive: the AI isn't to see that (scanner.note_locked_roads)."""
+    from . import db, scanner
+    if not db.get_state(conn, "text_follows_edits"):
+        changed = "changed_at IS NOT NULL" + scanner.unlocked_sql("path")
+        conn.execute(f"""UPDATE items SET photo_text_checked = false, expiry_checked = expiry_checked AND locked,
+                            transcript_state = CASE WHEN transcript_state = 'done' AND coalesce(text_content, '') NOT LIKE '%Transcript:%'
+                                                    THEN NULL ELSE transcript_state END
+                         WHERE {changed} AND (photo_text_checked OR expiry_checked OR transcript_state = 'done')""")
+        # Scans the AI had read. What only the rules have read it takes when nothing new is waiting for it
+        conn.execute(f"""UPDATE items SET ocr_source = NULL, read_by = 'rules'
+                         WHERE {changed} AND ocr_source = 'vision' AND length(coalesce(text_content, '')) < 80""")
+        db.set_state(conn, "text_follows_edits", "1")
+
+
 def process_batch(conn, limit=None):
     """Extract a batch of files, EXTRACT_WORKERS at a time. Database writes stay on this thread."""
     from . import db
+    _look_again(conn)
     workers = config.EXTRACT_WORKERS
     if _waiting and tika_up():
         _waiting.clear()

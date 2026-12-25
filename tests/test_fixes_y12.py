@@ -566,6 +566,83 @@ def test_faces_named_by_hand_stay_while_the_picture_cant_be_looked_at(cl, monkey
     assert [(f["id"], f["who"], f["manual"]) for f in _faces_of("p.jpg")] == [(face["id"], "Anna", True)]
 
 
+def _looking(monkeypatch):
+    """Does all there is to do with new files: they're read, and then it's looked for what isn't found right away: the words in
+    photos, what's said in recordings, what the AI sees in a scan, the date something expires. Here a file says what's in it.
+    Tells what's known of each file by then: its date, or else its words."""
+    from types import SimpleNamespace
+
+    from onenas import config, db, expiry, extract, facts, media_text, photo_text, reading
+
+    def inside(path, *_):
+        return open(path, encoding="utf-8").read()
+    monkeypatch.setattr(extract, "tika", lambda path, ocr=True: (inside(path) if path.endswith("card.pdf") else None, {}, None))
+    monkeypatch.setattr(photo_text, "read", inside)
+    monkeypatch.setattr(media_text, "transcribe_file", inside)
+    monkeypatch.setattr(config, "TRANSCRIBE_URL", "http://127.0.0.1:9/v1")          # never asked: see the line above
+    eyes = SimpleNamespace(vision_read=inside, classify=lambda item, folders: facts.read(item, {}), can_embed=lambda: False)
+    monkeypatch.setattr(reading, "ai", lambda: eyes)
+
+    def go():
+        with db.connect() as c:
+            while (extract.process_batch(c) or reading.process_batch(c, []) or photo_text.next_batch(c)
+                   or media_text.transcribe_next(c) or expiry.backfill(c)):
+                pass
+            return {r["name"]: str(r["expires"] or r["text_content"] or "").strip() for r in c.execute("SELECT name, expires, text_content FROM items")}
+    return go
+
+
+CARD = "Member of the garden club in town, with the whole family. Expires 03/14/2029"
+
+
+@pytest.mark.parametrize("rel,first,later,found", [
+    ("Photos/receipt.jpg", "ladder 89.00", "ladder 89.00, paint 12.00", "ladder 89.00, paint 12.00"),
+    ("Notes/memo.m4a", "call the plumber", "call the plumber back", "Transcript:\ncall the plumber back"),
+    ("Scans/letter.pdf", "The party is on Saturday", "The party is on Sunday", "The party is on Sunday"),
+    ("Docs/card.pdf", CARD, CARD + " (paid)", "2029-03-14"),
+], ids=["photo", "recording", "scan", "card"])
+def test_what_was_found_in_a_file_later_is_looked_for_again_when_it_changed(cl, monkeypatch, rel, first, later, found):
+    """It was looked for once, and went when the file was read again: a photo that was cropped or tagged lost its words, a
+    recording its transcript, a scan what the AI had read in it, and a card the date it expires, with its reminder."""
+    go, name = _looking(monkeypatch), rel.split("/")[-1]
+    _write(rel, first.encode())
+    _scan()
+    before = go()[name]
+    _saved_over(rel, later.encode())
+    _scan()
+    assert (before, go()[name]) == (found.replace(later, first), found)
+
+
+def test_a_photo_thats_given_a_rating_keeps_its_words(cl, monkeypatch):
+    """A rating or keywords in a file beside the photo have the photo read again as well."""
+    go = _looking(monkeypatch)
+    _write("Photos/receipt.jpg", b"ladder 89.00")
+    _scan()
+    before = go()["receipt.jpg"]
+    _write("Photos/receipt.xmp", b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>")
+    _scan()
+    assert (before, go()["receipt.jpg"]) == ("ladder 89.00", "ladder 89.00")
+
+
+def test_what_an_older_version_lost_is_looked_for_once_more(cl, monkeypatch):
+    go, then = _looking(monkeypatch), "2026-03-01T10:00:00+00:00"
+    _file("Photos/changed.jpg", b"ladder 89.00", photo_text_checked=True, changed_at=then)
+    _file("Photos/same.jpg", b"paint 12.00", photo_text_checked=True)
+    _file("Notes/changed.m4a", b"call the plumber", transcript_state="done", changed_at=then)
+    _file("Notes/written down.m4a", b"call the plumber", transcript_state="done", changed_at=then, text_content="Transcript:\nas it was")
+    _file("Scans/changed.pdf", b"The party is on Sunday", ocr_source="vision", read_by="ai", changed_at=then)
+    _file("Scans/waiting.pdf", b"The party is on Monday", ocr_source="vision", read_by="ai", changed_at=then, status="extracted")
+    _file("Scans/same.pdf", b"The party is on Sunday", ocr_source="vision", read_by="ai")
+    _file("Docs/card.pdf", read_by="ai", expiry_checked=True, changed_at=then, text_content=CARD)
+    _file("Docs/date taken away by hand.pdf", read_by="ai", expiry_checked=True, changed_at=then, text_content=CARD, locked=True)
+    lost = {"changed.jpg": "ladder 89.00", "changed.m4a": "Transcript:\ncall the plumber", "changed.pdf": "The party is on Sunday",
+            "waiting.pdf": "The party is on Monday", "card.pdf": "2029-03-14"}
+    kept = {"same.jpg": "", "written down.m4a": "Transcript:\nas it was", "same.pdf": "", "date taken away by hand.pdf": CARD}
+    assert go() == lost | kept
+    _rows("UPDATE items SET text_content = NULL, expires = NULL RETURNING id")
+    assert set(go().values()) == {""}           # only once
+
+
 # ---------------------------------------------------------------- a folder locked while a scan runs
 def _vault(n=1):
     for i in range(n):
