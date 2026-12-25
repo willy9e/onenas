@@ -118,9 +118,56 @@ def transcribe_next(conn):
 
 # ---------------------------------------------------------------- photo descriptions
 def captions_left(conn) -> int | None:
-    """How many of Immich's photos have no description yet, for Tasks. None: not known (see captions_next)."""
+    """How many of Immich's photos have no description yet, for Tasks. None: not known (see captions_next). Those that
+    were set aside for a day are among them: they aren't described, and they aren't forgotten."""
+    new = _new_left(conn)
+    return None if new is None else new + captions_aside(conn)
+
+
+def captions_aside(conn) -> int:
+    """How many of them couldn't be described when it was their turn, and wait for their next try (for Tasks)."""
+    return conn.execute("SELECT count(*) AS n FROM photo_captions_aside").fetchone()["n"]
+
+
+def _new_left(conn) -> int | None:
+    """How many of them haven't had their turn yet, as captions_next last counted them."""
     left = db.get_state(conn, "captions_left") or ""
     return int(left) if left.isdigit() else None
+
+
+def _describe(a_i, asset_id) -> str | None:
+    """A photo's description. "" when there's none to be had of this photo now: Immich has no preview of it (it said
+    so, having listed the photo a moment ago), or the AI has no words for it. None when Immich or the AI doesn't
+    answer: then there's no more of them for now."""
+    try:
+        data, _ = immich.thumbnail_sized(asset_id, "preview")
+    except requests.HTTPError as e:
+        log.info("captions: no preview of %s (%s)", asset_id, e)
+        return ""
+    except requests.RequestException as e:
+        log.info("captions: %s", e)
+        return None
+    try:
+        return a_i.caption(data)
+    except requests.RequestException as e:
+        log.info("captions: %s", e)
+        return None
+
+
+def _gone(asset_id) -> bool:
+    """Is a photo that couldn't be described again not in Immich any more? (Deleted there since it was set aside.)"""
+    try:
+        immich.asset(asset_id)
+    except requests.HTTPError:
+        return True
+    except requests.RequestException:
+        pass
+    return False
+
+
+def _keep(conn, a, cap) -> None:
+    conn.execute("INSERT INTO photo_captions (asset_id, caption, type, taken) VALUES (%s, %s, %s, %s) "
+                 "ON CONFLICT (asset_id) DO UPDATE SET caption=EXCLUDED.caption, at=now()", (a["id"], cap, a.get("type"), a.get("taken")))
 
 
 def captions_next(conn, batch=4):
@@ -129,14 +176,17 @@ def captions_next(conn, batch=4):
     How many are left is kept for Tasks (captions_left). Immich's list doesn't say how many photos there are, so that's known when
     it comes to the last page and none are left before it. New photos come on the first page. If they're more than fit on it, some
     may be on pages it has been through already ("behind"), and it takes another round to know. So it does when it finds one where
-    none were left: somebody put old photos in, and they go in between the others."""
+    none were left: somebody put old photos in, and they go in between the others.
+
+    A photo that can't be described (_describe) is set aside for a day and has had its turn, like one that was: at such a photo
+    the turn ended, every time, and no photo after it was ever described."""
     if not (config.PHOTO_CAPTIONS and immich.enabled()) or (a_i := reading.ai()) is None:
         return 0
     page = int(db.get_state(conn, "captions_page") or 1)
     clean = float(db.get_state(conn, "captions_clean") or 0)       # the time of the latest description when the first page had none left
-    before = captions_left(conn)
+    before = _new_left(conn)
     known, behind = before is not None, db.get_state(conn, "captions_left") == "behind"
-    done = left = 0
+    done = tried = left = 0                              # tried: described, or set aside
     pages = [1, page] if page > 1 else [1]               # always look at the newest first
     for pg in pages:
         try:
@@ -145,9 +195,12 @@ def captions_next(conn, batch=4):
             log.info("captions: couldn't list photos (%s)", e)
             if known:
                 return done                              # the number from before stands
+            batch = tried
             break
         ids = [a["id"] for a in res["items"]]
-        have = {r["asset_id"]: r["at"].timestamp() for r in conn.execute("SELECT asset_id, at FROM photo_captions WHERE asset_id = ANY(%s)", (ids,))}
+        have = {r["asset_id"]: r["at"].timestamp() for r in conn.execute(
+            """SELECT asset_id, at FROM photo_captions WHERE asset_id = ANY(%s)
+               UNION ALL SELECT asset_id, at FROM photo_captions_aside WHERE asset_id = ANY(%s)""", (ids, ids))}
         todo = [a for a in res["items"] if a["id"] not in have]
         left += len(todo)
         if known and pg > 1 and todo and (res["next"] or not before):              # none were left here: there may be more on any page
@@ -156,21 +209,20 @@ def captions_next(conn, batch=4):
             known, behind = False, behind or pg < page
         elif pg == page and not res["next"] and not behind:
             known = True
-        for a in todo[: batch - done]:
-            try:
-                data, _ = immich.thumbnail_sized(a["id"], "preview")
-                cap = a_i.caption(data)
-            except requests.RequestException as e:
-                log.info("captions: %s", e)
-                batch = done                             # no more of them for now
+        for a in todo[: batch - tried]:
+            cap = _describe(a_i, a["id"])
+            if cap is None:
+                batch = tried                            # no more of them for now
                 break
+            tried += 1
             if cap:
-                conn.execute("INSERT INTO photo_captions (asset_id, caption, type, taken) VALUES (%s, %s, %s, %s) "
-                             "ON CONFLICT (asset_id) DO UPDATE SET caption=EXCLUDED.caption, at=now()",
-                             (a["id"], cap, a.get("type"), a.get("taken")))
+                _keep(conn, a, cap)
                 done += 1
-        if pg == 1 and done == len(todo) and (done or not clean):
-            latest = conn.execute("SELECT max(at) AS at FROM photo_captions").fetchone()["at"]
+            else:
+                conn.execute("INSERT INTO photo_captions_aside (asset_id, type, taken) VALUES (%s, %s, %s) ON CONFLICT (asset_id) DO NOTHING",
+                             (a["id"], a.get("type"), a.get("taken")))
+        if pg == 1 and tried == len(todo) and (tried or not clean):
+            latest = conn.execute("SELECT max(at) AS at FROM (SELECT at FROM photo_captions UNION ALL SELECT at FROM photo_captions_aside) x").fetchone()["at"]
             db.set_state(conn, "captions_clean", str(latest.timestamp()) if latest else "")
         if pg == page and not todo:
             page = res["next"] or 1                      # this page is finished: move on
@@ -178,7 +230,20 @@ def captions_next(conn, batch=4):
             behind = behind and page > 1
             if before != 0 and page > 1 and len(pages) < 20:       # at once, a few pages at most. With none left there's no hurry
                 pages.append(page)
-    db.set_state(conn, "captions_left", str(left - done) if known else "behind" if behind else "")
+    db.set_state(conn, "captions_left", str(left - tried) if known else "behind" if behind else "")
+    # With what this turn has left, those that were set aside a day ago have another try: the new ones come first
+    for r in conn.execute("SELECT asset_id AS id, type, taken FROM photo_captions_aside WHERE tried < now() - interval '1 day' ORDER BY tried LIMIT %s",
+                          (max(0, batch - tried),)).fetchall():
+        cap = _describe(a_i, r["id"])
+        if cap is None:
+            break
+        if cap:
+            _keep(conn, r, cap)
+            done += 1
+        if cap or _gone(r["id"]):
+            conn.execute("DELETE FROM photo_captions_aside WHERE asset_id = %s", (r["id"],))
+        else:
+            conn.execute("UPDATE photo_captions_aside SET tried = now() WHERE asset_id = %s", (r["id"],))
     return done
 
 

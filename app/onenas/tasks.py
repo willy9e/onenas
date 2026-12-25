@@ -562,7 +562,7 @@ def now():
 def all_tasks():
     """The Tasks page: everything running, waiting (and why), and finished lately."""
     _owner()
-    from . import backups, background, importer, offsite, offsite_files
+    from . import backups, background, importer, media_text, offsite, offsite_files
     with db.connect() as c:
         procs = _processes(c)
         jobs = {j["key"]: j for j in _jobs(c, procs)}
@@ -571,6 +571,8 @@ def all_tasks():
         if _captions_on() and "captions" not in left:            # not known, which isn't none: say what is
             n = c.execute("SELECT count(*) AS n FROM photo_captions").fetchone()["n"]
             so_far = f"{n:,} photo{'' if n == 1 else 's'} described so far; how many are left isn't known yet"
+        elif _captions_on() and (n := media_text.captions_aside(c)):       # those don't wait for their turn: they've had it
+            so_far = f"{n:,} couldn't be described and {'is' if n == 1 else 'are'} tried again a day later"
         ai_down = db.get_state(c, "ai_ok") == "0" and "ai" in addons.installed(c)      # without the add-on, OneNAS reads files itself
         ctl = {**CONTROL, **_json(db.get_state(c, "task_control"))}
         from . import changes
