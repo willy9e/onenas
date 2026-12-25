@@ -197,6 +197,16 @@ struct PdfFormView: View {
                     withAnimation(.snappy) { scroll.scrollTo(page, anchor: .top) }
                 }
             }
+            .onChange(of: focus) { _, name in
+                guard let name, listed else { return }
+                Task {
+                    // The person's details come up at the foot with it, and with a keyboard of its own (a Mac's, or one
+                    // over Bluetooth) nothing else moves: the box would stay behind them
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard focus == name else { return }
+                    withAnimation(.snappy) { scroll.scrollTo(PdfTools.FormRow.Box(name: name)) }
+                }
+            }
             .onChange(of: goOn) { _, name in
                 guard let name else { return }
                 goOn = nil
@@ -735,6 +745,9 @@ extension PdfTools {
 
         private var isFocused: Bool { focus.wrappedValue == field.name }
 
+        /// What a list scrolls to for the box itself, without the words above it.
+        struct Box: Hashable { var name: String }
+
         private var typed: some View {
             HStack(spacing: 4) {
                 TextField(field.label, text: $value, prompt: Text(verbatim: ""), axis: field.multiline ? .vertical : .horizontal)
@@ -771,6 +784,7 @@ extension PdfTools {
             }
             .padding(.vertical, field.multiline ? 10 : 0)
             .typingWell(on: isFocused) { focus.wrappedValue = field.name }
+            .id(Box(name: field.name))
         }
 
         private var keys: UIKeyboardType {

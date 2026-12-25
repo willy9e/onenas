@@ -267,7 +267,7 @@ struct StatusView: View {
 
     /// When it was found, how big it is, and whether there's a good copy of it.
     nonisolated static func about(_ issue: IntegrityIssue) -> String {
-        [issue.foundAt.flatMap { Words.day($0) }.map { "Found \($0)" }, Words.size(issue.size), issue.isUnreadable ? "can't be read" : nil,
+        [Upkeep.day(issue.foundAt).map { "Found \($0)" }, Words.size(issue.size), issue.isUnreadable ? "can't be read" : nil,
          issue.hasGoodCopy ? "OneNAS has a good copy" : "no copy kept: restore it from your backup"]
             .compactMap { $0 }.joined(separator: " · ")
     }

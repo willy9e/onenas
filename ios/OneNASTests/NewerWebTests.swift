@@ -597,6 +597,9 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(Integrity.found([check.issues[1], check.issues[1]]), "2 files changed by themselves")
         XCTAssertTrue(StatusView.about(check.issues[0]).hasSuffix("can't be read · OneNAS has a good copy"))
         XCTAssertFalse(StatusView.about(check.issues[1]).contains("can't be read"))
+        var fresh = check.issues[0]
+        fresh.foundAt = .now
+        XCTAssertTrue(StatusView.about(fresh).hasPrefix("Found today · "), "the day stands within the line")
     }
 
     // ---------------------------------------------------------------- a test of the alerts

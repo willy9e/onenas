@@ -297,7 +297,13 @@ struct IndexedVolumesView: View {
                 .accessibilityValue(Self.spoken(volume, away: away))
                 .accessibilityAddTraits(ticked ? .isSelected : [])
                 if ticked { name(volume) }
-                if volume.other == true { theNewOne(volume, in: s) }
+                if volume.other == true {
+                    // Under the words, as the folder's name is
+                    HStack(alignment: .top, spacing: 12) {
+                        PickMark(picked: .no).hidden()
+                        theNewOne(volume, in: s)
+                    }
+                }
             }
         } else {
             HStack(alignment: .top, spacing: 12) {
