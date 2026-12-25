@@ -3,6 +3,7 @@ video's date, the Library, music and the PDF tools (integrity.py, intake.py, med
 music.py, pdf_forms.py, versions.py)."""
 import errno
 import os
+import time
 
 import pytest
 
@@ -341,3 +342,66 @@ def test_a_scan_that_goes_back_doesnt_go_over_the_one_that_took_its_name(cl, mon
         intake.make_searchable("In/scan.pdf")
     assert _read("In/scan.pdf") == b"%PDF-1.4 the next scan" and _read("In/scan (2).pdf") == b"%PDF-1.4 a scan without text"
     assert _under("In") == ["In/scan (2).pdf", "In/scan.pdf"] and _under("_originals") == []
+
+
+# ---------------------------------------------------------------- the original of a scan from before the update, put back
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00 a small picture"
+NEXT = b"%PDF-1.7 the next scan: another page of somebody's"
+
+
+def _searchable_before_the_update(rel, original, days=30):
+    """A scan that OneNAS made searchable `days` ago, when it didn't write down how big the copy was: the copy at
+    `rel`, its original kept. The file's id and the conversion's."""
+    from onenas import db
+    i = _file(rel, b"%PDF-1.7 with text", days=days)
+    made = time.time() - days * 86400
+    os.utime(_full(rel), (made - 3, made - 3))                  # written, and then given its place and its line
+    _write(f"_originals/{original}", JPEG)
+    with db.connect() as c:
+        c.execute("UPDATE items SET mtime = to_timestamp(%s) WHERE id = %s", (made - 3, i))
+        return i, c.execute("INSERT INTO conversions (item_id, path, original, at) VALUES (%s, %s, %s, to_timestamp(%s)) RETURNING id",
+                            (i, rel, f"_originals/{original}", made)).fetchone()["id"]
+
+
+def test_the_next_scan_isnt_thrown_out_for_the_original_of_a_copy_from_before_the_update(cl):
+    """The copy was taken out of the inbox over the network, and the scanner saved the next scan under its name before
+    OneNAS looked again: for the index that's the same file. For a copy made since the update its size tells them
+    apart. For one from before, "Put the original back" sent the new scan to the Trash."""
+    from onenas import db, scanner
+    doc, conv = _searchable_before_the_update("Inbox/scan.pdf", "Inbox/scan.jpg")
+    os.rename(_full("Inbox/scan.pdf"), _full("In/Lease.pdf"))
+    _write("Inbox/scan.pdf", NEXT)
+    with db.connect() as c:
+        scanner.scan(c)
+        assert c.execute("SELECT id FROM items WHERE path = 'Inbox/scan.pdf'").fetchone()["id"] == doc
+    assert cl.post(f"/api/conversions/{conv}/restore").json() == {"ok": True, "path": "Inbox/scan.jpg"}
+    assert _read("Inbox/scan.pdf") == NEXT and _read("Inbox/scan.jpg") == JPEG and not os.path.exists(_full("_to_delete"))
+    assert _item(doc)["path"] == "Inbox/scan.pdf" and cl.get(f"/api/items/{doc}").json()["conversion"] is None
+    assert [r["path"] for r in _rows("SELECT path FROM items ORDER BY path")] == ["In/Lease.pdf", "Inbox/scan.jpg", "Inbox/scan.pdf"]
+
+
+def test_a_copy_from_before_the_update_still_goes_for_its_original(cl):
+    """One that still is the copy goes to the Trash, and the original takes its place: also where it was filed since."""
+    doc, conv = _searchable_before_the_update("Inbox/scan.pdf", "Inbox/scan.jpg")
+    os.makedirs(_full("Receipts"))
+    assert cl.post("/api/fs/move", json={"item_ids": [doc], "to": "Receipts"}).json()["moved"] == 1
+    assert cl.post(f"/api/conversions/{conv}/restore").json() == {"ok": True, "path": "Receipts/scan.jpg"}
+    assert _under("Receipts") == ["Receipts/scan.jpg"] and _read("_to_delete/Receipts/scan.pdf") == b"%PDF-1.7 with text"
+    assert _item(doc)["path"] == "Receipts/scan.jpg"
+    # one that was made a moment ago, as the update found it
+    doc, conv = _searchable_before_the_update("Inbox/bill.pdf", "Inbox/bill.jpg", days=0)
+    assert cl.post(f"/api/conversions/{conv}/restore").json() == {"ok": True, "path": "Inbox/bill.jpg"}
+    assert _under("Inbox") == ["Inbox/bill.jpg"] and _read("_to_delete/Inbox/bill.pdf") == b"%PDF-1.7 with text"
+
+
+def test_a_file_older_than_the_copy_isnt_taken_for_it_either(cl):
+    """Nor a paper from last year that was put where the copy was, with the date it has: a copy is written when it's made."""
+    from onenas import db, scanner
+    doc, conv = _searchable_before_the_update("Inbox/scan.pdf", "Inbox/scan.jpg")
+    os.rename(_full("Inbox/scan.pdf"), _full("In/Lease.pdf"))
+    _write("Inbox/scan.pdf", b"%PDF-1.4 last year's tax return")
+    os.utime(_full("Inbox/scan.pdf"), (time.time() - 400 * 86400,) * 2)
+    with db.connect() as c:
+        scanner.scan(c)
+    assert cl.post(f"/api/conversions/{conv}/restore").json() == {"ok": True, "path": "Inbox/scan.jpg"}
+    assert _read("Inbox/scan.pdf") == b"%PDF-1.4 last year's tax return" and not os.path.exists(_full("_to_delete"))

@@ -51,11 +51,16 @@ def _rel(full):
     return os.path.relpath(full, config.DATA_ROOT)
 
 
-def _size(rel):
+def _stat(rel):
     try:
-        return os.path.getsize(_full(rel))
+        return os.stat(_full(rel))
     except OSError:                 # it isn't there (any more)
         return None
+
+
+def _size(rel):
+    st = _stat(rel)
+    return st.st_size if st else None
 
 
 match_owner = organize.match_owner
@@ -193,6 +198,16 @@ def convert_item(conn, item):
     return True
 
 
+def _the_copy(c, st):
+    """Is the file that's listed at a searchable copy's place still that copy? Its size says so, which is written down
+    when a copy is made. For one from before that was written down there's only the time it was made at to go by, which
+    is when it was written: a file that was written after that isn't it or was changed since, and one that's older by
+    a day or more never was it."""
+    if c["size"] is not None:
+        return st.st_size == c["size"]
+    return -24 * 3600 < st.st_mtime - c["at"].timestamp() <= 2      # some drives keep dates to two seconds
+
+
 def restore(conn, conv_id):
     """Put the original back in place of its searchable copy, which goes to _to_delete/ (nothing is deleted)."""
     from . import locked, storage
@@ -212,15 +227,15 @@ def restore(conn, conv_id):
     back = posixpath.join(posixpath.dirname(at), stem + ext)
     if locked.is_locked(conn, back, storage.offline(conn)):
         raise organize.MoveError("The drive it's on isn't connected right now")
-    iid, size = c["item_id"], _size(at) if it else None
+    iid, there = c["item_id"], _stat(at) if it else None
     # What's listed there can be another file all the same: somebody took the copy away over the network, and the next
     # scan got its name before OneNAS had looked again. Or the copy was changed since. Neither has to go for the
     # original, which gets a place beside it, as a file of its own.
-    if size is not None and c["size"] is not None and size != c["size"]:
+    if there and not _the_copy(c, there):
         final = organize._move(c["original"], back)
         iid = scanner.index_one(conn, final)
     else:
-        if size is not None:
+        if there:
             organize.set_aside(conn, at)
         final = organize._move(c["original"], back)
     st = os.stat(_full(final))
