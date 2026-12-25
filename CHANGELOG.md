@@ -13,6 +13,18 @@ to setup or data, MINOR for new features, PATCH for fixes.
 - `install.sh` no longer ends with an error, after installing fine, on systems whose `hostname` can't list
   addresses.
 
+## 0.23.20 - 2026-12-25
+
+### Changed
+- Files that belong to programs are left out of search, tags and filing: a Mac's or Windows' own folders in a
+  backup, Python installs, hidden folders, caches, half-finished copies, and the data of apps on the NAS. A
+  laptop's backup can hold tens of thousands. Your photos and documents in an app's folder stay, and so does
+  anything you've edited or put in an album. Settings → Drives & folders lists what was left out, with a button
+  to index a folder anyway. Nothing on the disk changes.
+
+### Fixed
+- Files you leave out of the index no longer show as deleted in What changed, or count toward its alarm.
+
 ## 0.23.19 - 2026-12-25
 
 ### Added
