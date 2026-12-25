@@ -340,3 +340,13 @@ def test_escape_leaves_a_box_thats_shown_only_once():
     assert 'bg.className = "modal-bg"; bg.dataset.once = "";' in _part(_src("security.ts"), "export function showCodes", "\n}\n")
     assert 'bg.dataset.once = ""; $(".modal", bg).innerHTML = stepsHTML(r.url, r.key);' in _src("phone.ts")
     assert '$$(".modal-bg:not([data-once]), .lightbox")' in _part(_src("main.ts"), "function closeBoxes() {", "\n}\n")
+
+
+def test_a_heading_of_the_menu_says_folded_when_it_is_folded():
+    """Folding a heading of the menu hid its pages and turned its arrow. What a screen reader is told (aria-expanded)
+    was written only when the menu is drawn, so the heading went on saying "expanded" until then."""
+    fold = _part(_src("main.ts"), "  navGroup: el => guard(async () => {", "\n  }),")
+    assert 'el.classList.toggle("shut", shut); el.setAttribute("aria-expanded", String(!shut));' in fold
+    assert fold.index("aria-expanded") < fold.index("await inTurn(")                     # at once, as the pages go, not when the NAS has answered
+    # as the menu itself says it when it is drawn
+    assert 'aria-expanded="${collapsed.has(g) ? "false" : "true"}"' in _part(_src("router.ts"), "export function renderNav(", "\n}\n")

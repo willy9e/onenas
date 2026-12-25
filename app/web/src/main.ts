@@ -88,7 +88,8 @@ window.addEventListener("hashchange", () => { closeBoxes(); if (S.cleanup) { S.c
 export const actions = {
   navGroup: el => guard(async () => {
     const g = el.dataset.g ?? "", shut = !el.classList.contains("shut");
-    el.nextElementSibling?.toggleAttribute("hidden", shut); el.classList.toggle("shut", shut);
+    // a screen reader is told as well, as when the menu is drawn (router.ts): the heading went on saying "expanded" once it was folded
+    el.nextElementSibling?.toggleAttribute("hidden", shut); el.classList.toggle("shut", shut); el.setAttribute("aria-expanded", String(!shut));
     // this one, in the list as the NAS has it now: another tab may have folded others since this one was opened
     await inTurn(async () => {
       const rest = (await api<{ prefs: PrefValues }>("/api/prefs")).prefs["menu.collapsed"].filter(x => x !== g), c = shut ? [...rest, g] : rest;
