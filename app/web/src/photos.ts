@@ -372,8 +372,8 @@ export function lightbox(id: string) {
     lb.innerHTML = `${veil ? `<div class="lbmedia sens">${media}</div>` : media}${a.caption ? `<div class="lb-cap">${esc(a.caption)}</div>` : ""}<div class="bar">
       <button data-lb="prev" ${i <= 0 ? "disabled" : ""}>‹ Prev</button><a class="primary" href="${esc(a.url)}" target="_blank" rel="noopener"><button class="primary">Open in Immich</button></a>
       <button data-lb="next" ${i >= list.length - 1 ? "disabled" : ""}>Next ›</button>${live ? `<button data-lb="live" title="Or press and hold the photo">Play Live</button>` : ""}<button data-lb="close">Close</button></div>`;
-    // Like the iPhone: a Live Photo moves once, quietly, when you land on it.
-    if (live) livePlay(lb.querySelector<HTMLElement>(".lbmedia"), false);
+    // Like the iPhone: a Live Photo moves once, quietly, when you land on it. With the option for stills it waits for its button.
+    if (live && pref("photos.live")) livePlay(lb.querySelector<HTMLElement>(".lbmedia"), false);
   };
   lb.addEventListener("unsens", () => { asked.add((list[i] ?? { id }).id); show(); });
   lb.onclick = e => {

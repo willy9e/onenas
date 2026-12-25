@@ -144,6 +144,8 @@ def test_a_files_picture_plays_only_where_the_options_for_photos_and_videos_say_
     photos = _page("photos.ts")
     assert 'const live = a.live_id && pref("photos.live") ? a.live_id : null;' in photos
     assert 'const live = a.live && pref("photos.live") ? a.live : null, hov = a.type === "VIDEO" && pref("photos.autoplay");' in photos
+    # and in Photos' viewer one doesn't move by itself either when stills were chosen: "Play Live" plays it there
+    assert 'if (live && pref("photos.live")) livePlay(lb.querySelector<HTMLElement>(".lbmedia"), false);' in photos and 'data-lb="live"' in photos
     # the options' own words say no more than "Photos & videos": not the Photos page only
     opts = _between(_page("prefs.ts"), '["photos", "Photos & videos", [', "\n  ]],")
     assert '{ k: "photos.live", label: "Live Photos", opts: yes("Play their motion when you hover or press", "Show them as stills") }' in opts
