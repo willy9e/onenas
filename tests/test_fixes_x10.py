@@ -93,19 +93,55 @@ def test_a_typed_place_and_the_suggested_ones_can_be_approved_together(cl):
     assert cl.get("/api/suggestions").json() == []
 
 
-def test_approve_selected_goes_by_the_place_typed_for_each_file():
-    """Every ticked file went to the place OneNAS suggested, also one whose "To" box said something else by then."""
-    press = _between(_page("review.ts"), "  rvBulk: ", "\n  },\n")
-    before = press[:press.index("await ")]                                       # read before the first answer comes back
-    assert ".rvto[data-id=" in before and "dataset.orig" in before and ".value.trim()" in before
-    assert 'if (v === "approve") for (const id of ids)' in before                # rejecting has no place to go by
+def test_a_group_leaves_alone_what_was_sent_somewhere_else_before_it(cl):
+    """What a group's "Approve 3" asks of the NAS when somebody typed another place for one of the three: that one first, by itself.
+    One that can't go there still waits, and the group would take it to the suggested place: then the group isn't asked for."""
+    a, b, c = (_suggest(f"X10/in/{n}.pdf", f"X10/out/{n}.pdf") for n in "abc")
+    group = {"by": "to", "key": "X10/out", "upto": cl.get("/api/suggestions/groups", params={"by": "to"}).json()["newest"]}
+    assert cl.post(f"/api/suggestions/{b}/approve", json={"to_path": "_to_delete/b.pdf"}).status_code >= 400
+    assert sorted(s["id"] for s in cl.get("/api/suggestions").json()) == [a, b, c]
+    assert cl.post(f"/api/suggestions/{b}/approve", json={"to_path": "X10/Taxes/b.pdf"}).json() == {"to_path": "X10/Taxes/b.pdf"}
+    r = cl.post("/api/suggestions/bulk", json={"action": "approve", "group": group}).json()
+    assert (sorted(r["done"]), r["failed"]) == ([a, c], []) and os.path.exists(_full("X10/Taxes/b.pdf"))
+
+
+def test_every_button_that_approves_goes_by_the_place_typed_for_a_file():
+    """Every ticked file went to the place OneNAS suggested, also one whose "To" box said something else by then, and so did
+    those a group's "Approve 3" and "Approve all" took."""
+    js = _page("review.ts")
+    typed = _between(js, "function rvTyped(", "\n}\n")
+    assert '$maybe<HTMLInputElement>(".rvto", row)' in typed and "box.value !== box.dataset.orig" in typed and "box?.value.trim()" in typed
+    for button, among in (("rvBulk", 'v === "approve" && !!$maybe(".rvck:checked", row)'), ("rvGroup", 'v === "approve" && row.dataset.g === k'),
+                          ("rvEverything", "() => true")):                       # rejecting has no place to go by
+        press = _between(js, f"  {button}: ", "\n  },\n")
+        before = press[:press.index("await ")]                                   # read before the first answer comes back
+        assert "typed = rvTyped(" in before and among in before, button
     # those go one at a time, each to the place in its box, and one that's refused doesn't keep the others
     assert re.search(r"for \(const \[id, to_path\] of typed\) await api\(`/api/suggestions/\$\{id\}/approve`, "
-                     r"\{ method: \"POST\", body: \{ to_path \} \}\)\.catch\(", press)
-    # the rest go together as before, and what couldn't be moved of either is said in one message
-    assert "ids.filter(id => !typed.has(id))" in press
+                     r"\{ method: \"POST\", body: \{ to_path \} \}\)\.catch\(", _between(js, "async function rvSend(", "\n}\n"))
+    # the other ticked ones go together as before, and what couldn't be moved of either is said in one message
+    press = _between(js, "  rvBulk: ", "\n  },\n")
+    assert "ids.filter(id => !typed.has(id))" in press and "await rvSend(typed)" in press
     assert '"/api/suggestions/bulk", { method: "POST", body: { action: v, ids: rest } }' in press
     assert press.count("alert(") == 1 and "suggested locations" not in press
+    # a whole group comes after them, and only when all of them went: the NAS would take one that still waits along with it
+    many = _between(js, "async function rvMany(", "\n}\n")
+    assert "stuck = await rvSend(typed), stop = stuck.length > 0;" in many
+    assert re.search(r"= stop \? \{ done: \[\], failed: stuck \} : await api<BulkResult>\(\"/api/suggestions/bulk\"", many) and "still waiting" in many
+    for button in ("rvGroup", "rvEverything"):
+        press = _between(js, f"  {button}: ", "\n  },\n")
+        assert "await rvMany(" in press and "suggested locations${rvElsewhere(typed)}?" in press, button
+
+
+def test_what_was_typed_for_a_file_that_still_waits_stays_in_its_box():
+    """The page is drawn again after others were approved and after a rule. The suggested place was back in every box then, without a
+    word, and the next Approve went by that."""
+    js = _page("review.ts")
+    draw = _between(js, "export async function viewReview()", "\n}\n")
+    assert draw.index(".filter(b => b.value !== b.dataset.orig)") < draw.index("view().innerHTML = ") < draw.index("box.value = was.value")
+    # the question about a rule stands in place of the row: its box waits there, for Cancel
+    ask = _between(js, "export async function rvRulePrompt(", "\n}\n")
+    assert ask.index('box = done ? null : $maybe(".rvto", row)') < ask.index("row.innerHTML = ") < ask.index("box.hidden = true; row.append(box);")
 
 
 def test_a_rule_is_offered_for_the_folder_that_was_picked(cl):

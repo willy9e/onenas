@@ -97,10 +97,12 @@ export async function rvRulePrompt(id: string, where: { folder: string } | { to:
   let p: { describe: string; folder: string; waiting: number };
   try { p = await api<typeof p>(`/api/suggestions/${id}/rule?${new URLSearchParams(where)}`); }
   catch (e) { if (done) await rvGone(row); else toast(errText(e)); return; }
+  const box = done ? null : $maybe(".rvto", row);          // the file still waits, and what's typed for it holds, whatever the answer
   row.classList.add("rvlearn"); if (done) row.dataset.done = "1";
   row.innerHTML = `<div class="grow">${done ? "<b>Moved.</b> " : ""}Always file <b>${esc(p.describe)}</b> in <b>${esc(p.folder)}</b>?
       <div class="small muted">${p.waiting ? `${p.waiting.toLocaleString()} more waiting in Review would go there too. ` : ""}You can change or delete it in Rules.</div></div>
     <div class="row"><button class="sm primary" data-act="rvMakeRule" data-id="${id}" data-folder="${esc(p.folder)}">Make a rule</button><button class="sm" data-act="rvLearnNo">${done ? "No thanks" : "Cancel"}</button></div>`;
+  if (box) { box.hidden = true; row.append(box); }
 }
 
 const rvConfirm = (msg: string) => !pref("review.confirm") || confirm(msg);
@@ -119,6 +121,37 @@ const RV_MOST = 5000;
 const rvSome = (n: number) => n > RV_MOST ? `the ${RV_MOST.toLocaleString()} surest of ${n.toLocaleString()}` : n.toLocaleString();
 const rvAllOf = (n: number) => `${n > 1 && n <= RV_MOST ? "all " : ""}${rvSome(n)}`;
 
+/** Another place typed in a file's "To" box, by the suggestion's number: that's where it goes, whichever button approves it.
+ *  An empty box means the place suggested */
+function rvTyped(among: (row: HTMLElement) => boolean) {
+  const typed = new Map<number, string>();
+  for (const row of $$("[data-sid]").filter(among)) {
+    const box = $maybe<HTMLInputElement>(".rvto", row);
+    if (box?.value.trim() && box.value !== box.dataset.orig) typed.set(Number(row.dataset.sid), box.value);
+  }
+  return typed;
+}
+
+/** Sends those there, one by one, as the Approve button beside them does. What couldn't go, and why */
+async function rvSend(typed: Map<number, string>) {
+  const failed: BulkResult["failed"] = [];
+  for (const [id, to_path] of typed) await api(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path } }).catch((e: unknown) => { failed.push({ id, error: errText(e) }); });
+  return failed;
+}
+
+/** For the question before many go to the places suggested: how many of them don't */
+const rvElsewhere = (typed: Map<number, string>) => typed.size ? ` (${typed.size} to the place${typed.size === 1 ? "" : "s"} you typed)` : "";
+
+/** Decides on a whole group, or on everything, and says how it went. The NAS takes those to the places it suggested, so the
+ *  files that are to go somewhere else go first. When one of them can't, the rest wait too: it would be taken along with
+ *  them, to where it wasn't to go */
+async function rvMany(action: string | undefined, group: Record<string, unknown>, typed: Map<number, string>) {
+  const stuck = await rvSend(typed), stop = stuck.length > 0;
+  const r: BulkResult = stop ? { done: [], failed: stuck } : await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action, group } });
+  toast(`${action === "approve" ? "Moved" : "Rejected"} ${(typed.size - stuck.length + r.done.length).toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
+  if (r.failed.length) alert(`${r.failed.length} failed:\n` + r.failed.slice(0, 20).map(f => f.error).join("\n") + (stop ? "\n\nThe rest are still waiting. Put that right first, then approve them again." : ""));
+}
+
 export async function viewReview() {
   if (!rvStarted) { rvStarted = true; S.rv = { ...S.rv, by: pref("review.group") }; }
     if (S.rv.tab === "history") return viewReviewHistory();
@@ -131,7 +164,7 @@ export async function viewReview() {
   S.pending = g.total; renderNav("review");
   rvDrawn = { ...asked, upto: g.newest };
   rvCounts = g;
-  const active = views.find(rvViewMatch);
+  const active = views.find(rvViewMatch), typed = $$<HTMLInputElement>(".rvto").filter(b => b.value !== b.dataset.orig);
   view().innerHTML = `<h2>Review</h2>${rvTabs("queue", g.total)}
     <div class="rvviews"><button class="chip ${!rvFiltered() && S.rv.by === "to" ? "on" : ""}" data-act="rvView" data-i="-1">Everything</button>
       ${views.map((v, i) => `<span class="chip ${v === active ? "on" : ""}"><a href="javascript:void 0" data-act="rvView" data-i="${i}">${esc(v.name)}</a><button class="x" data-act="rvViewDel" data-i="${i}" aria-label="Delete view ${esc(v.name)}">×</button></span>`).join("")}
@@ -158,6 +191,9 @@ export async function viewReview() {
         <div class="row wrap" style="flex-direction:column"><button class="sm primary" data-act="rvOne" data-v="approve" data-id="${s.id}">Approve</button><button class="sm" data-act="rvOne" data-v="reject" data-id="${s.id}">Reject</button>
           <button class="sm ghost" data-act="rvRule" data-id="${s.id}" title="Always file files like this here">Make a rule</button></div>
       </div>`).join("") : `<div class="empty">Nothing waiting for review.</div>`}</div>`;
+  // The page is drawn again after others were decided or a rule was made. A file that still waits keeps what was typed for it,
+  // also one that couldn't go there: not the suggested place again, without a word
+  for (const was of typed) { const box = $maybe<HTMLInputElement>(`.rvto[data-id="${was.dataset.id}"]`); if (box) box.value = was.value; }
   ensureFolderList();
 }
 
@@ -345,21 +381,19 @@ export const actions = {
   rvGroup: async el => {
     const v = el.dataset.v, n = Number(el.dataset.n), k = el.dataset.k ?? "";
     const what = `${rvSome(n)} file${n === 1 ? "" : "s"} in "${rvKeyLabel(k)}"${rvFiltered() ? " (matching your filters)" : ""}`;
-    if (!rvConfirm(v === "approve" ? `Move ${what} to their suggested locations? You can undo each move in History.` : `Reject the suggestions for ${what}?`)) return;
+    const typed = rvTyped(row => v === "approve" && row.dataset.g === k);
+    if (!rvConfirm(v === "approve" ? `Move ${what} to their suggested locations${rvElsewhere(typed)}? You can undo each move in History.` : `Reject the suggestions for ${what}?`)) return;
     await guard(async () => {
-      const r = await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: v, group: { ...need(rvDrawn, "The page"), key: k } } });
-      toast(`${v === "approve" ? "Moved" : "Rejected"} ${r.done.length.toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
-      if (r.failed.length) alert(`${r.failed.length} failed:\n` + r.failed.slice(0, 20).map(f => f.error).join("\n"));
+      await rvMany(v, { ...need(rvDrawn, "The page"), key: k }, typed);
       if (S.rv.key === k) S.rv.key = null;
       viewReview();
     });
   },
   rvEverything: async el => {
-    const n = Number(el.dataset.n);
-    if (!rvConfirm(`Move ${rvAllOf(n)} file${n === 1 ? "" : "s"}${rvFiltered() ? " (matching your filters)" : ""} to their suggested locations? You can undo each move in History.`)) return;
+    const n = Number(el.dataset.n), typed = rvTyped(() => true);
+    if (!rvConfirm(`Move ${rvAllOf(n)} file${n === 1 ? "" : "s"}${rvFiltered() ? " (matching your filters)" : ""} to their suggested locations${rvElsewhere(typed)}? You can undo each move in History.`)) return;
     await guard(async () => {
-      const r = await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: "approve", group: { all: true, ...need(rvDrawn, "The page") } } });
-      toast(`Moved ${r.done.length.toLocaleString()}${r.failed.length ? `, ${r.failed.length} couldn't be` : ""}`, 5000);
+      await rvMany("approve", { all: true, ...need(rvDrawn, "The page") }, typed);
       S.rv.key = null; viewReview();
     });
   },
@@ -404,21 +438,14 @@ export const actions = {
   }),
   rvBulk: async el => {
     const v = el.dataset.v, ids = $$<HTMLInputElement>(".rvck:checked").map(c => Number(c.value)); if (!ids.length) return;
-    // Another place typed for a file is where it goes, as with the Approve button beside it
-    const typed = new Map<number, string>();
-    if (v === "approve") for (const id of ids) {
-      const box = $<HTMLInputElement>(`.rvto[data-id="${id}"]`);
-      if (box.value.trim() && box.value !== box.dataset.orig) typed.set(id, box.value);
-    }
+    const typed = rvTyped(row => v === "approve" && !!$maybe(".rvck:checked", row));
     if (v === "approve" && !rvConfirm(`Move ${ids.length.toLocaleString()} file${ids.length === 1 ? "" : "s"} to the place${ids.length === 1 ? "" : "s"} shown?`)) return;
     await guard(async () => {
       const failed: { error: string }[] = [], rest = ids.filter(id => !typed.has(id));
       if (rest.length) failed.push(...(await api<BulkResult>("/api/suggestions/bulk", { method: "POST", body: { action: v, ids: rest } })).failed);
-      for (const [id, to_path] of typed) await api(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path } }).catch((e: unknown) => { failed.push({ error: errText(e) }); });
+      failed.push(...await rvSend(typed));
       if (failed.length) alert(`${failed.length} failed:\n` + failed.map(f => f.error).join("\n"));
       await viewReview();
-      // One that couldn't go there is still in the list: with what was typed, not with the place suggested again
-      for (const [id, to] of typed) { const box = $maybe<HTMLInputElement>(`.rvto[data-id="${id}"]`); if (box) box.value = to; }
     });
   },
   dupResolve: el => guard(async () => { const r = await comparing(el, () => resolveGroup(el.dataset.hash ?? "")); toast(asideText(r.moved.length, r.failed), r.failed.length ? 9000 : undefined); }),
