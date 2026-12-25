@@ -350,6 +350,65 @@ def test_a_place_in_the_trash_that_was_somebody_elses_before(cl):
         assert _at("Users/Ann/Box/a.jpg") == a and _knows(a) == before
 
 
+def test_undo_of_a_put_back_doesnt_make_a_folder_somebody_elses(cl, monkeypatch):
+    """A folder that History takes into the Trash again gets the place it had there, and the last move to a place says
+    where a thing was. Another folder can have been at that place since: one that's called Box (2), or the one of the
+    next account of the same name. By that one's move the folder was listed as that one, and was put back into its
+    place: Bea's folder was in the new Ann's Trash, and not in her own. It gets a move of its own now, one that says
+    where it was (organize._undo_folder)."""
+    from onenas import files
+    last = lambda place: _rows("SELECT id FROM moves WHERE from_path = %s ORDER BY id DESC LIMIT 1", place)[0]["id"]
+    _known("T1/Box/k.jpg")
+    _trash(cl, folders=["T1/Box"])
+    a, place = _known("T1/Box/a.jpg"), "_to_delete/T1/Box (2)"
+    before = _knows(a)
+    _trash(cl, folders=["T1/Box"])
+    assert _restore(cl, place) == ["T1/Box"]
+    back = last(place)
+    _known("T1/Box (2)/b.jpg")
+    _trash(cl, folders=["T1/Box (2)"])
+    assert _restore(cl, place) == ["T1/Box (2)"]
+    # when the disk says no it stays where it is, and no move is left that says it's in the Trash
+    with monkeypatch.context() as m:
+        m.setattr(files, "_mv", lambda *a: (_ for _ in ()).throw(OSError(errno.EIO, os.strerror(errno.EIO))))
+        n = _rows("SELECT count(*) AS n FROM moves")
+        assert cl.post(f"/api/moves/{back}/undo").status_code == 409 and _rows("SELECT count(*) AS n FROM moves") == n
+    assert cl.post(f"/api/moves/{back}/undo").json() == {"path": place}
+    assert _listed(cl) == [("_to_delete/T1/Box", "T1/Box", True), (place, "T1/Box", True)]
+    assert _restore(cl, place) == ["T1/Box"] and _at("T1/Box/a.jpg") == a and _knows(a) == before
+
+    first = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
+    _known("Users/Ann/Box/a.jpg")
+    _trash(cl, folders=["Users/Ann/Box"])
+    place = "_to_delete/Users/Ann/Box"
+    assert _restore(cl, place) == ["Users/Ann/Box"]
+    back = last(place)
+    assert cl.put(f"/api/accounts/{first}", json={"name": "Bea"}).status_code == 200
+    bea, ann = _signin(cl, "Bea", new=False), _signin(cl, "Ann")
+    _known("Users/Ann/Box/a.jpg")
+    assert ann.post("/api/fs/trash", json={"folders": ["Users/Ann/Box"]}).json() == {"trashed": 1, "errors": []}
+    assert _restore(ann, place) == ["Users/Ann/Box"]
+    assert bea.post(f"/api/moves/{back}/undo").json() == {"path": place}
+    shared = ("_to_delete/T1/Box", "T1/Box", True)
+    assert _listed(ann) == [shared] and _listed(bea) == [shared, (place, "Users/Bea/Box", True)]
+    assert ann.post("/api/trash/restore", json={"paths": [place]}).status_code == 404 and _restore(bea, place) == ["Users/Bea/Box"]
+
+
+def test_undo_of_a_put_back_where_the_folder_around_it_has_been_since(cl):
+    """A folder of Box was in the Trash and put back, and after that all of Box was. Undo of the first in History puts it
+    into the Trash again. It was listed there as Box, whole, and came back as a second Box beside the real one."""
+    a, b = _known("T1/Box/Sub/a.jpg"), _known("T1/Box/b.jpg")
+    before = {i: _knows(i) for i in (a, b)}
+    for folder in ("T1/Box/Sub", "T1/Box"):
+        _trash(cl, folders=[folder])
+        assert _restore(cl, f"_to_delete/{folder}") == [folder]
+    back = _rows("SELECT id FROM moves WHERE from_path = '_to_delete/T1/Box/Sub'")[0]["id"]
+    assert cl.post(f"/api/moves/{back}/undo").json() == {"path": "_to_delete/T1/Box/Sub"}
+    assert _listed(cl) == [("_to_delete/T1/Box/Sub", "T1/Box/Sub", True)]
+    assert _restore(cl, "_to_delete/T1/Box/Sub") == ["T1/Box/Sub"] and os.listdir(_full("T1")) == ["Box"]
+    assert _at("T1/Box/Sub/a.jpg") == a and {i: _knows(i) for i in (a, b)} == before
+
+
 @pytest.mark.parametrize("shut, way, body", [
     ("Papers", "trash", {"folders": ["T1/Papers"]}),
     ("Papers", "rename", {"path": "T1/Papers", "name": "Letters"}),

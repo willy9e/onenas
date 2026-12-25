@@ -529,8 +529,8 @@ def undo(conn, move_id):
 
 def _undo_folder(conn, m):
     """Undo for a whole folder: out of the Trash to where it was, or in there again, at the place it had (the
-    row of the move that took it there first still says that it's one thing). What's known about its files
-    goes along, as it does from Browse and from the Trash page."""
+    row of the move that took it there first still says that it's one thing, and where it was). What's known
+    about its files goes along, as it does from Browse and from the Trash page."""
     src, dst = m["to_path"], m["from_path"]
     with on_its_way(src, dst, folder=True) as place:
         if place != dst:                        # taken by now, if this had to wait for somebody else
@@ -539,8 +539,20 @@ def _undo_folder(conn, m):
             raise MoveError(f"source no longer exists: {src}")
         _still_its_own(conn, m)
         if _trashed(dst):
-            with into_trash(conn, src, dst):
-                _move_folder(conn, src, dst)
+            # Something else has been at that place since, or a folder it's in: that row would say where this one was,
+            # and whose it is. So it gets one of its own that says it, and before it's moved (as in files.to_trash)
+            ways = [dst[:i] for i, ch in enumerate(dst) if ch == "/"] + [dst]
+            row = conn.execute("""INSERT INTO moves (item_id, from_path, to_path) SELECT NULL, from_path, to_path FROM moves WHERE id =
+                                      (SELECT max(id) FROM moves WHERE to_path = %s AND id < %s)
+                                  AND EXISTS (SELECT 1 FROM moves WHERE to_path = ANY(%s) AND id > %s) RETURNING id""",
+                               (dst, m["id"], ways, m["id"])).fetchone()
+            try:
+                with into_trash(conn, src, dst):
+                    _move_folder(conn, src, dst)
+            except BaseException:
+                if row and not _left(src, dst):
+                    conn.execute("DELETE FROM moves WHERE id = %s", (row["id"],))
+                raise
             _unlist(conn, src)
         else:
             follow(conn, src, dst)              # before it's there: a scan leaves its files to put_back then
