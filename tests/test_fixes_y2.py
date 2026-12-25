@@ -320,3 +320,20 @@ def test_a_part_with_no_records_in_it_knows_that_folder_by_the_other_parts(imp):
                   _unpack("Takeout/Google Снимки", {"2019/IMG_10.jpg": _jpeg((10, 10, 10)), "2019/метаданни.json": "{}"})])
     assert (st["state"], st["imported"], st["errors"]) == ("done", 2, []) and _tree("Imports") == [], (st, _tree("Imports"))
     assert {f"{now}/IMG_9.jpg", f"{now}/IMG_10.jpg"} < set(_tree("Photos")), _tree("Photos")
+
+
+# ---------------------------------------------------------------- what a Mac leaves beside each file on a share
+def test_a_macs_dot_underscore_files_stay_out(imp):
+    """A Mac writes "._name" beside every file it touches on a share. Scans leave those out. An import of an unpacked
+    export brought them along: copied into Photos/Imported and Imports, where nobody sees them, and counted as imported."""
+    year, mac = "Google Photos/Photos from 2019", b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        "
+    files = {f"{year}/IMG_1.jpg": _jpeg(), f"{year}/IMG_1.jpg.supplemental-metadata.json": _record(), "Drive/a.txt": "a",
+             "Drive/vault/.obsidian/app.json": "{}"}                   # somebody's own hidden folder still comes along
+    src = _unpack("Takeout", {**files, **{f"{os.path.dirname(k)}/._{os.path.basename(k)}": mac + k.encode() for k in files}, "._Drive": mac})
+    st = _run(imp, [src])
+    assert st["state"] == "done" and not st["errors"], st
+    got = _tree("Photos", "Imports")
+    assert (st["imported"], st["total"]) == (3, 3) and got == ["Imports/Google Drive/a.txt", "Imports/Google Drive/vault/.obsidian/app.json",
+                                                             "Photos/Imported/Google/2019/07/IMG_1.jpg"], f"{st['imported']} imported: {got}"
+    # nor are they counted with Google's own records
+    assert st["message"] == "Imported 3 files; 0 were already on the NAS; 1 of Google's own records (of the photos, the albums and the export) were left out"

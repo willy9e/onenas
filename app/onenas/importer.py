@@ -52,7 +52,9 @@ PHOTOS = r"google (?:photos|fotos|foto|фото|снимки)|fotky google|zdję
 OWN = re.compile(rf"^(?:(?!(?:icloud ?)?drive/)[^/]*/)*(?:(?:{PHOTOS})/.*\.json|takeout(?: \d+)?/archive_browser\.html)$", re.I)
 IN_PHOTOS = re.compile(rf"(^|/)(?:{PHOTOS})/", re.I)             # in a folder of one of those names
 TOP = re.compile(rf"(?:takeout|{PHOTOS})/", re.I)                # what the paths of Google's export begin with (kind_of)
-LITTER = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db)$", re.I)      # what a Mac and Windows leave in the folders they've shown
+# What a Mac and Windows leave in the folders they've shown, and a Mac beside every file it has touched on a share ("._name").
+# Scans leave those out, so the ones an import brought were never seen, and counted as imported all the same
+LITTER = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db|\._[^/]*)$", re.I)
 DRIVE = re.compile(r"(^|/)(icloud ?)?drive(/|$)", re.I)           # in somebody's Google Drive or iCloud Drive
 THEIR_DRIVE = re.compile(r"(google |icloud ?)?drive$", re.I)      # a folder that is one, or that an import made of one
 INNER = re.compile(r"Takeout( \d+)?(?=/|$)", re.I)                # a Takeout right inside the folder that was picked (_folder)
@@ -606,7 +608,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 others = shared.get(_export(src) or "", {})
                 named = _named(dates) | called.get(_export(src) or "", set()) if kind == "google" else set()
                 todo = [(e, t) for e in entries if not _own(e.path, kind, dates, named) and (t := target(e.path, kind, None, named))]
-                left_out += sum(_own(e.path, kind, dates, named) for e in entries)
+                left_out += sum(_own(e.path, kind, dates, named) for e in entries if not LITTER.search(e.path))
                 # A folder that's no export of Google's or Apple's, nor a part of one: its files are on the NAS as they
                 # are. They aren't copied, and the page says that they are only in there.
                 there: set[str] = set()
