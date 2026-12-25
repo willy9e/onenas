@@ -934,3 +934,28 @@ def test_nothing_of_what_comes_in_is_done_by_the_loop_itself(cl, monkeypatch, tm
     _stops_half_way(*{"Browse": ("POST", "/api/fs/upload", b"path=In&name=b.txt"), "an upload link": ("PUT", link, b"name=b.txt"),
                       "a phone": ("POST", "/api/send", b"name=b.txt")}[way], Cookie=f"{auth.COOKIE}={cl.cookies[auth.COOKIE]}", **key)
     assert seen["unlink"] is False and _names("In") == ["a.txt"]
+
+
+# ---------------------------------------------------------------- names
+TOO_LONG = {"detail": "That name is too long. Use a shorter one."}
+
+
+def test_a_name_thats_too_long_is_refused_in_words(cl, monkeypatch):
+    """A name of more than 200 letters was turned down before OneNAS's own check, with a list where the pages expect a
+    sentence: "couldn't upload 1 (….pdf: [object Object])", and no more than that on an upload link's page."""
+    os.makedirs(_full("Drop"))
+    link, named = _link(cl), _link(cl, "Drop", ask_name=True)
+    for name in ("a" * 197 + ".pdf", "a" * 1500 + ".pdf"):
+        for r in (cl.post("/api/fs/upload", params={"path": "In", "name": name}, content=b"x"),
+                  _anon().put(link, params={"name": name}, content=b"x"),
+                  _anon().put(named, params={"name": name, "who": "Kit"}, content=b"x")):
+            assert (r.status_code, r.json()) == (400, TOO_LONG), len(name)
+    # and one the link's disk can't take, though others do (an encrypted shared folder: 143 bytes), before all of it is sent
+    with monkeypatch.context() as m:
+        m.setattr(os, "pathconf", lambda path, what: 143)
+        r = _anon().put(link, params={"name": "a" * 150 + ".pdf"}, content=b"x")
+        assert (r.status_code, r.json()) == (400, TOO_LONG)
+    assert _names("In") == [] and _names("Drop") == []          # no folder for who was turned down either
+    longest = "a" * 196 + ".pdf"
+    assert cl.post("/api/fs/upload", params={"path": "In", "name": longest}, content=b"x").json()["path"] == f"In/{longest}"
+    assert _anon().put(named, params={"name": longest, "who": "Kit"}, content=b"x").status_code == 200 and _names("Drop/Kit") == [longest]

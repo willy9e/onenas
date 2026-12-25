@@ -140,7 +140,7 @@ def _reaches(conn, link, rel: str) -> bool:
 
 
 @router.put("/u/{token}/file")
-async def receive(token: str, request: Request, name: str = Query(..., max_length=200), who: str = Query("", max_length=60)):
+async def receive(token: str, request: Request, name: str = Query(...), who: str = Query("", max_length=60)):
     from starlette.concurrency import run_in_threadpool as pool
     if not _slots.acquire(blocking=False):
         raise HTTPException(503, "Too many files at once; try again in a moment")
@@ -153,13 +153,15 @@ async def receive(token: str, request: Request, name: str = Query(..., max_lengt
                 if link["files"] >= MAX_FILES:
                     raise HTTPException(413, "This link has taken as many files as it can")
                 rel = _theirs(link["folder"], who) if link["ask_name"] and who.strip() else link["folder"]
-                if not os.path.isdir(os.path.join(config.DATA_ROOT, link["folder"])) or not _reaches(c, link, rel):
+                there = os.path.join(config.DATA_ROOT, link["folder"])
+                if not os.path.isdir(there) or not _reaches(c, link, rel):
                     raise HTTPException(409, "The folder this link points to isn't there any more")
                 full = files._into(c, rel)
+            fname = files._name(name)
+            files._fits(there, fname)           # said now, not after all of the file has been sent
             organize.make_dirs(full)
-            return link, full, max(0, min(link["max_bytes"] - link["bytes"], shutil.disk_usage(full).free - KEEP_FREE))
-        link, full, room = await pool(begin)
-        fname = files._name(name)
+            return link, full, fname, max(0, min(link["max_bytes"] - link["bytes"], shutil.disk_usage(full).free - KEEP_FREE))
+        link, full, fname, room = await pool(begin)
         if int(request.headers.get("content-length") or 0) > room:
             raise HTTPException(413, "That's more than this link has room for")
         size, (fd, tmp) = 0, await pool(tempfile.mkstemp, dir=full, prefix=".onenas-upload-")

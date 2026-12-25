@@ -347,9 +347,10 @@ def to_trash(request: Request, body: dict = Body(...)):
 
 
 @router.post("/api/fs/upload")
-async def upload(request: Request, path: str = Query("", max_length=4000), name: str = Query(..., max_length=200)):
+async def upload(request: Request, path: str = Query("", max_length=4000), name: str = Query(...)):
     """The file is the request body. Never overwrites: a name that's taken gets (2), (3)…
-    Answers where it is now and its id (schemas.Uploaded)."""
+    Answers where it is now and its id (schemas.Uploaded).
+    No limit on `name` up there: that would be refused with a list, and the page shows a sentence (_name has one)."""
     # What waits for the disk or the database is done on a thread. This runs on the one loop that answers
     # everybody: every page, every photo and the film somebody is watching would wait along.
     from starlette.concurrency import run_in_threadpool as pool
