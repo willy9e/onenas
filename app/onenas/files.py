@@ -331,7 +331,8 @@ def move(request: Request, body: dict = Body(...)):
             except (HTTPException, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
         _rescan(c)
-    activity.log("move", f"Moved {done} item{'s' if done != 1 else ''} to {to or 'the top'}", request)
+    if done:
+        activity.log("move", f"Moved {done} item{'s' if done != 1 else ''} to {to or 'the top'}", request)
     return {"moved": done, "errors": errors[:20]}
 
 
@@ -378,7 +379,8 @@ def to_trash(request: Request, body: dict = Body(...)):
                 done += 1
             except (HTTPException, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
-    activity.log("delete", f"Moved {done} item{'s' if done != 1 else ''} to the Trash", request)
+    if done:
+        activity.log("delete", f"Moved {done} item{'s' if done != 1 else ''} to the Trash", request)
     return {"trashed": done, "errors": errors[:20]}
 
 
@@ -685,7 +687,8 @@ def delete_forever(request: Request, body: dict = Body(...)):
         size += sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(full) for f in fs) if os.path.isdir(full) else os.path.getsize(full)
         _delete(full)
         n += 1
-    activity.log("delete", f"Deleted {n} item{'s' if n != 1 else ''} from the Trash for good ({size / 1e6:.1f} MB)", request)
+    if n:
+        activity.log("delete", f"Deleted {n} item{'s' if n != 1 else ''} from the Trash for good ({size / 1e6:.1f} MB)", request)
     return {"deleted": n, "bytes": size}
 
 

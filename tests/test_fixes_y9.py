@@ -814,6 +814,23 @@ def test_the_activity_log_has_no_line_for_what_wasnt_done(cl):
     assert _said(cl, "/api/cleanup/trash", {"ids": [row[SHOT], row[BACKUP]]}, 0) == []
 
 
+def test_browse_and_the_trash_leave_no_line_for_what_wasnt_done(cl):
+    """Browse wrote down "Moved 0 items to the Trash", and emptying an empty Trash that 0 items were deleted for good."""
+    here, gone = (_file(f"Y9/In/{n}.pdf", b"%PDF") for n in ("here", "gone"))
+    os.remove(_full("Y9/In/gone.pdf"))
+    os.makedirs(_full("Y9/Bills"))
+    move = lambda ids, to: ("/api/fs/move", {"item_ids": ids, "to": to})
+    assert _said(cl, *move([gone], "Y9/Bills"), 0) == [] and _said(cl, *move([here], "Y9/In"), 0) == []       # that one is there already
+    assert _said(cl, *move([here, gone], "Y9/Bills"), 1) == ["Moved 1 item to Y9/Bills"]
+    trash = lambda ids: ("/api/fs/trash", {"item_ids": ids})
+    assert _said(cl, *trash([gone]), 0) == []
+    assert _said(cl, *trash([here, gone]), 1) == ["Moved 1 item to the Trash"]
+    for left in (1, 0):
+        had = _logged()
+        assert cl.post("/api/trash/delete", json={"paths": ["_to_delete/Y9/Bills/here.pdf"]}).json()["deleted"] == left
+        assert [x.split(" (")[0] for x in _logged()[len(had):]] == ["Deleted 1 item from the Trash for good"][:left]
+
+
 # ---------------------------------------------------------------- what a page asks by itself isn't somebody using OneNAS
 def _holds_off(monkeypatch, ask):
     """Whether thumbnails, faces and the other heavy work wait after this was asked, as they do for 20 seconds after
