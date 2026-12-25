@@ -323,8 +323,8 @@ def plan(conn, f, secret=None, replace=False):
     if paths:
         found = conn.execute("SELECT count(DISTINCT path) AS n FROM items WHERE path = ANY(%s)", (list(set(paths)),)).fetchone()["n"]
     props = count("properties", names("SELECT name FROM properties") if _table(conn, "properties") else set())
-    if _homeless(conn, f, "properties"):            # none of them is new here: without the add-on they stay in the file
-        props.update(add=0, needs=ADDON["properties"])
+    if _homeless(conn, f, "properties"):            # without the add-on they stay in the file, however many of them would be new
+        props.update(needs=ADDON["properties"])
     return {
         "made": f.get("made"), "onenas": f.get("onenas"), "replace": replace,
         "has_secrets": isinstance(f.get("secrets"), dict), "secrets_opened": bool(secret),

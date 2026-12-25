@@ -142,8 +142,9 @@ def test_a_file_with_properties_says_that_they_need_the_rentals_addon(cl):
     """Properties are the Rentals add-on's. On a OneNAS without it the table of what will change said "1 new" for the
     file's, loading took none of them, and the page said "Settings loaded" as if all of it had gone in."""
     f = _made(properties=[PROPERTY, {"address": "one without a name isn't counted"}], rules=[{"name": "Taxes", "pattern": "1099"}])
-    assert _preview(cl, f)["properties"] == {"in_file": 1, "add": 0, "needs": "Rentals"}
-    assert _preview(cl, f, replace=True)["properties"] == {"in_file": 1, "add": 0, "needs": "Rentals", "here": 0}
+    # "add" stays what it was: the iPhone app knows nothing of "needs" yet, and with 0 it says that they're "already here"
+    assert _preview(cl, f)["properties"] == {"in_file": 1, "add": 1, "needs": "Rentals"}
+    assert _preview(cl, f, replace=True)["properties"] == {"in_file": 1, "add": 1, "needs": "Rentals", "here": 0}
     r = _load(cl, f)
     assert r["done"] == {"settings": 0, "rules": 1, "saved_searches": 0, "playlists": 0, "play_positions": 0} and r["not_loaded"] == {"properties": "Rentals"}
     assert _rows("SELECT detail FROM activity WHERE kind = 'settings' ORDER BY id DESC LIMIT 1")[0]["detail"].endswith(
