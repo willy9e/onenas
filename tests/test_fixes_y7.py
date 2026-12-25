@@ -1063,3 +1063,58 @@ def test_answers_in_boxes_that_arent_shown_are_still_drawn_by_whoever_opens_the_
     monkeypatch.setattr(pdf_forms, "MAX_FIELDS", 5)
     r = cl.post("/api/pdf/fill", json={"item": form, "values": {"applicant.name": "Ada"}, "name": "filled"})
     assert r.status_code == 200 and _needs_drawing(r.json()["id"])
+
+
+# ---------------------------------------------------------------- Photos: the first page behind a big copy's short videos
+def _live_photos(n, folder="Phone", first=1):
+    """Live Photos as a phone's copy leaves them until OneNAS has read the videos: each photo is dated by its camera,
+    and each one's short video by the day it was copied, which is after every photo."""
+    from onenas import db
+    name = "'IMG_' || lpad(n::text, 6, '0')"
+    with db.connect() as c:
+        c.execute(f"""INSERT INTO items (path, name, ext, size, mtime, status, meta)
+                      SELECT %s || '/' || {name} || '.HEIC', {name} || '.HEIC', '.heic', 2000000, '2026-12-01T09:00:00+00:00', 'done',
+                             jsonb_build_object('DateTimeOriginal', to_char(timestamp '2025-01-01' + n * interval '1 minute', 'YYYY-MM-DD"T"HH24:MI:SS'))
+                      FROM generate_series(%s::int, %s::int) n""", (folder, first, first + n - 1))
+        c.execute(f"""INSERT INTO items (path, name, ext, size, mtime, status)
+                      SELECT %s || '/' || {name} || '.MOV', {name} || '.MOV', '.mov', 3000000, '2026-12-01T09:00:00+00:00', 'new'
+                      FROM generate_series(%s::int, %s::int) n""", (folder, first, first + n - 1))
+
+
+def _pages(cl, **p):
+    """The NAS's own Photos read to its end the way both apps' Photos pages do, by following `next`: the pages' names."""
+    pages, page = [], 1
+    while page:
+        r = cl.get("/api/photos/nas", params={**p, "page": page}).json()
+        assert r["next"] is None or r["next"] > page, (page, r["next"])
+        pages.append([x["name"] for x in r["items"]])
+        page = r["next"]
+    return pages
+
+
+def test_the_first_page_of_photos_isnt_empty_behind_a_big_copys_short_videos(cl):
+    """More than 2,400 Live Photos' videos in a row, newer than every photo: the first page came back empty with a next
+    one named. Both apps' Photos ask on by themselves; the iPhone app's Home takes the first page, and showed no photos."""
+    _live_photos(2600)
+    r = cl.get("/api/photos/nas").json()
+    assert [p["name"] for p in r["items"]][:2] == ["IMG_002600.HEIC", "IMG_002599.HEIC"] and len(r["items"]) >= 120
+    assert {p["kind"] for p in r["items"]} == {"image"} and all(p.get("live_id") for p in r["items"]) and r["next"]
+    # read to the end: every photo once, and no short video as a tile of its own
+    pages = _pages(cl)
+    names = [n for page in pages for n in page]
+    assert len(names) == 2600 == len(set(names)) and not [n for n in names if n.endswith(".MOV")] and all(pages[:-1])
+    # the same for a page further on, and under Videos there are none: said at once, not after a row of empty pages
+    assert _pages(cl, kind="videos") == [[]]
+    assert cl.get("/api/photos/nas?page=2").json()["items"][0]["name"] == "IMG_002600.HEIC"         # behind 2,480 videos still
+
+
+def test_photos_reads_on_only_so_far_for_one_page(cl, monkeypatch):
+    """A copy with more short videos in a row than that: the page is short or empty and names the next, as before, and
+    whoever asks on gets every photo once."""
+    from onenas.routes import photos
+    monkeypatch.setattr(photos, "NAS_READS", (240, 480, 960))            # a page's pages ahead, a longer reach, and where it stops
+    _live_photos(1500)
+    r = cl.get("/api/photos/nas").json()
+    assert r["items"] == [] and r["next"] == 11                 # 240 rows, then 480 and 480 more: ten pages of 120
+    names = [n for page in _pages(cl) for n in page]
+    assert len(names) == 1500 == len(set(names)) and not [n for n in names if n.endswith(".MOV")]
