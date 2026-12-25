@@ -1174,9 +1174,12 @@ def test_a_bad_movie_key_doesnt_hold_up_the_jobs_after_it(nas, monkeypatch):
 
 
 def test_adding_an_add_on_says_that_the_github_token_is_bad(nas, monkeypatch):
-    from onenas import config
+    from onenas import addons, config
     monkeypatch.delenv("ONENAS_ADDONS_SRC")                                   # from the (fake) GitHub, like a NAS
     monkeypatch.setattr(config, "GITHUB_TOKEN", "ghp_abc…")
+    # as on a NAS that never had it and hasn't listed the add-ons yet: a test file before this one may have done both
+    monkeypatch.setattr(addons, "LOADED", {k: v for k, v in addons.LOADED.items() if k != "household"})
+    monkeypatch.setattr(addons, "_catalog", (0.0, [], ""))
     r = nas.post("/api/addons/household")
     assert r.status_code == 502 and "a character in it that can't be in a token" in r.json()["detail"], r.text
     assert "a character in it that can't be in a token" in nas.get("/api/addons").json()["error"]
