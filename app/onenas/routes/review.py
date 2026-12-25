@@ -64,8 +64,7 @@ def _seen(c):
 def _number(c, sid):
     """The number of a suggestion, or 0, which none ever has, when this account may not see it: whatever is
     asked of it then gets the answer it would get if there were no such suggestion."""
-    s = c.execute("""SELECT s.from_path, s.to_path, CASE WHEN s.status = 'pending' THEN i.path ELSE s.from_path END AS now
-                     FROM suggestions s JOIN items i ON i.id = s.item_id WHERE s.id=%s""", (sid,)).fetchone()
+    s = c.execute("SELECT s.from_path, s.to_path, i.path AS now FROM suggestions s JOIN items i ON i.id = s.item_id WHERE s.id=%s", (sid,)).fetchone()
     return sid if s and accounts.in_view(c, s["from_path"], s["to_path"], s["now"]) else 0
 
 
@@ -420,7 +419,7 @@ def suggestion_history(status: str = "", q: str = Query("", max_length=300),
         where, params = _history_where(c, status, q)
         rows = c.execute(
             f"""SELECT s.id, s.item_id, s.from_path, s.to_path, s.status, s.error, s.decided_at, s.confidence,
-                       i.ext, i.kind, coalesce(i.sensitive, false) AS sensitive, m.id AS move_id, m.undone_at,
+                       i.ext, i.kind, i.path AS now, coalesce(i.sensitive, false) AS sensitive, m.id AS move_id, m.undone_at,
                        EXISTS (SELECT 1 FROM suggestions p WHERE p.item_id = s.item_id AND p.status = 'pending') AS has_pending
                 FROM suggestions s LEFT JOIN items i ON i.id = s.item_id
                 LEFT JOIN LATERAL (SELECT id, undone_at FROM moves WHERE suggestion_id = s.id ORDER BY id DESC LIMIT 1) m ON true
@@ -430,8 +429,9 @@ def suggestion_history(status: str = "", q: str = Query("", max_length=300),
         counts = {r["status"]: r["n"] for r in c.execute(
             f"SELECT status, count(*) AS n FROM suggestions WHERE status <> 'pending'{sc} GROUP BY status", sp)}
         total = c.execute(f"SELECT count(*) AS n FROM suggestions s WHERE {where}", params).fetchone()["n"]
-    for r in rows:
-        r["can_undo"] = not r["has_pending"] and r["item_id"] is not None
+        sees = accounts.sight(c)
+        for r in rows:
+            r["can_undo"] = sees(r.pop("now")) and not r["has_pending"] and r["item_id"] is not None
     return {"rows": rows, "counts": counts, "total": total}
 
 
@@ -447,16 +447,15 @@ def undo_decisions(body: dict = Body(...)):
         if isinstance(ids, list) and ids and not flt:
             if len(ids) > BULK_UNDO_MAX or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
                 raise HTTPException(400, f"ids must be up to {BULK_UNDO_MAX} numbers")
-            sc, sp = accounts.view_sql(c, "from_path", "to_path")
-            order = c.execute(f"""SELECT id FROM suggestions WHERE id = ANY(%s) AND status <> 'pending'{sc}
-                                  ORDER BY decided_at DESC NULLS LAST, id DESC""", (ids, *sp)).fetchall()
+            sc, sp = accounts.view_sql(c, "s.from_path", "s.to_path")
+            where, params = "s.id = ANY(%s) AND s.status <> 'pending'" + sc, [ids, *sp]
         elif isinstance(flt, dict) and not ids:
             where, params = _history_where(c, str(flt.get("status") or ""), str(flt.get("q") or "")[:300])
-            order = c.execute(f"""SELECT s.id FROM suggestions s WHERE {where}
-                                  ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s""",
-                              (*params, BULK_UNDO_MAX)).fetchall()
         else:
             raise HTTPException(400, "send ids or a filter")
+        now, np = accounts.view_sql(c, "i.path")          # nor of a file that has gone where this account can't see it
+        order = c.execute(f"""SELECT s.id FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where}{now}
+                              ORDER BY s.decided_at DESC NULLS LAST, s.id DESC LIMIT %s""", (*params, *np, BULK_UNDO_MAX)).fetchall()
         done = moved = 0
         skipped = []
         for r in order:

@@ -347,3 +347,34 @@ def test_browse_counts_what_the_account_may_see(cl):
     assert told(ann) == {"Apart": (2, 2001), "Users": (2, 1100)} and told(bob) == {"Apart": (2, 2001), "Users": (1, 10)}
     assert told(ann, "Users") == {"Ann": (2, 1100)} and told(bob, "Users") == {"Bob": (1, 10)}
     assert told(kit)["Apart"] == (1, 1) and told(kit, "Apart") == {"Kit": (1, 1)}
+
+
+# ---------------------------------------------------------------- History and the Trash
+def test_a_decision_on_a_file_that_is_private_by_now_isnt_undone_by_others(cl):
+    """Review said no to moving a file, and later somebody took it into their own folder. To the others it's gone from then
+    on, but Undo in History, for one or for all at once, still put the suggestion for it back in Review."""
+    from onenas import db
+    _account(cl, "Ann"), _account(cl, "Bob")
+    ann, bob = _signin("Ann"), _signin("Bob")
+    _file("Users/Ann/diary.txt")
+    files = [(_file(f"Apart/{n}.txt"), n, s) for n, s in (("letter", "rejected"), ("bill", "failed"), ("note", "rejected"))]
+    with db.connect() as c:
+        letter, bill, note = (c.execute("""INSERT INTO suggestions (item_id, from_path, to_path, confidence, status, decided_at)
+                                           VALUES (%s, %s, %s, 0.9, %s, now()) RETURNING id""", (i, f"Apart/{n}.txt", f"Apart/Papers/{n}.txt", s)).fetchone()["id"]
+                              for i, n, s in files)
+
+    def undoable(who):
+        return {r["id"]: r["can_undo"] for r in who.get("/api/suggestions/history").json()["rows"]}
+
+    def waiting():
+        return sorted(r["id"] for r in cl.get("/api/suggestions").json())
+    assert undoable(bob) == {letter: True, bill: True, note: True}
+    assert ann.post("/api/fs/move", json={"item_ids": [files[0][0], files[1][0]], "to": "Users/Ann"}).json()["moved"] == 2
+    assert undoable(bob) == {letter: False, bill: False, note: True} and undoable(ann) == {letter: True, bill: True, note: True}
+    assert [bob.post(f"/api/suggestions/{s}/undo").status_code for s in (letter, bill)] == [409, 409]
+    for body in ({"ids": [letter, bill]}, {"filter": {"q": "letter"}}, {"filter": {"status": "failed"}}):
+        assert bob.post("/api/suggestions/undo", json=body).json()["done"] == 0
+    assert waiting() == []
+    assert bob.post("/api/suggestions/undo", json={"filter": {}}).json()["done"] == 1 and waiting() == [note]
+    assert ann.post(f"/api/suggestions/{letter}/undo").status_code == ann.post("/api/suggestions/undo", json={"ids": [bill]}).status_code == 200
+    assert waiting() == [letter, bill, note]
