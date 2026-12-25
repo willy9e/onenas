@@ -546,6 +546,15 @@ def test_the_way_back_is_there_for_as_long_as_the_copy_is(cl, tmp_path, monkeypa
     assert "${d.kept && !busy ? " in js[:js.index('data-act="mvUndo"')].splitlines()[-1]
 
 
+def test_the_page_goes_on_asking_how_a_restore_ends():
+    """OneNAS doesn't answer while two databases change places. What the page showed then had another name than the one
+    it looks for, so it stopped asking: why the restore had failed wasn't said, nor was the way back there."""
+    js = _page("movein.ts")
+    drawn = re.findall(r"return `<div ([^>]*)>", js[js.index("export function moveHTML("):js.index("async function redraw(")])
+    assert len(drawn) == 2 and all('id="mvbox"' in d for d in drawn), drawn
+    assert '(mv === null && $maybe("#mvbox"))) timer = setTimeout(redraw' in js
+
+
 def test_folders_that_arent_here_come_first_after_a_restore(cl):
     """The pages show the first forty. A small folder with another name here was past those, so nobody could say so."""
     from onenas import db

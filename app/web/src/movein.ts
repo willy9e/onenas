@@ -29,7 +29,8 @@ function waitingHTML(d: MoveState): string {
 }
 
 export function moveHTML(wizard = false): string {
-  const d = mv; if (!d) return `<div class="card muted small">This isn't reachable right now.</div>`;
+  // Named as the box below is, so redraw() finds it again and goes on asking: OneNAS doesn't answer while two databases change places
+  const d = mv; if (!d) return `<div id="mvbox" class="card muted small">This isn't reachable right now.</div>`;
   const st = d.status, busy = st?.state === "running" || st?.state === "swapped";
   return `<div id="mvbox">${st?.state === "failed" ? `<div class="note err">${esc(st.message)}</div>` : busy ? `<div class="note">${icon("spin")} ${esc(st?.message)}… When it's done, sign in with the password from the backup.</div>` : ""}
     ${d.waiting ? waitingHTML(d) : ""}
