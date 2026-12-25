@@ -389,17 +389,17 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
                 continue
             # what it looks for, as texts: the way Save search keeps it (routes/search.py), and all that the pages can read
             look, same = Jsonb({k: str(v) for k, v in s["params"].items() if v not in (None, "")}), here.get(name.lower())
-            # The bell, as the file has it. A file from an older OneNAS says nothing of it: the bell of a search that's
-            # here stays as it is then, and a new one has none
-            bell = s["watch"] if isinstance(s.get("watch"), bool) else None
-            if same:                                 # a bell that's on stays on: from now on, when the file has it look for something else
-                conn.execute("""UPDATE saved_searches SET name = %s, params = %s, watch = coalesce(%s::boolean, watch),
-                                watch_last_id = CASE WHEN params = %s AND (watch OR NOT coalesce(%s::boolean, false)) THEN watch_last_id
+            # The bell comes on when the file has it on (one from an older OneNAS says nothing of it). A bell that's on here
+            # stays on whatever the file says: the alerts somebody has set up since it was made would stop without a word
+            bell = s.get("watch") is True
+            if same:                                 # it tells of files from now on when it has just come on, or looks for something else now
+                conn.execute("""UPDATE saved_searches SET name = %s, params = %s, watch = watch OR %s,
+                                watch_last_id = CASE WHEN params = %s AND (watch OR NOT %s) THEN watch_last_id
                                                      ELSE (SELECT coalesce(max(id), 0) FROM items) END
                                 WHERE id = %s""", (name, look, bell, look, bell, same.pop(0)))
             else:                                    # one that comes with its bell on tells of files from now on, not of all that are here
                 conn.execute("""INSERT INTO saved_searches (name, params, watch, watch_last_id)
-                                VALUES (%s, %s, %s, CASE WHEN %s THEN (SELECT coalesce(max(id), 0) FROM items) END)""", (name, look, bool(bell), bool(bell)))
+                                VALUES (%s, %s, %s, CASE WHEN %s THEN (SELECT coalesce(max(id), 0) FROM items) END)""", (name, look, bell, bell))
             n += 1
         if swap:
             conn.execute("DELETE FROM saved_searches WHERE id = ANY(%s)", ([i for left in here.values() for i in left],))

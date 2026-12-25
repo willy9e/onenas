@@ -109,11 +109,13 @@ def test_a_settings_file_carries_the_bells_of_the_saved_searches(cl):
     assert _load(cl, f)["done"]["saved_searches"] == 0 and _bells(cl) == {"Bills": True, "Quiet": False} and _look() == []
 
 
-def test_replace_takes_a_bell_from_the_file_only_when_the_file_says_it(cl):
-    """With Replace a search that's here too stays the one it is and takes on what the file says of it. A file from before
-    the bell was in it says nothing of the bell: the one here stays as it is."""
-    bills, quiet = _saved(cl, "Bills", bell=True, q="bill"), _saved(cl, "Quiet", q="quiet")
+def test_replace_can_switch_a_bell_on_and_never_off(cl):
+    """With Replace a search that's here too stays the one it is and takes on what the file says of it, and a bell that's on
+    in the file comes on. One that's on here stays on, whatever the file says, or doesn't say, being from before the bell was
+    in it: the alerts somebody had set up since the file was made would stop without a word."""
+    _, quiet = _saved(cl, "Bills", bell=True, q="bill"), _saved(cl, "Quiet", q="quiet")
     old = _file("Y4/old.pdf", text_content="a bill, quiet")
+    assert _look() == [("1 new in “Bills”", "old.pdf")]
     before = _rows("SELECT * FROM saved_searches ORDER BY id")
     silent = _made(saved_searches=[{"name": "Bills", "params": {"q": "bill"}}, {"name": "Quiet", "params": {"q": "quiet"}}, {"name": "New", "params": {"q": "new"}}])
     _load(cl, silent, replace=True)
@@ -121,16 +123,16 @@ def test_replace_takes_a_bell_from_the_file_only_when_the_file_says_it(cl):
     # the NAS's own file from a moment ago changes nothing either: the bell that's on goes on counting from where it was
     _load(cl, _export(cl), replace=True)
     assert _rows("SELECT * FROM saved_searches ORDER BY id")[:2] == before
-    # a file that says it: the bell here is the file's, and one that is switched on counts from the newest file here
+    # a file that says it: one that is switched on by it counts from the newest file here, and the one that was on from where it was
     says = _made(saved_searches=[{"name": "Bills", "params": {"q": "bill"}, "watch": False}, {"name": "Quiet", "params": {"q": "quiet"}, "watch": True},
                                  {"name": "Odd", "params": {"q": "odd"}, "watch": "yes"}])
     _load(cl, says, replace=True)
     now = {r["name"]: r for r in _rows("SELECT * FROM saved_searches")}
-    assert _bells(cl) == {"Bills": False, "Quiet": True, "Odd": False}
-    assert (now["Bills"]["id"], now["Quiet"]["id"], now["Quiet"]["watch_last_id"]) == (bills, quiet, old)
+    assert _bells(cl) == {"Bills": True, "Quiet": True, "Odd": False}
+    assert now["Bills"] == before[0] and (now["Quiet"]["id"], now["Quiet"]["watch_last_id"]) == (quiet, old)
     assert _look() == []
     _file("Y4/new.pdf", title="News", text_content="a quiet bill")
-    assert _look() == [("1 new in “Quiet”", "News")]
+    assert _look() == [("1 new in “Bills”", "News"), ("1 new in “Quiet”", "News")]
 
 
 PROPERTY = {"name": "12 Main St", "address": "12 Main St", "folders": ["Rentals/Main St"], "keywords": []}
