@@ -1275,6 +1275,7 @@ class FilesOffsite(TypedDict):
     days: int
     status: FilesOffsiteStatus | None
     putting_back: list[FilesOffsitePuttingBack]
+    other_disk: list[str]           # added volumes whose copies are only added to: much of what was copied of them isn't on them now
 
 
 # ---------------------------------------------------------------- clean-up

@@ -261,7 +261,10 @@ files go to `files/versions/<date>/` and are kept for `FILES_OFFSITE_DAYS` (30).
 a few files are read back and compared. **Put a folder back** copies one, as it is now or as it was
 on a night, into `_restored/` on the NAS without overwriting anything. The copy of a folder on a drive
 that isn't connected stays as it is, and so does that of a drive you took off the list in Drives &
-folders: files that come into a folder of the same name later are added to it.
+folders: files that come into a folder of the same name later are added to it. When a drive gets
+another place in Drives & folders and much of what was copied of it isn't on it any more, it may be
+another disk under the old name: nothing is cleared out of its copy, and what's on it now is added,
+until you press **The old files may go** there.
 
 ## Home folders
 
