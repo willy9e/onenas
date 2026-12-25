@@ -582,7 +582,7 @@ private struct StorageCard: View {
                 }
                 if damaged > 0 {
                     line("exclamationmark.shield") {
-                        Text(damaged == 1 ? "1 file changed by itself" : "\(damaged) files changed by themselves")
+                        Text(Integrity.found(integrity?.issues ?? []))
                             .fontWeight(.semibold).foregroundStyle(Theme.warn)
                         Spacer(minLength: 0)
                     }

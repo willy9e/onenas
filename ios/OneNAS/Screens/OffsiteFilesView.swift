@@ -99,6 +99,7 @@ struct OffsiteFilesView: View {
     /// The page asks again by itself while something runs, and may be pulled down meanwhile.
     @State private var round = Round()
     @State private var starting = false
+    @State private var lettingGo = false
     /// "Copy now" was asked for, and the NAS hasn't said yet that it has begun.
     @State private var expecting: Offsite.Expecting<FilesOffsite.Status>?
     /// The NAS is asking the storage which nights it keeps, which can take it minutes.
@@ -177,6 +178,28 @@ struct OffsiteFilesView: View {
         folders.isEmpty ? nil : "Not on the NAS: " + folders.joined(separator: ", ")
     }
 
+    /// Why the copy of some volumes is only added to, in the web's words. After a copy that went well
+    /// the NAS's own message says all of it, and what's left is what to ask the owner.
+    nonisolated static func otherDisk(_ volumes: [String], in status: FilesOffsite.Status?) -> String {
+        let names = volumes.joined(separator: ", "), isOne = volumes.count == 1
+        if Offsite.Stage(status?.state) == .done {
+            return isOne ? "Is \(names) another disk now, and is what was copied of it before not needed any more?"
+                         : "Are \(names) other disks now, and is what was copied of them before not needed any more?"
+        }
+        return isOne
+            ? "\(names) may be another disk now: when OneNAS looked, not all of what was copied of it before was on it. So nothing is cleared out of its copy, and what's there now is added to it."
+            : "\(names) may be other disks now: when OneNAS looked, not all of what was copied of them before was on them. So nothing is cleared out of their copies, and what's there now is added to them."
+    }
+
+    nonisolated static func lettingGo(_ volumes: [String]) -> String {
+        "Let what isn't on \(volumes.joined(separator: ", ")) any more go from the copy there?"
+    }
+
+    nonisolated static func whatGoes(keptFor days: Int) -> String {
+        "From the next copy on, the copy is as the disk is now. What goes is kept with that night's deleted files for \(Upkeep.count(days, "day", "days")), and is gone after that. "
+            + "The nights that were kept for longer because of this go with the next copy. If you still need something of it, put the folder back first."
+    }
+
     /// A night to bring a folder back from, as the web names it.
     nonisolated static func night(_ night: String) -> String {
         night == Offsite.PutBackChoice.latest ? "Last night (the latest copy)" : "Changed or deleted on \(Dates.day(night)?.asDay ?? night)"
@@ -193,6 +216,7 @@ struct OffsiteFilesView: View {
     @ViewBuilder private func page(_ off: FilesOffsite) -> some View {
         Offsite.Intro(Self.intro)
         if let status = off.status { standing(status) }
+        if let volumes = off.otherDisk, !volumes.isEmpty { oldFiles(of: volumes, in: off) }
         ForEach(Offsite.PutBacks.shared.underWay(for: session.client)) { underWay($0) }
         folders(off)
         if let choice, off.configured == true { choosing(choice, in: off).id(Self.choiceID) }
@@ -223,6 +247,20 @@ struct OffsiteFilesView: View {
                         .textSelection(.enabled)
                 }
             }
+        }
+    }
+
+    /// What was copied of a volume and isn't on it now may be all that's left of the disk that was there
+    /// before. Only the owner knows.
+    private func oldFiles(of volumes: [String], in off: FilesOffsite) -> some View {
+        Upkeep.Notice(icon: "externaldrive.badge.questionmark", text: Self.otherDisk(volumes, in: off.status)) {
+            AskingButton("The old files may go", question: Self.lettingGo(volumes), detail: Self.whatGoes(keptFor: off.days ?? 30), yes: "Let them go") {
+                letGo(of: volumes)
+            }
+            .buttonStyle(.quiet)
+            .controlSize(.small)
+            .disabled(lettingGo)
+            .accessibilityIdentifier("offsiteOldMayGo")
         }
     }
 
@@ -369,6 +407,20 @@ struct OffsiteFilesView: View {
                 expecting = Offsite.Expecting(before: before)
                 said = Said(Self.copying)
             }
+            await load()
+        }
+    }
+
+    private func letGo(of volumes: [String]) {
+        lettingGo = true
+        Task {
+            defer { lettingGo = false }
+            var went = false
+            problem = Offsite.plain(await session.attempt {
+                try await $0.letOldFilesGo(of: volumes)
+                went = true
+            })
+            if went { said = Said("From the next copy on, the copy is as the disk is now.") }
             await load()
         }
     }

@@ -85,6 +85,9 @@ struct FilesOffsite: Decodable, Sendable, Equatable {
     /// The folders being put back, whoever asked for them. Nil from an older NAS, which says nothing of one
     /// until it's done with it.
     var puttingBack: [PuttingBack]?
+    /// The volumes that may be another disk now under the same name. Nothing is cleared out of their
+    /// copies until the owner says so. Nil from an older NAS.
+    var otherDisk: [String]?
 }
 
 /// A settings file as the NAS made it, and the name it gave it.
@@ -103,6 +106,8 @@ struct SettingsFilePlan: Decodable, Sendable, Equatable {
         /// How many of the kind are on this NAS and make way when the file's replace them: also where the
         /// file has none to put in their place. A newer NAS says it, and only when asked about replacing.
         var here: Int?
+        /// The add-on that keeps this kind, by its name, when the NAS hasn't got it: none of them are loaded.
+        var needs: String?
     }
 
     struct Settings: Decodable, Sendable, Equatable {
@@ -191,6 +196,10 @@ extension OneNASClient {
     /// as it takes: `filesOffsite` says how far it is.
     func copyFilesOffsite() async throws { try await act("/api/offsite/files/run") }
 
+    /// The owner says that what's there of these volumes and isn't on them any more may go. From the
+    /// next copy on theirs is as the disk under that name is now.
+    func letOldFilesGo(of volumes: [String]) async throws { try await act("/api/offsite/files/follow", ["volumes": .strings(volumes)]) }
+
     /// Has the NAS copy a folder back from there as it was on `night` ("current" is the latest copy),
     /// into a folder of its own under _restored: nothing on the NAS is written over. Returns where that
     /// is. The NAS goes on after the answer, and says nothing of it until it's done.
@@ -240,12 +249,15 @@ extension OneNASClient {
     }
 
     /// Loads a settings file into this OneNAS, as `settingsFilePlan` said it would. The NAS wants the
-    /// account's password for it, and answers once everything is in place.
-    func loadSettingsFile(_ file: String, replace: Bool, passphrase: String = "", password: String) async throws {
+    /// account's password for it, and answers once everything is in place. Returns the kinds that stayed out,
+    /// by the NAS's names for them, each with the add-on it needs.
+    func loadSettingsFile(_ file: String, replace: Bool, passphrase: String = "", password: String) async throws -> [String: String] {
+        struct Loaded: Decodable { var notLoaded: [String: String]? }
         try await knock(again: true)
         var body = Self.settingsFileBody(file, replace: replace, passphrase: passphrase)
         body["password"] = .s(password)
-        try await act("/api/config-backup/restore", .o(body), within: Self.loadTakes)
+        let loaded: Loaded = try await ask("/api/config-backup/restore", .o(body), within: Self.loadTakes)
+        return loaded.notLoaded ?? [:]
     }
 
     /// A passphrase goes along only when one was typed: the NAS takes an empty one for none, as the web sends none.

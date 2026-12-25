@@ -410,6 +410,7 @@ struct SettingsFileView: View {
     /// What happens to one kind. Replacing takes away what's here of it, also when the file has none to put
     /// in its place: a NAS that says how many are here is told of in the web's words.
     nonisolated private static func note(_ count: SettingsFilePlan.Count, inFile: Int, here: Int, replace: Bool) -> String {
+        if let addon = count.needs { return "needs the \(addon) add-on: not loaded" }
         if here > 0 {
             let those = here == 1 ? "the one here" : "the \(here.formatted()) here"
             guard inFile > 0 else { return "\(those) \(here == 1 ? "is" : "are") removed" }
@@ -419,6 +420,17 @@ struct SettingsFileView: View {
         guard let add = count.add else { return replace ? "replace what's here" : "added if missing" }
         // Where the NAS says that there are none of the kind here, the file's are simply new
         return add > 0 ? "\(add.formatted()) \(replace && count.here == nil ? "replace what's here" : "new")" : "already here"
+    }
+
+    /// What to say after loading, where something in the file has no place on this NAS: "loaded" would be
+    /// taken for all of it.
+    nonisolated static func left(out kinds: [String: String]) -> String? {
+        let names = ["settings": "settings", "rules": "filing rules", "saved_searches": "saved searches", "properties": "properties", "playlists": "playlists",
+                     "review_views": "review views", "play_positions": "places in audiobooks and podcasts"]
+        guard !kinds.isEmpty else { return nil }
+        return (["Settings loaded."] + kinds.sorted { $0.key < $1.key }.map { kind, addon in
+            "The file's \(names[kind] ?? kind) weren't loaded: they need the \(addon) add-on. Add it in Add-ons, then load the file again."
+        }).joined(separator: " ")
     }
 
     /// "12 of 40 songs in playlists and audiobooks are on this NAS; the rest are skipped."
@@ -612,10 +624,10 @@ struct SettingsFileView: View {
         loading = true
         Task {
             defer { loading = false }
-            var done = false
+            var done = false, left: [String: String] = [:]
             let why = await session.attempt(inDoubt: "It may be loaded all the same: look at your settings before you load it again.") { client in
                 do {
-                    try await client.loadSettingsFile(file.text, replace: file.replace, passphrase: file.phrase, password: password)
+                    left = try await client.loadSettingsFile(file.text, replace: file.replace, passphrase: file.phrase, password: password)
                     done = true
                 } catch APIError.notFound {
                     tooOld = true
@@ -627,7 +639,7 @@ struct SettingsFileView: View {
             problem = why
             guard done, session.client === asked else { return }
             forget()
-            said = Said("Settings loaded")
+            if let left = Self.left(out: left) { problem = left } else { said = Said("Settings loaded") }
         }
     }
 }

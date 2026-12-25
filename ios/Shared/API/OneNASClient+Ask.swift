@@ -35,6 +35,9 @@ enum Asking {
         /// What the documents had to mention.
         var words: [String]
         var years: [Int]
+        /// The stretches of days it's of, each its first and its last: what "last month" came to. Nil
+        /// from an older NAS.
+        var days: [[String]]?
         /// How many documents, and what they come to.
         var n: Int
         var sum: Double

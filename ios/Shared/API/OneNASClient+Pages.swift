@@ -520,6 +520,13 @@ struct Integrity: Codable, Sendable {
     var checked: Int
     var last: String?
     var issues: [IntegrityIssue]
+
+    /// "2 files changed by themselves or can't be read": what the check found, in the web's words.
+    static func found(_ issues: [IntegrityIssue]) -> String {
+        let n = issues.count, unread = issues.filter(\.isUnreadable).count
+        let changed = n == 1 ? "changed by itself" : "changed by themselves"
+        return "\(n.formatted()) file\(n == 1 ? "" : "s") " + (unread == 0 ? changed : unread == n ? "can't be read" : "\(changed) or can't be read")
+    }
 }
 
 struct IntegrityIssue: Codable, Sendable, Identifiable, Hashable {
@@ -530,6 +537,10 @@ struct IntegrityIssue: Codable, Sendable, Identifiable, Hashable {
     var foundAt: Date?
     /// OneNAS kept an earlier version with the contents the file should have.
     var hasGoodCopy: Bool
+    /// It's there, and the disk doesn't give it back. Nil from an older NAS, which looks only for changes.
+    var unreadable: Bool?
+
+    var isUnreadable: Bool { unreadable == true }
 }
 
 struct NasApp: Codable, Sendable, Identifiable, Hashable {

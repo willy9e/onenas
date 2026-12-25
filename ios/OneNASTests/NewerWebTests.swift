@@ -544,7 +544,69 @@ final class NewerWebTests: XCTestCase {
         XCTAssertEqual(Asking.failed(try applied(""), of: plan), 40, "an older NAS doesn't count them")
     }
 
+    // ---------------------------------------------------------------- the days a total is of
+
+    /// "How much did I spend last month": the card says of which days the sum is, beside the years that were named.
+    func testAnAskTotalSaysWhichDaysItIsOf() throws {
+        func totals(_ more: String) throws -> Asking.Totals {
+            try OneNASClient.decoder.decode(Asking.Totals.self, from: Data(#"{"words": ["hvac"], \#(more), "sum": 812.5, "by_year": {}, "items": []}"#.utf8))
+        }
+        let month = try totals(#""years": [], "days": [["2026-11-01", "2026-11-30"]], "n": 3"#)
+        let first = try XCTUnwrap(Dates.day("2026-11-01")).asDay, last = try XCTUnwrap(Dates.day("2026-11-30")).asDay
+        XCTAssertEqual(Asking.across(month), "across 3 documents mentioning hvac from \(first) to \(last)")
+        XCTAssertEqual(Asking.nothing(month), "No documents with an amount mention hvac from \(first) to \(last).")
+        let both = try totals(#""years": [2024, 2025], "days": [["2026-11-01", "2026-11-30"]], "n": 1"#)
+        XCTAssertEqual(Asking.across(both), "across 1 document mentioning hvac in 2024, 2025 and from \(first) to \(last)")
+        // An older NAS names the years only
+        XCTAssertEqual(Asking.across(try totals(#""years": [2024], "n": 2"#)), "across 2 documents mentioning hvac in 2024")
+        XCTAssertEqual(Asking.across(try totals(#""years": [], "n": 2"#)), "across 2 documents mentioning hvac")
+    }
+
+    // ---------------------------------------------------------------- files that can't be read
+
+    /// The check for damage also finds files that the disk doesn't give back. Those didn't change.
+    func testAFileThatCantBeReadIsntSaidToHaveChanged() throws {
+        let check = try OneNASClient.decoder.decode(Integrity.self, from: Data(#"""
+            {"on": true, "days": 30, "files": 9, "checked": 9, "last": null, "issues": [
+              {"id": 1, "item_id": 4, "path": "a.jpg", "size": 5, "found_at": "2026-12-21T04:00:00+00:00", "has_good_copy": true, "unreadable": true},
+              {"id": 2, "item_id": 5, "path": "b.jpg", "size": 5, "found_at": "2026-12-21T04:00:00+00:00", "has_good_copy": false}]}
+            """#.utf8))
+        XCTAssertEqual(check.issues.map(\.isUnreadable), [true, false])
+        XCTAssertEqual(Integrity.found(check.issues), "2 files changed by themselves or can't be read")
+        XCTAssertEqual(Integrity.found([check.issues[0]]), "1 file can't be read")
+        XCTAssertEqual(Integrity.found([check.issues[0], check.issues[0]]), "2 files can't be read")
+        XCTAssertEqual(Integrity.found([check.issues[1]]), "1 file changed by itself")
+        XCTAssertEqual(Integrity.found([check.issues[1], check.issues[1]]), "2 files changed by themselves")
+        XCTAssertTrue(StatusView.about(check.issues[0]).hasSuffix("can't be read · OneNAS has a good copy"))
+        XCTAssertFalse(StatusView.about(check.issues[1]).contains("can't be read"))
+    }
+
+    // ---------------------------------------------------------------- a test of the alerts
+
+    /// "Sent to one place, not sent to the other" gets no tick: the tick is all that many would read.
+    func testAnAlertThatOnlySomePlacesGotHasNoTick() throws {
+        func tested(_ body: String) throws -> Tested { try OneNASClient.decoder.decode(Tested.self, from: Data(body.utf8)) }
+        XCTAssertFalse(try tested(#"{"ok": true, "message": "Sent by mail. ntfy didn't answer", "failed": ["ntfy"]}"#).went)
+        XCTAssertTrue(try tested(#"{"ok": true, "message": "Sent", "failed": []}"#).went)
+        XCTAssertTrue(try tested(#"{"ok": true, "message": "Sent"}"#).went)
+        XCTAssertFalse(try tested(#"{"ok": false, "message": "No"}"#).went)
+    }
+
     // ---------------------------------------------------------------- a settings file that replaces what's here
+
+    /// The file's properties have no place on a NAS without the add-on that keeps them.
+    func testWhatNeedsAnAddonIsSaidNotToBeLoaded() throws {
+        let plan = try OneNASClient.decoder.decode(SettingsFilePlan.self, from: Data(#"""
+            {"rules": {"in_file": 2, "add": 2}, "properties": {"in_file": 1, "add": 1, "here": 0, "needs": "Rentals"}}
+            """#.utf8))
+        for replace in [false, true] {
+            XCTAssertEqual(SettingsFileView.rows(of: plan, replace: replace).last,
+                           .init(label: "Properties", inFile: "1", note: "needs the Rentals add-on: not loaded"))
+        }
+        XCTAssertEqual(SettingsFileView.left(out: ["properties": "Rentals"]),
+                       "Settings loaded. The file's properties weren't loaded: they need the Rentals add-on. Add it in Add-ons, then load the file again.")
+        XCTAssertNil(SettingsFileView.left(out: [:]))
+    }
 
     /// Replacing takes away what's here of a kind also when the file has none of it: a NAS that counts them is told of.
     func testReplacingSaysWhatGoesOfEachKind() throws {

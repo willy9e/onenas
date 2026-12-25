@@ -265,7 +265,14 @@ struct StatusView: View {
         }
     }
 
-    /// A file the check found changed by itself. It opens the file where OneNAS still knows it.
+    /// When it was found, how big it is, and whether there's a good copy of it.
+    nonisolated static func about(_ issue: IntegrityIssue) -> String {
+        [issue.foundAt.flatMap { Words.day($0) }.map { "Found \($0)" }, Words.size(issue.size), issue.isUnreadable ? "can't be read" : nil,
+         issue.hasGoodCopy ? "OneNAS has a good copy" : "no copy kept: restore it from your backup"]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// A file the check found changed by itself, or couldn't read. It opens the file where OneNAS still knows it.
     private func damaged(_ issue: IntegrityIssue) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let id = issue.itemId {
@@ -285,18 +292,18 @@ struct StatusView: View {
             } else {
                 Text(issue.path).font(.subheadline.weight(.medium)).foregroundStyle(Theme.ink).lineLimit(3, large: nil).truncationMode(.middle)
             }
-            quiet([issue.foundAt.flatMap { Words.day($0) }.map { "Found \($0)" }, Words.size(issue.size),
-                   issue.hasGoodCopy ? "OneNAS has a good copy" : "no copy kept: restore it from your backup"]
-                .compactMap { $0 }.joined(separator: " · "))
+            quiet(Self.about(issue))
             Filing.Buttons {
                 if issue.hasGoodCopy {
                     AskingButton("Put back the good copy", question: "Put back the good copy OneNAS kept? The damaged file is replaced.",
                                  yes: "Put back the good copy") { change { try await $0.restoreGoodCopy(issue.id) } }
                         .fontWeight(.semibold)
                 }
-                AskingButton("It's fine", question: "Mark this file as changed on purpose? Its contents now become the ones it's checked against.",
+                AskingButton("It's fine", question: issue.isUnreadable
+                                ? "Have you put a good copy in its place? Its contents now become the ones it's checked against."
+                                : "Mark this file as changed on purpose? Its contents now become the ones it's checked against.",
                              yes: "It's fine") { change { try await $0.acceptChange(issue.id) } }
-                    .accessibilityHint("You changed it with something that kept its date")
+                    .accessibilityHint(issue.isUnreadable ? "You've put a good copy in its place" : "You changed it with something that kept its date")
             }
         }
     }

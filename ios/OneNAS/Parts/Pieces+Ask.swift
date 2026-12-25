@@ -440,16 +440,20 @@ extension Asking {
     /// added up from, in the web's words.
     static func across(_ t: Totals) -> String {
         "across \(Upkeep.count(t.n, "document", "documents"))\(t.words.isEmpty ? "" : " mentioning \(t.words.joined(separator: " and "))")"
-            + "\(years(t))\(t.capped == true ? " (first 500)" : "")"
+            + "\(when(t))\(t.capped == true ? " (first 500)" : "")"
     }
 
     /// The same for a question that found no amounts to add up.
     static func nothing(_ t: Totals) -> String {
-        "No documents with an amount\(t.words.isEmpty ? "" : " mention \(t.words.joined(separator: " and "))")\(years(t))."
+        "No documents with an amount\(t.words.isEmpty ? "" : " mention \(t.words.joined(separator: " and "))")\(when(t))."
     }
 
-    private static func years(_ t: Totals) -> String {
-        t.years.isEmpty ? "" : " in \(t.years.map(String.init).joined(separator: ", "))"
+    /// The time a total is of: the years the question named, and the days it meant by "last month".
+    private static func when(_ t: Totals) -> String {
+        func day(_ text: String) -> String { Dates.day(text)?.asDay ?? text }
+        let years = t.years.isEmpty ? [] : ["in \(t.years.map(String.init).joined(separator: ", "))"]
+        let days = (t.days ?? []).filter { $0.count == 2 }.map { "from \(day($0[0])) to \(day($0[1]))" }
+        return (years + days).isEmpty ? "" : " " + (years + days).joined(separator: " and ")
     }
 
     /// A total year by year, oldest first, with what has no date at the end.

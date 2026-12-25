@@ -393,6 +393,31 @@ final class OffsiteTests: XCTestCase {
         XCTAssertEqual(OffsiteFilesView.intoRestored, "It's copied into _restored on the NAS; nothing of yours is overwritten. Take what you need from there.")
     }
 
+    /// A volume that may be another disk under the same name: only the owner knows whether what was
+    /// copied of it before may go.
+    func testTheOldFilesOfAVolumeMayGoWhenTheOwnerSaysSo() async throws {
+        let one: FilesOffsite = try decoded(#"{"configured": true, "days": 30, "other_disk": ["volume2"], "status": {"state": "failed", "message": "It didn't answer"}}"#)
+        XCTAssertEqual(one.otherDisk, ["volume2"])
+        XCTAssertEqual(OffsiteFilesView.otherDisk(["volume2"], in: one.status),
+                       "volume2 may be another disk now: when OneNAS looked, not all of what was copied of it before was on it. "
+                       + "So nothing is cleared out of its copy, and what's there now is added to it.")
+        XCTAssertTrue(OffsiteFilesView.otherDisk(["volume2", "volume3"], in: nil).hasPrefix("volume2, volume3 may be other disks now"))
+        // After a copy that went well the NAS has said all that in its own words
+        XCTAssertEqual(OffsiteFilesView.otherDisk(["volume2"], in: .init(state: "done", message: "Copied. volume2 may be another disk now")),
+                       "Is volume2 another disk now, and is what was copied of it before not needed any more?")
+        XCTAssertEqual(OffsiteFilesView.lettingGo(["volume2"]), "Let what isn't on volume2 any more go from the copy there?")
+        XCTAssertTrue(OffsiteFilesView.whatGoes(keptFor: 30).contains("deleted files for 30 days, and is gone after that"))
+        XCTAssertTrue(OffsiteFilesView.whatGoes(keptFor: 1).contains("deleted files for 1 day, and"))
+        // A NAS that doesn't keep an eye on it says nothing
+        let older: FilesOffsite = try decoded(#"{"configured": true, "status": null}"#)
+        XCTAssertNil(older.otherDisk)
+
+        let client = nas { what in what == "POST /api/offsite/files/follow" ? Self.ok : nil }
+        try await client.letOldFilesGo(of: ["volume2"])
+        XCTAssertEqual(asked, ["POST /api/offsite/files/follow"])
+        XCTAssertEqual(Told.got.value.map(\.body), [#"{"volumes":["volume2"]}"#])
+    }
+
     func testWhatTheNASWontCopyOrPutBackIsSaidInItsWords() async {
         let client = nas { what in
             switch what {
@@ -775,22 +800,30 @@ final class OffsiteTests: XCTestCase {
             default: nil
             }
         }
-        try await client.loadSettingsFile(Self.file, replace: false, password: "hunter22")
+        let left = try await client.loadSettingsFile(Self.file, replace: false, password: "hunter22")
+        XCTAssertEqual(left, [:], "An older NAS says nothing of what it left out")
+        let without = nas { what in
+            what == "POST /api/config-backup/restore"
+                ? Told.Reply(body: #"{"done": {"settings": 3}, "not_loaded": {"saved_searches": "Finder", "properties": "Rentals"}, "browser": null}"#)
+                : what == "GET /api/health" ? Self.health : nil
+        }
+        let out = try await without.loadSettingsFile(Self.file, replace: false, password: "hunter22")
+        XCTAssertEqual(out, ["saved_searches": "Finder", "properties": "Rentals"], "The NAS's own names for them")
         XCTAssertEqual(Told.got.value.map(\.what), ["GET /api/health", "POST /api/config-backup/restore"])
         XCTAssertEqual(try sent(with: "POST /api/config-backup/restore"), ["file": Self.file, "replace": false, "password": "hunter22"])
-        try await client.loadSettingsFile(Self.file, replace: true, passphrase: "correct horse", password: "hunter22")
+        _ = try await client.loadSettingsFile(Self.file, replace: true, passphrase: "correct horse", password: "hunter22")
         XCTAssertEqual(try sent(with: "POST /api/config-backup/restore"),
                        ["file": Self.file, "replace": true, "passphrase": "correct horse", "password": "hunter22"])
     }
 
     func testAFileIsntLoadedWithTheWrongPassword() async {
         let wrong = nas { $0 == "GET /api/health" ? Self.health : Self.refusal(403, "Your OneNAS password isn't right") }
-        await refused("Your OneNAS password isn't right") { try await wrong.loadSettingsFile(Self.file, replace: false, password: "nope") }
+        await refused("Your OneNAS password isn't right") { _ = try await wrong.loadSettingsFile(Self.file, replace: false, password: "nope") }
         let locked = nas { $0 == "GET /api/health" ? Self.health : Self.refusal(429, "Too many wrong passwords. Try again in 1 minute(s).") }
-        await refused("Too many wrong passwords. Try again in 1 minute(s).") { try await locked.loadSettingsFile(Self.file, replace: false, password: "nope") }
+        await refused("Too many wrong passwords. Try again in 1 minute(s).") { _ = try await locked.loadSettingsFile(Self.file, replace: false, password: "nope") }
         // Nor does the password go to whatever else answers at the address
         let elsewhere = nas { _ in nil }
-        await refused("OneNAS didn't answer at that address.") { try await elsewhere.loadSettingsFile(Self.file, replace: false, password: "hunter22") }
+        await refused("OneNAS didn't answer at that address.") { _ = try await elsewhere.loadSettingsFile(Self.file, replace: false, password: "hunter22") }
         XCTAssertEqual(Told.got.value.map(\.what), ["GET /api/health"])
     }
 

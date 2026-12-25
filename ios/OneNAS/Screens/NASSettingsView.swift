@@ -1398,7 +1398,7 @@ struct SettingsForm: View {
         case .alertTest:
             sender("Send a test", working: testing) { test() }
             if let tested {
-                outcome(Self.words(sent: tested), ok: tested.ok)
+                outcome(Self.words(sent: tested), ok: tested.went)
             } else if let error = around?.notifyError, !error.isEmpty {
                 SettingsWarning(text: "Last error: \(error)")
             }

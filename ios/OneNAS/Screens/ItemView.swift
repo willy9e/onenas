@@ -695,7 +695,7 @@ struct ItemView: View {
     private var damaged: some View {
         let leads = Page.status.isOpen(to: me)
         let note = SoftNote(icon: "exclamationmark.shield", warn: true, leads: leads) {
-            Text("The bit-rot check found this file changed without being saved, a sign of damage.\(leads ? " See Status." : "")")
+            Text("The bit-rot check found this file changed without being saved, or couldn't read it: a sign of damage.\(leads ? " See Status." : "")")
         }
         if leads {
             NavigationLink(value: Page.status.route) { note }.buttonStyle(.plain)

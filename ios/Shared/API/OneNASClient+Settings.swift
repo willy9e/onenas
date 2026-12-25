@@ -307,6 +307,11 @@ struct Connections: Decodable, Sendable {
 struct Tested: Decodable, Equatable, Sendable {
     var ok: Bool
     var message: String?
+    /// Of a test of the alerts: the places that didn't get it, while another did.
+    var failed: [String]?
+
+    /// It went well, and everywhere.
+    var went: Bool { ok && failed?.isEmpty != false }
 }
 
 /// Something the NAS connects to that can be tried before it's saved: the web app's "Test connection".
