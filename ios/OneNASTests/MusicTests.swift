@@ -44,6 +44,34 @@ final class MusicTests: XCTestCase {
         XCTAssertFalse(Listening.isLong(track("song.mp3"), 0))
     }
 
+    /// The cover is what a book's parts and a show's episodes are shown with, on the lock screen as well.
+    @MainActor func testWhatPlaysKnowsThatItsCoverIsMarked() throws {
+        func title(_ marked: String, file: String = "null") throws -> LibOne {
+            let read = JSONDecoder()
+            read.keyDecodingStrategy = .convertFromSnakeCase
+            return try read.decode(LibOne.self, from: Data(#"""
+            {"id": 1, "kind": "show", "title": "X", "cover": 1, "genres": [], "sensitive": \#(marked), "files": [
+                {"id": 5, "title": "One", "season": 1, "episode": 1, "name": "a.mkv", "path": "TV/a.mkv", "position": 0, "done": false, "sensitive": \#(file)}]}
+            """#.utf8))
+        }
+        let marked = try title("true"), plain = try title("false"), older = try title("null"), still = try title("false", file: "true")
+        XCTAssertEqual(marked.plays(marked.files[0]).sensitive, true)
+        XCTAssertEqual(Watching.queue(marked, playing: 5).map(\.item.sensitive), [true])
+        XCTAssertNotEqual(plain.plays(plain.files[0]).sensitive, true)
+        XCTAssertNil(older.plays(older.files[0]).sensitive)
+        XCTAssertEqual(still.plays(still.files[0]).sensitive, true)
+
+        // A video in Photos takes the mark it has now, whatever it had when the list came
+        let client = OneNASClient(base: URL(string: "http://127.0.0.1:1")!)
+        var shot = client.shot(Item(id: 3, path: "Videos/a.mp4", name: "a.mp4", kind: "video", sensitive: false))
+        XCTAssertEqual(shot.film?.sensitive, false)
+        shot.sensitive = true
+        XCTAssertEqual(shot.film?.sensitive, true)
+        XCTAssertEqual(Playable.immich(id: "a", name: "b", sensitive: true).sensitive, true)
+        XCTAssertNil(Playable.immich(id: "a", name: "b").sensitive)
+        XCTAssertNil(client.shot(Item(id: 4, path: "a.jpg", name: "a.jpg", kind: "image")).film)
+    }
+
     func testAStepBackOrOn() {
         XCTAssertEqual(Listening.skip(30, from: 10, of: 90), 40)
         XCTAssertEqual(Listening.skip(-15, from: 10, of: 90), 0)

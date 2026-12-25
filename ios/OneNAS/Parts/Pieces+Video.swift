@@ -54,11 +54,11 @@ extension Watching {
     static func queue(_ one: LibOne, playing id: Int) -> [Entry] {
         let name = one.title ?? ""
         guard one.kind == "show" else {
-            return one.files.filter { $0.id == id }.map { Entry(item: $0.item, title: name.isEmpty ? $0.title : name) }
+            return one.files.filter { $0.id == id }.map { Entry(item: one.plays($0), title: name.isEmpty ? $0.title : name) }
         }
         return one.files.filter { $0.episode != nil || $0.id == id }.map { file in
             let line = [code(season: file.season, episode: file.episode) ?? "", file.title].filter { !$0.isEmpty }.joined(separator: " · ")
-            return name.isEmpty ? Entry(item: file.item, title: line) : Entry(item: file.item, title: name, detail: line)
+            return name.isEmpty ? Entry(item: one.plays(file), title: line) : Entry(item: one.plays(file), title: name, detail: line)
         }
     }
 

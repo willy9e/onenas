@@ -23,6 +23,7 @@ final class Session {
             Pictures.shared.follow(hiding: config?.sensitiveMode == .hide)
             Offline.shared.belong(to: config?.me, by: client?.token)
             MusicPlayer.shared.picksUp = config?.option("music.resume")?.flag ?? true
+            MusicPlayer.shared.sensitives = config?.sensitiveMode ?? .blur
             // The searches kept on this iPhone are one account's, and so is what Coming up shows:
             // another that signs in here (the session ran out, or was ended from the web) doesn't
             // find them. Nor do its photos go where the other's backup went.

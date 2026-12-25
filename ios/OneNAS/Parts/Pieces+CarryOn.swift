@@ -12,6 +12,8 @@ final class GoingDesk {
     /// it as one, since what it would read from the shelf's own state is stale the first time.
     struct Film: Identifiable {
         var file: LibFile
+        /// The file as the player takes it: see `LibOne.plays`.
+        var item: Item
         var queue: [Watching.Entry]
 
         var id: Int { file.id }
@@ -44,7 +46,7 @@ private struct OpensGoing: ViewModifier {
     func body(content: Content) -> some View {
         content
             .fullScreenCover(item: $desk.film, onDismiss: { desk.closed() }) { film in
-                VideoScreen(what: .file(film.file.item), startAt: film.file.start, remembers: true, queue: film.queue)
+                VideoScreen(what: .file(film.item), startAt: film.file.start, remembers: true, queue: film.queue)
             }
             .fullScreenCover(item: $desk.book, onDismiss: { desk.closed() }) { book in
                 if book.file.type == "epub" {
@@ -140,7 +142,7 @@ struct GoingShelf: View {
         desk.closed = closed
         switch LibraryView.tab(for: title.kind) {
         case "movies", "shows":
-            desk.film = GoingDesk.Film(file: file, queue: Watching.queue(title, playing: file.id))
+            desk.film = GoingDesk.Film(file: file, item: title.plays(file), queue: Watching.queue(title, playing: file.id))
         case "audiobooks":
             MusicPlayer.shared.carryOn(with: file, of: title, from: client)
         default:
@@ -192,7 +194,7 @@ extension MusicPlayer {
     /// the parts after it.
     func carryOn(with part: LibFile, of book: LibOne, from client: OneNASClient) {
         let parts = book.files.map { file -> Item in
-            var item = file.item
+            var item = book.plays(file)
             item.kind = "audio"
             item.album = book.title
             item.artist = book.author

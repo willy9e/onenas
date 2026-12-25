@@ -45,6 +45,17 @@ struct Shot: Identifiable, Hashable {
     /// A Live Photo, as far as the list it came in says.
     var isLive: Bool { live != nil || liveFile != nil }
 
+    /// `play` with the mark the video has now: it may have been marked sensitive since the list came.
+    var film: Playable? {
+        switch play {
+        case .file(var item):
+            item.sensitive = sensitive
+            return .file(item)
+        case .immich(let id, let name, _): return .immich(id: id, name: name, sensitive: sensitive)
+        case nil: return nil
+        }
+    }
+
     /// The file on the NAS, and where it is when only the NAS's own answer about it says so: one that Ask
     /// found comes without that.
     func file(knowing extra: PhotoFacts?) -> Item? {
@@ -915,7 +926,7 @@ struct PhotoViewer: View {
                             ZoomablePhoto(shot: shot, veiled: isVeiled(shot), live: live,
                                           onHold: liveClip(shot) == nil ? nil : { held in if held { move(shot, aloud: true) } else { live.rest() } },
                                           onTap: { withAnimation { chrome.toggle() } },
-                                          onPlay: { if let file = shot.inAlbum { clip = file } else { playing = shot.play } },
+                                          onPlay: { if let file = shot.inAlbum { clip = file } else { playing = shot.film } },
                                           onReveal: { withAnimation(.easeOut(duration: 0.2)) { _ = shown.insert(shot.id) } },
                                           onZoom: { big in
                                               if big { zoomed = shot.id } else if zoomed == shot.id { zoomed = nil }

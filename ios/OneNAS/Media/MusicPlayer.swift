@@ -27,9 +27,20 @@ final class MusicPlayer {
     private(set) var speed = Listening.speed(UserDefaults.standard.double(forKey: "book.speed"))
     /// When it stops by itself, while the sleep timer is set.
     private(set) var stopsAt: Date?
+    /// What this account wants done with pictures marked sensitive, as the cover of what plays may be.
+    var sensitives = SensitiveMode.blur {
+        didSet { if sensitives != oldValue { tellLockScreen() } }
+    }
+    /// The blurred cover was tapped, to see it. It stays so for the parts of the same book.
+    private(set) var showsCover = false
 
     var current: Item? { queue.indices.contains(index) ? queue[index] : nil }
     var hasNext: Bool { index + 1 < queue.count }
+    /// The cover as the player draws it. An account that hides the marked ones gets the sign for none, as on
+    /// the web: the NAS sends it none, but the app may have one from before that was chosen.
+    var picture: UIImage? { sensitives.leavesOut(current?.sensitive) ? nil : artwork }
+    /// Whether it's drawn blurred.
+    var veilsPicture: Bool { picture != nil && sensitives.veils(current?.sensitive, tapped: showsCover) }
 
     @ObservationIgnored private let player = AVPlayer()
     @ObservationIgnored private var client: OneNASClient?
@@ -70,9 +81,12 @@ final class MusicPlayer {
         tellSkips()
         inOrder = tracks
         isShuffled = mixed
+        showsCover = false
         queue = mixed ? tracks.shuffled() : tracks
         load(mixed ? 0 : start, at: place)
     }
+
+    func showCover() { showsCover = true }
 
     /// Mixes what comes after the song that's on, or puts the list back in its own order. The song
     /// itself goes on either way.
@@ -236,6 +250,7 @@ final class MusicPlayer {
         position = place
         duration = Self.seconds(track.length) ?? 0
         artwork = nil
+        if !isBook { showsCover = false }
         problem = nil
         kept = .now
         paused = nil
@@ -435,7 +450,8 @@ final class MusicPlayer {
         if let a = t.trackArtist ?? t.artist { info[MPMediaItemPropertyArtist] = a }
         if let a = t.album { info[MPMediaItemPropertyAlbumTitle] = a }
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
-        if let artwork { info[MPMediaItemPropertyArtwork] = Self.cover(artwork) }
+        // It's shown to whoever picks the phone up: a marked cover isn't, unless this account shows those
+        if let artwork, !sensitives.veils(t.sensitive) { info[MPMediaItemPropertyArtwork] = Self.cover(artwork) }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
@@ -483,7 +499,7 @@ struct MiniPlayer: View {
             HStack(spacing: 0) {
                 Button { showing = true } label: {
                     HStack(spacing: 12) {
-                        Cover(image: music.artwork, size: 38, icon: music.isBook ? "headphones" : "music.note")
+                        Cover(image: music.picture, size: 38, icon: music.isBook ? "headphones" : "music.note", veiled: music.veilsPicture)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(track.songName).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                             if let p = music.problem {
@@ -552,6 +568,10 @@ struct Cover: View {
     /// The square's side. Nil takes the room it's given.
     var size: CGFloat?
     var icon = "music.note"
+    /// It's marked sensitive, and this account has those blurred.
+    var veiled = false
+    /// What a tap on a blurred one does. Nil where a tap is for something else.
+    var reveal: (() -> Void)?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: min(16, (size ?? 360) * 0.2), style: .continuous)
@@ -560,13 +580,30 @@ struct Cover: View {
             .overlay {
                 if let image {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+                        .veiled(veiled, size: size)
+                        // As large as in Photos, it takes as much to hide what's in it
+                        .blur(radius: veiled && size == nil ? 34 : 0, opaque: veiled)
                 } else {
                     Image(systemName: icon).resizable().scaledToFit().scaleEffect(0.3).foregroundStyle(Theme.muted)
+                }
+            }
+            .overlay { if veiled { VeilMark(size: size ?? 160) } }
+            .overlay(alignment: .bottom) {
+                if veiled, reveal != nil {
+                    // As Photos says it, white on a dark strip
+                    Text("Sensitive · tap to show")
+                        .font(.footnote).foregroundStyle(.white)
+                        .padding(8)
+                        .frame(maxWidth: .infinity)
+                        .background(.black.opacity(0.45))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 }
             }
             .frame(width: size, height: size)
             .clipShape(shape)
             .overlay(shape.strokeBorder(Theme.line.opacity(0.8)))
+            .contentShape(shape)
+            .gesture(TapGesture().onEnded { reveal?() }, isEnabled: veiled && reveal != nil)
             .accessibilityHidden(true)
     }
 }
@@ -604,7 +641,7 @@ struct NowPlaying: View {
             GeometryReader { box in
                 ScrollView {
                     NowPlayingLayout {
-                        Cover(image: music.artwork, icon: music.isBook ? "headphones" : "music.note")
+                        Cover(image: music.picture, icon: music.isBook ? "headphones" : "music.note", veiled: music.veilsPicture, reveal: music.showCover)
                         VStack(spacing: 18) {
                             words
                             Scrubber()

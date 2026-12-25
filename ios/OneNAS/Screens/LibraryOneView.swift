@@ -454,7 +454,7 @@ struct LibraryOneView: View {
         let from = start ?? (file.done ? 0 : file.position)
         switch ref.tab {
         case "movies", "shows":
-            showing = Showing(what: .file(file.item), at: from)
+            showing = Showing(what: .file(one.plays(file)), at: from)
         case "audiobooks":
             let music = MusicPlayer.shared
             // The part that's on carries on from where it is, which this page may not have heard yet
@@ -468,7 +468,7 @@ struct LibraryOneView: View {
                 return
             }
             let items = one.files.map { f -> Item in
-                var i = f.item
+                var i = one.plays(f)
                 i.kind = "audio"
                 i.album = one.title
                 i.artist = one.author

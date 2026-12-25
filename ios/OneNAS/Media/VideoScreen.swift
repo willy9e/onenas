@@ -6,13 +6,21 @@ import SwiftUI
 enum Playable: Identifiable, Hashable {
     /// A video file on the NAS.
     case file(Item)
-    /// A video in Immich.
-    case immich(id: String, name: String)
+    /// A video in Immich, and whether it's marked sensitive.
+    case immich(id: String, name: String, sensitive: Bool? = nil)
 
     var id: String {
         switch self {
         case .file(let item): "f\(item.id)"
-        case .immich(let id, _): "i\(id)"
+        case .immich(let id, _, _): "i\(id)"
+        }
+    }
+
+    /// Whether it's marked sensitive. Nil when whoever opened it wasn't told.
+    var sensitive: Bool? {
+        switch self {
+        case .file(let item): item.sensitive
+        case .immich(_, _, let mark): mark
         }
     }
 }
@@ -671,7 +679,7 @@ extension Watching {
         /// as it is and this iPhone plays it; else a session, in which the NAS makes it playable.
         private func begin(at place: Double, _ mine: Int) async throws {
             guard let client, let what else { return }
-            if case .immich(let id, _) = what { return await playAsItIs(client.immichVideoURL(id), from: place) }
+            if case .immich(let id, _, _) = what { return await playAsItIs(client.immichVideoURL(id), from: place) }
             guard case .file(let item) = what else { return }
             if film == nil, let copy { return await playAsItIs(copy, type: item.type, from: place) }
             guard let info = film?.info else { return }
@@ -1216,7 +1224,7 @@ extension Watching {
         private func call() {
             guard !looking else { return }
             switch what {
-            case .immich(_, let name): (title, detail) = (name, nil)
+            case .immich(_, let name, _): (title, detail) = (name, nil)
             case .file(let item):
                 let entry = queue.first { $0.id == item.id } ?? Entry(item)
                 (title, detail) = (entry.title, entry.detail)
@@ -1313,12 +1321,14 @@ extension Watching {
 
         // MARK: What the lock screen shows
 
+        /// The lock screen shows its picture to whoever picks the phone up. It gets none of a film that's
+        /// marked sensitive, unless this account shows those.
         private func findCover(for what: Playable) async {
             cover = nil
-            guard let client else { return }
+            guard let client, !(session?.config?.sensitiveMode ?? .blur).veils(what.sensitive) else { return }
             let url = switch what {
             case .file(let item): remembers ? client.libraryCoverURL(item.id) : client.thumbURL(item.id, large: true)
-            case .immich(let id, _): client.immichThumbURL(id, preview: true, video: true)
+            case .immich(let id, _, _): client.immichThumbURL(id, preview: true, video: true)
             }
             guard let image = await Pictures.shared.image(url, from: client), what == self.what else { return }
             cover = image

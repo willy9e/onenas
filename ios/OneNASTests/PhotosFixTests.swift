@@ -1,3 +1,4 @@
+import MediaPlayer
 import XCTest
 @testable import OneNAS
 
@@ -55,6 +56,55 @@ final class PhotosFixTests: XCTestCase {
     }
 
     // ---------------------------------------------------------------- sensitive pictures
+
+    /// The lock screen shows the cover of what plays to whoever picks the phone up. In the player a marked
+    /// one is blurred until it's tapped, and stays to be seen for the other parts of the same book.
+    @MainActor func testAMarkedCoverStaysOffTheLockScreen() async throws {
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+        let nas = nas(sending: { _ in (200, png) })
+        let music = MusicPlayer.shared
+        defer {
+            music.stop()
+            music.sensitives = .blur
+        }
+        func track(_ id: Int, marked: Bool?) -> Item { Item(id: id, path: "Music/\(id).mp3", name: "\(id).mp3", kind: "audio", sensitive: marked) }
+        func cover() async throws {
+            for _ in 0..<250 where music.artwork == nil { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertNotNil(music.artwork)
+        }
+        func isOnTheLockScreen() -> Bool { MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtwork] != nil }
+
+        music.sensitives = .blur
+        music.play([track(9001, marked: true), track(9002, marked: true)], at: 0, from: nas, asBook: true)
+        try await cover()
+        XCTAssertTrue(music.veilsPicture)
+        XCTAssertFalse(isOnTheLockScreen())
+        music.showCover()
+        XCTAssertFalse(music.veilsPicture)
+        XCTAssertFalse(isOnTheLockScreen())         // one person asked to see it, on this screen
+        music.next()
+        try await cover()
+        XCTAssertFalse(music.veilsPicture)
+
+        // The choice is made anew while it plays: here, or in a browser
+        music.sensitives = .show
+        XCTAssertTrue(isOnTheLockScreen())
+        music.sensitives = .hide
+        XCTAssertFalse(isOnTheLockScreen())
+        XCTAssertNil(music.picture)
+        XCTAssertFalse(music.veilsPicture)          // there's none to blur, and no tap that would show it
+
+        music.sensitives = .blur
+        music.play([track(9003, marked: true)], at: 0, from: nas)
+        try await cover()
+        XCTAssertTrue(music.veilsPicture)           // what was tapped was another one
+        for plain in [track(9004, marked: false), track(9005, marked: nil)] {
+            music.play([plain], at: 0, from: nas)
+            try await cover()
+            XCTAssertFalse(music.veilsPicture)
+            XCTAssertTrue(isOnTheLockScreen())
+        }
+    }
 
     /// Never sharp, unless the account shows them or somebody has just tapped this one. And one that
     /// hides them doesn't get to see it by tapping, for as long as it's still on the screen.

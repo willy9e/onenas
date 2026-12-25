@@ -377,6 +377,16 @@ struct LibFile: Codable, Sendable, Identifiable, Hashable {
     var item: Item { Item(id: id, path: path, name: name, ext: ext, kind: nil, size: size, title: title, sensitive: sensitive) }
 }
 
+extension LibOne {
+    /// One of its files as the players take it. What they show of it is the title's cover, so it's marked
+    /// sensitive when the cover is, too.
+    func plays(_ file: LibFile) -> Item {
+        var item = file.item
+        if sensitive == true { item.sensitive = true }
+        return item
+    }
+}
+
 struct LibOne: Codable, Sendable {
     var id: Int
     var kind: String
