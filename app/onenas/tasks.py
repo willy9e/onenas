@@ -508,9 +508,27 @@ def _waiting(conn) -> dict[str, int]:
     return {**{k: int(v) for k, v in r.items() if on.get(k, True)}, **more}
 
 
+# These don't note in a file's own row that they've done it, so a kept count (memo.py) can't tell that they're getting on
+ELSEWHERE = ("thumbs", "pictures", "library")
+
+
+def _made(conn, since: Any) -> dict[str, int]:
+    """How many files each of those has done from then on (flush)."""
+    return {r["key"]: int(r["n"]) for r in conn.execute("SELECT key, sum(n) AS n FROM task_counts WHERE key = ANY(%s) AND slot > %s GROUP BY key",
+                                                        (list(ELSEWHERE), since))}
+
+
 def _left(conn, stale: float) -> dict[str, int]:
-    """_waiting(), kept a while (memo.py), but counted anew when one of the jobs is turned on or off: that changes no file."""
-    return memo.get(conn, ("task-waiting", *(k for k, on in _counted().items() if on)), lambda: _waiting(conn), stale=stale)
+    """_waiting(), kept a while (memo.py), but counted anew when one of the jobs is turned on or off: that changes no file.
+    What the jobs in ELSEWHERE have done since is taken off, as counting everything again takes seconds with a million files."""
+    def count() -> tuple[Any, dict[str, int], dict[str, int]]:
+        since = conn.execute("SELECT now() - interval '10 minutes' AS t").fetchone()["t"]          # these ten minutes' counts, and all after them
+        # in this order: what's finished while it counts is taken off twice rather than never, and none are left when they're done
+        return since, _made(conn, since), _waiting(conn)
+
+    since, had, left = memo.get(conn, ("task-waiting", *(k for k, on in _counted().items() if on)), count, stale=stale)
+    made = _made(conn, since)
+    return {k: max(0, n - made.get(k, 0) + had.get(k, 0)) if k in ELSEWHERE else n for k, n in left.items()}
 
 
 def _owner() -> None:

@@ -464,3 +464,48 @@ def test_a_count_made_while_a_change_lands_isnt_kept(cl, monkeypatch):
             memo.forget()
             assert kept(stale=60) == (1, 4) and kept(stale=60) == (1, 4)
         assert kept(stale=60) == (1, 4) and kept() == (2, 5)
+
+
+def test_tasks_counts_down_the_jobs_that_keep_their_place_elsewhere(cl, monkeypatch):
+    """Making thumbnails, learning what's in photos and sorting the library don't note in a file's own row that it's done,
+    and Tasks kept its count until such a row changed: it went on saying "57 waiting" after the last one was done, up to
+    the next scan, an hour on a quiet NAS."""
+    from onenas import background, db, library, memo, pictures, tasks
+    monkeypatch.setenv("ONENAS_MEMO", "1")
+    memo.forget()
+    monkeypatch.setattr(background, "_make", lambda rows: 0)
+    monkeypatch.setattr(background, "BATCH", 3)
+    monkeypatch.setattr(background.os, "access", lambda *a: True)
+    for name, does in (("ready", lambda: True), ("chip_setup", lambda c: None), ("_picture", lambda r: None)):
+        monkeypatch.setattr(pictures, name, does)
+    for n in range(5):
+        _file(f"X8/p{n}.jpg")
+    for n in range(2):
+        _file(f"X8/Movies/Film {n} (2010).mp4", meta="{}")
+    assert cl.put("/api/settings", json={"picture_search": True}).status_code == 200
+    counted, count = [], tasks._waiting
+    monkeypatch.setattr(tasks, "_waiting", lambda c: counted.append(1) or count(c))
+
+    def left():
+        t = {x["key"]: x for x in cl.get("/api/tasks").json()["tasks"]}
+        return [t[k]["left"] for k in ("thumbs", "pictures", "library")]
+
+    def work(key, fn, *args):
+        """One batch, as the worker does it, and a few seconds later what it has done is written down."""
+        with db.connect() as c:
+            n = tasks.run(key, fn, c, *args)
+            tasks.flush(c)
+        return n
+
+    assert left() == [7, 7, 2]
+    assert work("thumbs", background.thumbs_ahead) == 3 and left() == [4, 7, 2]
+    assert work("pictures", pictures.next_batch, 5) == 5 and left() == [4, 2, 2]
+    while work("thumbs", background.thumbs_ahead) + work("pictures", pictures.next_batch, 5) + work("library", library.next_batch):
+        pass
+    assert left() == [0, 0, 0]
+    assert len(counted) == 1                            # taken off, not counted again: with a million files that takes seconds
+    # what comes in is counted, and what was done before that isn't taken off it
+    _file("X8/p9.jpg")
+    with db.connect() as c:
+        now = tasks._left(c, stale=0)
+    assert [now[k] for k in ("thumbs", "pictures", "library")] == [1, 1, 0] and len(counted) == 2
