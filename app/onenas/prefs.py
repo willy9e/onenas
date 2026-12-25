@@ -363,22 +363,31 @@ def put_account_prefs(uid: int, body: dict = Body(...)):
     it is. A page opened a while ago doesn't know the locks set since, and must not undo them."""
     with db.connect() as c:
         u = _account(c, uid)
-        if "prefs" in body:
-            with _changing(c, _who(u)) as cur:
-                cur.update(clean(body.get("prefs") or {}))
-        if "locked" in body:
-            lk = body.get("locked") or {}
-            with _changing(c, "lock:" + _who(u)) as out:
-                for k in [k for k in out if k not in LOCKABLE]:
-                    del out[k]
-                for k in LOCKABLE:
-                    if k not in lk:
-                        continue
-                    if not lk[k]:
-                        out.pop(k, None)
-                        continue
-                    try:
-                        out[k] = _one(k, lk[k])
-                    except ValueError as e:
-                        raise HTTPException(400, f"{k}: {e}")
+        for part in ("prefs", "locked"):
+            if body.get(part) is not None and not isinstance(body[part], dict):
+                raise HTTPException(400, f"“{part}” is a list of options and values")
+        own = clean(body.get("prefs") or {})
+        lk = body.get("locked") or {}
+        locks: dict[str, Any] = {}
+        for k in LOCKABLE:
+            if lk.get(k):
+                try:
+                    locks[k] = _one(k, lk[k])
+                except ValueError as e:
+                    raise HTTPException(400, f"{k}: {e}")
+        with c.transaction():          # only now, and both or neither: a lock that was refused left the options sent with it saved
+            if "prefs" in body:
+                with _changing(c, _who(u)) as cur:
+                    cur.update(own)
+            if "locked" in body:
+                with _changing(c, "lock:" + _who(u)) as out:
+                    for k in [k for k in out if k not in LOCKABLE]:
+                        del out[k]
+                    for k in LOCKABLE:
+                        if k not in lk:
+                            continue
+                        if lk[k]:
+                            out[k] = locks[k]
+                        else:
+                            out.pop(k, None)
     return get_account_prefs(uid)

@@ -622,3 +622,34 @@ def test_what_isnt_a_number_or_a_name_is_no_server_error_on_the_ai_page(cl, ai_s
     assert cl.post("/api/ai/speed", json={"parallel": None}).json()["detail"].startswith("There aren't enough documents")
     _ok(cl.post("/api/ai/pull", json={"url": "http://127.0.0.1:9", "model": 5}))
     assert pulled == [("http://127.0.0.1:9", "5")]
+
+
+# ---------------------------------------------------------------- what the owner sets for another account
+def test_an_accounts_options_and_locks_are_saved_together_or_not_at_all(cl):
+    """Locks that aren't a list of options were a server error, or were passed over in silence, with the options beside them saved already."""
+    url = f"/api/accounts/{_account(cl, 'Kid', 'viewer')}/prefs"
+    locks = {"menu.hidden": ["map"], "photos.sensitive": "hide"}
+    assert _ok(cl.put(url, json={"prefs": {"menu.start": "browse"}, "locked": locks}))["locked"] == locks
+    was = _ok(cl.get(url))
+    said = "“{}” is a list of options and values".format
+    for bad in (5, 0, True, "photos.sensitive", "hide", "", ["photos.sensitive"], []):
+        for body, part in (({"locked": bad}, "locked"), ({"prefs": {"menu.start": "photos"}, "locked": bad}, "locked"),
+                           ({"prefs": bad}, "prefs"), ({"prefs": bad, "locked": {"photos.sensitive": "blur"}}, "prefs")):
+            r = cl.put(url, json=body)
+            assert (r.status_code, r.json()["detail"]) == (400, said(part)), body
+            assert _ok(cl.get(url)) == was, body
+    # one lock, or one option, that can't be: nothing of the rest is saved either
+    for body in ({"prefs": {"menu.start": "photos"}, "locked": {"photos.sensitive": "sideways"}}, {"prefs": {"menu.start": "photos"}, "locked": {"menu.hidden": "map"}},
+                 {"prefs": {"menu.start": "photos", "no.such": 1}, "locked": {"photos.sensitive": "blur"}}):
+        assert cl.put(url, json=body).status_code == 400, body
+        assert _ok(cl.get(url)) == was, body
+    # null is no word about it, and both together are saved
+    assert _ok(cl.put(url, json={"prefs": None, "locked": None})) == was
+    now = _ok(cl.put(url, json={"prefs": {"menu.start": "photos"}, "locked": {"photos.sensitive": None}}))
+    assert now["prefs"]["menu.start"] == "photos" and now["locked"] == {"menu.hidden": ["map"]}
+
+
+def test_only_the_owner_is_told_whats_wrong_with_an_accounts_locks(cl):
+    kid = _account(cl, "Kid", "viewer")
+    assert cl.put("/api/accounts/9999/prefs", json={"locked": 5}).status_code == 404
+    assert _signin("Kid").put(f"/api/accounts/{kid}/prefs", json={"locked": 5}).status_code == 403
