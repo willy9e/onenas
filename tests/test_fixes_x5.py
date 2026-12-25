@@ -66,7 +66,7 @@ def test_browse_names_nothing_inside_a_locked_folder_until_its_opened(cl):
     assert cl.post("/api/locked", json={"path": "X5/Vault"}).status_code == 200
     shut = lambda p: cl.get("/api/browse", params={"path": p}).json()
     for inside in ("X5/Vault", "X5/Vault/Taxes 2025", "X5/Open/way in", "X5/Open/way in/Taxes 2025"):
-        assert shut(inside) == {"path": inside, "folders": [], "files": []}, inside          # empty, not gone: the iPhone app then looks whether it's locked
+        assert shut(inside) == {"path": inside, "folders": [], "files": [], "locked": True}, inside          # empty, not gone: the iPhone app then looks whether it's locked
     assert [(f["name"], f["locked"]) for f in shut("X5")["folders"]] == [("Open", False), ("Vault", True)]      # from above it's there, with its lock
     assert [f["name"] for f in shut("X5/Open")["files"]] == ["a.txt"]
 
@@ -80,9 +80,9 @@ def test_browse_names_nothing_inside_a_locked_folder_until_its_opened(cl):
     auth.reset_limits()
     other = TestClient(api.app)
     assert other.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 200
-    assert other.get("/api/browse", params={"path": "X5/Vault"}).json() == {"path": "X5/Vault", "folders": [], "files": []}
+    assert other.get("/api/browse", params={"path": "X5/Vault"}).json() == {"path": "X5/Vault", "folders": [], "files": [], "locked": True}
     assert cl.post("/api/locked/close").status_code == 200
-    assert shut("X5/Vault") == {"path": "X5/Vault", "folders": [], "files": []}
+    assert shut("X5/Vault") == {"path": "X5/Vault", "folders": [], "files": [], "locked": True}
 
 
 # ---------------------------------------------------------------- "Smart only": how many it says, and how far it looks

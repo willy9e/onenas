@@ -355,3 +355,33 @@ def test_no_answer_says_what_is_in_a_folder_that_onenas_or_the_nas_keeps_for_its
     os.makedirs(_full("docker/paperless/consume"))
     assert ways["move there"]("docker/paperless/consume").json() == {"moved": 1, "errors": []}
     assert os.listdir(_full("docker/paperless/consume")) == ["a.txt"]
+
+
+# ---------------------------------------------------------------- what the owner sees of a locked folder
+def test_browse_says_to_the_owner_that_a_folder_is_locked(cl):
+    """A page that was open before the folder was locked (on the phone, say), or that a link leads into it, showed it as
+    empty: "Nothing here yet", of a folder full of files."""
+    ed = _account(cl, "Ed")
+    _write("Vault/Taxes/2025.pdf"), _write("Vault/plans.txt"), os.makedirs(_full("In"))
+    os.symlink("../Vault", _full("In/Short"))
+    _lock(cl, "Vault")
+
+    def shows(who, path):
+        return who.get("/api/browse", params={"path": path}).json()
+
+    def inside(path):
+        r = cl.get("/api/locked/list", params={"path": path})
+        return r.status_code if r.status_code != 200 else [x["name"] for x in r.json()["folders"] + r.json()["files"]]
+    for path in ("Vault", "Vault/Taxes", "In/Short", "In/Short/Taxes", "Vault/Nothing", "In/Short/Nothing"):
+        assert shows(cl, path) == {"path": path, "folders": [], "files": [], "locked": True} and inside(path) == 423, path
+        assert shows(ed, path) == {"path": path, "folders": [], "files": [], "missing": True}, path
+        assert ed.get("/api/locked/list", params={"path": path}).status_code == 403
+    # with the password the page for it lists what's in there, by either address
+    assert cl.post("/api/locked/open", json={"password": TEST_PASSWORD}).status_code == 200
+    for path in ("Vault", "In/Short"):
+        assert shows(cl, path)["locked"] is True and inside(path) == ["Taxes", "plans.txt"], path
+        assert cl.get("/api/locked/file", params={"path": f"{path}/plans.txt"}).content == b"x"
+        assert inside(f"{path}/Nothing") == 404
+    # any other folder is none
+    for path in ("", "In"):
+        assert "locked" not in shows(cl, path) and (not path or inside(path) == 404)

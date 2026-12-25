@@ -18,6 +18,7 @@ export async function viewBrowse(params: Params, rest?: string) {
   const here = onPage("browse");
   const d = await api<BrowseResult>(`/api/browse?path=${encodeURIComponent(path)}&sort=${sort}${pref("browse.hidden") ? "&hidden=1" : ""}`);
   if (!here()) return;
+  if (d.locked) return viewLocked(path);          // S.locked is from when the page was loaded, and knows nothing of links
   S.results = d.files; S.browsePath = path;
   const sizes = pref("browse.sizes"), drives = new Set(!path && pref("browse.drives") === "group" ? S.cfg.drives ?? [] : []);
   const folderHTML = (f: BrowseResult["folders"][number]) => {

@@ -177,6 +177,7 @@ class BrowseResult(TypedDict):
     files: list[Item]
     more: NotRequired[bool]         # sent when the folder has more files than the 3,000 listed
     missing: NotRequired[bool]      # sent when there's no such folder on the NAS (the reply is still a 200)
+    locked: NotRequired[bool]       # sent to the owner for a locked folder: what's in it is in /api/locked/list, once it's open
 
 
 class Uploaded(TypedDict):

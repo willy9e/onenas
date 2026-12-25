@@ -190,9 +190,10 @@ def close_locked(request: Request):
 
 
 def _inside(conn, request, rel):
+    from . import files
     _owner()
     rel = organize.safe_rel((rel or "").strip("/"), exact=True)
-    if not rel or not is_locked(conn, rel):
+    if not rel or not any(is_locked(conn, at) for at in (rel, files._leads(rel))):          # a link may lead in there
         raise HTTPException(404, "not found")
     if not is_open(conn, request):
         raise HTTPException(423, "Locked. Enter your password to open it.")

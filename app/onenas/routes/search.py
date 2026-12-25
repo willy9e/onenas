@@ -320,7 +320,8 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
         _live_pairs(c, files)
         lockd = locked.folders(c)
         leads: tuple[str, ...] = (folder, _leads(folder, lockd)) if folder else ()
-        shut = any(locked.is_locked(None, at, lockd) for at in leads) and not locked.is_open(c, request)
+        is_locked = any(locked.is_locked(None, at, lockd) for at in leads)
+        shut = is_locked and not locked.is_open(c, request)
     if folder and not accounts.is_owner() and (not all(_in_reach(at) and not locked.is_locked(None, at, lockd) for at in leads)
                                                or leads[-1] != folder and accounts.put_away(leads[-1])):
         # To other accounts a locked folder isn't there, nor somebody's private one that a link on the NAS leads to:
@@ -330,7 +331,7 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
         # The owner is told nothing that's in a locked folder, or in what a link leads to in one, before it was opened
         # with the password in this browser (locked.py): no folder's name either. Empty and not refused: the iPhone
         # app takes a folder with nothing in it as the one to ask about, and shows its page for the password.
-        return {"path": folder, "folders": [], "files": []}
+        return {"path": folder, "folders": [], "files": [], "locked": True}
     # Folders on disk with nothing indexed yet (a new folder, a locked one) still show
     have = {f["name"] for f in folders}
     full = os.path.join(config.DATA_ROOT, folder) if folder else config.DATA_ROOT
@@ -364,6 +365,8 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
         out["more"] = True
     if missing:
         out["missing"] = True
+    if is_locked:
+        out["locked"] = True
     return out
 
 

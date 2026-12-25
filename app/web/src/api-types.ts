@@ -205,6 +205,7 @@ export interface BrowseResult {
   files: Item[];
   more?: boolean;
   missing?: boolean;
+  locked?: boolean;
 }
 
 /** A file added in Browse (POST /api/fs/upload). */
