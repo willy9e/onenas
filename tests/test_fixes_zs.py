@@ -178,3 +178,38 @@ def test_a_file_thats_only_read_isnt_one_thats_on_its_way(own, tmp_path):  # noq
     finally:
         p.kill()
         p.wait()
+
+
+def _nights(tmp_path, turns, fails):
+    """The backup service for that many turns of its loop, a minute each, by a clock of its own that only its waits move.
+    Gives the minutes at which it made a copy of the database. `fails` is the script's condition for one that fails."""
+    import subprocess
+    from test_backups import SCRIPT, _env
+    env, at = _env(tmp_path), tmp_path / "clock"
+    began = int(time.mktime(time.localtime()[:3] + (10, 0, 0, 0, 0, -1)))           # ten in the morning: midnight is far away
+    at.write_text(str(began))
+    (tmp_path / "st").mkdir()
+    for name, does in {
+        "date": f'read -r now < {at}; exec 2>/dev/null; /bin/date -r "$now" "$@" || /bin/date -d "@$now" "$@"',     # the Mac's, and Linux's
+        "sleep": f'[ "$1" = 5 ] || exec /bin/sleep 60\nread -r now < {at}; echo $((now + 5)) > {at}; [ $((now + 5)) -lt {began + 60 * turns} ] || kill -9 $PPID',
+        "pg_dump": f'read -r now < {at}; m=$(((now - {began}) / 60)); echo $m >> {tmp_path}/dumps\nif {fails}; then echo "No space left on device" >&2; exit 1; fi\n'
+                   'while [ $# -gt 0 ]; do [ "$1" = -f ] && { echo dump > "$2"; }; shift; done',
+    }.items():
+        (tmp_path / "bin" / name).write_text("#!/bin/sh\n" + does + "\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    subprocess.run(["sh", SCRIPT], env={**env, "ONCE": "", "BACKUP_VERIFY_DAYS": "0"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=100, start_new_session=True)
+    return [int(m) for m in (tmp_path / "dumps").read_text().split()]
+
+
+def test_a_nightly_backup_that_fails_isnt_made_again_every_minute(tmp_path):
+    """With the backup disk full it was, until midnight: more than a thousand whole copies of the database a day, for nothing."""
+    dumps = _nights(tmp_path, 80, "true")
+    assert len(dumps) == 4 and dumps[:2] == [0, 1] and 16 <= dumps[2] <= 17 and 60 <= dumps[3] - dumps[2] <= 61, dumps
+    assert json.loads((tmp_path / "st" / "backup-status.json").read_text())["state"] == "failed"
+
+
+def test_a_backup_that_can_be_made_again_later_the_same_day_is(tmp_path):
+    """Somebody makes room on the disk in the middle of the morning: that night isn't left out."""
+    dumps = _nights(tmp_path, 20, "[ $m -lt 5 ]")
+    assert len(dumps) == 3 and 16 <= dumps[2] <= 17, dumps
+    assert json.loads((tmp_path / "st" / "backup-status.json").read_text())["state"] == "done"

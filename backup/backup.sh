@@ -343,6 +343,16 @@ verify_due() {  # true when the last check is VERIFY_DAYS or more ago
   [ $(( ($(date +%s) - then) / 86400 )) -ge "$VERIFY_DAYS" ]
 }
 
+# A nightly backup that failed is tried again the same day, since what was in its way can be gone by then (the database was
+# just starting, or somebody has made room on the disk): after a minute, after a quarter of an hour, and then once an hour.
+# It was every minute until midnight, each time with the whole database read and written, for nothing.
+failed=0; since=0                  # how many have failed, one after the other, and when the last one did
+rested() {
+  case "$failed" in 0|1) return 0 ;; 2) wait=900 ;; *) wait=3600 ;; esac
+  gone=$(( $(date +%s) - since ))
+  [ "$gone" -ge "$wait" ] || [ "$gone" -lt 0 ]       # (the clock was put back: it says nothing of how long it's been)
+}
+
 # Says this service is there: the pages take it for gone once the time in this file is three minutes old.
 # The time is worked out first and then written by the shell itself: while `date` wrote it, the file was
 # empty for a moment, and a page that read it just then said the service wasn't running. The file has to be
@@ -378,9 +388,9 @@ while true; do
   clear_scratch
   if [ -f "$ST/backup-request" ]; then
     rm -f "$ST/backup-request"
-    run_backup
-  elif [ "$(date +%H | sed 's/^0//')" -ge "$HOUR" ] 2>/dev/null && [ "$(cat "$ST/backup-last-day" 2>/dev/null)" != "$(date +%F)" ]; then
-    run_backup && verify_due && verify
+    run_backup && failed=0
+  elif [ "$(date +%H | sed 's/^0//')" -ge "$HOUR" ] 2>/dev/null && [ "$(cat "$ST/backup-last-day" 2>/dev/null)" != "$(date +%F)" ] && rested; then
+    if run_backup; then failed=0; verify_due && verify; else failed=$((failed + 1)); since=$(date +%s); fi
   fi
   if [ -f "$ST/verify-request" ]; then
     rm -f "$ST/verify-request"
