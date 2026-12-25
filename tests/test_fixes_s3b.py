@@ -513,9 +513,11 @@ def test_folders_no_page_shows_arent_there_for_other_accounts(cl):
         r = mom.get("/api/browse", params={"path": path})
         assert r.status_code == 404 and "Divorce" not in r.text, (path, r.text)
     assert all(_there(rel) for rel in kept)
-    # the owner gets at them as before
+    # the owner sees them as before. Nothing is renamed inside them, for the owner either: an original is found by its path
     assert [f["name"] for f in cl.get("/api/browse", params={"path": "_originals/Users/Dad"}).json()["folders"]] == ["Divorce"]
-    assert cl.post("/api/fs/rename", json={"path": "_originals/Users/Dad/Divorce", "name": "Papers"}).status_code == 200
+    r = cl.post("/api/fs/rename", json={"path": "_originals/Users/Dad/Divorce", "name": "Papers"})
+    assert r.status_code == 400 and r.json()["detail"] == "OneNAS keeps that folder for itself", r.text
+    assert all(_there(rel) for rel in kept)
 
 
 def test_the_main_folder_met_again_in_a_volume_is_no_way_to_private_folders(cl, monkeypatch):
