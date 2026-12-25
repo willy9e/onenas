@@ -21,6 +21,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from . import accounts, config, db, sensitive, tasks
+from .routes.common import _id
 
 log = logging.getLogger("onenas.faces")
 router = APIRouter()
@@ -204,6 +205,7 @@ def edit_person(pid: int, body: dict = Body(...)):
     with db.connect() as c:
         if not c.execute("SELECT 1 FROM people WHERE id = %s", (pid,)).fetchone():
             raise HTTPException(404, "not found")
+        cover = _id(body, "cover", "a face's number") if "cover" in body else 0         # read before the name is changed: refused, nothing is
         if "name" in body:
             name = (body.get("name") or "").strip()[:60] or None
             same = c.execute("SELECT id FROM people WHERE lower(name) = lower(%s) AND id <> %s", (name, pid)).fetchone() if name else None
@@ -216,14 +218,14 @@ def edit_person(pid: int, body: dict = Body(...)):
             c.execute("UPDATE people SET hidden = %s WHERE id = %s", (bool(body["hidden"]), pid))
         if "cover" in body:
             c.execute("UPDATE people SET cover_face = %s WHERE id = %s AND EXISTS (SELECT 1 FROM faces WHERE id = %s AND person_id = %s)",
-                      (body["cover"], pid, body["cover"], pid))
+                      (cover, pid, cover, pid))
     return {"ok": True}
 
 
 @router.post("/api/people/{pid}/merge")
 def merge(pid: int, body: dict = Body(...)):
     """Two groups that are the same person: pid's faces join `into`."""
-    into = int(body.get("into") or 0)
+    into = _id(body, "into", "a person's number")
     if into == pid or not into:
         raise HTTPException(400, "Pick someone else to merge with")
     with db.connect() as c:
@@ -277,6 +279,10 @@ def fix_face(fid: int, body: dict = Body(...)):
                 return {"ok": True, "person": group["id"]}
             else:
                 pid = c.execute("INSERT INTO people (name) VALUES (%s) RETURNING id", (name,)).fetchone()["id"]
+        elif pid is not None:       # by number: somebody who is there (a word, or the number of nobody, was a bare "Internal Server Error")
+            pid = _id(body, "person", "a person's number")
+            if not c.execute("SELECT 1 FROM people WHERE id = %s", (pid,)).fetchone():
+                raise HTTPException(404, "not found")
         c.execute("UPDATE faces SET person_id = %s, manual = true WHERE id = %s", (pid, fid))
         c.execute("DELETE FROM people p WHERE p.name IS NULL AND NOT EXISTS (SELECT 1 FROM faces WHERE person_id = p.id)")
     return {"ok": True, "person": pid}

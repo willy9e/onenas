@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
 
 from . import accounts, db, delivery, organize, sensitive, thumbs
+from .routes.common import _ids
 
 router = APIRouter()
 # The parts of a search an album can go by: every filter the Search page can set, and its order. A part that is missing
@@ -163,7 +164,7 @@ def create_album(body: dict = Body(...)):
         if not _looks_for(smart):
             raise HTTPException(400, "A smart album needs something to look for")
         _readable(smart)
-    ids = [int(i) for i in body.get("items") or []][:5000]
+    ids = _ids(body, "items")
     with db.connect() as c:
         aid = c.execute("INSERT INTO albums (name, owner, smart) VALUES (%s, %s, %s) RETURNING id",
                         (name, me(), Jsonb(smart) if smart else None)).fetchone()["id"]
@@ -236,6 +237,7 @@ def edit_album(aid: int, body: dict = Body(...)):
             raise HTTPException(400, "A smart album needs something to look for")
         _readable(smart)
         cover = _cover(c, a, body["cover"]) if "cover" in body else None
+        add, gone = _ids(body, "add"), _ids(body, "remove", None)
         if "name" in body and mine:
             name = (body.get("name") or "").strip()[:80]
             if name:
@@ -246,9 +248,8 @@ def edit_album(aid: int, body: dict = Body(...)):
             c.execute("UPDATE albums SET cover = %s WHERE id = %s", (cover, aid))
         if "others_add" in body and mine:
             c.execute("UPDATE albums SET others_add = %s WHERE id = %s", (bool(body["others_add"]), aid))
-        added = _add(c, aid, [int(i) for i in body.get("add") or []][:5000]) if body.get("add") else 0
-        if body.get("remove"):
-            gone = [int(i) for i in body["remove"]]
+        added = _add(c, aid, add) if add else 0
+        if gone:
             c.execute("DELETE FROM album_items WHERE album_id = %s AND item_id = ANY(%s)", (aid, gone))
             # A file taken out isn't on the album's front any more, nor again when it's put back in
             c.execute("UPDATE albums SET cover = NULL WHERE id = %s AND smart IS NULL AND cover = ANY(%s)", (aid, gone))
@@ -272,7 +273,7 @@ def share_album(aid: int, body: dict = Body(...)):
         a = _album(c, aid)
         if a["owner"] != me() and not accounts.is_owner():
             raise HTTPException(403, "Only its owner can share this album")
-        want = {int(u) for u in body.get("users") or []}
+        want = set(_ids(body, "users", what="account numbers"))
         valid = {r["id"] for r in c.execute("SELECT id FROM users WHERE id = ANY(%s) AND NOT disabled", (list(want),))}
         uid = my_id()
         valid.discard(uid if uid is not None else -1)
@@ -352,7 +353,7 @@ def share_folder(body: dict = Body(...)):
     if not path:
         raise HTTPException(400, "Pick a folder")
     accounts.check_whole(path)
-    users = {int(u) for u in body.get("users") or []}
+    users = set(_ids(body, "users", what="account numbers"))
     uid = my_id()
     with db.connect() as c:
         valid = {r["id"] for r in c.execute("SELECT id FROM users WHERE id = ANY(%s) AND NOT disabled", (list(users),))}

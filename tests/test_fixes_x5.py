@@ -420,3 +420,64 @@ def test_a_smart_album_isnt_saved_with_a_day_that_doesnt_exist(cl):
     assert r.status_code == 400 and r.json()["detail"].startswith("date_to isn't a date")
     got = cl.get(f"/api/albums/{aid}").json()                           # as it was, name and all, and it opens
     assert (got["album"]["name"], got["album"]["smart"], [i["name"] for i in got["items"]]) == ("March", march, ["a.txt"])
+
+
+# ---------------------------------------------------------------- A word where a request lists files by number
+def test_a_word_where_file_numbers_belong_is_answered_in_a_sentence(cl):
+    """The changes that take files by their numbers turned whatever came into numbers without a look: a word in
+    their place was a bare "Internal Server Error". Neither app sends one; a request written by hand does."""
+    from fastapi.testclient import TestClient
+    from onenas import api, db
+    a, b = _file("X5/N/a.txt", b"same"), _file("X5/N/b.txt", b"same")
+    p1, p2 = _photo("X5/N/one.jpg", 3), _photo("X5/N/two.jpg", 3)
+    with db.connect() as c:
+        c.execute("UPDATE items SET hash = 'h', size = 4 WHERE id = ANY(%s)", ([a, b],))
+    _accounts(cl, "Mom")
+    anna, ann = _person("Anna", p1), _person(None, p2)
+    album = cl.post("/api/albums", json={"name": "Kept", "items": [a]}).json()["id"]
+    quiet = TestClient(api.app, raise_server_exceptions=False, cookies=cl.cookies)       # a crash comes back as the 500 it is in real use
+    lists = [("POST", "/api/albums", "items", {"name": "New"}), ("PUT", f"/api/albums/{album}", "add", {"name": "Renamed"}),
+             ("PUT", f"/api/albums/{album}", "remove", {"name": "Renamed"}), ("PUT", f"/api/albums/{album}/share", "users", {}),
+             ("POST", "/api/shared/folders", "users", {"path": "X5/N"}), ("POST", "/api/similar/keep", "remove", {"keep": p1}),
+             ("POST", "/api/duplicates/resolve", "remove_ids", {"keep_id": a}), ("POST", "/api/items/bulk", "ids", {"add_tags": ["odd"]}),
+             ("POST", "/api/fs/move", "item_ids", {"to": "X5/Elsewhere"}), ("POST", "/api/fs/trash", "item_ids", {}),
+             ("POST", "/api/cleanup/trash", "ids", {})]
+    for how, route, part, rest in lists:
+        for bad in (["x"], "abc", {"a": 1}, [a, None], [[a]], [1.5], [True], 7):
+            r = quiet.request(how, route, json={**rest, part: bad})
+            assert r.status_code == 400 and r.json()["detail"].startswith(f"“{part}” is a list of "), (route, part, bad, r.status_code, r.text)
+    with db.connect() as c:
+        face = c.execute("SELECT id FROM faces WHERE person_id = %s", (ann,)).fetchone()["id"]
+    ones = [("POST", "/api/similar/keep", "keep", {"remove": [p2]}), ("POST", "/api/duplicates/resolve", "keep_id", {"remove_ids": [b]}),
+            ("POST", "/api/fs/rename", "item_id", {"name": "c.txt"}), ("POST", f"/api/people/{ann}/merge", "into", {}),
+            ("POST", "/api/rename/preview", "start", {"ids": [a], "pattern": "{name}"}), ("POST", "/api/rename/apply", "start", {"ids": [a], "pattern": "{name} new"}),
+            ("POST", f"/api/faces/{face}", "person", {}), ("PUT", f"/api/people/{ann}", "cover", {"name": "Annie"})]
+    for how, route, part, rest in ones:
+        for bad in ("x", [a], {"a": 1}, 1.5, True, 2 ** 70):
+            r = quiet.request(how, route, json={**rest, part: bad})
+            assert r.status_code == 400 and r.json()["detail"].startswith(f"“{part}” is "), (route, part, bad, r.status_code, r.text)
+    r = quiet.post(f"/api/faces/{face}", json={"person": 99999})                # the number of nobody
+    assert (r.status_code, r.json()["detail"]) == (404, "not found")
+
+    # and nothing was done: the album as it was and alone, the files where they were, nobody merged or shared with
+    with db.connect() as c:
+        assert sorted(r["path"] for r in c.execute("SELECT path FROM items")) == ["X5/N/a.txt", "X5/N/b.txt", "X5/N/one.jpg", "X5/N/two.jpg"]
+        assert c.execute("SELECT count(*) AS n FROM items WHERE 'odd' = ANY(tags)").fetchone()["n"] == 0
+        assert [(r["id"], r["name"]) for r in c.execute("SELECT id, name FROM people ORDER BY id")] == [(anna, "Anna"), (ann, None)]
+        assert c.execute("SELECT person_id FROM faces WHERE id = %s", (face,)).fetchone()["person_id"] == ann
+        assert c.execute("SELECT (SELECT count(*) FROM album_shares) + (SELECT count(*) FROM folder_shares) AS n").fetchone()["n"] == 0
+    assert [(x["name"], x["files"]) for x in cl.get("/api/albums").json()] == [("Kept", 1)]
+    assert os.path.exists(_full("X5/N/a.txt")) and os.path.exists(_full("X5/N/b.txt"))
+
+    # numbers sent as text are read as they always were
+    assert cl.put(f"/api/albums/{album}", json={"add": [str(b), f" {p1} "]}).json() == {"ok": True, "added": 2}
+    assert cl.put(f"/api/albums/{album}", json={"remove": [str(p1)]}).status_code == 200
+    assert cl.get(f"/api/albums/{album}").json()["total"] == 2
+    assert cl.post("/api/items/bulk", json={"ids": [str(a)], "add_tags": ["fine"]}).status_code == 200
+    assert cl.post(f"/api/faces/{face}", json={"person": str(anna)}).json() == {"ok": True, "person": anna}
+    assert cl.put(f"/api/people/{anna}", json={"cover": str(face)}).status_code == 200
+    with db.connect() as c:
+        assert c.execute("SELECT cover_face FROM people WHERE id = %s", (anna,)).fetchone()["cover_face"] == face
+    carl = _person("Carl", p2)
+    assert cl.post(f"/api/people/{carl}/merge", json={"into": str(anna)}).json() == {"ok": True, "id": anna}
+    assert cl.post("/api/duplicates/resolve", json={"keep_id": str(a), "remove_ids": [str(b)]}).json()["moved"] == ["_to_delete/X5/N/b.txt"]

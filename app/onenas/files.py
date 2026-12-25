@@ -19,6 +19,7 @@ from typing import Any, Iterable, Iterator
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from . import accounts, activity, config, db, locked, organize, scanner, sensitive, tasks
+from .routes.common import _id, _ids
 
 router = APIRouter()
 TRASH = organize.QUARANTINE
@@ -237,7 +238,7 @@ def rename(request: Request, body: dict = Body(...)):
     name = _name(body.get("name"))
     with db.connect() as c:
         if body.get("item_id") is not None:
-            it = c.execute("SELECT id, path FROM items WHERE id = %s", (int(body["item_id"]),)).fetchone()
+            it = c.execute("SELECT id, path FROM items WHERE id = %s", (_id(body, "item_id"),)).fetchone()
             if not it:
                 raise HTTPException(404, "no such file")
             rel, _ = _abs(it["path"])
@@ -279,7 +280,7 @@ def rename(request: Request, body: dict = Body(...)):
 def move(request: Request, body: dict = Body(...)):
     """{"item_ids": [...], "folders": [...], "to": folder}."""
     to, to_full = _abs(body.get("to"))
-    ids = [int(i) for i in (body.get("item_ids") or [])][:5000]
+    ids = _ids(body, "item_ids")
     folders = [str(f) for f in (body.get("folders") or [])][:200]
     done, errors = 0, []
     with db.connect() as c:
@@ -331,7 +332,7 @@ def move(request: Request, body: dict = Body(...)):
 @router.post("/api/fs/trash")
 def to_trash(request: Request, body: dict = Body(...)):
     """{"item_ids": [...], "folders": [...]}: into the Trash, where they wait to be put back or emptied."""
-    ids = [int(i) for i in (body.get("item_ids") or [])][:5000]
+    ids = _ids(body, "item_ids")
     folders = [str(f) for f in (body.get("folders") or [])][:200]
     done, errors = 0, []
     with db.connect() as c:

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from .. import accounts, config, db, delivery, intake, organize, reading, sensitive, thumbs
-from .common import ITEM_COLS, _live_pairs, conn
+from .common import ITEM_COLS, _ids, _live_pairs, conn
 
 router = APIRouter()
 
@@ -92,7 +92,7 @@ def edit_item(item_id: int, body: dict = Body(...)):
 
 @router.post("/api/items/bulk")
 def bulk_edit(body: dict = Body(...)):
-    ids = [int(i) for i in body.get("ids") or []][:5000]
+    ids = _ids(body, "ids")
     if not ids:
         raise HTTPException(400, "no ids")
     add = [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()]

@@ -69,6 +69,40 @@ def _mb(f, k):
     return int(size)
 
 
+def _whole(v):
+    """What a request sent where a row's number belongs, as that number, or None when it can't be one: a word,
+    a part of one (1.5), yes or no, or more than a number in the database can be. Digits sent as text count,
+    as they always did."""
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        return None
+    try:
+        n = int(v)
+    except (ValueError, OverflowError):
+        return None
+    if not isinstance(v, str) and n != v:
+        return None
+    return n if -2 ** 63 <= n < 2 ** 63 else None
+
+
+def _ids(body, k, most=5000, what="file numbers"):
+    """The numbers a request lists under `k`: its first `most`, or all of them. Nothing sent is none. Anything
+    that isn't a list of numbers is refused by its name: it was a bare "Internal Server Error", and a 1.5 or
+    a "true" among them was taken for file 1."""
+    v = body.get(k) or []
+    out = [_whole(i) for i in v[:most]] if isinstance(v, list) else [None]
+    if None in out:
+        raise HTTPException(400, f"“{k}” is a list of {what}")
+    return out
+
+
+def _id(body, k, what="a file's number", none=0):
+    """The one number a request gives under `k` (`none` when it gives none), refused the same way."""
+    n = _whole(body.get(k) or none)
+    if n is None:
+        raise HTTPException(400, f"“{k}” is {what}")
+    return n
+
+
 def _like_prefix(p):
     return p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
 

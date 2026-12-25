@@ -8,6 +8,7 @@ from typing import Any, NamedTuple
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from . import accounts, activity, analytics, config, db, files, memo, organize, similar
+from .routes.common import _ids
 
 router = APIRouter()
 SHOW = 300
@@ -159,7 +160,7 @@ def trash(request: Request, body: dict = Body(...)):
     from .routes.duplicates import Aside, as_known
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can clear space")
-    ids = [int(i) for i in (body.get("ids") or [])][:5000]
+    ids = _ids(body, "ids")
     n, freed, errors = 0, 0, []
     with db.connect() as c:
         asked = {r["id"]: r for r in c.execute("SELECT id, path, size, mtime, hash, kind, phash FROM items WHERE id = ANY(%s)", (ids,))

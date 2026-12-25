@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 
 from .. import accounts, config, extract, memo, organize
-from .common import conn
+from .common import _id, _ids, conn
 
 router = APIRouter()
 
@@ -248,8 +248,8 @@ def duplicates(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=
 @router.post("/api/duplicates/resolve")
 def resolve_duplicates(body: dict = Body(...)):
     """body: {keep_id, remove_ids}: extra copies go to _to_delete (undoable)."""
-    keep = int(body.get("keep_id") or 0)
-    remove = [int(i) for i in body.get("remove_ids") or [] if int(i) != keep]
+    keep = _id(body, "keep_id")
+    remove = [i for i in _ids(body, "remove_ids", None) if i != keep]
     moved, failed = [], []
     with conn() as c:
         k = c.execute("SELECT id, path, hash, size, mtime FROM items WHERE id=%s", (keep,)).fetchone()

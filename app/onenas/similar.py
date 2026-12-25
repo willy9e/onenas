@@ -14,6 +14,7 @@ from typing import Any, Collection, Sequence
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from . import accounts, activity, config, db, organize, tasks
+from .routes.common import _id, _ids
 
 router = APIRouter()
 WINDOW = 10 * 60          # seconds
@@ -183,8 +184,8 @@ def keep(request: Request, body: dict = Body(...)):
     """{"keep": id, "remove": [ids]}: the others go to the Trash. One that can't be moved doesn't stop
     the rest: it's named in `failed`, with why."""
     from .routes.duplicates import Aside, damaged, on_disk
-    remove = [int(i) for i in (body.get("remove") or [])][:200]
-    best = int(body.get("keep") or 0)
+    remove = _ids(body, "remove", 200, "photos' numbers")
+    best = _id(body, "keep", "a photo's number")
     if best in remove:
         raise HTTPException(400, "Can't keep and remove the same photo")
     n, failed = 0, []

@@ -11,6 +11,7 @@ from datetime import datetime
 from fastapi import APIRouter, Body, HTTPException
 
 from . import accounts, config, db, organize
+from .routes.common import _id
 
 router = APIRouter()
 MAX_FILES = 2000
@@ -89,7 +90,7 @@ def plan(c, ids, pattern, start=1):
 @router.post("/api/rename/preview")
 def preview(body: dict = Body(...)):
     with db.connect() as c:
-        rows = plan(c, body.get("ids"), body.get("pattern"), int(body.get("start") or 1))
+        rows = plan(c, body.get("ids"), body.get("pattern"), _id(body, "start", "the number to count from", 1))
     return {"rows": rows, "changes": sum(1 for r in rows if r["to"] and not r.get("same")), "tokens": TOKENS}
 
 
@@ -98,7 +99,7 @@ def apply(body: dict = Body(...)):
     batch = "rename-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     done, skipped = 0, []
     with db.connect() as c:
-        for r in plan(c, body.get("ids"), body.get("pattern"), int(body.get("start") or 1)):
+        for r in plan(c, body.get("ids"), body.get("pattern"), _id(body, "start", "the number to count from", 1)):
             if r["error"] or r.get("same"):
                 if r["error"]:
                     skipped.append({"id": r["id"], "reason": r["error"]})
