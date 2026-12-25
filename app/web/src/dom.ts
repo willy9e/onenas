@@ -86,7 +86,11 @@ export async function copyText(text: string, said = "Copied"): Promise<boolean> 
   return ok;
 }
 
-export async function guard<T>(fn: () => T | Promise<T>): Promise<T | undefined> { try { return await fn(); } catch (e) { toast(errText(e) || String(e), 4000); return undefined; } }
+/** Runs what a button does, and says what went wrong when it does: for as long as that takes to read, some of it is two sentences */
+export async function guard<T>(fn: () => T | Promise<T>): Promise<T | undefined> {
+  try { return await fn(); }
+  catch (e) { const text = errText(e) || String(e); toast(text, Math.max(4000, UI.toast, text.length * 60)); return undefined; }
+}
 
 export const ICONS: Record<string, string> = {
   bank: '<path d="M3 9.5 12 4l9 5.5M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20.5h18"/>',

@@ -44,6 +44,9 @@ const postJSON = (url: string, body?: unknown) =>
     el("reset").hidden = false; say(""); go.textContent = "Email me a code";
   };
   el("back").onclick = () => location.reload();
+  // The box asks a phone for its number pad, for the code of every day. A recovery code has letters, which that doesn't.
+  // It's left and entered again, or the pad stays.
+  el("letters").onclick = () => { const c = field("code"); c.blur(); c.inputMode = "text"; c.placeholder = "3f9a-0c12-b7e4"; c.focus(); };
 
   async function resetStep() {
     say("");

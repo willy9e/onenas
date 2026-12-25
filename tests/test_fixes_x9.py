@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from conftest import ROOT, client, reset_db
+from conftest import ROOT, TEST_PASSWORD, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -443,3 +443,34 @@ def test_only_the_owner_is_sent_to_settings(cl):
     # a damaged file's "See Status" is a link for whoever can open Status, and a tip is about what the account can do
     assert """${mayOpen("status") ? ' <a href="#/status">See Status</a>.' : ""}""" in _src("safety.ts")
     assert '!canManage() && ["ask", "browse", "people"].includes(route)' in _src("tips.ts")
+
+
+# ---------------------------------------------------------------- the second step, on a phone
+def test_a_recovery_code_can_be_typed_on_a_phone(cl):
+    """The box for the second step asks a phone for its number pad, which has no letters, and a recovery code does. The one
+    that turns two-step sign-in on held six characters: a code pasted as "123 456" lost its last digit. And what the NAS
+    says to a wrong one, two sentences, was gone after four seconds."""
+    import time
+
+    from onenas import twofa
+    secret = cl.post("/api/security/2fa/start", json={"password": TEST_PASSWORD}).json()["secret"]
+    now = twofa.code_at(secret, int(time.time() // twofa.STEP))
+    spaced = f"{now[:3]} {now[3:]}"                                                 # as an authenticator shows it, and some copy it
+    codes = cl.post("/api/security/2fa/confirm", json={"code": spaced}).json()["recovery_codes"]
+    assert cl.post("/api/security/2fa/disable", json={"password": TEST_PASSWORD}).status_code == 200     # or the next file's tests need a code too
+    assert any(ch.isalpha() for ch in "".join(codes)) and re.fullmatch(r"[0-9a-f]{4}(-[0-9a-f]{4}){2}", codes[0])
+    box = re.search(r'id="tfcode"[^>]*maxlength="(\d+)"', _src("security.ts"))
+    assert int(box[1]) >= len(spaced)
+    with open(os.path.join(ROOT, "app", "onenas", "static", "login.html")) as f:
+        page = f.read()
+    tag = lambda i: re.search(rf'<input id="{i}"[^>]*>', page)[0]
+    # signing in: the pad stays for the code of every day, and the line below the box brings the letters
+    assert 'inputmode="numeric"' in tag("code") and '<a href="javascript:void 0" id="letters">Type one of your recovery codes</a>' in page
+    js = _src("login.ts")
+    letters = _part(js, 'el("letters").onclick = ', "};")
+    assert 'c.inputMode = "text"' in letters and letters.index("c.blur()") < letters.index("c.inputMode") < letters.index("c.focus()")
+    # a forgotten password is seldom enough: all keys from the start
+    assert "inputmode" not in tag("r2") and 'inputmode="numeric"' in tag("rc")       # rc is the code from the email: digits
+    assert all('autocapitalize="off"' in tag(i) and int(re.search(r'maxlength="(\d+)"', tag(i))[1]) >= len(codes[0]) for i in ("code", "r2"))
+    # as long as it takes to read, and never shorter than other messages stay
+    assert "toast(text, Math.max(4000, UI.toast, text.length * 60));" in _part(_src("dom.ts"), "export async function guard<T>", "\n}")

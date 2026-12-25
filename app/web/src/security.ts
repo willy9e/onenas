@@ -386,7 +386,7 @@ export const actions = {
     bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Scan this with your authenticator app</h3>
       <div class="qr">${r.qr || ""}</div>
       <p class="small muted">Can't scan? Add an account by hand with this key: <code class="selectable">${esc(r.secret.replace(/(.{4})/g, "$1 ").trim())}</code></p>
-      <div class="field"><label>Then type the 6-digit code it shows</label><input id="tfcode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="letter-spacing:.2em;font-size:18px"></div>
+      <div class="field"><label>Then type the 6-digit code it shows</label><input id="tfcode" inputmode="numeric" autocomplete="one-time-code" maxlength="12" style="letter-spacing:.2em;font-size:18px"></div>
       <div class="err small" id="tferr"></div>
       <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Cancel</button><button class="primary" data-act="tfConfirm">Turn on</button></div></div>`;
     document.body.appendChild(bg); $("#tfcode").focus();
