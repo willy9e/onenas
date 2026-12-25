@@ -585,6 +585,8 @@ def test_ask_says_which_files_on_its_list_it_left_alone(cl, text):
     ("move everything from “State Farm” to «Insurance»", "move", "everything from “State Farm”", "Insurance"),
     ("move the notes to 'Old notes'", "move", "notes", "Old notes"), ("move the notes to ‘Old notes’", "move", "notes", "Old notes"),
     ("move the letters to Our Parents’", "move", "letters", "Our Parents’"), ("move the songs to “The Smiths”", "move", "songs", "The Smiths"),
+    ("move the songs to '90s music", "move", "songs", "'90s music"), ("move the songs to \"’90s music\"", "move", "songs", "’90s music"),
+    ("move the menus to Cafe\u0301 papers", "move", "menus", "Caf\u00e9 papers"),
     # a tag may be called that
     ("tag the cards as thanks", "tag", "cards", "thanks"), ("move the notes to Please", "move", "notes", "Please")])
 def test_ask_reads_quotes_and_a_please(text, kind, what, target):
@@ -602,11 +604,12 @@ def test_a_question_with_quotes_is_still_one(text):
 def test_ask_finds_the_folder_that_is_there(cl):
     """Files asked to go to Mom’s papers, typed on a phone, belong in the folder called Mom's papers on the NAS."""
     a = _file("In/a.pdf", title="State Farm")
-    _dirs("Mom's papers", "Kids’ stuff", "Docs/Acme Inc.", "Two's", "Two’s", "Vault")
+    _dirs("Mom's papers", "Kids’ stuff", "Docs/Acme Inc.", "Two's", "Two’s", "Vault", "Cafe\u0301 papers")         # é as a Mac may have written it
     assert _ok(cl.post("/api/locked", json={"path": "Vault"}))["folders"] == ["Vault"]
     for said, there in (("Mom’s papers", "Mom's papers"), ("Mom's papers", "Mom's papers"), ("Kids' stuff", "Kids’ stuff"), ("“Kids’ stuff”", "Kids’ stuff"),
                         ("docs/acme inc", "Docs/Acme Inc."), ("Docs/Acme Inc.", "Docs/Acme Inc."), ("docs/New one, please", "Docs/New one"),
-                        ("Two's", "Two's"), ("Two’s", "Two’s"), ('"Docs/Paid, #1"', "Docs/Paid, #1")):
+                        ("Two's", "Two's"), ("Two’s", "Two’s"), ('"Docs/Paid, #1"', "Docs/Paid, #1"),
+                        ("Caf\u00e9 papers", "Cafe\u0301 papers"), ("Cafe\u0301 papers", "Cafe\u0301 papers")):
         assert _plan(cl, f"move everything from State Farm to {said}")["target"] == there, said
     # a new folder's name is one that Browse makes too, and a locked folder is locked however it's written
     for said, why in (('"Docs/What: now"', "Names can't"), ('"Docs/a|b/c"', "Names can't"), ("vault", "locked folder"), ("Nowhere’s", "no folder called “Nowhere’s”"),

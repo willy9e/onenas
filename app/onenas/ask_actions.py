@@ -10,6 +10,7 @@ import json
 import os
 import posixpath
 import re
+import unicodedata
 import uuid
 from datetime import date, datetime
 from typing import Any
@@ -59,7 +60,7 @@ ONWARDS = re.compile(r"(?:\bfrom )?" + YEAR.pattern + r" (?:onwards?|(?:up )?(?:
 
 def parse(text: str) -> dict[str, str] | None:
     """{"kind", "what", "target"} for a request to change files, or None for an ordinary question."""
-    said = " ".join(str(text or "").split())
+    said = " ".join(unicodedata.normalize("NFC", str(text or "")).split())      # é copied from a Mac is an e and an accent, which is no letter
     plain = said.translate(QUOTES)                      # as long as what was said, letter by letter
     if plain.endswith("?"):
         return None
@@ -73,8 +74,8 @@ def parse(text: str) -> dict[str, str] | None:
                 continue
             a, b = quoted.span(1) if quoted else m.span("target")
             what, target = said[m.start("what"):m.end("what")].strip(), said[a:b].strip()
-            if target[:1].translate(QUOTES) == "'":     # in single quotes. One at the end only belongs to the name
-                target = target.strip("'‘’‚‛′").strip()
+            if not quoted and len(target) > 1 and target[0].translate(QUOTES) == target[-1].translate(QUOTES) == "'":
+                target = target[1:-1].strip()           # in single quotes. One by itself belongs to the name: '90s music, Our Parents’
             if quoted and kind == "tag" and not re.fullmatch(r"[\w &'+-]{1,40}", target.translate(QUOTES)):
                 continue                                # a tag is made of the same letters with quotes round it
             if what and target:
@@ -183,8 +184,9 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None, ids:
 
 
 def _alike(name: str) -> str:
-    """A name without what people write differently: its capitals, its kind of quotes, a full stop at the end."""
-    return " ".join(name.translate(QUOTES).split()).casefold().rstrip(".")
+    """A name without what people write differently: its capitals, its kind of quotes, a full stop at the end, and é, which
+    a Mac may have written as an e and an accent."""
+    return " ".join(unicodedata.normalize("NFC", name).translate(QUOTES).split()).casefold().rstrip(".")
 
 
 def _there(folder: str) -> str:
