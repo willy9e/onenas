@@ -314,7 +314,8 @@ def face_thumb(fid: int):
 
 
 def match_names(conn, q: str, limit: int = 3) -> list[dict[str, Any]]:
-    """Named people whose names match what's typed (for search suggestions)."""
+    """Named people whose names match what's typed (for search suggestions). Each sign as it stands: a _ stood for
+    any letter, so "__" offered everybody."""
     return [dict(r) for r in conn.execute(
         "SELECT id, name FROM people WHERE name ILIKE %s AND NOT hidden ORDER BY length(name) LIMIT %s",
-        (f"%{q.replace('%', '')}%", limit))]
+        ("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", limit))]

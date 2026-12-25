@@ -73,6 +73,12 @@ def _like_prefix(p):
     return p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
 
 
+def _like_within(q):
+    """The pattern for a name with what was typed in it, each sign taken as it stands. A % or a _ stood for
+    "anything" there, so a search for % found every file by its name, and one for a_b found axb as well."""
+    return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 def build_where(f, skip=()):
     """Filters -> (sql, params). `skip` leaves out one facet's own filter."""
     sql, params = [], []
@@ -120,7 +126,7 @@ def build_where(f, skip=()):
         sql.append("sensitive")
     if f.get("q") and f.get("_kw_filter"):
         sql.append("(tsv @@ websearch_to_tsquery('english', %s) OR meta_tsv @@ websearch_to_tsquery('english', %s) OR name ILIKE %s)")
-        params += [f["q"], f["q"], f"%{f['q']}%"]
+        params += [f["q"], f["q"], _like_within(f["q"])]
     sc, sp = accounts.scope_sql()          # an account limited to some folders sees only those
     from .. import sensitive
     return ("".join(" AND " + s for s in sql)) + sc + sensitive.sql(), params + sp
@@ -140,7 +146,7 @@ def _spellfix(c, q):
         return c.execute("SELECT EXISTS (SELECT 1 FROM items WHERE tsv @@ websearch_to_tsquery('english', %s)) "
                          "OR (SELECT count(*) > 0 FROM items WHERE name ILIKE %s) "
                          "OR (SELECT count(*) > 0 FROM items WHERE meta_tsv @@ websearch_to_tsquery('english', %s)) AS hit",
-                         (qq, f"%{qq}%", qq)).fetchone()["hit"]
+                         (qq, _like_within(qq), qq)).fetchone()["hit"]
     if hit(q):
         return None
     try:

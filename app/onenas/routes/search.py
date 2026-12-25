@@ -13,6 +13,7 @@ from .common import (
     SORTS,
     _filters,
     _like_prefix,
+    _like_within,
     _live_pairs,
     _spellfix,
     build_where,
@@ -79,13 +80,13 @@ def _search(q: str = "", mode: str = "hybrid", kind: str = "", category: str = "
                     WHERE (tsv @@ query OR meta_tsv @@ query OR name ILIKE %s) {where}
                     ORDER BY {order or 'ts_rank(tsv, query) + 2 * ts_rank(meta_tsv, query) DESC, mtime DESC NULLS LAST'}
                     LIMIT %s""",
-                [q, f"%{q}%", *params, n]).fetchall()
+                [q, _like_within(q), *params, n]).fetchall()
 
         kw = by_words() if mode in ("keyword", "hybrid") or order else []
         total = c.execute(
             f"SELECT count(*) AS n FROM items WHERE (tsv @@ websearch_to_tsquery('english', %s) "
             f"OR meta_tsv @@ websearch_to_tsquery('english', %s) OR name ILIKE %s) {where}",
-            [q, q, f"%{q}%", *params]).fetchone()["n"]
+            [q, q, _like_within(q), *params]).fetchone()["n"]
         sem = []
         if mode in ("semantic", "hybrid") and not order:
             try:
@@ -206,7 +207,7 @@ def suggest(q: str = "", limit: int = Query(5, ge=1, le=12)):
     from .. import sensitive as sens
     sc, sp = accounts.scope_sql()
     hide = sens.sql()
-    like = f"%{q.replace('%', '').replace('_', ' ')}%"
+    like = _like_within(q)
     with conn() as c:
         rows = c.execute(
             f"""SELECT {ITEM_COLS}, ts_rank(tsv, query) + 2 * ts_rank(meta_tsv, query)

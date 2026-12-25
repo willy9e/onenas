@@ -267,3 +267,47 @@ def test_duplicates_are_another_accounts_own_sets(cl):
         got = who.get("/api/duplicates?limit=500").json()
         assert "notes" not in [g["hash"] for g in got["groups"]]
         assert got["total_groups"] == len(got["groups"]) and got["total_wasted"] == sum(g["wasted"] for g in got["groups"]), who is cl
+
+
+# ---------------------------------------------------------------- Search: a % or a _ in what's typed
+def test_a_percent_sign_typed_into_search_is_looked_for_as_it_stands(cl):
+    """A % or a _ in the words to look for stood for "anything" where the files' names are looked through: a search
+    for % found every file there is, and so did a smart album made of it."""
+    names = ["100% done.txt", "100 things.txt", "plain.txt", "a_b.txt", "axb.txt", "notes\\old.txt"]
+    for n in names:
+        _file("X5/P/" + n)
+
+    def found(q, **more):
+        got = cl.get("/api/search", params={"q": q, **more}).json()
+        assert got["total"] == len(got["results"]), (q, got["total"])
+        return sorted(r["name"] for r in got["results"])
+    for how in ({}, {"mode": "keyword"}, {"mode": "keyword", "exact": "1"}, {"sort": "name"}):
+        assert found("%", **how) == ["100% done.txt"], how              # it was all six
+        assert found("_", **how) == ["a_b.txt"], how
+        assert found("a_b", **how) == ["a_b.txt"], how                  # and axb.txt
+        assert found("\\", **how) == ["notes\\old.txt"], how            # nothing: it made the sign after it one to take as it stands
+        assert found("%%", **how) == [] and found("x_", **how) == [], how
+    assert found("100%") == ["100 things.txt", "100% done.txt"]         # the number is a word of its own, and both have it
+    assert found("PLAIN") == ["plain.txt"]                              # capitals still don't matter
+
+    # the filters beside the results count the same files
+    assert cl.get("/api/facets", params={"q": "%"}).json()["kind"] == [{"v": "document", "n": 1}]
+    assert cl.get("/api/facets", params={"q": "_"}).json()["kind"] == [{"v": "document", "n": 1}]
+    # and a smart album is the files with the sign in their name
+    aid = cl.post("/api/albums", json={"name": "Percent", "smart": {"q": "%"}}).json()["id"]
+    got = cl.get(f"/api/albums/{aid}").json()
+    assert ([i["name"] for i in got["items"]], got["total"]) == (["100% done.txt"], 1)
+
+    # what the search box offers while typing: it left the % out and looked for a space where a _ was typed
+    from onenas import db
+    with db.connect() as c:
+        c.execute("INSERT INTO people (name) VALUES ('Ann'), ('A_n'), ('Bob')")
+    offered = lambda q: cl.get("/api/suggest", params={"q": q}).json()
+    assert [f["name"] for f in offered("a_b")["files"]] == ["a_b.txt"]             # none at all
+    assert [f["name"] for f in offered("100%")["files"]][0] == "100% done.txt"
+    assert offered("%%") == {"files": [], "folders": [], "categories": [], "senders": [], "people": []}        # every file, folder and person
+    assert [p["name"] for p in offered("A_")["people"]] == ["A_n"]                 # Ann as well
+    assert offered("__")["people"] == []                                           # everybody
+    _file("X5/Tax_2025/a.txt")
+    _file("X5/Tax 2025/b.txt")
+    assert [f["path"] for f in offered("tax_2025")["folders"]] == ["X5/Tax_2025"]  # the other one alone
