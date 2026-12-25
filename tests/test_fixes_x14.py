@@ -323,3 +323,20 @@ def test_someone_elses_menu_shows_each_item_in_the_group_it_is_in_for_them(cl):
     # the form goes by the options of the account it is about (cur), and no longer asks for the group in the menu of whoever is signed in
     assert '((gof[r] && GROUPS.includes(gof[r])) ? gof[r] : usualGroup(r, cur("addons.group"))) === g ? "selected" : ""' in form
     assert 'gof = cur("menu.group_of")' in form and "groupOf(" not in _src("menu-settings.ts")
+
+
+# ---------------------------------------------------------------- boxes and buttons
+def test_escape_leaves_a_box_thats_shown_only_once():
+    """The recovery codes, and a new phone's key, are in a box that says they won't be shown again. Back leaves it
+    until its own button is pressed (main.ts); Escape took it away, with keyboard shortcuts on or off."""
+    keys = _part(_src("events.ts"), 'document.addEventListener("keydown", e => {', "\n});")
+    off, on = (next(l for l in keys.split("\n") if l.lstrip().startswith(start)) for start in ('if (!pref("ui.shortcuts"))', 'if (e.key === "Escape") { const m = '))
+    assert '$maybe(".modal-bg:not([data-once])")?.remove();' in off and 'const m = $maybe(".modal-bg:not([data-once])"); if (m) m.remove();' in on
+    assert '$maybe(".modal-bg")' not in keys
+    # every other box still goes, and the preview and the filters as before
+    assert 'if ($("#pv").classList.contains("open")) closePreview(); } return; }' in off
+    assert 'else if ($("#pv").classList.contains("open")) closePreview(); else closeFacets(); }' in on
+    # the two boxes that are marked, and the rule Back goes by
+    assert 'bg.className = "modal-bg"; bg.dataset.once = "";' in _part(_src("security.ts"), "export function showCodes", "\n}\n")
+    assert 'bg.dataset.once = ""; $(".modal", bg).innerHTML = stepsHTML(r.url, r.key);' in _src("phone.ts")
+    assert '$$(".modal-bg:not([data-once]), .lightbox")' in _part(_src("main.ts"), "function closeBoxes() {", "\n}\n")

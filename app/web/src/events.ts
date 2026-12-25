@@ -129,13 +129,15 @@ $("#qform").addEventListener("submit", e => {
   route === "search" ? setParams({ q, sort: "", exact: "" }) : go("search", q ? { q } : {});
 });
 
+// Escape takes away the box that lies over the page, but not one with something that's shown only once (data-once: the recovery codes, a
+// new phone's key): that one stays until its own button is pressed, as when another page opens (closeBoxes in main.ts).
 document.addEventListener("keydown", e => {
-  if (!pref("ui.shortcuts")) { if (e.key === "Escape") { $maybe(".modal-bg")?.remove(); if ($("#pv").classList.contains("open")) closePreview(); } return; }
+  if (!pref("ui.shortcuts")) { if (e.key === "Escape") { $maybe(".modal-bg:not([data-once])")?.remove(); if ($("#pv").classList.contains("open")) closePreview(); } return; }
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); $maybe(".palette") ? closePalette() : openPalette(); return; }
   if ($maybe(".palette")) return paletteKey(e);
   if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName ?? "")) { e.preventDefault(); $("#q").focus(); }
   if (e.key === "Escape") { const pop = $maybe(".themepop"); if (pop) { pop.remove(); return; } }
-  if (e.key === "Escape") { const m = $maybe(".modal-bg"); if (m) m.remove(); else if ($("#pv").classList.contains("open")) closePreview(); else closeFacets(); }
+  if (e.key === "Escape") { const m = $maybe(".modal-bg:not([data-once])"); if (m) m.remove(); else if ($("#pv").classList.contains("open")) closePreview(); else closeFacets(); }
 });
 
 // What this page's buttons and links do (see events.ts)
