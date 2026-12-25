@@ -418,3 +418,76 @@ def test_a_folder_whose_drive_went_away_isnt_one_that_couldnt_be_copied(cl, ther
     assert went is False and page["missing"] == ["X15Disk"]
     assert page["status"]["message"] == f"Copied 1 of 3 folders. X15/A first wasn't copied: {CANT_READ}" and len(alerts) == 1
     assert there.has("files:current/X15Disk") == ["Film/a.mkv", "Photos/b.jpg"]
+
+
+# ---------------------------------------------------------------- reading a few files back
+def _read_back(cl, there, monkeypatch, meanwhile, files=("a.txt", "b.txt", "c.txt", "d.txt")):
+    """The night's copy of X15/Docs with these files in it. meanwhile(what): what happens on the NAS or there once the folder is
+    copied ("copied": before anything is read back) and each time a file is read back (its name)."""
+    from onenas import offsite_files
+    alerts: list[str] = []
+    monkeypatch.setattr(offsite_files, "_alert", lambda conn, text: alerts.append(text))
+    for n in files:
+        _file(f"X15/Docs/{n}", f"{n} as it was when the copy began")
+
+    listed: list[int] = []
+
+    def then(args):
+        if args[0] == "lsf" and not listed:                 # the nights kept there are listed between the copy and the reading back
+            listed.append(1)
+            meanwhile("copied")
+        elif args[0] == "hashsum":
+            meanwhile(os.path.basename(args[-1]))
+    there.meanwhile = then
+    went, page = _night(cl)
+    return went, page["status"], alerts
+
+
+def _saved_again(name, says="with the paragraph that was added at half past one"):
+    _file(f"X15/Docs/{name}", says)
+
+
+@pytest.mark.parametrize("when", ["before it's read back", "while it's read back"])
+def test_a_file_saved_again_after_it_was_copied_isnt_one_that_reads_back_differently(cl, there, monkeypatch, when):
+    """The copy takes hours, and somebody goes on working: the file on the NAS differs from its copy then, as it should. The night
+    was called failed for it, and the alert that the copy didn't read back the same went out."""
+    again: list[str] = []
+
+    def meanwhile(what):
+        if not again and (what == "copied") == (when == "before it's read back"):
+            again.append("a.txt" if what == "copied" else what)             # or the first one that's read back, whichever it is
+            _saved_again(again[0])
+    went, st, alerts = _read_back(cl, there, monkeypatch, meanwhile)
+    assert again and (went, st["state"], alerts) == (True, "done", []), st["message"]
+    assert st["check"] == {"ok": True, "checked": 3, "bad": []} and st["message"].startswith("Copied 1 folder in ")      # the three others were read back instead
+
+
+def test_a_file_that_came_or_went_after_the_copy_isnt_read_back_either(cl, there, monkeypatch):
+    def meanwhile(what):
+        if what == "copied":
+            os.unlink(f"{NAS}/X15/Docs/a.txt")
+            os.rename(f"{NAS}/X15/Docs/b.txt", f"{NAS}/X15/Docs/renamed since.txt")
+            _file("X15/Docs/new since.txt")
+    went, st, alerts = _read_back(cl, there, monkeypatch, meanwhile)
+    assert (went, st["state"], alerts) == (True, "done", []) and st["check"] == {"ok": True, "checked": 2, "bad": []}, st
+
+
+def test_a_file_that_didnt_change_here_and_reads_back_differently_is_still_called_out(cl, there, monkeypatch):
+    def meanwhile(what):
+        if what == "copied":
+            with open(there.path("files:current/X15/Docs/b.txt"), "w") as f:
+                f.write("what the storage gives back tonight")
+            _saved_again("a.txt")
+    went, st, alerts = _read_back(cl, there, monkeypatch, meanwhile)
+    assert (went, st["state"]) == (False, "failed") and st["check"] == {"ok": False, "checked": 3, "bad": ["X15/Docs/b.txt"]}
+    assert st["message"].startswith("Copied 1 folder in ") and st["message"].endswith(", but 1 file(s) read back differently: X15/Docs/b.txt")
+    assert alerts == ["Off-site copy of your files didn't read back the same"]
+
+
+def test_files_that_change_all_the_time_dont_have_the_storage_read_all_night(cl, there, monkeypatch):
+    """Every file is saved again while it's read back: a few are tried, and then it's left at that."""
+    from onenas import offsite_files
+    names = [f"{i:02}.log" for i in range(40)]
+    went, st, alerts = _read_back(cl, there, monkeypatch, lambda what: what != "copied" and _saved_again(what, f"more of {what}"), names)
+    assert (went, st["state"], alerts) == (True, "done", []) and st["check"] == {"ok": True, "checked": 0, "bad": []}
+    assert len(_args(there, ("hashsum",))) == offsite_files.CHECK_FILES * 3

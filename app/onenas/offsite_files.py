@@ -19,6 +19,7 @@ import logging
 import os
 import random
 import re
+import stat
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -36,6 +37,7 @@ _at_it: set[str] = set()                    # where this process is putting fold
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECK_FILES = 3
 CHECK_MAX = 20 * 1024 * 1024
+_began = float("inf")                       # when the round that's under way began to copy (run, which holds _lock all through it)
 SAMPLE = 200                                # files of a copy that are looked for on the NAS, to tell whether it's this disk's
 LOOKS = 40                                  # and how many of the copy's folders are listed to find them
 
@@ -138,9 +140,20 @@ def _sha(path):
     return h.hexdigest()
 
 
+def _as_it_is(path: str) -> tuple[int, int, int] | None:
+    """A file's size and its times, to tell whether it was saved again. None: it's no file (any more), or a link."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns) if stat.S_ISREG(st.st_mode) else None
+
+
 def restore_check(fs: list[str]) -> dict:
     """Read a few files back from there and compare them with the ones here. Not a link: rclone doesn't follow those. Nor one in
-    a folder that's the NAS's own: those aren't copied (_own)."""
+    a folder that's the NAS's own: those aren't copied (_own). Nor a file that was saved again, renamed or put here since the copy
+    began, or is while it's read back: it differs from its copy, or has none yet, and nothing is wrong with either. Another one
+    is read back in its place, a few times: where every file changes all the time, the storage isn't read all night."""
     from . import scanner
     root = config.DATA_ROOT
     pool = []
@@ -152,15 +165,27 @@ def restore_check(fs: list[str]) -> dict:
             pool += [os.path.join(dirpath, n) for n in names if not n.startswith(".")]
             if len(pool) > 5000:
                 break
-    pool = [p for p in pool if os.path.isfile(p) and not os.path.islink(p) and 0 < os.path.getsize(p) <= CHECK_MAX]
-    picked = random.sample(pool, min(CHECK_FILES, len(pool)))
-    bad = []
-    for p in picked:
+    random.shuffle(pool)
+    checked, bad, tries = 0, [], CHECK_FILES * 3
+    for p in pool:
+        if checked >= CHECK_FILES or not tries:
+            break
+        was = _as_it_is(p)
+        if not was or not 0 < was[0] <= CHECK_MAX or max(was[1:]) > _began * 1e9:
+            continue
+        tries -= 1
         rel = os.path.relpath(p, root)
         got = offsite._rclone(["hashsum", "sha256", "--download", f"files:current/{rel}"], timeout=1800).split()
-        if not got or got[0] != _sha(p):
+        try:
+            same = bool(got) and got[0] == _sha(p)
+        except OSError:                      # it went while it was read back
+            continue
+        if not same and _as_it_is(p) != was:
+            continue
+        checked += 1
+        if not same:
             bad.append(rel)
-    return {"ok": not bad, "checked": len(picked), "bad": bad}
+    return {"ok": not bad, "checked": checked, "bad": bad}
 
 
 def _held(conn) -> str | None:
@@ -358,6 +383,7 @@ def run(conn, force=False) -> bool | None:
             return None
     if not _lock.acquire(blocking=False):
         return None
+    global _began
     fs: list[str] = []
     done: list[str] = []
     failed: list[tuple[str, str]] = []   # the folders that couldn't be copied, each with the reason
@@ -365,7 +391,7 @@ def run(conn, force=False) -> bool | None:
     try:
         fs = folders()
         _tell_apart(conn)
-        t0 = time.time()
+        t0 = _began = time.time()
         for i, f in enumerate(fs):
             _status(conn, state="running", message=f"Copying {f} ({i + 1} of {len(fs)})", folders=fs)
             from . import tasks
