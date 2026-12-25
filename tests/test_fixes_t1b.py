@@ -43,6 +43,25 @@ def test_one_file_out_of_a_folder_in_the_trash_goes_back_where_it_was_as_it_was(
     assert _at("T1/Box (2)/a.jpg") == a and _knows(a) == before[a] and _kept() == ["_to_delete/T1/Box/old.jpg"]
 
 
+def test_what_was_in_the_trash_when_its_account_got_another_name_comes_back_known(cl):
+    """A file and a folder of a home folder are in the Trash when the account gets another name. Put back, the file and
+    one file out of the folder go into the home folder as it's called now (files._was_in, by the moves that
+    accounts._home_renamed has rewritten), not into one of the old name that is nobody's. And they are known there as
+    they were (organize.follow, put_back)."""
+    ann = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
+    a, b, c = _known("Users/Ann/a.jpg"), _known("Users/Ann/Box/b.jpg"), _known("Users/Ann/Box/c.jpg")
+    before = {i: _knows(i) for i in (a, b, c)}
+    _trash(cl, a, folders=["Users/Ann/Box"])
+    assert cl.put(f"/api/accounts/{ann}", json={"name": "Bea"}).status_code == 200
+    assert _kept() == ["_to_delete/Users/Ann/Box/b.jpg", "_to_delete/Users/Ann/Box/c.jpg", "_to_delete/Users/Ann/a.jpg"]
+    assert _restore(cl, "_to_delete/Users/Ann/a.jpg", "_to_delete/Users/Ann/Box/b.jpg") == ["Users/Bea/a.jpg", "Users/Bea/Box/b.jpg"]
+    assert (_at("Users/Bea/a.jpg"), _at("Users/Bea/Box/b.jpg")) == (a, b) and {i: _knows(i) for i in (a, b)} == {i: before[i] for i in (a, b)}
+    assert _kept() == ["_to_delete/Users/Ann/Box/c.jpg"] and not os.path.exists(_full("Users/Ann"))
+    # the rest of the folder comes beside what's there by now, and is known too
+    assert _restore(cl, "_to_delete/Users/Ann/Box") == ["Users/Bea/Box (2)"]
+    assert _at("Users/Bea/Box (2)/c.jpg") == c and _knows(c) == before[c] and _kept() == []
+
+
 def test_what_waited_for_its_turn_goes_where_it_was_itself(cl, monkeypatch):
     """Two things can have the same place in the Trash, one after the other, and have come from different folders. While
     one is being put back, the same is asked for once more, and waits for its turn. By then the first is out, and the
