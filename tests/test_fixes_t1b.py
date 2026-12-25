@@ -124,3 +124,24 @@ def test_what_people_do_while_a_big_folder_is_put_aside_counts_too(cl, monkeypat
     began = time.monotonic()
     _trash(cl, c)
     assert again == [False, False] or time.monotonic() - began > 1
+
+
+def test_a_home_folder_renamed_with_a_file_only_just_back_knows_all_its_files(cl, monkeypatch):
+    """A file of a home folder is out of the Trash, and what's known about it isn't in the index again yet, when its
+    account gets another name. It's put back then (accounts.edit_account), but only once the index has the new name: a
+    scan can have listed such a file as a new one before it went, and that row is on its way there. Put back before,
+    the two met at one place, and nothing in the home folder was known under its new name."""
+    from onenas import files, organize
+    ann = cl.post("/api/accounts", json={"name": "Ann", "password": OTHER, "role": "editor"}).json()["id"]
+    a, b = _known("Users/Ann/a.jpg"), _known("Users/Ann/b.jpg")
+    before = _knows(a)
+    _trash(cl, a)
+    _run("INSERT INTO items (path, name, ext, size, mtime) VALUES ('Users/Ann/a.jpg', 'a.jpg', '.jpg', 1, now())")     # the scan's
+    with monkeypatch.context() as m:                        # the 20 seconds were over, or OneNAS was stopped
+        m.setattr(organize, "put_back", lambda *a: 0)
+        _restore(cl, "_to_delete/Users/Ann/a.jpg")
+        time.sleep(0.2)
+    assert _kept() == ["Users/Ann/a.jpg"]
+    monkeypatch.setattr(files, "_finish_soon", files._finish)       # as quick as it can be
+    assert cl.put(f"/api/accounts/{ann}", json={"name": "Bea"}).status_code == 200
+    assert (_at("Users/Bea/a.jpg"), _at("Users/Bea/b.jpg")) == (a, b) and _knows(a) == before and _kept() == []

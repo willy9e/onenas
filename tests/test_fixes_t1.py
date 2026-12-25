@@ -668,7 +668,7 @@ def test_the_folder_moved_at_the_moment_a_file_of_it_is_put_back_takes_that_one_
 
 
 def test_a_home_folder_with_its_accounts_new_name_takes_everything_along(cl, monkeypatch):
-    from onenas import files, organize
+    from onenas import organize
     ann = cl.post("/api/accounts", json={"name": "Ann", "password": "Another-Strong-Pass-88", "role": "editor"}).json()["id"]
     i = _known("Users/Ann/a.jpg")
     before = _knows(i)
@@ -678,9 +678,8 @@ def test_a_home_folder_with_its_accounts_new_name_takes_everything_along(cl, mon
         _restore(cl, "_to_delete/Users/Ann/a.jpg")
         time.sleep(0.2)
     assert cl.put(f"/api/accounts/{ann}", json={"name": "Bea"}).status_code == 200
-    assert _kept() == ["Users/Bea/a.jpg"]
+    _settled()                                                            # by itself, and not only at the next hour's look at the Trash
     _scan()
-    files._finish()
     assert _at("Users/Bea/a.jpg") == i and _knows(i) == before and _kept() == []
 
 

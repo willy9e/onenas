@@ -451,11 +451,16 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
                 if os.path.isdir(a) and (not os.path.exists(b) or _one_folder(a, b)) and not any(_one_folder(a, o) for o in others):
                     os.rename(a, b)
                     # What's known about files only just back from the Trash goes along, as in files._move_folder_rows
-                    organize.follow(c, *(f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"])))
+                    back = organize.follow(c, *(f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"])))
                     c.execute("UPDATE items SET path = %s || substr(path, %s), seen_at = now() WHERE path LIKE %s",     # seen_at: or a scan under way forgets them
                               (f"{config.HOMES_FOLDER}/{home_name(v['name'])}", len(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + 1,
                                _esc(f"{config.HOMES_FOLDER}/{home_name(old['name'])}") + "/%"))
                     _home_renamed(c, *(f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"])))
+                    if back:
+                        # And is put back there now: nothing else would look before the next hour. Only once the index
+                        # has the new name, though: a row that a scan made for such a file is still on its way there
+                        from . import files
+                        files._finish_soon()
             except OSError as e:
                 log.warning("couldn't rename the home folder: %s", e)
             ensure_home(v["name"])
