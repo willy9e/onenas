@@ -202,8 +202,11 @@ restore() {  # restore FILE | undo
   rstatus running "Restoring next to what's here now"
   dropdb --if-exists --force "$new" 2>/dev/null
   if ! createdb "$new" 2> "$ST/restore.log" || ! pg_restore --exit-on-error --no-owner --no-privileges -d "$new" "$file" 2> "$ST/restore.log"; then
-    dropdb --if-exists --force "$new" 2>/dev/null
-    rstatus failed "The backup didn't restore, so nothing was changed: $(tail -c 200 "$ST/restore.log")"; return 1
+    dropdb --if-exists --force "$new" 2>/dev/null; cleared=$?
+    rstatus failed "The backup didn't restore, so nothing was changed: $(tail -c 200 "$ST/restore.log")"
+    # Postgres itself may have gone away in the middle of it (out of memory): then the loop below clears it when that's back
+    [ $cleared = 0 ] || note - restore
+    return 1
   fi
   n=$(psql -d "$new" -qAtc "SELECT count(*) FROM items" 2>> "$ST/restore.log" | tr -d ' ')
   case "$n" in ''|*[!0-9]*) dropdb --if-exists --force "$new"; rstatus failed "That backup isn't from OneNAS, so nothing was changed."; return 1 ;; esac

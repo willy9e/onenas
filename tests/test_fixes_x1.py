@@ -268,6 +268,26 @@ def test_what_an_older_version_couldnt_go_back_to_is_still_there(nas):
     assert nas.script("undo")[0]["state"] == "swapped" and _both(nas) == ("abcd", "abc")
 
 
+def test_what_was_restored_until_the_database_went_away_is_cleared_when_its_back(nas, tmp_path):
+    """Postgres ran out of memory in the middle of a restore: it couldn't be asked to remove the half of it either, and
+    that stayed, up to the size of all that OneNAS knows."""
+    nas.add("d")
+    bin_ = tmp_path / "gone"
+    bin_.mkdir()
+    for tool in ("pg_restore", "dropdb"):
+        (bin_ / tool).write_text(f"#!/bin/sh\necho '{tool}: error: server closed the connection unexpectedly' >&2\nexit 1\n")
+        (bin_ / tool).chmod(0o755)
+    usual = nas.env["PATH"]
+    nas.env["PATH"] = f"{bin_}:{usual}"
+    said, _ = nas.script(nas.dump)
+    nas.env["PATH"] = usual
+    assert said["state"] == "failed" and "didn't restore, so nothing was changed: pg_restore: error: server closed" in said["message"], said
+    half = lambda: nas.sql(f"SELECT count(*) FROM pg_database WHERE datname = '{nas.names[2]}'", "postgres")
+    assert half() == "1"
+    assert nas.script()[0] == said and half() == "0" and _both(nas) == ("abcd", "")           # its next turn, and what was said stands
+    assert not (nas.st / "restore-swap").exists()
+
+
 def test_a_restore_asked_for_long_ago_isnt_carried_out_when_the_service_comes_back(nas):
     """Asked for just as the backup service stopped, and it was started again days later: OneNAS has gone on meanwhile."""
     asked = nas.st / "restore-request"
