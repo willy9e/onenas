@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import TEST_PASSWORD, client, reset_db
+from conftest import ROOT, TEST_PASSWORD, client, reset_db
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -428,6 +428,43 @@ def test_a_browser_keeps_small_pictures_for_the_sign_in_they_were_fetched_with(c
         assert vary(url) == (200, True, ["cookie"]), url
     # the app's own pictures are everybody's
     assert vary("/static/brand/icon-192.png") == (200, True, [])
+
+
+def test_back_brings_no_page_and_no_answer_from_before_the_signing_out(cl):
+    """A browser keeps the pages that were left in its memory. Back showed them again as they were: the pictures of whoever
+    had signed out to who had signed in since, and the sign-in page with the password in it. The page it loads anew takes
+    the answers the browser still has: the sign-in page heard "nobody is signed in" from before, and had this browser
+    forget what it kept offline for the person who was."""
+    from fastapi.testclient import TestClient
+    from onenas import api
+    kept = lambda who, url: (lambda r: (r.status_code, r.headers.get("cache-control")))(who.get(url, follow_redirects=False))
+    nobody = TestClient(api.app)
+    assert kept(cl, "/") == kept(nobody, "/login") == (200, "no-store")
+    for url in ("/api/auth/state", "/api/config", "/api/me", "/api/photos/timeline?page=1", "/api/browse?path="):
+        assert kept(cl, url) == (200, "no-store"), url
+    assert kept(nobody, "/api/auth/state") == (200, "no-store") and kept(nobody, "/api/config") == (401, "no-store")
+    # What says itself how long it's good for still does
+    pic = _picture("X6/a.jpg")
+    assert kept(cl, f"/api/thumb/{pic}")[1] == "private, max-age=604800" and kept(cl, f"/api/file/{pic}")[1] == "private, no-cache"
+
+    # Safari keeps pages all the same over plain http. (What Back does there can only be tried in a browser: this keeps
+    # the lines that see to it.)
+    with open(os.path.join(ROOT, "app", "web", "src", "signed-out.ts")) as f:
+        out = f.read()
+    # Empty when it's left and before it's drawn again, then loaded anew
+    assert 'window.addEventListener("pagehide", leaveNothing); window.addEventListener("pageshow", leaveNothing);' in out
+    away = out[out.index("const leaveNothing ="):out.index('window.addEventListener("pagehide"')]
+    assert away.index("document.body.replaceChildren();") < away.index('if (e.type === "pageshow") location.reload();')
+    # The page that signed out, every other one that was opened before (the mark has changed since), and the sign-in page
+    assert 'const over = () => forgotten || lastOut() !== opened || location.pathname === "/login";' in out
+    # Another tab that was open all the while went on showing what it had, once somebody else had signed in
+    assert 'const lookedAt = () => { if (!document.hidden && !forgotten && lastOut() !== opened && location.pathname !== "/login") location.reload(); };' in out
+    assert 'document.addEventListener("visibilitychange", lookedAt); window.addEventListener("focus", lookedAt);' in out
+    a = out.index("export async function signedOut(")
+    assert 'localStorage.setItem("onenas-signed-out", ' in out[a:out.index("\n}", a)] and 'getItem("onenas-signed-out")' in out
+    # A settings file carries this browser's choices, by the start of their names. The mark isn't one.
+    with open(os.path.join(ROOT, "app", "web", "src", "security.ts")) as f:
+        assert 'if (k?.startsWith("onenas."))' in f.read()
 
 
 # ---------------------------------------------------------------- pictures marked sensitive

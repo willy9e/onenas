@@ -28,7 +28,7 @@ const postJSON = (url: string, body?: unknown) =>
   try {
     const r = await fetch("/api/auth/state");
     st = (await r.json()) as AuthState; creating = !!st.needs_password;
-    if (st.signed_in) location.href = "/" + back;
+    if (st.signed_in) location.replace("/" + back);      // in this page's place, or Back would come here and be sent on each time
     // The NAS itself says nobody is signed in here (signed out from somewhere else, or the sign-in ran out):
     // this browser forgets what it kept. Not when the NAS can't be reached, or answers anything else, nor when it says
     // there's no password yet: it also says that for a moment after a start, before it could read its settings.

@@ -425,7 +425,8 @@ def test_signing_in_opens_the_page_the_link_was_for(cl):
     assert r.status_code == 307 and r.headers["location"] == "/login"      # no # part of its own: the browser keeps the link's
     login = _src("login.ts")
     assert 'const back = location.hash.startsWith("#/") ? location.hash : "";' in login      # only a page of the app
-    assert 'location.href = "/";' not in login and login.count('location.href = "/" + back;') == 3
+    assert 'location.href = "/";' not in login and login.count('location.href = "/" + back;') == 2
+    assert 'if (st.signed_in) location.replace("/" + back);' in login      # signed in already: the page itself is what's asked for
     assert 'location.href = creating ? "/#/setup" : "/" + back;' in login                   # the first password still starts the set-up
     # a request turned away in the middle of work takes its page along to the sign-in page
     assert 'location.href = "/login" + (location.hash.startsWith("#/") ? location.hash : "");' in _part(_src("signed-out.ts"), "export async function toSignIn(", "\n}")

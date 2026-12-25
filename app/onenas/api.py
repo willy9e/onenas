@@ -304,6 +304,10 @@ class Guard:
                     # A small picture, say, that the browser may keep for days: it's kept for the cookie it came with.
                     # Signed out, or signed in as somebody else, the browser asks again, and is told no.
                     h.add_vary_header("Cookie")
+                if path.startswith("/api/") and h.get("content-type", "").startswith("application/json"):
+                    # An answer is for now. The page somebody goes Back to takes the ones the browser still has, without
+                    # asking: "nobody is signed in" from before they signed in, or a list of whoever was before them.
+                    h.setdefault("Cache-Control", "no-store")
                 if user is not None and msg["status"] < 400:
                     note = _to_record(request, path)
                     if note:
@@ -349,9 +353,15 @@ def liveness():
     return {"ok": True, "version": __version__}
 
 
+# For the sign-in page and the app: not to be kept. A browser that keeps a page shows it again just as it was when somebody
+# goes Back, after signing out too: with the password still in it, or the pictures of whoever was signed in. (Safari keeps
+# it all the same over plain http: signed-out.ts in the web app sees to that.)
+NOT_KEPT = {"Cache-Control": "no-store"}
+
+
 @app.get("/login")
 def login_page():
-    return HTMLResponse(delivery.page(STATIC / "login.html"), headers={"Cache-Control": "no-cache"})
+    return HTMLResponse(delivery.page(STATIC / "login.html"), headers=NOT_KEPT)
 
 
 @app.get("/sw.js")
@@ -363,7 +373,7 @@ def service_worker():
 
 @app.get("/")
 def index():
-    return HTMLResponse(delivery.page(STATIC / "index.html"), headers={"Cache-Control": "no-cache"})
+    return HTMLResponse(delivery.page(STATIC / "index.html"), headers=NOT_KEPT)
 
 
 # Outermost: compress text replies and set how long the browser keeps static files (delivery.py)
