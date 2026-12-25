@@ -307,13 +307,15 @@ def scan(conn, sub=None):
         # versions, and bring it back at the next scan as a new file. Everything that changes a path or adds
         # a file sets seen_at = now(); if such a file is really gone, the next scan finds that out.
         unseen = "NOT EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) AND i.seen_at < %s"
+        # A volume that isn't there right now keeps its files in the index until it's back. Asked again, for one that was
+        # pulled out in the middle of this: the walk met only some of its files, and all of them are still on it.
+        away = sorted({*away, *storage.offline(conn)})
+        keep = " ".join("AND i.path NOT LIKE %s" for _ in away)
+        likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in away]
         if sub:
-            cur.execute(f"DELETE FROM items i WHERE {unseen} AND (i.path = %s OR i.path LIKE %s) RETURNING i.path, i.size",
-                        (began, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"))
+            cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} AND (i.path = %s OR i.path LIKE %s) RETURNING i.path, i.size",
+                        [began, *likes, sub, sub.replace("%", r"\%").replace("_", r"\_") + "/%"])
         else:
-            # a volume that isn't there right now keeps its files in the index until it's back
-            keep = " ".join("AND i.path NOT LIKE %s" for _ in away)
-            likes = [a.replace("%", r"\%").replace("_", r"\_") + "/%" for a in away]
             cur.execute(f"DELETE FROM items i WHERE {unseen} {keep} RETURNING i.path, i.size", [began, *likes])
         gone = cur.fetchall()
         removed = len(gone)

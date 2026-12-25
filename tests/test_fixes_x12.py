@@ -122,6 +122,35 @@ def test_a_volume_docker_refuses_doesnt_keep_the_watch_off_another_new_one(nas, 
     assert drive.told()[-1] == ("deleted", "T7/new.txt")
 
 
+@pytest.mark.parametrize("sub", [None, "T7"])
+def test_a_drive_pulled_out_during_a_scan_keeps_its_files(nas, updater, drive, monkeypatch, sub):
+    """The scan had met some of them by then. The others left the index with their tags, and counted as deleted."""
+    from onenas import db, scanner
+    updater()
+    with db.connect() as c:
+        c.execute("UPDATE items SET tags = '{holiday}' WHERE path LIKE 'T7/%'")
+    before, real = _indexed(), scanner.walk
+
+    def walk(*a, **k):
+        for full, st in real(*a, **k):
+            yield full, st
+            if full.startswith(drive.top) and drive.mounted:
+                drive.mounted = False
+                os.rename(drive.top, drive.top + ".tmp")
+                os.mkdir(drive.top)
+    monkeypatch.setattr(scanner, "walk", walk)
+    drive.scan(sub)
+    assert not drive.mounted and _indexed() == before and drive.told() == [] and _alarm(monkeypatch, 1) == (None, None)
+    # it's plugged in again, and what was deleted from it in the meantime is news
+    os.rmdir(drive.top)
+    os.rename(drive.top + ".tmp", drive.top)
+    drive.mounted = True
+    os.unlink(os.path.join(drive.top, "a.txt"))
+    monkeypatch.setattr(scanner, "walk", real)
+    drive.scan(sub)
+    assert drive.told() == [("deleted", "T7/a.txt")]
+
+
 def test_two_volumes_that_trade_names_set_off_no_alarm(nas, updater, drive, monkeypatch):
     from onenas import config, db
     mounted, real = [drive.top, os.path.join(config.DATA_ROOT, "Films")], os.path.ismount
