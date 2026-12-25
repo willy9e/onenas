@@ -785,3 +785,59 @@ def test_what_is_moved_to_another_drive_stays_whose_it_was(cl, monkeypatch):
     _whose(monkeypatch, refused=True)
     assert cl.post("/api/fs/move", json={"item_ids": [doc], "folders": ["Drive/Box"], "to": "In"}).json() == {"moved": 2, "errors": []}
     assert _names("In") == ["Box", "a.txt"] and _read("In/Box/Sub/b.txt") == b"x"
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_a_pdf_changed_in_place_stays_whose_it_was(cl, monkeypatch, root):
+    """Pages turned or taken out, something blacked out, a signature, a form: the PDF that came back was OneNAS's own
+    user's. Whoever it belonged to couldn't save over it from their computer, and what only they could read all could."""
+    doc = _file("In/lease.pdf", _pdf("one", "two"))
+    os.chmod(_full("In/lease.pdf"), 0o640)
+    os.chmod(_full("In"), 0o775)
+    st = os.stat(_full("In/lease.pdf"))
+    given = _whose(monkeypatch, refused=not root)
+    r = cl.post("/api/pdf/save", json={"replace": doc, "pages": [{"item": doc, "page": 1}]})
+    assert r.status_code == 200 and r.json()["path"] == "In/lease.pdf" and _pages("In/lease.pdf") == 1
+    assert oct(_mode("In/lease.pdf")) == "0o640"
+    (tmp, whose), = given.items()               # before it takes the old one's place, so it's never anybody else's under that name
+    assert os.path.dirname(tmp) == "In" and os.path.basename(tmp).startswith(".onenas-") and whose == (st.st_uid, st.st_gid)
+    # a new one is its folder's, as an upload is
+    new = [cl.post("/api/pdf/save", json={"pages": [{"item": doc, "page": 0}], "name": "copy", "folder": "In"}).json()["path"],
+           *(m["path"] for m in cl.post("/api/pdf/split", json={"item": _file("In/two.pdf", _pdf("one", "two")), "every": 1}).json()["made"])]
+    assert new == ["In/copy.pdf", "In/two - part 1.pdf", "In/two - part 2.pdf"] and {oct(_mode(p)) for p in new} == {"0o664"} and len(given) == 4
+
+
+def _pages(rel):
+    import pikepdf
+    with pikepdf.open(_full(rel)) as pdf:
+        return len(pdf.pages)
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_a_document_edited_in_the_browser_stays_whose_it_was(cl, monkeypatch, tmp_path_factory, root):
+    """The Document editor add-on writes the file anew with every save: its rights stayed, its owner didn't. And what it
+    was writing when the disk was full stayed in the folder."""
+    from onenas import db
+    monkeypatch.setenv("STATE_DIR", str(tmp_path_factory.mktemp("state")))
+    add_addons(("docedit",))
+    from addon_docedit import docedit
+    doc = _file("In/letter.docx", b"first")
+    os.chmod(_full("In/letter.docx"), 0o640)
+    st = os.stat(_full("In/letter.docx"))
+    given = _whose(monkeypatch, refused=not root)
+    with db.connect() as c:
+        docedit.save_bytes(c, doc, b"second")
+    assert _read("In/letter.docx") == b"second" and oct(_mode("In/letter.docx")) == "0o640" and list(given.values()) == [(st.st_uid, st.st_gid)]
+    # the disk fills up while the next one is written: the file is as it was, and nothing half written is left
+    real = os.fdopen
+
+    def full_disk(fd, *a, **k):
+        f = real(fd, *a, **k)
+        f.write(b"th")
+        f.close()
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    with monkeypatch.context() as m, db.connect() as c:
+        m.setattr(docedit.os, "fdopen", full_disk)
+        with pytest.raises(OSError):
+            docedit.save_bytes(c, doc, b"third")
+    assert _names("In") == ["letter.docx"] and _read("In/letter.docx") == b"second"

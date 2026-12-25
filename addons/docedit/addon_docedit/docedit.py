@@ -243,10 +243,7 @@ def save_bytes(conn, item_id: int, data: bytes, who: str = "") -> str:
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-edit-")
         with os.fdopen(fd, "wb") as out:
             out.write(data)
-        try:
-            os.chmod(tmp, os.stat(full).st_mode & 0o777)
-        except OSError:
-            pass
+        intake.match_owner(tmp, full if os.path.exists(full) else os.path.dirname(full))        # it stays whose it was
         os.replace(tmp, full)
     except OSError as e:
         if tmp:                         # under its hidden name nobody would see it there, or clear it
