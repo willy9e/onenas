@@ -181,6 +181,16 @@ def _swapped(f, k, replace):
     return bool(replace) and isinstance(f.get(k), list)
 
 
+def _by_name(conn, kind):
+    """The numbers of what's here of a kind, by name. With Replace, what the file has too stays the one it is and only takes
+    on what the file says of it: a property's units, tenants and bank entries hang on its number, a saved search's bell is
+    in its row, and the file knows of none of those. Of two with one name, the first here is the first in the file."""
+    out: dict[str, list[int]] = {}
+    for r in conn.execute(f"SELECT id, name FROM {kind} ORDER BY id"):
+        out.setdefault(r["name"].lower(), []).append(r["id"])
+    return out
+
+
 def _views_here(conn):
     try:
         v = json.loads(db.get_state(conn, "review_views") or "[]")
@@ -252,6 +262,7 @@ def plan(conn, f, secret=None, replace=False):
 
     rule_key = lambda x: f"{str(x.get('name', '')).strip().lower()}|{x.get('pattern', '')}" if x.get("pattern") else ""
     rules_have = {f"{r['name'].lower()}|{r['pattern']}" for r in conn.execute("SELECT name, pattern FROM rules")}
+    search_key = lambda x: str(x.get("name", "")).strip().lower() if isinstance(x.get("params"), dict) else ""        # apply() leaves out the others
     found = 0
     paths = [x.get("path") for x in _list(f, "play_positions")] + \
             [p for pl in _list(f, "playlists") for p in (pl.get("songs") or []) if isinstance(p, str)]
@@ -263,7 +274,7 @@ def plan(conn, f, secret=None, replace=False):
         "has_secrets": isinstance(f.get("secrets"), dict), "secrets_opened": bool(secret),
         "settings": {"in_file": len(settings), "change": changed, "skipped": skipped},
         "rules": count("rules", rules_have, rule_key),
-        "saved_searches": count("saved_searches", names("SELECT name FROM saved_searches")),
+        "saved_searches": count("saved_searches", names("SELECT name FROM saved_searches"), search_key),
         "properties": count("properties", names("SELECT name FROM properties") if _table(conn, "properties") else set()),
         "playlists": count("playlists", names("SELECT name FROM playlists")),
         "review_views": {"in_file": len(_views(f)), **here("review_views")},
@@ -311,19 +322,25 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                          (name, r.get("enabled") is not False, field, mt, pat, _str(r.get("set_category"), 200) or None,
                           _arr(r.get("add_tags"), 50), _str(r.get("target_folder"), 1000) or None, prio))
-            have.add(f"{name.lower()}|{pat}")
             n += 1
         done["rules"] = n
     if "saved_searches" in parts:
-        if _swapped(f, "saved_searches", replace):
-            conn.execute("DELETE FROM saved_searches")
-        have = {r["name"].lower() for r in conn.execute("SELECT name FROM saved_searches")}
+        swap, here = _swapped(f, "saved_searches", replace), _by_name(conn, "saved_searches")
         n = 0
         for s in _list(f, "saved_searches"):
             name = _str(s.get("name"), 200)
-            if name and name.lower() not in have and isinstance(s.get("params"), dict):
-                conn.execute("INSERT INTO saved_searches (name, params) VALUES (%s, %s)", (name, Jsonb(s["params"])))
-                have.add(name.lower()); n += 1
+            if not name or not isinstance(s.get("params"), dict) or (name.lower() in here and not swap):
+                continue
+            look, same = Jsonb(s["params"]), here.get(name.lower())
+            if same:                                 # its bell stays on: from now on, when the file has it look for something else
+                conn.execute("""UPDATE saved_searches SET name = %s, params = %s,
+                                watch_last_id = CASE WHEN params = %s THEN watch_last_id ELSE (SELECT coalesce(max(id), 0) FROM items) END
+                                WHERE id = %s""", (name, look, look, same.pop(0)))
+            else:
+                conn.execute("INSERT INTO saved_searches (name, params) VALUES (%s, %s)", (name, look))
+            n += 1
+        if swap:
+            conn.execute("DELETE FROM saved_searches WHERE id = ANY(%s)", ([i for left in here.values() for i in left],))
         done["saved_searches"] = n
     if "review_views" in parts and isinstance(f.get("review_views"), list):
         views = [] if replace else _views_here(conn)
@@ -332,16 +349,20 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
         db.set_state(conn, "review_views", json.dumps(views))
         done["review_views"] = len(views)
     if "properties" in parts and _table(conn, "properties"):
-        if _swapped(f, "properties", replace):
-            conn.execute("DELETE FROM properties")
-        have = {r["name"].lower() for r in conn.execute("SELECT name FROM properties")}
+        swap, here = _swapped(f, "properties", replace), _by_name(conn, "properties")
         n = 0
         for p in _list(f, "properties"):
             name = _str(p.get("name"), 200)
-            if name and name.lower() not in have:
-                conn.execute("INSERT INTO properties (name, address, folders, keywords) VALUES (%s, %s, %s, %s)",
-                             (name, _str(p.get("address")), _arr(p.get("folders")), _arr(p.get("keywords"))))
-                have.add(name.lower()); n += 1
+            if not name or (name.lower() in here and not swap):
+                continue
+            says, same = (name, _str(p.get("address")), _arr(p.get("folders")), _arr(p.get("keywords"))), here.get(name.lower())
+            if same:
+                conn.execute("UPDATE properties SET name = %s, address = %s, folders = %s, keywords = %s WHERE id = %s", (*says, same.pop(0)))
+            else:
+                conn.execute("INSERT INTO properties (name, address, folders, keywords) VALUES (%s, %s, %s, %s)", says)
+            n += 1
+        if swap:
+            conn.execute("DELETE FROM properties WHERE id = ANY(%s)", ([i for left in here.values() for i in left],))
         done["properties"] = n
     if "playlists" in parts:
         if _swapped(f, "playlists", replace):
@@ -361,7 +382,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
                     pos += 1
                     conn.execute("INSERT INTO playlist_items (playlist_id, item_id, pos) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
                                  (pid, ids[p], pos))
-            have.add(name.lower()); n += 1
+            n += 1
         done["playlists"] = n
     if "play_positions" in parts:
         n = 0

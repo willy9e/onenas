@@ -131,6 +131,64 @@ def test_replace_leaves_alone_what_the_file_says_nothing_about(rentals):
     assert _here(cl) == all_here
 
 
+def test_replace_keeps_what_hangs_on_a_property_or_a_saved_search(rentals):
+    """Loading a file with Replace took every property away and made it anew, also with the NAS's own file from a minute
+    ago. Its units, tenants and rents went with it, and what you had said of its bank entries; the page said nothing of
+    that. Every saved search lost its bell the same way."""
+    cl = rentals
+    duplex, cabin = (cl.post("/api/properties", json={"name": n, "address": a}).json()["id"] for n, a in (("Duplex", "1 Oak St"), ("Cabin", "2 Lake Rd")))
+    for pid in (duplex, cabin):
+        assert cl.post(f"/api/properties/{pid}/units", json={"name": "Unit A", "tenant": "Ann", "rent": 1200, "lease_end": "2027-01-31"}).status_code == 200
+        _rows("INSERT INTO bank_accounts (account, property_id) VALUES (%s, %s) RETURNING account", f"Bank {pid}", pid)
+        _rows("INSERT INTO bank_payees (payee_key, property_id, line) VALUES (%s, %s, '14') RETURNING payee_key", f"plumber {pid}", pid)
+        _rows("INSERT INTO bank_txns (account, fitid, posted, amount, property_id, line, tagged_by) VALUES (%s, '1', '2026-02-03', -80, %s, '14', 'you') RETURNING id", f"Bank {pid}", pid)
+    leases, bills = _watch(cl, "Leases", q="lease"), _watch(cl, "Bills", category="Bills")
+    everything = lambda: [_rows(f"SELECT * FROM {t} ORDER BY 1") for t in ("properties", "units", "bank_accounts", "bank_payees", "bank_txns", "saved_searches")]
+    f, before = _export(cl), everything()
+    assert _load(cl, f, replace=True)["done"] == {"settings": 0, "rules": 0, "saved_searches": 2, "review_views": 0, "properties": 2, "playlists": 0, "play_positions": 0}
+    assert everything() == before
+    # what the file says of one is taken on, by the same property and the same search
+    f["properties"] = [{**f["properties"][0], "name": "DUPLEX", "address": "1 Oak Street", "folders": ["Homes/Oak"], "keywords": ["Oak"]}, {"name": "Barn"}]
+    f["saved_searches"] = [{"name": "Leases", "params": {"q": "lease", "kind": "pdf"}}, {"name": "Cars", "params": {"q": "car"}}]
+    file = _file("X8/lease.pdf", text_content="a lease")
+    _load(cl, f, replace=True)
+    assert [(p["id"] == duplex, p["name"], p["address"], p["folders"], p["keywords"]) for p in _rows("SELECT * FROM properties ORDER BY id")] == \
+        [(True, "DUPLEX", "1 Oak Street", ["Homes/Oak"], ["Oak"]), (False, "Barn", "", [], [])]
+    assert [(u["property_id"], u["tenant"]) for u in _rows("SELECT * FROM units")] == [(duplex, "Ann")]                   # the cabin isn't in the file: it goes, and all of it
+    assert [t["property_id"] for t in _rows("SELECT property_id FROM bank_txns ORDER BY id")] == [duplex, None]
+    assert [(x["name"], x["watch"], x["id"] == leases) for x in _rows("SELECT * FROM saved_searches ORDER BY id")] == [("Leases", True, True), ("Cars", False, False)]
+    assert _rows("SELECT watch_last_id FROM saved_searches WHERE id = %s", leases)[0]["watch_last_id"] == file and _look() == []          # it looks for something else: from now on
+    asks = _src("security.ts").split("  cfgLoad: () => ", 1)[1].split("askPassword", 1)[0]
+    assert 'c.plan?.properties.here ? " A property that isn\'t in the file goes, with its units and tenants." : ""' in asks
+
+
+def test_two_of_one_name_both_come_out_of_a_settings_file(rentals):
+    """Two people can each have a playlist called "Favorites". The page counted both, and the second one was left out,
+    songs and all: on a fresh NAS, and with Replace also where it had been all along."""
+    cl = rentals
+    songs = [_file(f"X8/Music/{n}.mp3") for n in "ab"]
+    for s in songs:
+        assert cl.post("/api/music/playlists", json={"name": "Favorites", "ids": [s]}).status_code == 200
+    for a in ("1 Oak St", "2 Lake Rd"):
+        assert cl.post("/api/properties", json={"name": "House", "address": a}).status_code == 200
+        assert cl.post("/api/saved", json={"name": "House", "params": {"q": a}}).status_code == 200
+    for field in ("name", "text"):
+        assert cl.post("/api/rules", json={"name": "Tax", "pattern": "1099", "field": field, "add_tags": [field]}).status_code == 200
+    state = lambda: [[r["song"] for r in _rows("SELECT item_id AS song FROM playlist_items ORDER BY playlist_id")], [p["address"] for p in _rows("SELECT * FROM properties ORDER BY id")],
+                     [x["params"] for x in _rows("SELECT * FROM saved_searches ORDER BY id")], [r["add_tags"] for r in cl.get("/api/rules").json()]]
+    f, before = _export(cl), state()
+    assert before == [songs, ["1 Oak St", "2 Lake Rd"], [{"q": "1 Oak St"}, {"q": "2 Lake Rd"}], [["name"], ["text"]]]
+    p = _preview(cl, f, replace=True)
+    _load(cl, f, replace=True)
+    assert state() == before and [p[k]["add"] for k in ("playlists", "properties", "saved_searches", "rules")] == [2] * 4
+    for t in ("playlists", "properties", "saved_searches", "rules"):
+        _rows(f"DELETE FROM {t} RETURNING id")
+    _load(cl, f)                                        # on a fresh NAS
+    assert state() == before
+    _load(cl, f)                                        # a second time adds nothing
+    assert state() == before
+
+
 def test_the_page_has_a_line_for_what_a_settings_file_removes():
     """The table left out every kind the file has none of, also when loading the file removes the ones here."""
     page = _src("security.ts").split("export async function cfgPreview()", 1)[1].split("\n}\n", 1)[0]
