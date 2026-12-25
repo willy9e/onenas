@@ -138,7 +138,7 @@ export const actions = {
   cd: el => { closePreview(); go("browse", {}, el.dataset.path); },
   searchHere: el => go("search", { folder: el.dataset.path }),
   fsNewFolder: () => guard(async () => { const n = prompt("Name the new folder"); if (!n || !n.trim()) return;
-    await api("/api/fs/folder", { method: "POST", body: { path: S.browsePath || "", name: n.trim() } }); render(); }),
+    await api("/api/fs/folder", { method: "POST", body: { path: S.browsePath || "", name: n.trim(), there: true } }); render(); }),
   fsUpload: () => { const i = $<HTMLInputElement>("#fsFiles"); i.onchange = () => { const fs = [...(i.files ?? [])]; i.value = ""; if (fs.length) uploadFiles(fs, S.browsePath || ""); }; i.click(); },
   // Pressing OK without changing the name asks for nothing, also when it ends in a space (what's typed is sent without it)
   fsRenameItem: el => guard(async () => { const id = Number(el.dataset.id), old = el.dataset.name, n = prompt("Rename to", old); if (!n || n === old || n.trim() === old) return;

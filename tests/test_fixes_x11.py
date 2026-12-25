@@ -1,6 +1,7 @@
 """Names: those the AI suggests, those people type, and those that are looked up with a pattern. And what Browse is
 answered when there was nothing to do. Each test here failed before its fix."""
 import os
+import posixpath
 import threading
 from urllib.parse import urlparse
 
@@ -408,3 +409,28 @@ def test_nobody_waits_for_hours_for_somebody_elses_undo(cl, monkeypatch):
     first, second = _twice(monkeypatch, lambda: cl.post(f"/api/moves/batch/{batch}/undo").json(), each=0.7)
     assert first == {"done": 3, "skipped": []} and _here("Rn") == ["a.txt", "b.txt", "c.txt"]
     assert second["done"] == 1 and [x["reason"] for x in second["skipped"]] == [organize.BUSY] * 2
+
+
+# ---------------------------------------------------------------- a new folder in one that has gone
+def test_a_new_folder_doesnt_bring_back_the_one_that_was_renamed_meanwhile(cl):
+    """Browse is open on a folder, which gets another name on another device, and then New folder is pressed: the folder was
+    there again under its old name, with nothing in it but the new one, beside the one with all the files."""
+    from onenas import files
+    _file("Trips/Rome/a.txt")
+    for was, now in (("Trips/Rome", "Italy"), ("Trips", "Travels")):                     # inside another one, and at the top
+        assert cl.post("/api/fs/rename", json={"path": was, "name": now}).status_code == 200
+    for gone in ("Trips", "Travels/Rome"):
+        r = cl.post("/api/fs/folder", json={"path": gone, "name": "New", "there": True})
+        assert (r.status_code, r.json().get("detail")) == files.AWAY, r.text
+    assert _here() == ["Travels"] and _here("Travels") == ["Italy"]
+    for path, made in (("Travels/Italy", "Travels/Italy/New"), ("", "New"), ("/", "Newer")):
+        r = cl.post("/api/fs/folder", json={"path": path, "name": posixpath.basename(made), "there": True})
+        assert (r.status_code, r.json()) == (200, {"path": made}) and os.path.isdir(_full(made))
+    # Who doesn't ask for that still has the ones above it made: a phone's backup goes on when its folder's gone
+    assert cl.post("/api/fs/folder", json={"path": "Photos/iPhone", "name": "2026"}).json() == {"path": "Photos/iPhone/2026"}
+
+
+def test_browse_makes_a_new_folder_only_in_one_that_is_there():
+    with open(os.path.join(os.path.dirname(__file__), "..", "app", "web", "src", "browse.ts"), encoding="utf-8") as f:
+        js = f.read()
+    assert '{ path: S.browsePath || "", name: n.trim(), there: true }' in js[js.index("\n  fsNewFolder:"):js.index("\n  fsUpload:")]

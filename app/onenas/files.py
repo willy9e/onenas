@@ -248,11 +248,16 @@ def _still(conn, rel: str, full: str, to: str = "", whole: bool = False) -> None
 # ---------------------------------------------------------------- Browse
 @router.post("/api/fs/folder")
 def new_folder(request: Request, body: dict = Body(...)):
+    """{"path": folder, "name": name}. With "there" only in a folder that's (still) there: a page can be open on one that has
+    been renamed since, which would come back with nothing else in it. Without it the ones above are made too, and a
+    phone's photo backup goes on when its folder is gone."""
     rel, full = _abs(body.get("path"))
     name = _name(body.get("name"))
     _not_ours(posixpath.join(rel, name))
     with db.connect() as c:
         _guard(c, posixpath.join(rel, name))
+    if body.get("there") and not os.path.isdir(full):
+        raise HTTPException(*AWAY)
     dest = os.path.join(full, name)
     if os.path.exists(dest):
         raise HTTPException(409, "There's already something with that name here")
