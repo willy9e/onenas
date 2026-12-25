@@ -41,6 +41,14 @@ status() {  # status STATE MESSAGE [FILE] [BYTES]
 # it out for a new NAS. They're still nobody else's: every key is in them.
 hand_over() { [ -z "${PUID:-}" ] || chown "$PUID:${PGID:-$PUID}" "$@" 2>/dev/null; }
 
+# A file that goes with a backup, copied beside it. Whether it got there whole is looked at, and not left to cp alone:
+# on a disk that fills up just then a copy can be there and empty.
+copied() {  # copied FROM TO
+  cp "$1" "$2" 2> "$ST/backup.log" && [ "$(wc -c < "$1" | tr -d ' ')" = "$(wc -c < "$2" | tr -d ' ')" ] && return 0
+  [ -s "$ST/backup.log" ] || echo "it came out shorter than the file itself. Is the disk with the backups full?" > "$ST/backup.log"
+  return 1
+}
+
 run_backup() {
   stamp=$(date +%Y-%m-%d_%H%M)
   tmp="$OUT/.onenas-$stamp.dump.part"
@@ -50,10 +58,19 @@ run_backup() {
     status failed "The database backup failed: $(tail -c 200 "$ST/backup.log")"
     return 1
   fi
-  mv "$tmp" "$OUT/onenas-$stamp.dump"
-  [ -f "$ENVF" ] && cp "$ENVF" "$OUT/onenas-$stamp.env"
-  # OneNAS's settings as a readable file (no passwords or keys), to load into a fresh install
-  [ -f "$ST/onenas-settings.json" ] && cp "$ST/onenas-settings.json" "$OUT/onenas-$stamp.settings.json"
+  # A backup is the database with OneNAS's .env beside it, and its settings as a readable file (no passwords or
+  # keys), to load into a fresh install. Without one of them that was there to copy it's no backup: it isn't left
+  # looking like one, the day isn't done, and the older ones stay until there's a whole one.
+  base="$OUT/onenas-$stamp"; lost=
+  if ! mv "$tmp" "$base.dump" 2> "$ST/backup.log"; then lost="The backup"
+  elif [ -f "$ENVF" ] && ! copied "$ENVF" "$base.env"; then lost="The backup's copy of .env (the keys and passwords)"
+  elif [ -f "$ST/onenas-settings.json" ] && ! copied "$ST/onenas-settings.json" "$base.settings.json"; then lost="The backup's copy of the settings"
+  fi
+  if [ -n "$lost" ]; then
+    rm -f "$tmp" "$base.dump" "$base.env" "$base.settings.json"
+    status failed "$lost couldn't be written to the backup folder, so this backup wasn't kept: $(tail -c 170 "$ST/backup.log")"
+    return 1
+  fi
   chmod 600 "$OUT/onenas-$stamp".* 2>/dev/null
   hand_over "$OUT/onenas-$stamp".*
   # Keep the newest KEEP backups (a dump and its .env go together)

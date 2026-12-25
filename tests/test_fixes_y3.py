@@ -10,6 +10,7 @@ import pytest
 
 from conftest import TEST_PASSWORD, add_addons
 from test_fixes_x4 import _file as _indexed, _full, _mode, _whose, _write, cl as own  # noqa: F401  (own is a fixture: the owner, on a NAS folder of its own)
+from test_backups import SCRIPT as BACKUP, _env as _backup_env
 from test_fixes_s6b import _index, _restored
 from test_fixes_t3 import nas  # noqa: F401  (a fixture: a small database of its own, and the backup script working on it)
 from test_fixes_x15 import NAS, Rclone, Volume, _choose, _file, _night, cl, there  # noqa: F401  (cl and there are fixtures)
@@ -649,3 +650,56 @@ def test_a_backup_put_back_remembers_nothing_said_about_its_folders(nas):
     said, _ = nas.script(sorted(f.name for f in nas.out.glob("onenas-*.dump"))[-1])
     assert said["state"] == "swapped", said
     assert nas.sql("SELECT string_agg(key, ' ' ORDER BY key) FROM state") == "move_waiting safety_hold scan_requested theme"
+
+
+# ---------------------------------------------------------------- the backup service
+def _turn(env):
+    """One turn of the backup service (backup/backup.sh). What it says of the backup, what's in the backup folder then (name:
+    bytes), and the day it noted as done."""
+    r = subprocess.run(["sh", BACKUP], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    said = json.load(open(os.path.join(env["ST"], "backup-status.json")))
+    day = os.path.join(env["ST"], "backup-last-day")
+    return said, {n: os.path.getsize(os.path.join(env["OUT"], n)) for n in sorted(os.listdir(env["OUT"]))}, open(day).read().strip() if os.path.exists(day) else None
+
+
+def _stands_in(tmp_path, tool, does):
+    (tmp_path / "bin" / tool).write_text(f'#!/bin/sh\nfor last; do :; done\n{does}\nexec /bin/{tool} "$@"\n')
+    (tmp_path / "bin" / tool).chmod(0o755)
+
+
+FULL = """: > "$last"; echo "No space left on device" >&2; exit 1"""        # a full disk: the file is made, and nothing can be written into it
+NIGHT = {f"onenas-2026-01-01_0300.{part}": 5 for part in ("dump", "env", "settings.json")}
+
+
+@pytest.mark.parametrize("lost, tool, does", [
+    ("The backup's copy of .env (the keys and passwords)", "cp", FULL),
+    ("The backup's copy of the settings", "cp", f"case $last in *.settings.json) {FULL};; esac"),
+    ("The backup's copy of .env (the keys and passwords)", "cp", """: > "$last"; exit 0"""),          # and one that says nothing of it
+    ("The backup", "mv", f"case $last in *.dump) {FULL};; esac")], ids=["env", "settings", "empty", "name"])
+def test_a_backup_with_a_part_missing_isnt_called_done(tmp_path, lost, tool, does):
+    """Whether the dump got its name and the two files beside it were copied wasn't looked at. On a disk that filled up just
+    then the night's backup was "Backed up" and the day done, with its copy of .env, every key and password, missing or empty."""
+    env = _backup_env(tmp_path, BACKUP_KEEP="1")
+    (tmp_path / "st").mkdir()
+    (tmp_path / "st" / "onenas-settings.json").write_text('{"settings": {}}')
+    (tmp_path / "out").mkdir()
+    for name in NIGHT:
+        (tmp_path / "out" / name).write_text("whole")
+    _stands_in(tmp_path, tool, does)
+    said, there, day = _turn(env)
+    assert said["state"] == "failed" and said["message"].startswith(f"{lost} couldn't be written to the backup folder, so this backup wasn't kept: "), said
+    assert ("No space left on device" in said["message"]) == ("exit 1" in does) and (said["file"], said["bytes"]) == ("", 0)
+    assert "shorter than the file itself" in said["message"] or "exit 1" in does
+    # nothing of it is left looking like a backup, the one of an earlier night is still there, and the day isn't done
+    assert there == NIGHT and day is None
+    os.remove(tmp_path / "bin" / tool)                  # room again: the next turn makes it, and only then the older one goes
+    said, there, day = _turn(env)
+    assert said["state"] == "done" and day == time.strftime("%Y-%m-%d"), said
+    assert sorted(there) == [said["file"], said["file"][:-5] + ".env", said["file"][:-5] + ".settings.json"] and min(there.values()) > 0
+
+
+def test_a_backup_with_no_env_and_no_settings_to_copy_is_still_one(tmp_path):
+    env = {**_backup_env(tmp_path), "ENVF": str(tmp_path / "none.env")}
+    said, there, day = _turn(env)
+    assert said["state"] == "done" and list(there) == [said["file"]] and day == time.strftime("%Y-%m-%d"), (said, there)
