@@ -96,7 +96,7 @@ def unseal(box, passphrase):
         d = lambda k: base64.b64decode(box[k], validate=True)
         raw = AESGCM(_key(passphrase, d("salt"))).decrypt(d("nonce"), d("data"), FORMAT.encode())
         out = json.loads(raw)
-    except (InvalidTag, KeyError, TypeError, ValueError):
+    except (InvalidTag, KeyError, TypeError, ValueError, AttributeError):          # the last: a passphrase that isn't text
         raise HTTPException(400, "That passphrase doesn't open the passwords and keys in this file")
     if not isinstance(out, dict):
         raise HTTPException(400, "The passwords and keys in this file aren't readable")

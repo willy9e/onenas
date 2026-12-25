@@ -210,6 +210,19 @@ def test_a_settings_file_carries_how_a_browser_looks_and_nothing_of_a_person(cl)
     assert {f"onenas.{k}" for k in json.loads(three)} == configbackup.THEIRS == set(theirs)
 
 
+def test_a_passphrase_that_isnt_text_doesnt_open_the_file(cl):
+    """A number in its place, which only somebody's own script can send, was answered with a bare "Internal Server Error"."""
+    f = _export(cl, passphrase="12345678", password=TEST_PASSWORD)
+    said = "That passphrase doesn't open the passwords and keys in this file"
+    for wrong in ("87654321", 12345678, 1.5, True, ["12345678"], {"a": 1}):
+        for at in ("preview", "restore"):
+            r = cl.post(f"/api/config-backup/{at}", json={"file": json.dumps(f), "password": TEST_PASSWORD, "passphrase": wrong})
+            assert (r.status_code, r.json()["detail"]) == (400, said), (at, wrong)
+    assert _preview(cl, f, passphrase="12345678")["secrets_opened"] and _load(cl, f, passphrase="12345678")["done"]
+    # without passwords in the file there's nothing to open, whatever is sent along
+    assert _load(cl, _export(cl), passphrase=12345678)["done"]
+
+
 # ---------------------------------------------------------------- music
 def _listeners(cl):
     """The owner, Ann and Bob, and a long recording all three may hear."""
