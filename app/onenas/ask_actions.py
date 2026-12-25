@@ -25,17 +25,23 @@ SHOW = 50
 LEAD = r"^(?:please |can you |could you |ok |okay )*"
 ALL = r"(?:all (?:of )?(?:the |my )?|every |each |my |the )?"
 PUT = r"(?:put(?! together\b)|file) "       # "put together a list of what I paid to Duke" is a question
+# Where they go. A name in quotes stands in the sentence as one mark (see parse)
+FOLDER = r"(?P<target>[\w ./&'()+,-]+?|\")"
+NAME = r"(?P<target>[\w &'+-]{1,40}?|\")"
 PATTERNS = [
     # The first that fits is taken. Categories come before moves: "put the receipts in the category Home"
     # fits a move as well, into a folder called "category Home".
-    ("category", re.compile(LEAD + r"(?:set|change|make) (?:the )?category (?:of|for) " + ALL + r"(?P<what>.+?) (?:to|as) (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
-    ("category", re.compile(LEAD + PUT + ALL + r"(?P<what>.+?) (?:in|under) (?:the )?category (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
-    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+?) (?:in ?to|under|in) (?:the |my )?(?:folder )?(?P<target>[\w ./&'()+,-]+?)(?: folder)?[.!]?$", re.I)),
-    ("tag", re.compile(LEAD + r"(?:tag|label|mark) " + ALL + r"(?P<what>.+?) (?:as|with)(?: a tag| the tag)? (?P<target>[\w &'+-]{1,40}?)[.!]?$", re.I)),
+    ("category", re.compile(LEAD + r"(?:set|change|make) (?:the )?category (?:of|for) " + ALL + r"(?P<what>.+?) (?:to|as) " + NAME + r"[.!]?$", re.I)),
+    ("category", re.compile(LEAD + PUT + ALL + r"(?P<what>.+?) (?:in|under) (?:the )?category " + NAME + r"[.!]?$", re.I)),
+    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+?) (?:in ?to|under|in) (?:the |my )?(?:folder )?" + FOLDER + r"(?: folder)?[.!]?$", re.I)),
+    ("tag", re.compile(LEAD + r"(?:tag|label|mark) " + ALL + r"(?P<what>.+?) (?:as|with)(?: a tag| the tag)? " + NAME + r"[.!]?$", re.I)),
     # "move all 2024 bills to Taxes". Last, so it only gets what none of the others took, and the
     # folder is what follows the last "to": the files may have one too ("the letters to grandma").
-    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+) to (?:the |my )?(?:folder )?(?P<target>[\w ./&'()+,-]+?)(?: folder)?[.!]?$", re.I)),
+    ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+) to (?:the |my )?(?:folder )?" + FOLDER + r"(?: folder)?[.!]?$", re.I)),
 ]
+QUOTES = str.maketrans("“”„‟«»″‘’‚‛′", '"' * 7 + "'" * 5)          # the ones a phone types, as a keyboard has them
+QUOTED = re.compile(r'"([^"]+)"(?=(?: folder)?[.!]?$)', re.I)       # a name in quotes, at the end
+THANKS = re.compile(r"(?:(?:[,.!]| [-–])? (?:please|pls|thanks|thx|thank you(?: very much)?))+[.!]*$", re.I)
 STOP = {"all", "the", "my", "of", "from", "files", "file", "documents", "document", "docs", "everything", "anything", "stuff",
         "things", "and", "for", "to", "that", "are", "is", "in", "on", "with", "any", "every", "each", "ones", "which", "those"}
 YEAR = re.compile(r"\b(19[89]\d|20\d\d)\b")
@@ -47,13 +53,24 @@ OPEN = re.compile(r"\b(since|after|before|until|till|up to) " + YEAR.pattern, re
 
 def parse(text: str) -> dict[str, str] | None:
     """{"kind", "what", "target"} for a request to change files, or None for an ordinary question."""
-    t = " ".join(str(text or "").split())
-    if t.endswith("?"):
+    said = " ".join(str(text or "").split())
+    plain = said.translate(QUOTES)                      # as long as what was said, letter by letter
+    if plain.endswith("?"):
         return None
-    for kind, rx in PATTERNS:
-        m = rx.match(t)
-        if m:
-            what, target = m.group("what").strip(), m.group("target").strip().strip("\"'")
+    for t in (THANKS.sub("", plain), plain):            # as it was said when nothing fits without: a tag may be called "thanks"
+        quoted = QUOTED.search(t)
+        if quoted:                                      # that's the name, whatever is in it: "Taxes in 2024"
+            t = t[:quoted.start()] + '"' + t[quoted.end():]
+        for kind, rx in PATTERNS:
+            m = rx.match(t)
+            if not m:
+                continue
+            a, b = quoted.span(1) if quoted else m.span("target")
+            what, target = said[m.start("what"):m.end("what")].strip(), said[a:b].strip()
+            if target[:1].translate(QUOTES) == "'":     # in single quotes. One at the end only belongs to the name
+                target = target.strip("'‘’‚‛′").strip()
+            if quoted and kind == "tag" and not re.fullmatch(r"[\w &'+-]{1,40}", target.translate(QUOTES)):
+                continue                                # a tag is made of the same letters with quotes round it
             if what and target:
                 return {"kind": kind, "what": what, "target": target}
     return None
@@ -150,14 +167,35 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None, ids:
     return rows
 
 
+def _alike(name: str) -> str:
+    """A name without what people write differently: its capitals, its kind of quotes, a full stop at the end."""
+    return " ".join(name.translate(QUOTES).split()).casefold().rstrip(".")
+
+
+def _there(folder: str) -> str:
+    """The folder by the name it has on the disk, where what was typed is only written differently (a phone makes it
+    Mom’s papers, a computer Mom's papers). What isn't there yet stays as it was typed."""
+    found = ""
+    for part in folder.split("/"):
+        try:
+            names = [e.name for e in os.scandir(os.path.join(config.DATA_ROOT, found)) if e.is_dir()]
+        except OSError:                                 # it isn't there itself
+            names = []
+        like = [n for n in names if _alike(n) == _alike(part)]
+        found = posixpath.join(found, like[0] if len(like) == 1 and part not in names else part)
+    return found
+
+
 def _open_to_moves(c, folder: str) -> None:
     """Refuses, in Browse's words, a folder that a move in Browse doesn't go to either: the Trash (which empties
     itself), a locked folder, an app's own library, OneNAS's own folders, or a place outside the NAS. The next scan
     would drop the files from the index, for everybody."""
     files._abs(folder)
     parts = folder.split("/")
-    for n in range(len(parts)):
-        files._not_ours("/".join(parts[:n + 1]))
+    for n, name in enumerate(parts, 1):
+        files._not_ours("/".join(parts[:n]))
+        if not os.path.isdir(os.path.join(config.DATA_ROOT, *parts[:n])):       # it would be made: by a name Browse makes too
+            files._name(name)
     files._guard(c, folder + "/x")          # a file in it: of a library's own folder _guard says nothing
 
 
@@ -166,6 +204,7 @@ def _target(c, kind: str, target: str) -> str:
         folder = organize.safe_rel(target.strip().strip("/"))
         if not folder:
             raise HTTPException(400, f"“{target}” isn't a folder OneNAS can use")
+        folder = _there(folder)
         if not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
             raise HTTPException(400, f"There's no folder called “{folder.split('/')[0]}” at the top of the NAS. Use a folder that's there, like Documents/{folder}.")
         if not accounts.in_scope(folder + "/x"):
@@ -174,7 +213,7 @@ def _target(c, kind: str, target: str) -> str:
         return folder
     if kind == "category":
         for name in config.CATEGORIES:
-            if name.lower() == target.lower():
+            if _alike(name) == _alike(target):
                 return name
         raise HTTPException(400, f"“{target}” isn't a category. The categories are: {', '.join(config.CATEGORIES)}")
     tag = re.sub(r"\s+", " ", target.lower()).strip()[:40]

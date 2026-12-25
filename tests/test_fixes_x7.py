@@ -481,3 +481,54 @@ def test_ask_says_which_files_on_its_list_it_left_alone(cl, text):
     assert (again["done"], again["errors"]) == (0, r["errors"]) and _tags(ids["renamed"])[ids["renamed"]] in (None, [])
     # all of them as asked: nothing to say at all
     assert _apply(ed, text, [ids["stays"], ids["asked"]], folder="In")["message"] == "Nothing was left to do: the files are as you asked"
+
+
+# ---------------------------------------------------------------- names, as people and phones type them
+@pytest.mark.parametrize("text, kind, what, target", [
+    ('move the bills to "Taxes 2024"', "move", "bills", "Taxes 2024"),
+    ("Move the bills to “Taxes 2024”.", "move", "bills", "Taxes 2024"),
+    ("Move the papers to Mom’s papers", "move", "papers", "Mom’s papers"),
+    ("move the bills to Taxes please", "move", "bills", "Taxes"),
+    ("move the bills to Taxes, thanks!", "move", "bills", "Taxes"),
+    ("Please move the bills into Documents/Taxes, please. Thank you!", "move", "bills", "Documents/Taxes"),
+    ("move the bills to “Taxes 2024”, please.", "move", "bills", "Taxes 2024"),
+    ("tag the bills as “to do”", "tag", "bills", "to do"),
+    ('set the category of the bills to "Taxes & Finance" please', "category", "bills", "Taxes & Finance"),
+    # what's in quotes is the name, whatever is in it
+    ('move the bills in Inbox to "Taxes in 2024"', "move", "bills in Inbox", "Taxes in 2024"),
+    ('move the bills in Inbox into "Taxes, #1 (old)"', "move", "bills in Inbox", "Taxes, #1 (old)"),
+    ('put the receipts in the "Paid to Duke" folder.', "move", "receipts", "Paid to Duke"),
+    ("move everything from “State Farm” to «Insurance»", "move", "everything from “State Farm”", "Insurance"),
+    ("move the notes to 'Old notes'", "move", "notes", "Old notes"), ("move the notes to ‘Old notes’", "move", "notes", "Old notes"),
+    ("move the letters to Our Parents’", "move", "letters", "Our Parents’"), ("move the songs to “The Smiths”", "move", "songs", "The Smiths"),
+    # a tag may be called that
+    ("tag the cards as thanks", "tag", "cards", "thanks"), ("move the notes to Please", "move", "notes", "Please")])
+def test_ask_reads_quotes_and_a_please(text, kind, what, target):
+    from onenas import ask_actions
+    assert ask_actions.parse(text) == {"kind": kind, "what": what, "target": target}
+
+
+@pytest.mark.parametrize("text", ['what is in "Taxes 2024"', 'did you move the bills to "Taxes 2024"?', "How do I move bills to “Taxes”?", 'is "to do" a tag, please',
+                                  'move the bills to "Taxes', 'move the bills to ""', 'tag the bills as "a, b"', "thanks", "please", '"Taxes 2024"'])
+def test_a_question_with_quotes_is_still_one(text):
+    from onenas import ask_actions
+    assert ask_actions.parse(text) is None
+
+
+def test_ask_finds_the_folder_that_is_there(cl):
+    """Files asked to go to Mom’s papers, typed on a phone, belong in the folder called Mom's papers on the NAS."""
+    a = _file("In/a.pdf", title="State Farm")
+    _dirs("Mom's papers", "Kids’ stuff", "Docs/Acme Inc.", "Two's", "Two’s", "Vault")
+    assert _ok(cl.post("/api/locked", json={"path": "Vault"}))["folders"] == ["Vault"]
+    for said, there in (("Mom’s papers", "Mom's papers"), ("Mom's papers", "Mom's papers"), ("Kids' stuff", "Kids’ stuff"), ("“Kids’ stuff”", "Kids’ stuff"),
+                        ("docs/acme inc", "Docs/Acme Inc."), ("Docs/Acme Inc.", "Docs/Acme Inc."), ("docs/New one, please", "Docs/New one"),
+                        ("Two's", "Two's"), ("Two’s", "Two’s"), ('"Docs/Paid, #1"', "Docs/Paid, #1")):
+        assert _plan(cl, f"move everything from State Farm to {said}")["target"] == there, said
+    # a new folder's name is one that Browse makes too, and a locked folder is locked however it's written
+    for said, why in (('"Docs/What: now"', "Names can't"), ('"Docs/a|b/c"', "Names can't"), ("vault", "locked folder"), ("Nowhere’s", "no folder called “Nowhere’s”"),
+                      ('"../x"', "isn't a folder")):
+        r = cl.post("/api/ask/plan", json={"text": f"move everything from State Farm to {said}"})
+        assert r.status_code == 400 and why in r.json()["detail"], (said, r.text)
+    before = sorted(os.listdir(_full("")))
+    assert _apply(cl, "move everything from State Farm to mom’s papers, thanks", [a])["message"] == "Moved 1 file into Mom's papers"
+    assert _path(a) == "Mom's papers/a.pdf" and os.path.exists(_full("Mom's papers/a.pdf")) and sorted(os.listdir(_full(""))) == before
