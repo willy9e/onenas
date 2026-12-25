@@ -108,6 +108,12 @@ def _knows(i):
                                  for t in _hanging()}
 
 
+def _renamed(known, old, new):
+    """What's known about a file (_knows), when its home folder has got another name since: what was suggested for it says so too."""
+    row, more = known
+    return row, {**more, "suggestions": [{**s, **{c: s[c].replace(f"Users/{old}/", f"Users/{new}/") for c in ("from_path", "to_path")}} for s in more["suggestions"]]}
+
+
 def _at(rel):
     r = _rows("SELECT id FROM items WHERE path = %s", rel)
     return r[0]["id"] if r else None
@@ -671,7 +677,7 @@ def test_a_home_folder_with_its_accounts_new_name_takes_everything_along(cl, mon
     from onenas import organize
     ann = cl.post("/api/accounts", json={"name": "Ann", "password": "Another-Strong-Pass-88", "role": "editor"}).json()["id"]
     i = _known("Users/Ann/a.jpg")
-    before = _knows(i)
+    before = _renamed(_knows(i), "Ann", "Bea")
     _trash(cl, i)
     with monkeypatch.context() as m:
         m.setattr(organize, "put_back", lambda *a: 0)

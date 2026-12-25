@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 
 import pytest
-from test_fixes_t1 import cl, _after_a_wait, _at, _full, _kept, _known, _knows, _restore, _rows, _run, _scan, _trash, _write  # noqa: F401 (cl is the fixture)
+from test_fixes_t1 import cl, _after_a_wait, _at, _full, _kept, _known, _knows, _renamed, _restore, _rows, _run, _scan, _trash, _write  # noqa: F401 (cl is the fixture)
 
 OTHER = "Another-Strong-Pass-88"
 
@@ -24,12 +24,6 @@ def _signin(cl, name, new=True):
     t = TestClient(api.app)
     assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
     return t
-
-
-def _renamed(known, old, new):
-    """What's known about a file (_knows), when its home folder has got another name since: what was suggested for it says so too."""
-    row, more = known
-    return row, {**more, "suggestions": [{**s, **{c: s[c].replace(f"Users/{old}/", f"Users/{new}/") for c in ("from_path", "to_path")}} for s in more["suggestions"]]}
 
 
 def test_one_file_out_of_a_folder_in_the_trash_goes_back_where_it_was_as_it_was(cl):
