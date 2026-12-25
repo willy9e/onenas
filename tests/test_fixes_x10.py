@@ -504,7 +504,7 @@ def test_the_nas_says_which_files_it_left_where_they_are(cl):
     assert r["trashed"] == 0 and os.path.exists(_full("X10/Family.photoslibrary/originals/0.jpg"))
     assert r["errors"] == ["X10/Family.photoslibrary/originals/0.jpg: That's part of an app library (like a Lightroom catalog); changing it would break the app"]
     assert len(cl.post("/api/fs/trash", json={"item_ids": ids}).json()["errors"]) == 20                 # only the first twenty are named
-    assert cl.post("/api/fs/trash", json={"item_ids": [987654321]}).json() == {"trashed": 0, "errors": []}      # gone meanwhile: no error
+    assert cl.post("/api/fs/trash", json={"item_ids": [987654321]}).json() == {"trashed": 0, "missing": 1, "errors": []}      # gone meanwhile: no error
 
 
 def test_a_file_that_stays_where_it_is_isnt_said_to_be_in_the_trash():

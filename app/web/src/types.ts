@@ -77,8 +77,8 @@ export interface AskChunk { photos?: AskPhoto[]; sources?: ChatMsg["sources"]; t
 /** /api/locked/list: what's inside a locked folder (it isn't indexed, so these are plain files) */
 export interface LockedFile { name: string; path: string; size: number; mtime: number; ext: string }
 export interface LockedList { folders: { name: string; mtime: number }[]; files: LockedFile[] }
-/** /api/fs/move and /api/fs/trash */
-export interface FsResult { moved?: number; trashed?: number; errors: string[] }
+/** /api/fs/move and /api/fs/trash. `missing`: how many of them weren't there (any more); not sent when all were */
+export interface FsResult { moved?: number; trashed?: number; missing?: number; errors: string[] }
 /** A count or byte total straight from SQL (a big sum can arrive as a string) */
 export type SqlNum = number | string;
 /** /api/config-backup/preview: what loading a settings file would do */

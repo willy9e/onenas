@@ -311,11 +311,12 @@ def rename(request: Request, body: dict = Body(...)):
 
 @router.post("/api/fs/move")
 def move(request: Request, body: dict = Body(...)):
-    """{"item_ids": [...], "folders": [...], "to": folder}."""
+    """{"item_ids": [...], "folders": [...], "to": folder}. What isn't there (any more) is counted in `missing`, which is
+    only in the answer when something was: it's no error, and not what's in that folder already either."""
     to, to_full = _abs(body.get("to"))
     ids = _ids(body, "item_ids")
     folders = [str(f) for f in (body.get("folders") or [])][:200]
-    done, errors = 0, []
+    done, missing, errors = 0, 0, []
     with db.connect() as c:
         _guard(c, to)
         if not os.path.isdir(to_full):
@@ -325,6 +326,7 @@ def move(request: Request, body: dict = Body(...)):
             it = c.execute("SELECT id, path, sensitive FROM items WHERE id = %s", (i,)).fetchone()
             # someone else's private file isn't there, nor a picture the owner hides from this account: it isn't named in the errors
             if not it or not seen(it["path"]) or (kept and it["sensitive"]):
+                missing += 1
                 continue
             try:
                 rel, _ = _abs(it["path"])
@@ -341,6 +343,7 @@ def move(request: Request, body: dict = Body(...)):
                 rel, full = _abs(f)
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
+                    missing += bool(rel)                    # the top of the NAS is there, and stays
                     continue
                 _whole(c, rel)
                 if to == rel or to.startswith(rel + "/"):
@@ -353,27 +356,28 @@ def move(request: Request, body: dict = Body(...)):
                               check=partial(_still, c, rel, full, to))
                 done += 1
             except organize.Gone:                       # while this waited for its turn
-                continue
+                missing += 1
             except (HTTPException, organize.MoveError, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
         if done:
             _rescan(c)
     if done:
         activity.log("move", f"Moved {done} item{'s' if done != 1 else ''} to {to or 'the top'}", request)
-    return {"moved": done, "errors": errors[:20]}
+    return {"moved": done, "errors": errors[:20], **({"missing": missing} if missing else {})}
 
 
 @router.post("/api/fs/trash")
 def to_trash(request: Request, body: dict = Body(...)):
-    """{"item_ids": [...], "folders": [...]}: into the Trash, where they wait to be put back or emptied."""
+    """{"item_ids": [...], "folders": [...]}: into the Trash, where they wait to be put back or emptied. `missing` as in move."""
     ids = _ids(body, "item_ids")
     folders = [str(f) for f in (body.get("folders") or [])][:200]
-    done, errors = 0, []
+    done, missing, errors = 0, 0, []
     with db.connect() as c:
         seen, kept = accounts.sight(c), sensitive.made_to_hide(c)
         for i in ids:
             it = c.execute("SELECT path, sensitive FROM items WHERE id = %s", (i,)).fetchone()
             if not it or not seen(it["path"]) or (kept and it["sensitive"]):         # as in move
+                missing += 1
                 continue
             try:
                 rel, _ = _abs(it["path"])
@@ -387,6 +391,7 @@ def to_trash(request: Request, body: dict = Body(...)):
                 rel, full = _abs(f)
                 _guard(c, rel)
                 if not rel or not os.path.isdir(full):
+                    missing += bool(rel)
                     continue
                 # Before its turn, as in rename and move: `full` is where the path led a moment ago (_abs). And once more in it
                 _whole(c, rel)
@@ -394,12 +399,12 @@ def to_trash(request: Request, body: dict = Body(...)):
                 organize.move(c, rel, partial(organize.trash_place, c, rel), "folder_trash", check=partial(_still, c, rel, full, whole=True))
                 done += 1
             except organize.Gone:                       # not there any more, as this had to wait for somebody else
-                continue
+                missing += 1
             except (HTTPException, organize.MoveError, OSError) as e:
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
     if done:
         activity.log("delete", f"Moved {done} item{'s' if done != 1 else ''} to the Trash", request)
-    return {"trashed": done, "errors": errors[:20]}
+    return {"trashed": done, "errors": errors[:20], **({"missing": missing} if missing else {})}
 
 
 @router.post("/api/fs/upload")

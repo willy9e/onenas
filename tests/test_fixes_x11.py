@@ -309,3 +309,29 @@ def test_a_move_that_moved_nothing_has_nothing_looked_through_again(cl):
     assert move(item_ids=[987654], folders=["Nope"], to="Else") == (0, "0")
     assert move(folders=["Docs"], to="Docs/Sub") == (0, "0")                            # refused: into itself
     assert move(item_ids=[i], to="Else") == (1, "1") and move(folders=["Docs/Sub"], to="Else") == (1, "1")
+
+
+def test_a_folder_that_isnt_there_any_more_is_said_to_be_gone(cl, monkeypatch):
+    """Renamed, or put in the Trash, a moment ago on another device. The answer was the same as for a folder that's in its
+    place already, and that's what the page said it was."""
+    from onenas import organize
+    i = _file("Docs/a.txt")
+    _folder("Docs/Sub")
+    _folder("Else")
+
+    def move(to, *ids, folders=()):
+        return cl.post("/api/fs/move", json={"item_ids": ids, "folders": folders, "to": to}).json()
+    assert move("Else", folders=["Docs/Nope"]) == {"moved": 0, "missing": 1, "errors": []}
+    assert cl.post("/api/fs/trash", json={"folders": ["Docs/Nope"]}).json() == {"trashed": 0, "missing": 1, "errors": []}
+    # not what's in that folder already, nor the top of the NAS, which nobody moves
+    assert move("Docs", i, folders=["Docs/Sub"]) == move("Else", folders=["", "/"]) == {"moved": 0, "errors": []}
+    # nor one that went while this waited for its turn
+    with monkeypatch.context() as m:
+        def went(*a, **k):
+            raise organize.Gone("source no longer exists: Docs/Sub")
+        m.setattr(organize, "move", went)
+        assert move("Else", folders=["Docs/Sub"]) == {"moved": 0, "missing": 1, "errors": []}
+        assert cl.post("/api/fs/trash", json={"folders": ["Docs/Sub"]}).json() == {"trashed": 0, "missing": 1, "errors": []}
+    # some of what was asked for, files too
+    assert move("Else", i, 987654, folders=["Docs/Nope", "Docs/Sub"]) == {"moved": 2, "missing": 2, "errors": []}
+    assert cl.post("/api/fs/trash", json={"item_ids": [i, 987654]}).json() == {"trashed": 1, "missing": 1, "errors": []}

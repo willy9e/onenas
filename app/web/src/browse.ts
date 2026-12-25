@@ -145,7 +145,7 @@ export const actions = {
   fsRenameFolder: el => guard(async () => { const old = (el.dataset.path ?? "").split("/").pop(), n = prompt("Rename the folder to", old); if (!n || n.trim() === old) return;
     await api("/api/fs/rename", { method: "POST", body: { path: el.dataset.path, name: n.trim() } }); render(); }),
   fsMoveFolder: el => guard(async () => { const to = await pickFolder(`Move ${(el.dataset.path ?? "").split("/").pop()} to…`); if (to === null) return;
-    const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { folders: [el.dataset.path], to } }); toast(r.errors.length ? r.errors[0] : r.moved ? "Moved" : "It's in that folder already"); render(); }),
+    const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { folders: [el.dataset.path], to } }); toast(r.errors.length ? r.errors[0] : r.moved ? "Moved" : r.missing ? "It isn't there any more" : "It's in that folder already"); render(); }),
   fsMoveSel: () => guard(async () => { const to = await pickFolder(`Move ${S.sel.size} file${S.sel.size === 1 ? "" : "s"} to…`, S.browsePath || ""); if (to === null) return;
     const r = await api<FsResult>("/api/fs/move", { method: "POST", body: { item_ids: [...S.sel], to } }), left = stayed(r.errors, "couldn't be moved");
     toast(r.moved ? `Moved ${r.moved}. Undo it from History. ${left}` : left || "Nothing was moved: it's in that folder already, or isn't there any more", left ? 6000 : 4000); S.sel.clear(); updateBulk(); render(); }),

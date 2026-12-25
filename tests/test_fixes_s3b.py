@@ -853,9 +853,9 @@ def test_a_refused_move_doesnt_name_someone_elses_private_file(cl):
     # it's skipped like a number that never was, and the others are done
     for i in (diary, nothing):
         r = mom.post("/api/fs/move", json={"item_ids": [i, _file("S3b/list.txt")], "to": "S3b/Box"})
-        assert r.status_code == 200 and r.json() == {"moved": 1, "errors": []}, r.text
+        assert r.status_code == 200 and r.json() == {"moved": 1, "missing": 1, "errors": []}, r.text
         r = mom.post("/api/fs/trash", json={"item_ids": [i, _file("S3b/old.txt")]})
-        assert r.status_code == 200 and r.json() == {"trashed": 1, "errors": []}, r.text
+        assert r.status_code == 200 and r.json() == {"trashed": 1, "missing": 1, "errors": []}, r.text
     assert _there("Users/Dad/diary.txt")
     # what goes wrong with a file the account can see is still said with its name
     _file("S3b/away.txt")
@@ -969,10 +969,10 @@ def test_an_editor_cant_move_a_picture_the_owner_hides_from_them_nor_put_it_in_t
     _folder("S3b/Open")
     teen = _made_to_hide(cl, "Teen", "editor")
     never = teen.post("/api/fs/move", json={"item_ids": [987654], "to": "S3b/Open"}).json()
-    assert teen.post("/api/fs/move", json={"item_ids": [pic], "to": "S3b/Open"}).json() == never == {"moved": 0, "errors": []}
-    assert teen.post("/api/fs/trash", json={"item_ids": [pic]}).json() == {"trashed": 0, "errors": []}
+    assert teen.post("/api/fs/move", json={"item_ids": [pic], "to": "S3b/Open"}).json() == never == {"moved": 0, "missing": 1, "errors": []}
+    assert teen.post("/api/fs/trash", json={"item_ids": [pic]}).json() == {"trashed": 0, "missing": 1, "errors": []}
     assert _there("S3b/Shots/night.jpg") and _rows("SELECT 1 FROM moves") == []
-    assert teen.post("/api/fs/move", json={"item_ids": [pic, other], "to": "S3b/Open"}).json() == {"moved": 1, "errors": []}
+    assert teen.post("/api/fs/move", json={"item_ids": [pic, other], "to": "S3b/Open"}).json() == {"moved": 1, "missing": 1, "errors": []}
     assert _there("S3b/Shots/night.jpg") and _there("S3b/Open/day.jpg")
     # who hides them by choice has the page of one just marked still open, with these buttons on it
     _account(cl, "Mom")

@@ -119,8 +119,8 @@ def test_one_that_isnt_there_any_more_isnt_swapped_for_its_neighbour(cl):
     """The same request twice (a double tap, a try again after a lost answer): the second finds nothing left to do."""
     _file("T3/Old /a.txt")
     _file("T3/Old/b.txt")
-    for trashed in (1, 0):
-        assert _ok(cl.post("/api/fs/trash", json={"folders": ["T3/Old "]})) == {"trashed": trashed, "errors": []}
+    for said in ({"trashed": 1, "errors": []}, {"trashed": 0, "missing": 1, "errors": []}):
+        assert _ok(cl.post("/api/fs/trash", json={"folders": ["T3/Old "]})) == said
         assert os.path.isfile(_full("T3/Old/b.txt"))
     assert cl.post("/api/fs/rename", json={"path": "T3/Old ", "name": "Older"}).status_code == 400
     assert cl.post("/api/locked", json={"path": "T3/Old "}).status_code == 400 and _ok(cl.get("/api/locked"))["folders"] == []

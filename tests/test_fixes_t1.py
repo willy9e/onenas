@@ -944,7 +944,7 @@ def test_a_folder_on_its_way_to_the_trash_isnt_renamed_or_moved(cl, monkeypatch)
     _trash(cl, folders=["T1/Box"])
     done()
     assert said["rename"].status_code == 400 and said["rename"].json()["detail"] == "Pick a folder"
-    assert said["move"].json() == {"moved": 0, "errors": []} and _kept() == ["_to_delete/T1/Box/a.jpg"]
+    assert said["move"].json() == {"moved": 0, "missing": 1, "errors": []} and _kept() == ["_to_delete/T1/Box/a.jpg"]
     _restore(cl, "_to_delete/T1/Box")
     assert _at("T1/Box/a.jpg") == i and _knows(i) == before
 
