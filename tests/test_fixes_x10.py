@@ -339,8 +339,8 @@ def test_history_doesnt_call_a_move_a_rename():
     assert f"""${{{moved} ? ' data-moved="1"' : ""}}""" in row
     undo = _between(js, "  undoBatch:", "\n  }),")
     ask, done = undo[:undo.index("await api")], undo[undo.index("toast("):]
-    assert re.search(r'const back = moved \? [^;]*"where they were"[^;]*"to their old names";', ask) and "back ${back}?" in ask
-    assert 'back ${moved ? "where they were" : "to their old names"}' in done
+    assert re.search(r'const back = \(one: boolean\) => moved \? [^;]*"where it was" : "where they were"[^;]*"to its old name" : "to their old names";', ask)
+    assert "back ${back(n === 1)}?" in ask and "back ${back(r.done === 1)}" in done             # and one is one, also when the others were skipped
 
 
 def test_history_doesnt_give_a_number_it_cant_know(cl):

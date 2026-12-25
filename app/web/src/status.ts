@@ -130,11 +130,11 @@ export const actions = {
   healthNow: () => guard(async () => { await api("/api/drives/check", { method: "POST" }); toast("Reading the drives. This takes up to a minute."); setTimeout(() => { if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 45000); }),
   backupNow: () => guard(async () => { await api("/api/backups/run", { method: "POST" }); toast("Backing up. It takes a minute or so."); setTimeout(() => { renderSideFoot(); if (location.hash.startsWith("#/status")) viewStatus(); else if (location.hash.startsWith("#/settings/backups")) viewSettingsGroup("backups"); }, 8000); }),
   undoBatch: el => guard(async () => {
-    const n = Number(el.dataset.n), one = n === 1, moved = !!el.dataset.moved;       // no number (0): more than the page knows of
-    const back = moved ? (one ? "where it was" : "where they were") : one ? "to its old name" : "to their old names";
-    if (!confirm(`Put ${n ? "the " : "all the "}${n > 1 ? `${n.toLocaleString()} ` : ""}${moved ? "moved" : "renamed"} file${one ? "" : "s"} back ${back}?`)) return;
+    const n = Number(el.dataset.n), moved = !!el.dataset.moved;                      // no number (0): more than the page knows of
+    const back = (one: boolean) => moved ? (one ? "where it was" : "where they were") : one ? "to its old name" : "to their old names";
+    if (!confirm(`Put ${n ? "the " : "all the "}${n > 1 ? `${n.toLocaleString()} ` : ""}${moved ? "moved" : "renamed"} file${n === 1 ? "" : "s"} back ${back(n === 1)}?`)) return;
     const r = await api<{ done: number; skipped: { id: number; reason: string }[] }>(`/api/moves/batch/${encodeURIComponent(el.dataset.b ?? "")}/undo`, { method: "POST" });
-    toast(`${r.done.toLocaleString()} back ${moved ? "where they were" : "to their old names"}${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped[0].reason})` : ""}`, 5000); viewHistory();
+    toast(`${r.done.toLocaleString()} back ${back(r.done === 1)}${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped[0].reason})` : ""}`, 5000); viewHistory();
   }),
   undo: el => guard(async () => { await api(`/api/moves/${el.dataset.id}/undo`, { method: "POST" }); toast("Undone"); viewHistory(); }),
 } satisfies Actions;
