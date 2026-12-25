@@ -263,7 +263,7 @@ def browse(path: str = "", sort: str = "name", hidden: int = 0):
     like = _like_prefix(folder) if folder else "%"
     order = SORTS.get(sort, SORTS["name"])
     mine = accounts.my_folders()
-    if folder and not mine and (not accounts.in_scope(folder) or accounts.put_away(folder)):
+    if folder and (accounts.put_away(folder) or not mine and not accounts.in_scope(folder)):
         raise HTTPException(404, "not found")                # another account's home folder, or one no page shows
     if mine and not accounts.in_scope(folder):
         # Above an account's folders: show only the way down to them, nothing beside them

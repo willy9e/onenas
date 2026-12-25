@@ -539,6 +539,15 @@ def test_the_main_folder_met_again_in_a_volume_is_no_way_to_private_folders(cl, 
     # the rest of the volume is there for her as before
     assert mom.post("/api/fs/rename", json={"path": "S3b Volume/Films", "name": "Movies"}).json() == {"path": "S3b Volume/Movies"}
     assert [f["name"] for f in mom.get("/api/browse", params={"path": "S3b Volume"}).json()["folders"]] == ["@home", "Movies"]
+    # an account that's kept to the volume isn't told more than she is
+    _account(cl, "Kid", folders=["S3b Volume"])
+    kid = _signin("Kid")
+    _folder("S3b Volume/@Recycle/Users/Dad/Old")
+    for path in (again, f"{again}/Users/Dad", "S3b Volume/@kvm", "S3b Volume/@Recycle/Users/Dad"):
+        r = kid.get("/api/browse", params={"path": path})
+        assert r.status_code == 404, (path, r.text)
+    assert [f["name"] for f in kid.get("/api/browse", params={"path": "S3b Volume"}).json()["folders"]] == ["@home", "Movies"]
+    assert [f["name"] for f in kid.get("/api/browse").json()["folders"]] == ["S3b Volume", "Users"]
 
 
 def test_a_private_or_locked_folder_written_with_other_capitals_is_the_same_one(cl):
