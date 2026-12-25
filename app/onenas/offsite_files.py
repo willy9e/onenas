@@ -56,12 +56,38 @@ def _name(f: str) -> str:
     return os.path.relpath(os.path.join(config.DATA_ROOT, f), config.DATA_ROOT)
 
 
+def _all_in(name: str) -> str:
+    """Everything in the folder of this name, as a pattern for rclone: the name as it's written, whatever characters it has."""
+    return re.sub(r"([\\*?\[\]{}])", r"\\\1", name) + "/**"
+
+
 def _linked(f: str) -> list[str]:
     """The chosen folders that are in this one by a link, as patterns for rclone. Their own copies go to the same place there,
     and as rclone skips links, this folder's would clear them out."""
     top = _name(f) + os.sep
     inside = [n[len(top):] for n in map(_name, config.FILES_OFFSITE) if n.startswith(top) and _real(n) != os.path.join(_real(f), n[len(top):])]
-    return ["/" + re.sub(r"([\\*?\[\]{}])", r"\\\1", n) + "/**" for n in inside]
+    return ["/" + _all_in(n) for n in inside]
+
+
+def _at_top(conn, place: str) -> list[str]:
+    """What's at the top of a chosen folder and the NAS's own because that's the top of an added volume: every "@…" folder there
+    but the home folders (scanner.system_top). In a folder further down, or in the main folder, one of such a name is yours."""
+    from . import scanner, storage
+    with offsite._connection(conn) as c:
+        if place not in {d["name"] for d in storage.configured(c)}:
+            return []
+    try:
+        return sorted(n for n in os.listdir(os.path.join(config.DATA_ROOT, place)) if scanner.system_top(n))
+    except OSError:
+        return []
+
+
+def _own(conn, place: str) -> list[str]:
+    """The NAS's own folders in a chosen folder, as patterns for rclone: where it keeps Docker's storage, installed apps, snapshots,
+    recycle bins and thumbnails, in whatever folder they are (scanner.SYSTEM_DIRS), and what's its own at the top of a volume
+    (_at_top). Never your files, and Docker's alone can be a million: scans leave them all out, and so does the copy."""
+    from . import scanner
+    return [*map(_all_in, sorted(scanner.SYSTEM_DIRS)), *("/" + _all_in(n) for n in _at_top(conn, place))]
 
 
 def folders() -> list[str]:
@@ -113,12 +139,16 @@ def _sha(path):
 
 
 def restore_check(fs: list[str]) -> dict:
-    """Read a few files back from there and compare them with the ones here. Not a link: rclone doesn't follow those."""
+    """Read a few files back from there and compare them with the ones here. Not a link: rclone doesn't follow those. Nor one in
+    a folder that's the NAS's own: those aren't copied (_own)."""
+    from . import scanner
     root = config.DATA_ROOT
     pool = []
     for f in fs:
-        for dirpath, dirs, names in os.walk(os.path.join(root, f)):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
+        top = os.path.join(root, f)
+        at_top = _at_top(None, _place(f) or "")
+        for dirpath, dirs, names in os.walk(top):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in scanner.SYSTEM_DIRS and not (dirpath == top and d in at_top)]
             pool += [os.path.join(dirpath, n) for n in names if not n.startswith(".")]
             if len(pool) > 5000:
                 break
@@ -273,11 +303,15 @@ def _copied(conn, f: str, today: str) -> bool | None:
         if _held(conn):
             return None
         try:
-            offsite._rclone([_how(conn, f, place), os.path.join(config.DATA_ROOT, place), f"files:current/{_name(f)}",
+            how, linked = _how(conn, f, place), _linked(f)
+            offsite._rclone([how, os.path.join(config.DATA_ROOT, place), f"files:current/{_name(f)}",
                              "--backup-dir", f"files:versions/{today}/{_name(f)}", "--exclude", ".onenas-*/**",
                              # and the files OneNAS is still writing, an upload under way: half of one is no use there
                              "--exclude", ".onenas-*",
-                             *[a for p in _linked(f) for a in ("--exclude", p)], "--retries", "1"], timeout=24 * 3600)
+                             *[a for p in (*linked, *_own(conn, place)) for a in ("--exclude", p)],
+                             # What an older OneNAS sent there of the NAS's own goes like anything that's gone from the folder: kept
+                             # for the days set. Not where a folder is left out for its own copy's sake, which would go with it.
+                             *(["--delete-excluded"] if how == "sync" and not linked else []), "--retries", "1"], timeout=24 * 3600)
             return True
         except RuntimeError as e:
             tries -= 1

@@ -4,8 +4,40 @@ Nothing here reaches a network: test_fixes_x15's stand-in does rclone's work, wi
 import json
 import os
 import shutil
+from datetime import date
 
-from test_fixes_x15 import NAS, Volume, _choose, _file, _night, cl, there  # noqa: F401  (cl and there are fixtures)
+import pytest
+
+from test_fixes_x15 import NAS, Rclone, Volume, _choose, _file, _night, cl  # noqa: F401  (cl is a fixture)
+
+
+class Storage(Rclone):
+    """The stand-in for rclone, which here also knows --delete-excluded by rclone's manual: what a pattern leaves out goes from
+    the copy then like anything else that's gone from the folder, to --backup-dir."""
+
+    def _does(self, what, *rest):
+        self.clears_left_out = "--delete-excluded" in rest
+        return super()._does(what, *rest)
+
+    def _sync(self, plain, opts, clears=True):
+        if clears and self.clears_left_out:
+            dst, old = self.path(plain[1]), self.path(opts["--backup-dir"])
+            for rel in self.has(plain[1]):
+                if any(r.search(rel) for r in opts["--exclude"]):
+                    os.makedirs(os.path.dirname(os.path.join(old, rel)), exist_ok=True)
+                    os.replace(os.path.join(dst, rel), os.path.join(old, rel))
+        return super()._sync(plain, opts, clears)
+
+
+@pytest.fixture()
+def there(tmp_path, monkeypatch):
+    """Where copies go to: a folder, with the stand-in for rclone in front of it (as test_fixes_x15's, which cl asks for by this name)."""
+    from onenas import offsite
+    (tmp_path / "there").mkdir()
+    stands_in = Storage(tmp_path / "there")
+    stands_in.real = offsite._rclone
+    monkeypatch.setattr(offsite, "_rclone", stands_in)
+    return stands_in
 
 
 # ---------------------------------------------------------------- another disk under a volume's folder name
@@ -208,3 +240,75 @@ def test_another_account_cant_say_that_the_old_disks_files_may_go(cl, there, mon
     assert kim.post("/api/offsite/files/follow", json={"volumes": ["X15Disk"]}).status_code == 403
     with db.connect() as c:
         assert offsite_files._others(c)["kept"] == ["X15Disk"]
+
+
+# ---------------------------------------------------------------- the NAS's own folders in what's chosen
+OWN = ["@docker/overlay2/3f9a/diff/usr/bin/busybox", "@appstore/Plex/lib/libav.so", "#recycle/Photos/deleted last year.jpg",
+       "#snapshot/GMT-2026.12.20-03.00.01/Film/a.mkv", ".snapshots/12/snapshot/Film/a.mkv", "Film/@eaDir/a.mkv/SYNOVIDEO_VIDEO_SCREENSHOT.jpg",
+       "lost+found/#131073", "$RECYCLE.BIN/S-1-5-21/$R1A2B3.docx", "System Volume Information/IndexerVolumeGuid", "@anything of the NAS's/x.bin"]
+# yours, though they look alike: the home folders at a volume's top, an "@…" folder further down, a folder called like the Trash
+MINE = ["@home/kim/letter.txt", "Film/@work in progress/cut.mkv", "Film/_to_delete/old cut.mkv", "Photos/lost and found/c.jpg"]
+
+
+def _args(there, what=("sync", "copy")):
+    return [a for a, _ in there.asked if a[0] in what]
+
+
+def test_the_nas_own_folders_in_a_chosen_volume_arent_copied_off_site(cl, there, monkeypatch):
+    """A whole added volume was chosen: Docker's storage with its million files, the recycle bins, the snapshots and Synology's
+    thumbnails in every folder went off-site with it, to be paid for there. Scans have always left them out."""
+    from onenas import db, offsite_files, scanner
+    monkeypatch.setattr(offsite_files, "CHECK_FILES", 50)
+    Volume(monkeypatch)                                     # X15Disk, with Film/a.mkv and Photos/b.jpg
+    for rel in OWN:
+        _file(f"X15Disk/{rel}", "the NAS's own")
+    for rel in MINE:
+        _file(f"X15Disk/{rel}")
+    yours = sorted(["Film/a.mkv", "Photos/b.jpg", *MINE])
+    _choose(cl, "X15Disk")
+    with db.connect() as c:
+        scanner.scan(c)
+        indexed = sorted(r["path"][len("X15Disk/"):] for r in c.execute("SELECT path FROM items WHERE path LIKE 'X15Disk/%%'"))
+    assert indexed == [f for f in yours if "_to_delete" not in f]           # what scans take for yours (the Trash's name aside)
+    # what an older OneNAS sent there of the NAS's own
+    for rel in OWN[:3]:
+        os.makedirs(os.path.dirname(there.path(f"files:current/X15Disk/{rel}")), exist_ok=True)
+        shutil.copyfile(f"{NAS}/X15Disk/{rel}", there.path(f"files:current/X15Disk/{rel}"))
+    went, page = _night(cl)
+    assert there.has("files:current/X15Disk") == yours, f"the NAS's own went off-site too: {sorted(set(there.has('files:current/X15Disk')) - set(yours))}"
+    # nor is one of them read back, to be told that it isn't there
+    assert went and page["status"]["state"] == "done" and page["status"]["check"] == {"ok": True, "checked": len(yours), "bad": []}
+    # and what was there of them goes like anything deleted: kept for the days set
+    assert there.has(f"files:versions/{date.today().isoformat()}/X15Disk") == sorted(OWN[:3])
+    assert _night(cl)[0] and there.has("files:current/X15Disk") == yours
+
+
+def test_an_at_folder_counts_as_the_nas_own_only_at_the_top_of_a_volume(cl, there, monkeypatch):
+    """Scans go by the name alone only for the folders in scanner.SYSTEM_DIRS. Any other "@…" folder is the NAS's at the top
+    of a volume, and yours anywhere else: at the top of a folder inside the volume, or of one in the main folder."""
+    Volume(monkeypatch)
+    for top in ("X15Disk/Film", "X15/Docs"):
+        _file(f"{top}/@mine/x.txt")
+        _file(f"{top}/@eaDir/x.txt/SYNOFILE_THUMB_M.jpg")
+        _file(f"{top}/sub/#recycle/gone.txt")
+    _choose(cl, "X15Disk/Film", "X15/Docs")
+    assert _night(cl)[0]
+    assert there.has() == ["X15/Docs/@mine/x.txt", "X15/Docs/a.txt", "X15Disk/Film/@mine/x.txt", "X15Disk/Film/a.mkv"]
+
+
+def test_what_a_copy_leaves_out_is_only_cleared_out_there_when_nothing_else_is_kept_by_it(cl, there, monkeypatch):
+    """A chosen folder that's inside another by a link is left out of that one's copy so that its own copy stays there, and the copy
+    of a volume that's off the list is only added to: neither may be told to clear out what it leaves out."""
+    from onenas import db
+    _file("X15Disk/Trips/b.jpg")
+    os.symlink("../X15Disk/Trips", f"{NAS}/X15/2019")
+    _choose(cl, "X15", "X15/2019")
+    assert _night(cl)[0]
+    by_folder = {a[2]: a for a in _args(there)}
+    assert "--delete-excluded" not in by_folder["files:current/X15"] and "--delete-excluded" in by_folder["files:current/X15/2019"]
+    assert there.has() == ["X15/2019/b.jpg", "X15/Docs/a.txt"]
+    with db.connect() as c:
+        db.set_state(c, "drives_former", json.dumps(["X15"]))
+    there.asked.clear()
+    _choose(cl, "X15/Docs")
+    assert _night(cl)[0] and [(a[0], "--delete-excluded" in a) for a in _args(there)] == [("copy", False)]
