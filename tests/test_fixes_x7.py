@@ -659,6 +659,23 @@ def test_a_mistyped_mail_server_is_answered_in_words(cl):
     assert r == {"ok": False, "message": "That isn't an address OneNAS can use. It should look like imap.gmail.com"}
 
 
+@pytest.mark.parametrize("many", [1, 3])
+@pytest.mark.parametrize("url", ["http://192.168.1..20:11434", "http://nas:abc"])
+def test_files_wait_while_the_ais_address_has_a_mistake_in_it(cl, addresses, monkeypatch, url, many):
+    """The iPhone app saves the AI's address with the other settings, which take any. With two dots in a row in it, every file
+    that was waiting for the AI was marked as one that can't be read, and "Check now" was a server error."""
+    from onenas import config, db, reading
+    monkeypatch.setattr(config, "AI_PARALLEL", many)
+    for i in range(3):
+        _file(f"In/{i}.txt", text_content="A bill from Duke, to be paid in March. " * 3, status="extracted")
+    _ok(cl.put("/api/settings", json={"ollama_url": url, "ai_parallel": many}))
+    with db.connect() as c, pytest.raises(reading.AIDown):
+        reading.process_batch(c, [], 5)
+    assert _rows("SELECT status, error FROM items") == [{"status": "extracted", "error": None}] * 3
+    r = _ok(cl.post("/api/ai/check"))
+    assert not r["ok"] and r["message"].startswith(f"Still no answer from {url}.")
+
+
 # ---------------------------------------------------------------- the AI page: all of it saved, or none
 @pytest.fixture()
 def ai_settings(monkeypatch):

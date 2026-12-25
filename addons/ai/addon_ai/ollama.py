@@ -39,8 +39,7 @@ def _post(path, payload, timeout=600):
         if path == "/api/chat" and answers():
             raise Stuck(f"the AI didn't finish in {timeout // 60} minutes") from e
         raise OllamaDown(str(e)) from e
-    except (requests.ConnectionError, requests.Timeout, requests.exceptions.InvalidURL,
-            requests.exceptions.MissingSchema, requests.exceptions.InvalidSchema) as e:
+    except (requests.ConnectionError, requests.Timeout, ValueError) as e:       # ValueError: an address that can't be one, http://192.168.1..20 say
         raise OllamaDown(str(e)) from e
     r.raise_for_status()
     return r.json()
@@ -52,7 +51,7 @@ def alive() -> bool:
         return False
     try:
         return requests.get(f"{config.OLLAMA_URL}/api/version", timeout=(3, 5)).ok
-    except requests.RequestException:
+    except (requests.RequestException, ValueError):
         return False
 
 
@@ -63,7 +62,7 @@ def answers(timeout: int = 60) -> bool:
             "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": _keep(), "messages": [{"role": "user", "content": "Reply with the word ready."}],
             "options": {"num_ctx": 8192, "num_predict": 4, **_threads()}})
         return r.ok
-    except requests.RequestException:
+    except (requests.RequestException, ValueError):
         return False
 
 
