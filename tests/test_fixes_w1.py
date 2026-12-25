@@ -212,7 +212,7 @@ def test_ask_keeps_a_change_to_its_folder(cl):
     assert cl.post("/api/ask/plan", json={"text": "how much did I pay State Farm?", "folder": "../x"}).json() == {"action": None}
     # carried out for the files in the folder and no others, whatever ids come with it
     r = cl.post("/api/ask/apply", json={"text": text, "ids": [a, deep, b, near], "folder": "W1/Bills"}).json()
-    assert r["done"] == 2 and r["errors"] == []
+    assert r["done"] == 2 and r["failed"] == 2 and [e.split(":")[0] for e in r["errors"]] == ["W1/Bills2/sf-bike.pdf", "W1/Other/sf-car.pdf"]
     assert _tags(a, deep, b, near) == {a: ["insurance"], deep: ["insurance"], b: [], near: []}
     # a move takes the files of the folder to wherever was said
     os.makedirs(os.path.join(NAS, "W1/Sorted"), exist_ok=True)

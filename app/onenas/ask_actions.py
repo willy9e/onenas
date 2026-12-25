@@ -101,9 +101,9 @@ def _ids(said: Any) -> set[int]:
     return ids
 
 
-def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> list[dict[str, Any]]:
-    """The files a phrase like "2024 Duke bills" or "everything from State Farm" means: all of them,
-    or those in one folder (and below). More than LIMIT of them when there are more than that. Those that
+def _match(c, what: str, kind: str, target: str, folder: str | None = None, ids: set[int] | None = None) -> list[dict[str, Any]]:
+    """The files a phrase like "2024 Duke bills" or "everything from State Farm" means: all of them, or
+    those in one folder (and below), or those among `ids`. More than LIMIT of them when there are more. Those that
     are as asked already (they have the tag, the category, or are in that folder) are left out here, before
     the limit: counted in, the first LIMIT would be found again each time, and "ask again for the rest"
     would never get past them."""
@@ -118,6 +118,9 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None) -> l
     if folder:
         sql += " AND path LIKE %s"
         args.append(accounts._esc(folder) + "/%")
+    if ids is not None:
+        sql += " AND id = ANY(%s)"
+        args.append(list(ids))
     if words:
         sql += " AND (tsv @@ to_tsquery('english', %s) OR meta_tsv @@ to_tsquery('english', %s) OR lower(path) LIKE %s)"
         q = " & ".join(words)
@@ -197,6 +200,17 @@ def _preview(kind: str, target: str, rows) -> list[dict[str, Any]]:
     return out
 
 
+GONE = "A file that was on the list isn't there any more"
+
+
+def _left_alone(c, kind: str, target: str, ids: set[int]) -> list[str]:
+    """What to say of the files on a change's list that aren't changed after all. Nothing of those that are as asked
+    by now: the same change is asked for again when its answer got lost."""
+    rows = c.execute("SELECT id, path, name, tags, category FROM items WHERE id = ANY(%s) AND path NOT LIKE '\\_to\\_delete/%%' ORDER BY path",
+                     (accounts.seen(c, ids),)).fetchall()
+    return [f"{x['path']}: changed since the list was made, so it was left as it is" for x in _preview(kind, target, rows)] + [GONE] * (len(ids) - len(rows))
+
+
 def _files(n: int) -> str:
     return f"{n:,} file{'' if n == 1 else 's'}"
 
@@ -235,7 +249,7 @@ def plan(body: dict = Body(...)):
 def apply(request: Request, body: dict = Body(...)):
     """{"text", "ids", "folder"}: do what the request says to the files shown in its preview
     (with the folder its plan was kept to, if it was). "errors" names the first 20 files that
-    couldn't be changed, "failed" counts them all."""
+    couldn't be changed, or aren't what they were when the list was made; "failed" counts them all."""
     _allowed()
     p = parse(str(body.get("text") or "")[:500])
     if not p:
@@ -244,8 +258,9 @@ def apply(request: Request, body: dict = Body(...)):
     folder = _folder(body)
     with db.connect() as c:
         target = _target(c, p["kind"], p["target"])
-        changes = [x for x in _preview(p["kind"], target, _match(c, p["what"], p["kind"], target, folder)) if x["id"] in want]
-        done, before, errors = 0, [], []
+        changes = _preview(p["kind"], target, _match(c, p["what"], p["kind"], target, folder, want))
+        errors = _left_alone(c, p["kind"], target, want - {x["id"] for x in changes})
+        done, before = 0, []
         batch = None
         if p["kind"] == "move":
             batch = "ask-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
@@ -265,6 +280,7 @@ def apply(request: Request, body: dict = Body(...)):
             for x in changes:
                 old = c.execute("SELECT tags, category, locked, updated_at FROM items WHERE id = %s", (x["id"],)).fetchone()
                 if not old:
+                    errors.append(GONE)
                     continue
                 if p["kind"] == "tag":
                     c.execute("UPDATE items SET tags = array_append(coalesce(tags, '{}'), %s), locked = true, updated_at = now() WHERE id = %s",

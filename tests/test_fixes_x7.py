@@ -48,6 +48,13 @@ def _rows(sql, *args):
         return [dict(r) for r in c.execute(sql, args)]
 
 
+def with_db(sql, *args):
+    """Something done to the index behind the pages' back."""
+    from onenas import db
+    with db.connect() as c:
+        c.execute(sql, args or None)
+
+
 def _path(i):
     return _rows("SELECT path FROM items WHERE id = %s", i)[0]["path"]
 
@@ -428,3 +435,49 @@ def test_file_numbers_that_arent_are_refused(cl, ids):
     for none in ([], None):
         assert _apply(cl, text, none)["done"] == 0
     assert _apply(cl, text, [str(a)])["done"] == 1 and _tags(a)[a] == ["insurance"]
+
+
+CHANGED = "changed since the list was made, so it was left as it is"
+GONE = "A file that was on the list isn't there any more"
+
+
+def test_files_on_the_list_are_changed_whatever_arrives_before_them(cl, monkeypatch):
+    """New files that came before them among the first 2,000 pushed them out: "Tagged 0 file(s)", and not a word why."""
+    from onenas import ask_actions
+    monkeypatch.setattr(ask_actions, "LIMIT", 2)
+    _dirs("Taxes")
+    for text in ("tag everything from State Farm as insurance", "move everything from State Farm into Taxes"):
+        ids = [_file(f"In/b-{i}.pdf", title="State Farm") for i in range(2)]
+        assert _plan(cl, text)["ids"] == ids
+        new = [_file(f"In/a-{i}.pdf", title="State Farm") for i in range(3)]
+        r = _apply(cl, text, ids)
+        assert (r["done"], r["errors"], r["failed"]) == (2, [], 0)
+        assert not any(_tags(*new).values()) and [_path(i) for i in new] == [f"In/a-{i}.pdf" for i in range(3)]      # they weren't on it
+        with_db("DELETE FROM items")
+
+
+@pytest.mark.parametrize("text", ["tag everything from State Farm as insurance", "set the category of everything from State Farm to Insurance",
+                                  "move everything from State Farm into Taxes"])
+def test_ask_says_which_files_on_its_list_it_left_alone(cl, text):
+    """Files that were changed, or taken away, after the list was shown were left out without a word."""
+    _dirs("Taxes")
+    names = ("stays", "renamed", "asked", "trashed", "forgotten", "elsewhere", "secret")
+    ids = {n: _file(f"In/{n}.pdf", title="State Farm") for n in names}
+    _account(cl, "Ed")
+    ed = _signin("Ed")
+    assert sorted(_plan(ed, text, folder="In")["ids"]) == sorted(ids.values())
+    with_db("UPDATE items SET title = 'Duke' WHERE id = %s", ids["renamed"])
+    with_db("UPDATE items SET tags = '{insurance}', category = 'Insurance' WHERE id = %s", ids["asked"])
+    with_db("UPDATE items SET path = '_to_delete/In/trashed.pdf' WHERE id = %s", ids["trashed"])
+    with_db("DELETE FROM items WHERE id = %s", ids["forgotten"])
+    with_db("UPDATE items SET path = 'Users/Mom/secret.pdf' WHERE id = %s", ids["secret"])         # somebody's private folder
+    moving = text.startswith("move")
+    with_db("UPDATE items SET path = 'Taxes/elsewhere.pdf' WHERE id = %s", ids["elsewhere"])       # by hand: it's in Taxes, as asked, and not in In any more
+    r = _apply(ed, text, list(ids.values()), folder="In")
+    left = [f"In/renamed.pdf: {CHANGED}"] + ([] if moving else [f"Taxes/elsewhere.pdf: {CHANGED}"]) + [GONE] * 3
+    assert (r["done"], r["errors"], r["failed"]) == (2 if moving else 1, left, len(left))          # "asked" has the tag, and is moved all the same
+    # the same again, as the iPhone app does when the answer got lost: what's done by now isn't worth a word
+    again = _apply(ed, text, list(ids.values()), folder="In")
+    assert (again["done"], again["errors"]) == (0, r["errors"]) and _tags(ids["renamed"])[ids["renamed"]] in (None, [])
+    # all of them as asked: nothing to say at all
+    assert _apply(ed, text, [ids["stays"], ids["asked"]], folder="In")["message"] == "Nothing was left to do: the files are as you asked"
