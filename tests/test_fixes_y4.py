@@ -209,3 +209,94 @@ def test_settings_takes_the_addresses_it_took_before(cl, monkeypatch):
     monkeypatch.setattr(config, "NOTIFY_DIGEST_HOUR", 8)
     # and another one that can't be one is refused there too
     assert cl.put("/api/settings", json={"notify_url": "http://192.168.1..6/alerts"}).status_code == 400
+
+
+# ---------------------------------------------------------------- Settings: the folders on one line
+FOLDER_LINES = ("PHOTO_FOLDERS", "MOVIE_FOLDERS", "TV_FOLDERS", "BOOK_FOLDERS", "AUDIOBOOK_FOLDERS")
+
+
+def _line(cl, **lines):
+    """What Settings makes of the one line the web's form sends for each of these lists of folders."""
+    r = cl.put("/api/settings", json=lines)
+    assert r.status_code == 200, r.text
+    got = [r.json()["values"][key] for key in lines]
+    return got[0] if len(got) == 1 else got
+
+
+@pytest.mark.parametrize("key", ["movie_folders", "tv_folders", "book_folders", "audiobook_folders"])
+def test_a_folder_with_a_comma_in_its_name_stays_one_on_the_librarys_line(cl, monkeypatch, key):
+    """The web's form has one line for each of the Library's lists, with commas between the folders, and "Smith, John/Films"
+    on it was saved as two: "Smith" and "John/Films". The folder that was meant wasn't looked in."""
+    _put_back(monkeypatch, *FOLDER_LINES)
+    os.makedirs(f"{NAS}/Y4/Smith, John/Films")
+    assert _line(cl, **{key: "Y4/Smith, John/Films"}) == ["Y4/Smith, John/Films"]
+    # with others on the line, each of which is still its own, there or not
+    assert _line(cl, **{key: "Y4/Films, Y4/Smith, John/Films,Y4/Not there yet"}) == ["Y4/Films", "Y4/Smith, John/Films", "Y4/Not there yet"]
+    # no folder of that very name: two, as it was
+    assert _line(cl, **{key: "Y4/Jones, Mary/Films"}) == ["Y4/Jones", "Mary/Films"]
+    assert _line(cl, **{key: "Y4/Smith,John/Films"}) == ["Y4/Smith", "John/Films"]
+    assert _line(cl, **{key: " Movies ,Films,, "}) == ["Movies", "Films"] and _line(cl, **{key: ""}) == []
+
+
+def test_a_photo_folders_name_with_a_comma_stays_one(cl, monkeypatch):
+    """A photo folder is a name, which counts wherever a folder is called that. Split in two, the photos in "Smith, John" were
+    read as documents after all, and those in any folder called "John" no longer were."""
+    from onenas import extract
+    _put_back(monkeypatch, *FOLDER_LINES)
+    _file("Y4/Family/Smith, John/2019/beach.jpg")                    # known from a file in it
+    os.makedirs(f"{NAS}/Y4/Trips, 2019")
+    try:
+        os.makedirs(f"{NAS}/Y4 scans, old")                          # at the top of the main folder, and empty
+        assert _line(cl, photo_folders="Photos, smith, john, DCIM, Y4 scans, old, Y4/Trips, 2019, Mary, Jones") == [
+            "Photos", "smith, john", "DCIM", "Y4 scans, old", "Y4/Trips, 2019", "Mary", "Jones"]
+        assert extract.in_photo_folder("Y4/Family/Smith, John/2019/beach.jpg") and not extract.in_photo_folder("Y4/John/2019/bill.jpg")
+    finally:
+        shutil.rmtree(f"{NAS}/Y4 scans, old", ignore_errors=True)
+
+
+def test_a_list_that_is_saved_whole_stays_whole_when_the_page_sends_its_line(cl, monkeypatch):
+    """The iPhone app sends a list, and that was kept as it is. Then the web's page sent its one line, as it does with every
+    Save, and the list was split after all. It stays, also while the folder is away (its drive unplugged) and where it's
+    a name with a star in it, which no folder is called."""
+    from onenas import setup
+    _put_back(monkeypatch, *FOLDER_LINES)
+    whole = {"movie_folders": ["Y4/Away, for now/Films", "Y4/Films"], "photo_folders": ["Trips, 20*", "Pictures"]}
+    assert _line(cl, **whole) == list(whole.values())
+    assert _line(cl, movie_folders="Y4/Away, for now/Films, Y4/Films", photo_folders="Trips, 20*, Pictures") == list(whole.values())
+    # nothing is looked for again with every Save: the line says what's saved
+    monkeypatch.setattr(setup, "_there", lambda *a, **k: pytest.fail("looked for a folder again"))
+    assert _line(cl, movie_folders="Y4/Away, for now/Films, Y4/Films", photo_folders="Trips, 20*, Pictures") == list(whole.values())
+    monkeypatch.undo()
+    _put_back(monkeypatch, *FOLDER_LINES)
+    # and with one more typed behind them
+    assert _line(cl, movie_folders="Y4/Away, for now/Films, Y4/Films, Y4/More") == ["Y4/Away, for now/Films", "Y4/Films", "Y4/More"]
+    assert _rows("SELECT value FROM settings WHERE key = 'movie_folders'") == [{"value": ["Y4/Away, for now/Films", "Y4/Films", "Y4/More"]}]
+
+
+def test_a_line_that_was_split_before_is_put_right_at_the_next_save(cl, monkeypatch):
+    """What an older OneNAS saved is the line itself, and the page still shows it as it was typed: saving the page is enough."""
+    from onenas import config, db, setup
+    _put_back(monkeypatch, *FOLDER_LINES)
+    os.makedirs(f"{NAS}/Y4/Smith, John/Films")
+    with db.connect() as c:
+        setup._save(c, "movie_folders", "Y4/Smith, John/Films, Y4/Films")
+        setup._reload(c)
+    assert config.MOVIE_FOLDERS == ["Y4/Smith", "John/Films", "Y4/Films"]
+    assert _line(cl, movie_folders=", ".join(config.MOVIE_FOLDERS)) == ["Y4/Smith, John/Films", "Y4/Films"]
+
+
+def test_the_known_files_arent_asked_about_names_that_were_saved_before(cl, monkeypatch):
+    """Every NAS has the usual photo folders on that line, and their page sends it with every Save: that stays as quick as
+    it was. A line an older OneNAS saved is looked at once, on the disk only."""
+    from onenas import config, db, setup
+    _put_back(monkeypatch, *FOLDER_LINES)
+    usual, asked, there = list(config.PHOTO_FOLDERS), [], setup._there
+    monkeypatch.setattr(setup, "_there", lambda conn, key, name, anywhere: asked.append(anywhere) or there(conn, key, name, anywhere))
+    assert len(usual) > 2 and _line(cl, photo_folders=", ".join(usual)) == usual and asked == []
+    with db.connect() as c:
+        setup._save(c, "photo_folders", ", ".join(usual))
+    assert _line(cl, photo_folders=", ".join(usual)) == usual and asked and not any(asked)
+    asked.clear()
+    assert _line(cl, photo_folders=", ".join(usual)) == usual and asked == []
+    # with a name typed behind them, the files are asked about what ends with that name, and nothing else
+    assert _line(cl, photo_folders=", ".join([*usual, "Scans"])) == [*usual, "Scans"] and sum(asked) == len(usual) < len(asked)

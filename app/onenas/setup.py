@@ -1,6 +1,7 @@
 """Settings, setup wizard helpers and the optional login."""
 import json
 import logging
+import os
 import time
 
 import requests
@@ -209,6 +210,57 @@ ADDRESSES = {
 }
 
 
+# The lists of folders that the web's form has one line for, with commas between the folders
+FOLDER_LINES = ("photo_folders", "movie_folders", "tv_folders", "book_folders", "audiobook_folders")
+
+
+def _there(conn, key, name, anywhere):
+    """Whether a folder is called that. The Library's are paths from the top of the main folder. A photo folder is a
+    name, which counts wherever the folder is: with `anywhere` it's also looked for among the folders of the files
+    that are known."""
+    from . import organize
+    rel = organize.safe_rel(name, exact=True)
+    if rel and os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
+        return True
+    if key != "photo_folders" or not anywhere:
+        return False
+    like = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return conn.execute("SELECT 1 FROM items WHERE path ILIKE %s OR path ILIKE %s LIMIT 1", (like + "/%", "%/" + like + "/%")).fetchone() is not None
+
+
+def _on_line(conn, key, line):
+    """The folders on the web's one line. A comma can be in a folder's own name, too: "Smith, John" was saved as "Smith"
+    and "John", neither of which is the folder that was meant, and the page sends its line again with every Save. So
+    what stands between commas stays together where that is one of the folders saved already (the iPhone app sends
+    a list, which is kept as it is; the folder may be away just now), or a folder that's there under that very name."""
+    conv = config.SETTINGS[key][1]
+    parts, saved = line.split(","), set(config.current(key))
+
+    def name(i, j):                                   # what parts i to j are called when they're one folder
+        return (conv([",".join(parts[i:j + 1])]) or [""])[0]
+
+    def apart(one):
+        out, i = [], 0
+        while i < len(parts):
+            j = next((j for j in range(len(parts) - 1, i, -1) if one(i, j)), i)       # the longest first
+            out.append(",".join(parts[i:j + 1]).strip())
+            i = j + 1
+        return [x for x in out if x]
+
+    as_saved = apart(lambda i, j: name(i, j) in saved)
+    row = conn.execute("SELECT value FROM settings WHERE key = %s", (key,)).fetchone()
+    # Nothing on the line but what is saved: nothing to look for, Save after Save. Unless it was saved as a line, by an
+    # older OneNAS, which split it there: that is put right by looking once
+    if (conv(as_saved) == config.current(key) and not (row and isinstance(row["value"], str))) or len(parts) > 20:
+        return as_saved
+    typed = [name(n, n) not in saved for n in range(len(parts))]          # not a folder that's saved: typed just now
+
+    def one(i, j):                    # the files that are known are asked only about what was typed just now: there can be many
+        n = name(i, j)
+        return n in saved or bool(n) and _there(conn, key, n, anywhere=any(typed[i:j + 1]))
+    return apart(one)
+
+
 @router.put("/api/settings")
 def put_settings(request: Request, body: dict = Body(...)):
     # Every field is checked before any is saved, and then they're saved together. A page sends its
@@ -234,6 +286,11 @@ def put_settings(request: Request, body: dict = Body(...)):
             raise HTTPException(400, "%s isn't one OneNAS can use. It should look like %s" % ADDRESSES[key])
         changes.append((key, value))
     with db.connect() as c:
+        lines = [n for n, (key, value) in enumerate(changes) if key in FOLDER_LINES and isinstance(value, str) and "," in value]
+        if lines:
+            _reload(c)                    # by what is saved now
+            for n in lines:
+                changes[n] = (changes[n][0], _on_line(c, *changes[n]))
         with c.transaction():
             for key, value in changes:
                 _save(c, key, value)
