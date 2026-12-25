@@ -259,9 +259,14 @@ extension View {
     }
 
     func withRoutes() -> some View {
-        // The app's own background behind every page, whatever the page is made of
-        background(Theme.bg.ignoresSafeArea())
-        .navigationDestination(for: Route.self) { route in
+        // The app's own background behind every page, whatever the page is made of. The routes hang on
+        // that and not on the page: around a tab's first page, they had SwiftUI make whatever was open
+        // over it anew when a folding iPhone was opened, and a film started over, a sheet lost its text.
+        background { Theme.bg.ignoresSafeArea().routes() }
+    }
+
+    private func routes() -> some View {
+        navigationDestination(for: Route.self) { route in
             Group {
                 switch route {
                 case .folder(let path): BrowseView(path: path)
