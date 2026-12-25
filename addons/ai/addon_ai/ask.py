@@ -12,6 +12,7 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import StreamingResponse
 
 from onenas import accounts, ask_actions, config, db, faces, organize, pictures, prefs, reading, sensitive
+from onenas.routes.common import _live_pairs, _taken_sql
 
 from . import ollama
 
@@ -277,7 +278,7 @@ def find_photos(c, ask, folder=None):
         where, args = " AND i.path LIKE %s", [folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"]
     for part in ("year", "month"):
         if ask[part]:
-            where += f" AND extract({part} FROM i.mtime) = %s"
+            where += f" AND extract({part} FROM {_taken_sql('i.')}) = %s"
             args.append(ask[part])
     when = " ".join(str(x) for x in (_MONTHS[ask["month"] - 1].capitalize() if ask["month"] else "", ask["year"] or "") if x)
     there = (f" from {when}" if when else "") + (f" in {folder}" if folder else "")
@@ -285,9 +286,9 @@ def find_photos(c, ask, folder=None):
     if who:
         sc, sp = faces._seen()
         k = "video" if kind == "videos" else "image"
-        rows = c.execute(f"""SELECT i.id, i.name, i.kind, i.sensitive FROM items i WHERE i.kind = '{k}'
+        rows = c.execute(f"""SELECT i.id, i.name, i.path, i.kind, i.sensitive FROM items i WHERE i.kind = '{k}'
                              AND i.id IN (SELECT item_id FROM faces WHERE person_id = ANY(%s) AND NOT rejected){where} {sc}
-                             ORDER BY i.mtime DESC NULLS LAST, i.id DESC LIMIT {MOST_PHOTOS}""", [who, *args, *sp]).fetchall()
+                             ORDER BY {_taken_sql("i.")} DESC NULLS LAST, i.id DESC LIMIT {MOST_PHOTOS}""", [who, *args, *sp]).fetchall()
         if rows:
             return rows, f"{_so_many(rows, kind)} of {what}{there}, newest first."
     if not config.PICTURE_SEARCH or not pictures.ready():
@@ -359,7 +360,9 @@ def ask(body: dict = Body(...)):
                 if wanted:
                     pics, said = find_photos(c, wanted, folder)
                     if pics:
-                        yield json.dumps({"photos": [{k: r[k] for k in ("id", "name", "kind", "sensitive")} for r in pics]}) + "\n"
+                        # a Live Photo is marked and plays its few seconds here too, as in Photos
+                        yield json.dumps({"photos": [{k: r[k] for k in ("id", "name", "kind", "sensitive", "live_id") if k in r}
+                                                     for r in _live_pairs(c, pics)]}) + "\n"
                     yield json.dumps({"t": said}) + "\n"
                     yield json.dumps({"done": True}) + "\n"
                     return

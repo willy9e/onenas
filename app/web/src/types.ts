@@ -62,7 +62,7 @@ export interface SimilarGroup { best: number; bytes_saved: number; photos: { id:
 /** `folder`: the one a question was asked about, with "Only in <folder>" */
 export interface ChatMsg { role: "user" | "assistant"; content: string; folder?: string; pending?: boolean; error?: string; action?: AskAction; request?: string; applied?: AskApplied; undone?: boolean; sources?: { n: number; id: number; title: string; path: string; amount?: number | null; date?: string | null }[]; totals?: AskTotals; photos?: AskPhoto[] }
 /** A photo Ask found by what's in it */
-export interface AskPhoto { id: number; name: string; kind: string | null; sensitive?: boolean | null }
+export interface AskPhoto { id: number; name: string; kind: string | null; sensitive?: boolean | null; live_id?: number }
 export interface AskTotals { words: string[]; years: number[]; days?: [string, string][]; n: number; sum: number; by_year: Record<string, number>; capped: boolean; items: { id: number; title: string; amount: number; date: string | null; n?: number }[] }
 
 /** The element a click with data-act came from. Buttons, links, inputs and selects all arrive here, so

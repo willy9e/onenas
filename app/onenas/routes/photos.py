@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from .. import accounts, extract, media_text, thumbs
 from ..connectors import immich
-from .common import _live_halves, _live_pairs, conn
+from .common import _live_halves, _live_pairs, _taken_sql, conn
 
 log = logging.getLogger("onenas.api")
 
@@ -193,9 +193,7 @@ def nas_timeline(page: int = Query(1, ge=1, le=10_000), kind: str = "", screensh
         where.append("path NOT LIKE %s")
         params.append(f.strip().strip("/").replace("%", "\\%").replace("_", "\\_") + "/%")
     sc, sp = accounts.scope_sql()
-    sql = f"""SELECT id, name, kind, path, size, sensitive,
-                     coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}T' THEN (meta->>'DateTimeOriginal')::timestamp END,
-                              mtime::timestamp) AS taken
+    sql = f"""SELECT id, name, kind, path, size, sensitive, {_taken_sql()} AS taken
               FROM items WHERE {' AND '.join(where)}{sc}{sensitive.sql()}
               ORDER BY taken DESC NULLS LAST, id DESC LIMIT %s OFFSET %s"""
     with conn() as c, c.transaction():

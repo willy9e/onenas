@@ -208,6 +208,12 @@ def _spellfix(c, q):
     return fixed if fixed and hit(fixed) else None   # the word list can hold words from deleted files
 
 
+def _taken_sql(alias: str = "") -> str:
+    """SQL for when a photo or video was taken: as the camera wrote it down, or else the date of its file."""
+    when = f"{alias}meta->>'DateTimeOriginal'"
+    return f"coalesce(CASE WHEN {when} ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}T' THEN ({when})::timestamp END, {alias}mtime::timestamp)"
+
+
 LIVE_STILL = {".heic", ".heif", ".jpg", ".jpeg", ".avif"}
 LIVE_MOTION = (".mov", ".MOV", ".mp4", ".MP4")
 

@@ -554,11 +554,13 @@ def setup():
 
 def search(conn, q: str, limit: int = 60, kind: str = "", where: str = "", args: list[Any] | None = None) -> list[dict[str, Any]]:
     """The photos that look like the words, best first. where, args: more SQL about items i to keep to."""
+    from .routes.search import _reads_on
     vec = str(text_vector(q.strip()[:300]))
     sc, sp = accounts.scope_sql("i.path")
     k = "AND i.kind = 'video'" if kind == "videos" else "AND i.kind = 'image'" if kind == "photos" else ""
     with conn.transaction():
         conn.execute("SET LOCAL hnsw.ef_search = 400")
+        _reads_on(conn)
         rows = conn.execute(f"""SELECT i.id, i.name, i.path, i.mtime, i.kind, i.ext, i.sensitive, 1 - (v.embedding <=> %s::vector) AS score
                                 FROM image_vectors v JOIN items i ON i.id = v.item_id
                                 WHERE v.embedding IS NOT NULL {k} {where} {sc}{sensitive.sql("i.")}
