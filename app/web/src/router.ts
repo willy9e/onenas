@@ -1,7 +1,7 @@
 import type { Params, Sidebar } from "./types";
 import { viewAnalytics } from "./analytics";
 import { viewAsk } from "./ask";
-import { viewBrowse } from "./browse";
+import { canManage, viewBrowse } from "./browse";
 import { viewDeadlines } from "./deadlines";
 import { $, $maybe, api, esc, fmtBytes, guard, icon } from "./dom";
 import { addonNav, addonPages, addonRoles, hasAddon } from "./addons";
@@ -205,7 +205,8 @@ export function renderNav(route: string) {
   const mine = pref("menu.tabs").filter(r => all.has(r) && mayOpen(r) && !off.has(r)).slice(0, 4);
   for (const [r] of items) { if (mine.length >= 4) break; if (!mine.includes(r)) mine.push(r); }
   inBar = mine;
-  const tabs = [...mine.map(r => all.get(r) ?? ["home", "Home", "home"]), ["more", "More", "more"]];
+  // More has the rest of the menu and the saved searches: an account kept to folders may have neither
+  const tabs = [...mine.map(r => all.get(r) ?? ["home", "Home", "home"]), ...(more().length || meRole() !== "limited" ? [["more", "More", "more"]] : [])];
   // Lit: the page's own tab, or the one of the item it is a tab of, and More for what is found there
   const lit = [route, cur].find(r => mine.includes(r)) ?? (all.has(cur) || route === "import" ? "more" : "");
   $("#tabbar").innerHTML = tabs.map(([r, label, ic]) =>
@@ -243,12 +244,14 @@ export function renderMergeTabs(route: string) {
 
 export function renderSaved() {
   const where = pref("menu.saved"), side = $(".side"), h = $("#savedh"), box = $("#saved");
-  h.classList.toggle("hidden", where === "hide"); box.classList.toggle("hidden", where === "hide");
+  // Not for an account kept to folders: it can't read them. A viewer runs the ones the others saved, without the bell and the ×.
+  const off = where === "hide" || meRole() === "limited";
+  h.classList.toggle("hidden", off); box.classList.toggle("hidden", off);
   if (where === "top") { side.insertBefore(box, $("#nav")); side.insertBefore(h, box); }
   else { side.insertBefore(h, $("#sidefoot")); side.insertBefore(box, $("#sidefoot")); }
   $("#saved").innerHTML = S.saved.length ? S.saved.map(s =>
-    `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}<span class="grow">${esc(s.name)}</span><button class="x bell ${s.watch ? "on" : ""}" data-act="watchSaved" data-id="${s.id}" aria-pressed="${s.watch ? "true" : "false"}" aria-label="${s.watch ? "Stop alerts for new matches" : "Alert me when something new matches"}" title="${s.watch ? "Alerts on for new matches" : "Alert me when something new matches"}">${icon("bell")}</button><button class="x" data-act="delSaved" data-id="${s.id}" aria-label="Delete">${icon("x")}</button></a>`).join("")
-    : `<div class="muted small" style="padding:0 10px">Save a search to pin it here.</div>`;
+    `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}<span class="grow">${esc(s.name)}</span>${canManage() ? `<button class="x bell ${s.watch ? "on" : ""}" data-act="watchSaved" data-id="${s.id}" aria-pressed="${s.watch ? "true" : "false"}" aria-label="${s.watch ? "Stop alerts for new matches" : "Alert me when something new matches"}" title="${s.watch ? "Alerts on for new matches" : "Alert me when something new matches"}">${icon("bell")}</button><button class="x" data-act="delSaved" data-id="${s.id}" aria-label="Delete">${icon("x")}</button>` : ""}</a>`).join("")
+    : `<div class="muted small" style="padding:0 10px">${canManage() ? "Save a search to pin it here." : "None yet."}</div>`;
 }
 
 let drawn: ChildNode | null = null;      // what the page on the screen begins with, as it was drawn

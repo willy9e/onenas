@@ -273,3 +273,31 @@ def test_someone_elses_menu_offers_only_what_their_account_can_open(cl):
     assert 'role = formRole(), less = role !== "owner"' in menu and "meRole()" not in menu
     # a tab or a start page that's already saved and isn't theirs is still shown for what it is, until another is picked
     assert "(has(a[0]) || a[0] === start)" in menu and '"not for this account"' in menu
+
+
+# ---------------------------------------------------------------- saved searches, for whoever can't save one
+def test_saving_a_search_is_offered_only_to_whoever_the_nas_lets(cl):
+    """A viewer saw Save on the results, typed a name, and was told "Your account can't do that". The bell and the ×
+    beside the saved searches were shown to them too and refused the same way, and an account kept to folders was told to
+    save a search though it can't even read them."""
+    who = _people(cl)
+    s = who["Ed"].post("/api/saved", json={"name": "Leases", "params": {"q": "lease"}})
+    assert s.status_code == 200
+    one = f"/api/saved/{s.json()['id']}"
+    assert [x["name"] for x in who["Vera"].get("/api/saved").json()] == ["Leases"]          # a viewer runs what the others saved
+    for name in ("Vera", "Lim", "Edlim"):
+        assert who[name].post("/api/saved", json={"name": "Mine", "params": {"q": "x"}}).status_code == 403
+        assert who[name].put(one + "/watch", json={"on": True}).status_code == 403 and who[name].delete(one).status_code == 403
+    assert who["Lim"].get("/api/saved").status_code == who["Edlim"].get("/api/saved").status_code == 403
+    assert 'export const canManage = () => ["owner", "editor"].includes(meRole());' in _src("browse.ts")          # (meRole says "limited" for both kept to folders)
+    # the results page's Save
+    assert '${canManage() ? `<button class="sm" data-act="saveSearch">' in _src("search.ts")
+    # the menu's list: run by everyone who can read it, changed by who may
+    saved = _part(_src("router.ts"), "export function renderSaved() {", "\n}\n")
+    assert 'off = where === "hide" || meRole() === "limited"' in saved and saved.count('classList.toggle("hidden", off)') == 2
+    row = next(x for x in saved.splitlines() if 'data-act="runSaved"' in x)
+    assert row.index("${canManage() ? `<button") < row.index('data-act="watchSaved"') < row.index('data-act="delSaved"')
+    assert '${canManage() ? "Save a search to pin it here." : "None yet."}' in saved
+    # and More on a phone, which isn't there for an account with nothing in it (all its pages have a tab, and it has no saved searches)
+    assert '${meRole() === "limited" ? "" : `<h3>Saved searches</h3>' in _part(_src("events.ts"), "  moreMenu: () => {", "\n  },")
+    assert 'more().length || meRole() !== "limited" ? [["more", "More", "more"]] : []' in _part(_src("router.ts"), "export function renderNav(", "\n}\n")

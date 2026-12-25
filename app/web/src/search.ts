@@ -3,6 +3,7 @@ import { $, $maybe, KIND_LABEL, SORT_LABEL, api, errText, esc, guard, icon, ls, 
 import { pref } from "./prefs";
 import { itemsHTML, layoutButtons, thumbHTML } from "./items";
 import { nasTile, photoTile } from "./photos";
+import { canManage } from "./browse";
 import { go, setParams } from "./router";
 import { S, onPage, view } from "./state";
 
@@ -43,7 +44,7 @@ export async function viewSearch(params: Params) {
         ${params.q ? `<select data-act="mode" aria-label="Search mode">
           ${[["hybrid", "Smart + keyword"], ["keyword", "Keyword"], ["semantic", "Smart only"]].map(([v, l]) => `<option value="${v}" ${(params.mode || usualMode(params)) === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
         <select data-act="sort" aria-label="Sort">${Object.entries(SORT_LABEL).filter(([k]) => params.q || k !== "relevance").map(([k, l]) => `<option value="${k}" ${(params.sort || usualSort(params)) === k ? "selected" : ""}>${l}</option>`).join("")}</select>
-        <span class="right row">${layoutButtons()}<button class="sm" data-act="saveSearch">${icon("star")}<span class="hide-sm">Save</span></button><button class="sm" data-act="saveSmart" title="Save as a smart album: an album that keeps itself up to date">${icon("album")}<span class="hide-sm">Smart album</span></button></span>
+        <span class="right row">${layoutButtons()}${canManage() ? `<button class="sm" data-act="saveSearch">${icon("star")}<span class="hide-sm">Save</span></button>` : ""}<button class="sm" data-act="saveSmart" title="Save as a smart album: an album that keeps itself up to date">${icon("album")}<span class="hide-sm">Smart album</span></button></span>
       </div>
       <div class="chips active-filters" id="activef" style="margin-bottom:10px"></div>
       <div id="note"></div><div id="photostrip"></div><div id="picstrip"></div>
