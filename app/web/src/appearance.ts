@@ -1,5 +1,5 @@
 import type { Actions } from "./types";
-import { $, ls, tgt } from "./dom";
+import { $, $$, ls, tgt } from "./dom";
 
 // The ready-made colors: tameAccent keeps the hue, fixes the lightness for the mode and caps the
 // chroma (OKLCH), so each reads as calm and passes contrast in light and dark. A color someone picks
@@ -71,6 +71,35 @@ export function applyTheme() {
 
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if ((ls("mode") || "auto") === "auto") applyTheme(); });
 
+/** Under the swatches in Settings: a color of the person's own, and the shade words get when it differs */
+const chipsHTML = (pick: string, text: string) => ACCENTS.some(([, h]) => h === pick) ? ""
+  : `<span><i style="background:${pick}"></i>Your color ${pick.toUpperCase()}</span>${text === pick ? "" : `<span><i style="background:${text}"></i>For words</span>`}`;
+
+/** Marks the color in use in the menus that are showing. They're changed in place: the color picker belongs
+    to its input, and replacing that while it's open cuts the picker off from the page. */
+function markAccent() {
+  const pick = accentPick(), preset = ACCENTS.some(([, h]) => h === pick), text = accentColors(pick, document.documentElement.dataset.mode === "dark").text;
+  $$(".appear .sw").forEach(b => b.classList.toggle("on", b.dataset.hex === pick));
+  $$(".appear .swcustom").forEach(l => l.classList.toggle("on", !preset));
+  $$(".appear-chips").forEach(c => { c.innerHTML = chipsHTML(pick, text); });
+}
+
+let nextAccent: string | null = null, calm = 0;
+/** A color from the picker, which sends one for every move of the pointer. Only the latest is used, once a
+    frame, and without the fades buttons and cards have, which would all start over for each one. */
+export function pickAccent(hex: string) {
+  const waiting = nextAccent !== null;
+  nextAccent = hex.toLowerCase();
+  if (waiting) return;
+  requestAnimationFrame(() => {
+    const c = nextAccent; nextAccent = null;
+    if (!c || c === accentPick()) return;
+    const d = document.documentElement;
+    d.classList.add("recolor"); clearTimeout(calm); calm = window.setTimeout(() => d.classList.remove("recolor"), 200);
+    ls("accent", c); applyTheme(); markAccent();
+  });
+}
+
 export function appearanceHTML(full?: boolean) {
   const mode = ls("mode") || "auto", pick = accentPick(), preset = ACCENTS.some(([, h]) => h === pick), dark = document.documentElement.dataset.mode === "dark";
   const text = accentColors(pick, dark).text;
@@ -80,7 +109,7 @@ export function appearanceHTML(full?: boolean) {
     <p class="appear-note" style="margin:0 0 12px">Choose one of these, or Custom for a color of your own. Your own is used exactly as you picked it; only words get a lighter or darker shade, when they couldn't be read otherwise.</p>
     <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
       <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
-    ${preset ? "" : `<div class="appear-chips"><span><i style="background:${pick}"></i>Your color ${pick.toUpperCase()}</span>${text === pick ? "" : `<span><i style="background:${text}"></i>For words</span>`}</div>`}
+    <div class="appear-chips">${chipsHTML(pick, text)}</div>
   </div>
   <div class="appear-preview" aria-hidden="true"><div class="small muted" style="margin-bottom:8px">Preview</div>
     <div class="apv">
@@ -121,5 +150,5 @@ document.addEventListener("click", e => {
 export const actions = {
   themeMenu: () => themeMenu(),
   setMode: el => { ls("mode", el.dataset.mode ?? "auto"); refreshAppearance(); },
-  setAccent: el => { if (el.dataset.hex) ls("accent", el.dataset.hex); refreshAppearance(); },
+  setAccent: el => { if (el.dataset.hex) ls("accent", el.dataset.hex); applyTheme(); markAccent(); },
 } satisfies Actions;

@@ -5,6 +5,14 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.23.19 - 2026-12-25
+
+### Added
+- Resume is a document type. New files that are resumes get it by themselves, with or without AI.
+
+### Fixed
+- Dragging in the custom color picker no longer bogs the page down or leaves the color menu stuck.
+
 ## 0.23.18 - 2026-12-25
 
 ### Security
