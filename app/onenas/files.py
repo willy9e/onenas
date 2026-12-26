@@ -1114,7 +1114,7 @@ def _half(full: str) -> str:
     its = scanner.UNFINISHED.fullmatch(name)
     if not its or os.path.islink(full) or not os.path.exists(full):
         return ""
-    if name.startswith(organize.TMP):           # a file too: up to 0.23.20 there was no folder around the copy of one
+    if name.startswith(organize.TMP):           # a file too: up to 0.26.0 there was no folder around the copy of one
         return "copy"
     if kind := its[1] or its[2]:
         return {"upload": "upload", "mail": "attachment", "part": "attachment"}.get(kind, "copy") if os.path.isfile(full) else ""

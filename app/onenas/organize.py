@@ -99,7 +99,7 @@ def missing(folder):
     gets by typing it ("Old ", with a space at its end), and none of that very name is there now. "" as a rule. picked
     tidies the name then, which is right for what somebody has just typed, but the files would land in its neighbour "Old".
     With a backslash in it, it was typed: on Windows that's a slash, and an automation's folder and Scan's were kept the
-    way they were typed for a long time (up to v0.24.0). An AI may write one that way, too. A line end or a tab in it is a
+    way they were typed for a long time (up to 0.26.0). An AI may write one that way, too. A line end or a tab in it is a
     space for picked: that's no other folder either."""
     def plain(p):
         return p and p.translate(UNSEEN)
