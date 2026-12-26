@@ -48,3 +48,15 @@ def test_home_s_greeting_leaves_the_search_button_free_on_the_narrowest_phone():
     needs = 2 * 10 + 36 + (2 * 36 + 8) + 2 * 8 + (34 + 9) + 151
     assert narrow and int(narrow[1]) + 1 >= needs
     assert narrow.start() > css.index(".hello .logo{display:block}")          # or the phone's own rule goes over it
+
+
+def test_a_recent_search_can_be_pressed_on_home_on_an_iphone():
+    """On Home in a narrow window the search box is a round button until it has the focus. Safari doesn't give a pressed link the
+    focus, it takes it away: the box shrank under the finger, with its list of recent searches, and the press came to nothing. The
+    list can have the focus itself, so the box stays. Left without a press (“Done”, Tab), the list stood there as a strip."""
+    assert "b.tabIndex = -1" in _part(_src("search.ts"), "function sugBox()", "\nexport function closeSuggest")
+    with open(os.path.join(ROOT, "app", "onenas", "static", "app.css"), encoding="utf-8") as f:
+        css = f.read()
+    phone = _part(css, "/* phone */", "@media (min-width:821px){.tabbar")
+    button = ".top.greets .q:has(input:placeholder-shown):not(:focus-within)"
+    assert button + "{width:36px" in phone and button + " .sugbox{display:none}" in phone

@@ -77,7 +77,9 @@ const recentHTML = () => { const r = recentSearches(); return r.length ? `<div c
 
 // ---------------------------------------------------------------- suggestions while typing
 let sugT: ReturnType<typeof setTimeout> | undefined, sugSeq = 0, sugIdx = -1;
-function sugBox() { let b = document.getElementById("sugbox"); if (!b) { b = document.createElement("div"); b.id = "sugbox"; b.className = "sugbox"; b.setAttribute("role", "listbox"); $("#qform").appendChild(b); } return b; }
+/** It can have the focus itself (not by Tab): Safari takes the focus out of the box when a link in the list is pressed, and Home's
+ *  search box on a phone is a round button without it. The list went from under the finger, and the press came to nothing */
+function sugBox() { let b = document.getElementById("sugbox"); if (!b) { b = document.createElement("div"); b.id = "sugbox"; b.className = "sugbox"; b.tabIndex = -1; b.setAttribute("role", "listbox"); $("#qform").appendChild(b); } return b; }
 export function closeSuggest() { document.getElementById("sugbox")?.remove(); sugIdx = -1; }
 async function suggest(q: string) {
   const seq = ++sugSeq;
