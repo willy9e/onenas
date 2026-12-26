@@ -491,8 +491,9 @@ sizes; no file names): each such report becomes a test in `tests/nas`.
 
 The same page takes **folders to leave out**, from the top of the main folder or a drive
 (`Downloads`, `Backups/Old laptop`). Their files drop out of search and Browse at the next scan;
-nothing on disk changes. (To skip names wherever they are, like `node_modules`, use Settings →
-Rules → Organizing.)
+nothing on disk changes, but the tags, details and reminders you gave them, their places in albums and
+their earlier versions are gone for good then. (To skip names wherever they are, like `node_modules`,
+use Scanning, further down the page.)
 
 ### RAID and storage pools
 

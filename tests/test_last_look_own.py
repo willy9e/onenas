@@ -61,3 +61,11 @@ def test_the_option_for_disk_alerts_says_all_it_turns_off():
     assert told.count('if "disk" in ev:') >= 4 and '"disk" in config.NOTIFY_EVENTS' in (APP / "onenas/changes.py").read_text()
     readme = (APP.parent / "README.md").read_text()
     assert "Settings → Alerts" not in readme and "Trouble with the disks" in readme          # it moved with the new menus
+
+
+def test_leaving_a_folder_out_says_that_earlier_versions_go_too():
+    """The note named the tags, reminders and albums of its files, not the earlier versions, which go with them (file_versions
+    belongs to the row of a file). The README sent people who want to skip a name to a page that's no longer there."""
+    page, readme = (APP / "web/src/storage.ts").read_text(), " ".join((APP.parent / "README.md").read_text().split())
+    assert "their places in albums and their earlier versions are gone for good then" in page and "their earlier versions are gone for good then" in readme
+    assert "Settings → Rules" not in readme and "Settings → General" not in readme
