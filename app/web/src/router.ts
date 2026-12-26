@@ -228,7 +228,7 @@ export function renderNav(route: string) {
   renderMergeTabs(route);
   const tabs = barTabs(), here2 = tabs.some(t => t[0] === route) ? route : cur;
   $("#tabbar").innerHTML = [...tabs, ["more", "More", "more"]].map(([r, label, ic]) => {
-    const on = r === "more" ? !["settings", "setup", "me"].includes(route) && !tabs.some(t => t[0] === here2) : r === here2;
+    const on = r === "more" ? !["settings", "setup", "me", ...SETUP_PAGES].includes(route) && !tabs.some(t => t[0] === here2) : r === here2;
     return `<a href="${r === "more" ? "javascript:void 0" : hrefOf(r)}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${on ? "on" : ""}">${icon(ic)}${esc(label)}${badge(r)}</a>`;
   }).join("");
   $("#filterBtn").innerHTML = icon("filter");
