@@ -162,7 +162,7 @@ def test_no_page_tells_an_admin_of_a_locked_folder(nas):
     nas.api.get(f"/api/file/{i}?download=1")
     with db.connect() as c:
         c.execute("INSERT INTO shares (token, path, is_dir, created_by) VALUES ('tok', 'Zvault', true, '')")
-    nas.api.put("/api/settings", json={"files_offsite": ["Zvault", "Shared"], "exclude_folders": ["Zvault/tmp"]})
+    nas.api.put("/api/settings", json={"files_offsite": ["Zvault", "Shared"], "exclude_folders": ["Zvault/tmp"], "about": "Deeds and wills are in Zvault."})
     assert nas.api.post("/api/locked", json={"path": "Zvault"}).status_code == 200
     activity.log("security", "Stopped locking Zvault; OneNAS will index it again")
     activity.log("download", "Opened Zvault/deed.txt (locked)")
@@ -190,6 +190,208 @@ def test_no_page_tells_an_admin_of_a_locked_folder(nas):
     assert v["files_offsite"] == ["Shared"]
     nas.admin.put("/api/settings", json={"files_offsite": ["Shared", "Other"], "exclude_folders": v["exclude_folders"]})
     assert set(config.FILES_OFFSITE) == {"Zvault", "Shared", "Other"} and config.EXCLUDE_FOLDERS == ["Zvault/tmp"]
+
+
+# ---------------------------------------------------------------- settings with a locked folder's name in them
+# The settings that are a text or a list and in which nobody names a folder: a choice, a model, an address, a login. A new one goes in here, or with
+# the others (setup.USUAL)
+NO_FOLDER = {"ollama_url", "ollama_model", "embed_model", "vision_model", "filing_model", "vision_mode", "immich_url", "immich_public_url", "update_check", "ocr_lang", "weekly_email_to",
+             "smtp_host", "smtp_user", "mail_host", "mail_user", "mail_after", "offsite_kind", "offsite_endpoint", "offsite_region", "offsite_key_id", "offsite_host", "offsite_user",
+             "notify_email", "ntfy_url", "media_tabs", "onenas_url", "notify_provider", "notify_url", "notify_user", "notify_events", "transcribe_url", "transcribe_model", "transcribe_scope"}
+THE_OWNERS = {"about": "Bills, photos, and what Grandma wrote down in Recipes.", "vision_mode": "off", "transcribe_scope": "audio+video", "trash_days": 14, "music_folder": "Recipes/Songs",
+              "mail_from": ["bills@power.example", "Recipes", "Jones, Ann"], "exclude_patterns": ["Recipes", "docker", "Jones, Ann", "Recipes"],
+              "exclude_folders": ["Backups/Old", "Recipes/tmp", "Shared/Raw"], "files_offsite": ["Shared", "Recipes", "Photos/Trips"], "movie_folders": ["Films", "Recipes/Films", "Smith, John"]}
+
+
+def _lock(*folders):
+    import json
+
+    from onenas import db
+    with db.connect() as c:
+        db.set_state(c, "locked_folders", json.dumps(folders))
+
+
+def _settings(who):
+    r = who.get("/api/settings")
+    assert r.status_code == 200, r.text
+    return r.json()["values"]
+
+
+def _page(values):
+    """The settings as the web's pages send all of theirs with every Save: some lists on one line, and nothing for a key that's kept."""
+    lines = ("exclude_patterns", "photo_folders", "movie_folders", "tv_folders", "book_folders", "audiobook_folders", "mail_from")
+    return {k: "" if isinstance(v, dict) else ", ".join(v) if k in lines else v for k, v in values.items()}
+
+
+@pytest.fixture
+def boss(nas):
+    """The Admin, to whom an error of the server's own is an answer like another."""
+    from fastapi.testclient import TestClient
+    quiet = TestClient(nas.api.app, raise_server_exceptions=False)
+    quiet.cookies.update(nas.admin.cookies)
+    return quiet
+
+
+@pytest.mark.parametrize("folder", ["Scans", "Music", "Audio", "Inbox", "Users", "OneNAS", "Backup", "Categories", "Set"])
+def test_a_locked_folder_called_like_a_word_of_onenas_own(nas, boss, folder):
+    """The usual settings are full of them: a choice ("scans"), a folder's usual name, one of the alerts, and what a setting itself is called. That says
+    nothing of a folder here, and an Admin gets it as it is."""
+    owners = _settings(nas.api)
+    _lock(folder)
+    assert _settings(boss) == owners
+    r = boss.put("/api/settings", json=_page(owners))
+    assert r.status_code == 200, r.text
+    assert r.json()["values"] == _settings(nas.api) == owners
+
+
+@pytest.mark.parametrize("folder, instead", [
+    ("Recipes", {"about": "", "music_folder": "Music", "mail_from": ["bills@power.example", "Jones, Ann"], "exclude_patterns": ["docker", "Jones, Ann"], "exclude_folders": ["Backups/Old", "Shared/Raw"],
+                 "files_offsite": ["Shared", "Photos/Trips"], "movie_folders": ["Films", "Smith, John"]}),
+    ("Smith, John", {"movie_folders": ["Films", "Recipes/Films"]}),
+    ("Pictures", {"photo_folders": ["Photos", "Immich", "DCIM", "Camera Roll", "iCloud Photos"]})])
+def test_a_page_an_admin_saves_as_they_got_it_changes_nothing(nas, boss, folder, instead):
+    """A setting that names a locked folder is told without it. The page sends all it has with every Save, and what the owner wrote there isn't to go for that."""
+    assert nas.api.put("/api/settings", json=THE_OWNERS).status_code == 200
+    owners = _settings(nas.api)
+    _lock(folder)
+    told = _settings(boss)
+    assert told == {**owners, **instead}
+    r = boss.put("/api/settings", json=_page(told))
+    assert r.status_code == 200, r.text
+    assert r.json()["values"] == told and _settings(nas.api) == owners
+
+
+def test_what_an_admin_changes_is_saved_beside_what_they_werent_told(nas, boss):
+    (nas.root / "Smith, Jane").mkdir()
+    nas.api.put("/api/settings", json=THE_OWNERS)
+    owners = _settings(nas.api)
+    _lock("Recipes")
+    changes = {"trash_days": 31, "vision_mode": "scans", "exclude_patterns": "docker, tmp", "exclude_folders": [], "files_offsite": ["Photos/Trips", "Other", "Shared"],
+               "movie_folders": "Smith, John, Smith, Jane"}
+    r = boss.put("/api/settings", json={**_page(_settings(boss)), **changes})
+    assert r.status_code == 200, r.text
+    owners |= {"trash_days": 31, "vision_mode": "scans", "exclude_patterns": ["Recipes", "docker", "tmp", "Recipes"], "exclude_folders": ["Recipes/tmp"],
+               "files_offsite": ["Photos/Trips", "Recipes", "Other", "Shared"], "movie_folders": ["Smith, John", "Recipes/Films", "Smith, Jane"]}
+    assert _settings(nas.api) == owners
+    assert boss.put("/api/settings", json={"about": "All of ours", "music_folder": "Songs"}).status_code == 200          # their own words, in the place of the owner's
+    assert _settings(nas.api) == {**owners, "about": "All of ours", "music_folder": "Songs"}
+    assert boss.put("/api/settings", json={"mail_from": "", "trash_days": 5}).status_code == 403                         # and what's the owner's alone stays that
+    assert _settings(nas.api) == {**owners, "about": "All of ours", "music_folder": "Songs"}
+
+
+def test_an_admin_can_put_right_what_came_with_the_installation(nas, boss, monkeypatch):
+    """What's in .env isn't checked: an address that OneNAS wouldn't take in Settings can be there."""
+    from onenas import config
+    monkeypatch.setattr(config, "NOTIFY_EMAIL", "ann")
+    assert _settings(boss)["notify_email"] == "ann"
+    r = boss.put("/api/settings", json={"notify_email": "ann@home.example"})
+    assert r.status_code == 200 and _settings(nas.api)["notify_email"] == "ann@home.example", r.text
+
+
+def test_no_setting_names_a_locked_folder_to_an_admin(nas, boss):
+    from onenas import config
+    can = {k: config.current(k) for k, (_, _, secret) in config.SETTINGS.items() if not secret and k not in NO_FOLDER and isinstance(config.current(k), (str, list))}
+    names = {k: ["Recipes/Old"] if isinstance(v, list) else "Recipes/Old" for k, v in can.items()} | {"offsite_bucket": "old-Recipes", "smtp_from": "Recipes <nas@home.example>"}
+    r = nas.api.put("/api/settings", json=names)
+    assert r.status_code == 200 and {k: r.json()["values"][k] for k in can} == names, r.text
+    nas.file("Recipes/Old/Kim/letter.txt")
+    _lock("Recipes")
+    told = _settings(boss)
+    assert {k: told[k] for k in can} == {**{k: [] for k in can}, "about": "", "inbox_folder": "Inbox", "music_folder": "Music", "recordings_folder": "Audio/Recordings", "homes_folder": "Users",
+                                         "mail_folder": "INBOX", "mail_move_to": "OneNAS", "offsite_path": "onenas", "offsite_bucket": "", "smtp_from": ""}
+    assert boss.put("/api/settings", json=_page(told)).status_code == 200            # the last five are the owner's alone, and the page sends them too
+    assert _settings(nas.api) == r.json()["values"]
+    r = boss.put("/api/settings", json={"homes_folder": "People"})                   # where the private folders are isn't said either when they can't be elsewhere
+    assert r.status_code == 409 and "Kim has files" in r.text and "Recipes" not in r.text
+
+
+# ---------------------------------------------------------------- the other pages that leave out what names a locked folder
+def test_an_admins_settings_file_leaves_out_what_names_a_locked_folder_and_empties_nothing(nas, boss):
+    """Only the owner can load one. What isn't told in it stays as it is then: a text that was emptied, or a list that was cut, would take its place."""
+    nas.api.put("/api/settings", json={**THE_OWNERS, "exclude_patterns": "docker, Recipes, @eaDir, Recipes", "transcribe_url": "audio.home.example"})
+    for name, pattern in (("Bills", "invoice"), ("Grandma", "Recipes")):
+        assert nas.api.post("/api/rules", json={"name": name, "field": "text", "match_type": "contains", "pattern": pattern, "add_tags": ["x"]}).status_code == 200
+    for name, params in (("Roof", {"q": "roof"}), ("Pies", {"q": "pie", "folder": "Recipes/2024"})):
+        assert nas.api.post("/api/saved", json={"name": name, "params": params}).status_code == 200
+    owners, look = _settings(nas.api), {"onenas.theme": "dark"}
+    _lock("Recipes", "Audio", "Text", "Settings", "Rules", "Dark", time.strftime("%Y"))
+    f = boss.post("/api/config-backup/export", json={"browser": look}).json()
+    assert "Recipes" not in str(f)
+    assert f["format"] == "onenas-settings" and f["made"] and f["browser"] == look
+    assert f["settings"] == {"vision_mode": "off", "transcribe_scope": "audio+video", "trash_days": 14, "mail_from": ["bills@power.example", "Jones, Ann"], "exclude_folders": ["Backups/Old", "Shared/Raw"],
+                             "files_offsite": ["Shared", "Photos/Trips"], "movie_folders": ["Films", "Smith, John"], "exclude_patterns": ["docker", "@eaDir"],
+                             "transcribe_url": "https://audio.home.example"}
+    assert [r["name"] for r in f["rules"]] == ["Bills"] and [(x["name"], x["params"]) for x in f["saved_searches"]] == [("Roof", {"q": "roof"})]
+    load = lambda file: nas.api.post("/api/config-backup/restore", json={"file": file, "password": OWN}).status_code
+    assert nas.api.post("/api/config-backup/preview", json={"file": f}).json()["settings"]["change"] == []
+    assert load(f) == 200 and _settings(nas.api) == owners
+    nas.api.put("/api/settings", json={"exclude_folders": ["Recipes/tmp", "New"], "files_offsite": ["Other"], "trash_days": 5})
+    assert load(f) == 200 and _settings(nas.api) == {**owners, "exclude_folders": ["Recipes/tmp", "Backups/Old", "Shared/Raw"], "files_offsite": ["Shared", "Photos/Trips"]}
+    mine = nas.api.post("/api/config-backup/export", json={}).json()                    # the owner's own is taken at its word
+    nas.api.put("/api/settings", json={"files_offsite": ["Shared", "Recipes"]})
+    assert load(mine) == 200 and _settings(nas.api)["files_offsite"] == ["Shared", "Photos/Trips"]
+
+
+def test_an_admins_settings_file_says_no_more_than_the_page(nas, boss):
+    """Some settings are in force up to a length, and kept as they were typed. What's behind that isn't on the page, and could name a folder in the file."""
+    from onenas import config
+    nas.api.put("/api/settings", json={"about": "Bills. " * 100 + "Recipes", "files_offsite": [*(f"F{n}" for n in range(50)), "Recipes"], "exclude_patterns": "docker, @eaDir", "trash_days": 14})
+    _lock("Recipes")
+    f, told = boss.post("/api/config-backup/export", json={}).json(), _settings(boss)
+    assert set(f["settings"]) == {"about", "files_offsite", "exclude_patterns", "trash_days"} and len(told["about"]) == 600
+    assert {k: config.SETTINGS[k][1](v) for k, v in f["settings"].items()} == {k: told[k] for k in f["settings"]} and "Recipes" not in str(f)
+
+
+def test_an_admin_is_shown_the_automations_that_say_nothing_of_a_locked_folder(nas, boss):
+    for name, match in (("Bills", {"field": "text", "match_type": "contains", "pattern": "invoice"}), ("Pies", {"folder": "Recipes"}), ("Cakes", {"field": "name", "pattern": "recipes"})):
+        assert nas.api.post("/api/automations", json={"name": name, "match": match, "actions": {"add_tags": ["x"]}}).status_code == 200
+    _lock("Recipes", "Text", "Contains", "Pattern")
+    assert [a["name"] for a in boss.get("/api/automations").json()] == ["Bills"]
+
+
+def test_an_admin_is_told_what_a_scan_couldnt_read_but_not_of_a_locked_folder_or_drive(nas, boss):
+    import json
+
+    from onenas import db
+    nas.file("Media/usb/passport.txt")
+    with db.connect() as c:
+        db.set_state(c, "scan_unread", json.dumps({"n": 6, "some": {p: "Input/output error" for p in ("", "Copies/Recipes", "Recipes/Old", "Shared/Broken")}}))
+        db.set_state(c, "locked_roads", json.dumps(["Media/usb"]))           # another way to a drive that's locked
+    _lock("Recipes", "Scan", "Drives", "Input", "Main", "Files")
+    told = lambda who: [e["path"] for e in who.get("/api/stats").json()["errors"]]
+    assert told(boss) == ["The main folder", "Shared/Broken", "2 more folders or files"]
+    assert told(nas.api) == ["The main folder", "Copies/Recipes", "Shared/Broken", "2 more folders or files", "Media/usb"]
+
+
+def test_an_admin_is_told_how_the_copy_off_site_went(nas, boss):
+    import json
+
+    from onenas import db
+    nas.api.put("/api/settings", json={"files_offsite": ["Shared", "Recipes"]})
+    went = {"state": "done", "message": "Copied 1 folder", "at": "2026-12-26T03:00:00+00:00", "folders": ["Shared"]}
+    ended = [{"folder": f, "night": "current", "to": f"_restored/2026-12-26/{f}", "at": "2026-12-26T03:00:00+00:00", "ok": True} for f in ("Shared", "Recipes")]
+    with db.connect() as c:
+        db.set_state(c, "files_offsite_status", json.dumps(went))
+        db.set_state(c, "files_offsite_put_backs", json.dumps({"going": [], "last": ended[0], "ended": ended}))
+    _lock("Recipes", "Done", "Current", "Missing", "Status")
+    told = boss.get("/api/offsite/files").json()
+    assert told["status"] == {**went, "restored": ended[0]} and told["put_back"] == ended[:1]
+    assert told["folders"] == told["missing"] == ["Shared"]
+    for status, back, restored in ((went, ended[::-1], {"restored": ended[0]}), (went, ended[1:], {}), (None, ended[1:], None)):        # Recipes last, or alone
+        with db.connect() as c:
+            db.set_state(c, "files_offsite_status", json.dumps(status))
+            db.set_state(c, "files_offsite_put_backs", json.dumps({"going": [], "last": back[0], "ended": back}))
+        told = boss.get("/api/offsite/files").json()
+        assert told["status"] == (None if restored is None else {**went, **restored}) and told["put_back"] == [b for b in back if b["folder"] == "Shared"]
+        assert nas.api.get("/api/offsite/files").json()["status"]["restored"] == back[0]
+
+
+def test_the_top_of_the_diagnostics_is_the_same_whether_something_is_locked_or_not(nas, boss):
+    """It says that locked folders aren't named in it. An Admin's had that line for as long as there were none."""
+    top = lambda who: [line.split(", ")[0] for line in who.get("/api/diagnostics").text.split("\n")[:2]]
+    as_it_was = top(boss)
+    _lock("Recipes", "OneNAS", "Keys")
+    assert top(boss) == as_it_was == top(nas.api) and as_it_was[1].startswith("No file contents")
 
 
 # ---------------------------------------------------------------- two-step sign-in

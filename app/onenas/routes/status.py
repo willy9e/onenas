@@ -217,7 +217,7 @@ def stats(request: Request):
         errors = c.execute(f"{only}SELECT path, error FROM items WHERE status='error'{sensitive.sql()} "
                            "ORDER BY updated_at DESC LIMIT 20", sp).fetchall()
         if accounts.runs_it():          # and the folders the last scan couldn't list: their names aren't for everybody, nor what's locked since
-            errors = locked.unsaid(c, locked.named(c, request, scanner.not_read(c))) + errors
+            errors = locked.named(c, request, scanner.not_read(c)) + errors
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}
         dues = c.execute(only + """SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
                                    count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,

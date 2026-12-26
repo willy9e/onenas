@@ -169,9 +169,9 @@ def _need_password(request, pw):
 @router.post("/api/config-backup/export")
 def export(request: Request, body: dict = Body(default={})):
     """The file itself. Including passwords and keys needs the OneNAS password and a passphrase."""
+    from . import accounts, locked, setup
     phrase = body.get("passphrase") or None
     if phrase is not None:
-        from . import accounts
         if not accounts.is_owner():
             raise HTTPException(403, "Only the owner can have the passwords and keys in the file")
         if not isinstance(phrase, str) or len(phrase) < 8:
@@ -184,8 +184,14 @@ def export(request: Request, body: dict = Body(default={})):
             raise HTTPException(400, "That passphrase has half a character in it (an emoji cut in two, say). Type it again.")
         _need_password(request, body.get("password"))
     with db.connect() as c:
-        from . import locked
-        out = locked.unsaid(c, build(c, phrase, body.get("browser")))
+        out = build(c, phrase, body.get("browser"))
+        if not accounts.is_owner():
+            # An Admin's has the settings as they were typed, or else as the page tells them. A text they aren't told isn't in it at all, and
+            # a list has the rest: "made_by" says so in every one of them, whether anything is locked or not (_settings)
+            setup._reload(c)
+            told, said, shut = setup.effective(), setup.instead(c), locked.folders(c)
+            out = {**locked.unsaid(c, out, shut), "made_by": "admin", "settings": {
+                k: v if locked.unsaid(c, v, shut) == v else said.get(k, told[k]) for k, v in out["settings"].items() if not isinstance(said.get(k), str)}}
     activity.log("settings", "Downloaded a settings file" + (" with passwords and keys" if phrase else ""), request)
     name = f"onenas-settings-{datetime.now().strftime('%Y-%m-%d')}.json"
     return Response(json.dumps(out, indent=1, default=str), media_type="application/json",
@@ -302,9 +308,24 @@ def _clean_settings(raw, allow_secret=False):
     return out, skipped
 
 
+def _settings(conn, f):
+    """The file's settings that can be loaded, and the names of the others. An Admin's file has lists without what names a locked folder,
+    and nothing in it says which (export): that stays in them here. Else it wouldn't go off-site any more, say, and nobody would know."""
+    from . import setup
+    out, skipped = _clean_settings(f.get("settings"))
+    if f.get("made_by") == "admin":
+        setup._reload(conn)
+        said, here = setup.instead(conn, admin=True), {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
+        for k, v in out.items():
+            if isinstance(said.get(k), list):
+                v = setup._with_unsaid(k, v, said[k])
+            out[k] = here[k] if k in here and config.SETTINGS[k][1](v) == config.current(k) else v          # no change, however it was typed
+    return out, skipped
+
+
 def plan(conn, f, secret=None, replace=False):
     """What importing would change, section by section."""
-    settings, skipped = _clean_settings(f.get("settings"))
+    settings, skipped = _settings(conn, f)
     if secret:
         s2, _ = _clean_settings(secret, allow_secret=True)
         settings.update(s2)
@@ -367,7 +388,7 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
     from . import accounts, setup
     done = {}
     if "settings" in parts:
-        settings, _ = _clean_settings(f.get("settings"))
+        settings, _ = _settings(conn, f)
         if secret:
             s2, _ = _clean_settings(secret, allow_secret=True)
             settings.update(s2)

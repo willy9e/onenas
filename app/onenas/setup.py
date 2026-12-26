@@ -209,16 +209,32 @@ def effective():
     return out
 
 
+# The settings that are a text and in which somebody names a folder, with what an Admin is told when it's a locked one: nothing of "About your
+# files", and of a folder the usual one. That's the same on every NAS, so it's told as well when the locked folder is called that. The last five
+# are about a mailbox and the place off-site, where people use the same names. All other texts are a choice, a model, an address or a login
+USUAL = {"about": "", "inbox_folder": "Inbox", "music_folder": "Music", "recordings_folder": "Audio/Recordings", "homes_folder": "Users",
+         "mail_folder": "INBOX", "mail_move_to": "OneNAS", "offsite_path": "onenas", "offsite_bucket": "", "smtp_from": ""}
+
+
+def instead(conn, admin=False):
+    """What an Admin is told in place of the settings that name a locked folder (locked.unsaid), by their keys: a list without it, and
+    of a text the usual one. The others are told as they are: "scans" and "audio" are choices, whatever a folder is called here."""
+    from . import locked
+    can = {k: v for k, v in effective().items() if (k in USUAL and v != USUAL[k]) or (isinstance(v, list) and k != "notify_events")}
+    return {k: v if isinstance(v, list) else USUAL[k] for k, v in locked.unsaid(conn, can, admin=admin).items() if v != can[k]}
+
+
 @router.get("/api/settings")
 def get_settings():
     from . import locked
     with db.connect() as c:
         _reload(c)
-        values, tops = locked.unsaid(c, [effective(), {"list": scanner.list_folders(depth=1, limit=200)}])
+        values = {**effective(), **instead(c)}
+        tops = locked.unsaid(c, scanner.list_folders(depth=1, limit=200))
     return {
         "values": values, "setup_done": config.SETUP_DONE, "has_password": bool(config.AUTH["hash"]),
         "version": __version__, "data_root": config.DATA_ROOT, "embed_dim": config.EMBED_DIM,
-        "doc_types": config.DOC_TYPES, "top_folders": tops["list"],
+        "doc_types": config.DOC_TYPES, "top_folders": tops,
     }
 
 
@@ -292,14 +308,17 @@ def _on_line(conn, key, line):
     return apart(one)
 
 
-def _with_unsaid(conn, key, value):
-    """A list as an Admin saves it, with what of it they weren't shown (locked.unsaid): it goes on being there."""
-    from . import locked
-    now = config.current(key)
-    if not isinstance(now, list) or not (kept := [x for x in now if x not in locked.unsaid(conn, now)]):
-        return value
+def _as_told(key, new, told):
+    """Whether a setting comes back as an Admin was told it. The page has one line for some lists, commas and all."""
+    return new == told or isinstance(told, list) and new == config.SETTINGS[key][1](", ".join(told))
+
+
+def _with_unsaid(key, value, said):
+    """A list as an Admin saves it, with what of it they weren't told (instead): it goes on being there, and where it was."""
     new = config.SETTINGS[key][1](value)
-    return [*(x for x in kept if x not in new), *new]
+    for at, x in [(at, x) for at, x in enumerate(config.current(key)) if x not in said and x not in new]:
+        new.insert(at, x)
+    return new
 
 
 @router.put("/api/settings")
@@ -308,7 +327,12 @@ def put_settings(request: Request, body: dict = Body(...)):
     # Every field is checked before any is saved, and then they're saved together. A page sends its
     # fields in one request, and when one of them was refused the ones before it were saved already
     # (and in force) while the page showed an error, and the ones after it weren't.
-    changes = []
+    changes, said, told = [], {}, {}
+    if not accounts.is_owner():
+        with db.connect() as c:
+            _reload(c)                    # by what is saved now
+            said = instead(c)
+            told = {**effective(), **said}
     for key, value in body.items():
         if key not in config.SETTINGS:
             raise HTTPException(400, f"unknown setting {key}")
@@ -321,26 +345,29 @@ def put_settings(request: Request, body: dict = Body(...)):
             new = conv(value)
         except (TypeError, ValueError):
             raise HTTPException(400, f"bad value for {key}")
+        if key in told and not secret and _as_told(key, new, told[key]):
+            continue                      # a page sends all of its fields: this is no change, and what the owner wrote there may not have been on it
         if cant_be(key, new):
             raise HTTPException(400, "%s isn't one OneNAS can use. It should look like %s" % ADDRESSES[key])
         if key == "homes_folder":
             if (there := accounts.spelled(new)) != new:
                 value = there                   # the disk takes USERS for Users, and that's what the folder is called
             if name := accounts.left_open(there):
-                raise HTTPException(409, f"{name} has files in {config.HOMES_FOLDER}, and the other accounts could open them there. "
-                                         f"Give {config.HOMES_FOLDER} its new name or place in Browse instead: everything in it goes along and stays private.")
+                homes = said.get(key, config.HOMES_FOLDER)
+                raise HTTPException(409, f"{name} has files in {homes}, and the other accounts could open them there. "
+                                         f"Give {homes} its new name or place in Browse instead: everything in it goes along and stays private.")
         if key in OWNER_KEYS and not accounts.is_owner():
             if secret or new != config.current(key):
                 raise HTTPException(403, "Only the owner can change the email accounts OneNAS uses, and where off-site copies go")
             continue                      # a page sends all of its fields
         changes.append((key, value))
     with db.connect() as c:
-        changes = [(key, _with_unsaid(c, key, value)) for key, value in changes]
         lines = [n for n, (key, value) in enumerate(changes) if key in FOLDER_LINES and isinstance(value, str) and "," in value]
         if lines:
             _reload(c)                    # by what is saved now
             for n in lines:
                 changes[n] = (changes[n][0], _on_line(c, *changes[n]))
+        changes = [(key, _with_unsaid(key, value, said[key]) if isinstance(said.get(key), list) else value) for key, value in changes]
         with c.transaction():
             for key, value in changes:
                 if key == "homes_folder":

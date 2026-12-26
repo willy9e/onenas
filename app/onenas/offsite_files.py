@@ -943,7 +943,9 @@ def get_files():
         st, putting, put_back = _shown(c)
         kept = _kept(c)
         shut = locked.folders(c)
-    there = folders()
+    there, told = folders(), locked.unsaid(None, put_back, shut)
+    if st and "restored" in st and told != put_back:         # it's the first of them, for an Admin too: not a row whose folder was emptied
+        st = {**st, "restored": told[0]} if told else ({k: v for k, v in st.items() if k != "restored"} if "state" in st else None)
     return locked.unsaid(None, {"configured": configured(), "destination_ready": offsite.configured(), "folders": config.FILES_OFFSITE,
             "missing": [f for f in config.FILES_OFFSITE if f not in there], "days": config.FILES_OFFSITE_DAYS,
             "status": st, "putting_back": putting, "put_back": put_back, "other_disk": kept}, shut)
