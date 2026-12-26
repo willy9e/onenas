@@ -233,17 +233,26 @@ def _moved(folder: str, top: str) -> bool:
     return False
 
 
+def _newer_there(rel: str, here: float) -> bool:
+    """Whether the copy of a file is a newer one than the one here, or may be: the storage doesn't say when it was saved."""
+    try:
+        return (_saved(f"files:current/{rel}") or 0) > here + 2
+    except (RuntimeError, offsite.Slow):
+        return True
+
+
 def restore_check(fs: list[str]) -> dict:
     """Read a few files back from there and compare them with the ones here. Not a link: rclone doesn't follow those. Nor one in
     a folder that's the NAS's own: those aren't copied (_own). Nor one whose name rclone writes its own way (OWN_WAY): under the name
     it has here there's none. Nor a file that was saved again, renamed or put here since the copy began, itself or with its folder, or
-    is while it's read back: it differs from its copy, or has none yet, and nothing is wrong with either. Another one is read back in
-    its place, a few times: where every file changes all the time, the storage isn't read all night. "bad" names what differs, and of
-    one in a locked folder only that folder (_told)."""
+    is while it's read back, or one that left a newer one there in its place (_how): it differs from its copy, or has none yet, and
+    nothing is wrong with either. Another one is read back in its place, a few times: where every file changes all the time, the storage
+    isn't read all night. "bad" names what differs, and of one in a locked folder only that folder (_told)."""
     from . import locked, scanner
     root = config.DATA_ROOT
     with db.connect() as c:
         shut = locked.folders(c)
+        leaves = {os.path.join(root, f) for f in fs if "--update" in _how(c, f, _place(f) or "")}
     pool = []
     for f in fs:
         top = os.path.join(root, f)
@@ -276,7 +285,7 @@ def restore_check(fs: list[str]) -> dict:
             same = bool(got) and got[0] == _sha(p)
         except OSError:                      # it went while it was read back
             continue
-        if not same and (_as_it_is(p) != was or (not got and _moved(os.path.dirname(p), top))):
+        if not same and (_as_it_is(p) != was or (top in leaves and _newer_there(rel, was[1] / 1e9) if got else _moved(os.path.dirname(p), top))):
             continue
         checked += 1
         if not same:
@@ -613,17 +622,21 @@ def _kept_says(names: list[str]) -> str:
             "“The old files may go” in the web app (Settings → Backups)")
 
 
-def _how(conn, f: str, place: str) -> str:
+def _how(conn, f: str, place: str) -> list[str]:
     """What rclone is to do: "sync", so that the copy is as the folder is now, without what's gone from it. Not where a volume was that's
     off the list now (storage.former): all of the volume's would go for the little that's in a folder of its name, and it may have
     broken, with its files nowhere else any more. That little is added to them. Nor on a volume that another disk may have taken
     the place of, or for a folder whose copy may be from another NAS (_others): what's there may be all that's left of the old one, and
-    the new one's files are added to it."""
+    the new one's files are added to it. Before that has been looked at, and where it never is, a file that's older here doesn't take the
+    newer one's place there either (--update). That would be gone after the days set, as only a copy that's known to be another one's has
+    its nights kept (prune), and whoever looks the night after finds the two alike."""
     from . import storage
     with offsite._connection(conn) as c:
-        other = _others(c)
-        aside = {*storage.former(c), *other["asked"], *other["first"], *other["kept"]}
-    return "copy" if _name(f) not in other["known"] or any(p.split(os.sep)[0] in aside for p in (_name(f), place)) else "sync"
+        other, former = _others(c), storage.former(c)
+    tops = {p.split(os.sep)[0] for p in (_name(f), place)}
+    if _name(f) not in other["known"] or tops & {*former, *other["asked"], *other["first"]}:
+        return ["copy", "--update"]
+    return ["copy"] if tops & {*other["kept"]} else ["sync"]
 
 
 def _hold_came() -> bool:
@@ -647,7 +660,7 @@ def _copied(conn, f: str, today: str) -> bool | None:
         if _held(conn):
             return None
         try:
-            how, linked = _how(conn, f, place), _linked(f)
+            (how, *more), linked = _how(conn, f, place), _linked(f)
             # An app's data in @appdata can be chosen by itself: its copy is in this one's, in a place that this one leaves out
             others_in_it = bool(linked) or any(_is_own(n, _at_top(conn, place)) for n in _inside(f))
             # A hold that comes while it's copied ends the copying: a big folder takes hours, in which good copies would go on being
@@ -661,7 +674,7 @@ def _copied(conn, f: str, today: str) -> bool | None:
                                  *[a for p in (*linked, *_own(conn, place)) for a in ("--exclude", p)],
                                  # What an older OneNAS sent there of the NAS's own goes like anything that's gone from the folder: kept
                                  # for the days set. Not where another chosen folder's copy is in what's left out, which would go with it.
-                                 *(["--delete-excluded"] if how == "sync" and not others_in_it else []), "--retries", "1"], timeout=24 * 3600)
+                                 *(["--delete-excluded"] if how == "sync" and not others_in_it else []), *more, "--retries", "1"], timeout=24 * 3600)
             return True
         except offsite.Stopped:              # for a hold, which the top of the loop finds and says; if it's lifted again by then, once more
             continue

@@ -24,8 +24,9 @@ DUMP = "onenas-2026-12-20_0300.dump"
 class Rclone:
     """Stands in for rclone (offsite._rclone), with a folder for the storage. It does what the copies ask of it, by the rules
     in rclone's manual: a pattern counts at any depth, and only at the top of what's copied when it starts with a slash; what
-    a pattern leaves out stays there as it is; links aren't followed; a file that's replaced or gone moves to --backup-dir; and
-    after an error it begins again, --retries times in all (three, unless OneNAS asks for something else)."""
+    a pattern leaves out stays there as it is; links aren't followed; a file that's replaced or gone moves to --backup-dir; with
+    --update one that's newer there stays; and after an error it begins again, --retries times in all (three, unless OneNAS asks for
+    something else)."""
 
     def __init__(self, top):
         self.top, self.asked, self.real, self.meanwhile = str(top), [], None, lambda args: None
@@ -61,6 +62,8 @@ class Rclone:
                 opts[a] = rest.pop(0)
             elif a == "--format=sp":             # how big each is, too: a folder is as big as nothing
                 opts["sizes"] = True
+            elif a == "--update":
+                opts[a] = True
             elif not a.startswith("--"):
                 plain.append(a)
         return getattr(self, f"_{what}")(plain, opts) or ""
@@ -83,6 +86,8 @@ class Rclone:
         here = {os.path.relpath(os.path.join(d, n), src) for d, _, names in os.walk(src) for n in names if not os.path.islink(os.path.join(d, n))}
         wanted = lambda rel: not any(r.search(rel) for r in opts["--exclude"])
         read = lambda p: open(p, "rb").read()
+        if "--update" in opts:
+            here -= {rel for rel in here if os.path.isfile(os.path.join(dst, rel)) and os.path.getmtime(os.path.join(dst, rel)) > os.path.getmtime(os.path.join(src, rel)) + 1}
         for rel in filter(wanted, self.has(plain[1])):
             if read(os.path.join(src, rel)) != read(os.path.join(dst, rel)) if rel in here else clears:
                 os.makedirs(os.path.dirname(os.path.join(old, rel)), exist_ok=True)

@@ -356,6 +356,82 @@ def test_that_first_look_is_made_later_when_the_storage_doesnt_answer(cl, there,
     assert went and page["other_disk"] == ["X15Disk"] and _of_the_disk(there) == sorted([*old, "New/a.txt"])
 
 
+# ---------------------------------------------------------------- a copy that nobody has looked at yet
+def _an_older_backup(monkeypatch, there, days=30):
+    """X15Disk's files as they were 40 days ago, but for one that was written since then. (And a month on, nothing is left of a night.)"""
+    from onenas import config
+    for i in range(20):
+        _saved(f"X15Disk/Letters/{i:02}.odt", OLD, 40)
+    _saved("X15Disk/Letters/20.odt", OLD + " and what I wrote yesterday", 1)
+    monkeypatch.setattr(config, "FILES_OFFSITE_DAYS", 0)
+
+
+def _is(there, i):
+    return open(there.path(f"files:current/X15Disk/Letters/{i:02}.odt")).read()
+
+
+@pytest.mark.parametrize("why", ["the storage failed at its lists", "it failed at one file", "OneNAS hasn't started with the list yet"])
+def test_an_older_file_doesnt_take_a_newer_ones_place_before_its_been_looked_at(cl, there, monkeypatch, tmp_path, why):
+    """The night that the new disk was there, the storage failed for a moment when it was looked at. The copying went on, and had put the
+    older ones there by the next night: then the two were alike, nobody was asked anything, and the newer ones were gone after the days
+    set. So it was where the disk waits to be looked at because Docker refuses another volume on the list, for as long as it does."""
+    _nas_with_volumes(monkeypatch, tmp_path)
+    for i in range(300):
+        _saved(f"X15Disk/Letters/{i:02}.odt", NEW, 3)
+    _choose(cl, "X15Disk")
+    assert _night(cl)[0]
+    waits = why.startswith("OneNAS")
+    _goes_to(cl, tmp_path, "/volume3", started=not waits)
+    _an_older_backup(monkeypatch, there)
+
+    def cant(args):
+        if args[0] == ("lsf" if "lists" in why else "lsjson") and args[-1].startswith("files:current/X15Disk/") and not waits:
+            raise RuntimeError("error listing: unexpected EOF")
+    there.meanwhile = cant
+    for _ in range(2):
+        went, page = _night(cl)
+        assert went and page["other_disk"] == [] and page["status"]["check"]["ok"], page["status"]
+        assert [_is(there, i) for i in range(20)] == [NEW] * 20 and _is(there, 20) == OLD + " and what I wrote yesterday"
+    there.meanwhile = lambda args: None
+    if waits:
+        _goes_to(cl, tmp_path, "/volume3")
+    went, page = _night(cl)
+    assert went and page["other_disk"] == ["X15Disk"]
+    # from then on what's here is copied, and the newer ones stay among the earlier versions until the owner says that they may go
+    assert _is(there, 0) == OLD and len([p for p in there.has("files:versions") if p.endswith(".odt")]) >= 20
+
+
+def test_an_older_backup_in_the_folder_of_a_volume_thats_off_the_list(cl, there, monkeypatch, tmp_path):
+    """The disk broke and was taken off the list, and its files came back from an older backup, into a folder of its name on the main one.
+    Nobody looks at that: its copy stays as it is, and what comes into the folder is added. But the older ones took the newer ones' place."""
+    from onenas import db, offsite_files
+    _nas_with_volumes(monkeypatch, tmp_path)
+    for i in range(300):
+        _saved(f"X15Disk/Letters/{i:02}.odt", NEW, 3)
+    _choose(cl, "X15Disk")
+    assert _night(cl)[0]
+    old = _of_the_disk(there)
+    with db.connect() as c:
+        db.set_state(c, "drives", "[]")
+        db.set_state(c, "drives_former", '["X15Disk"]')
+    _an_older_backup(monkeypatch, there)
+    _file("X15Disk/Letters/new.txt", "new")
+    # (one of those is read back first: it isn't what's there, and nothing is wrong with that)
+    first = "/Letters/00.odt"
+    monkeypatch.setattr("random.shuffle", lambda some: some.sort(key=lambda p: not p[0].endswith(first)))
+    for _ in range(3):
+        went, page = _night(cl)
+        assert went and page["other_disk"] == [] and page["status"]["check"] == {"ok": True, "checked": 3, "bad": []}, page["status"]
+        assert [_is(there, i) for i in range(20)] == [NEW] * 20 and _is(there, 20) == OLD + " and what I wrote yesterday"
+        assert _of_the_disk(there) == sorted([*old, "Letters/new.txt"])
+    # but one that was spoiled there is told, as ever
+    first, spoiled = "/Letters/20.odt", there.path("files:current/X15Disk/Letters/20.odt")
+    with open(spoiled, "r+") as f:
+        f.write("X")
+    os.utime(spoiled, (0, os.stat(f"{NAS}/X15Disk/Letters/20.odt").st_mtime))
+    assert offsite_files.restore_check(["X15Disk"])["bad"] == ["X15Disk/Letters/20.odt"]
+
+
 # ---------------------------------------------------------------- a stick that has no number of its own
 def _stick(monkeypatch, tmp_path, device="8:17", uuid=None, label=None, serial=None, size=4_000, number=None, fstype="exfat", source="/dev/sdb1"):
     """The stick at X15Disk's place: which device it is, and what the NAS says of it. number: the kernel's for its filesystem; the
