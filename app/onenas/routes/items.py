@@ -39,7 +39,10 @@ def item(item_id: int):
             f"SELECT id, to_path FROM suggestions WHERE item_id=%s AND status='pending'{sc}",
             (item_id, *sp)).fetchone()
         _live_pairs(c, [row])
-        row["versions"] = c.execute("SELECT count(*) AS n FROM file_versions WHERE item_id = %s", (item_id,)).fetchone()["n"]
+        # The file as it is now counts as one, also when that one isn't kept (not yet, or it isn't a document: the binder's
+        # page). The web app lists them from two on.
+        row["versions"] = c.execute("SELECT count(*) + (count(*) > 0 AND NOT coalesce(bool_or(hash = %s), false))::int AS n "
+                                    "FROM file_versions WHERE item_id = %s", (row["hash"], item_id)).fetchone()["n"]
         row["shipping"] = shipping.shown((row["meta"] or {}).pop("shipping", None))
         if row["shipping"]:
             row["shipping"]["direction"] = shipping.direction(row["shipping"], shipping.mine(prefs.effective(c)))

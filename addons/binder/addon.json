@@ -7,7 +7,7 @@
   "description": "Write down who to call, where things are kept, which accounts exist and where their sign-ins are kept (never the passwords themselves), insurance and wishes, and link the key documents: the will, policies, deeds, titles. It pulls in your family's records from Family & pets and what you own from Household, if you have them. Print it, or save it into an \u201cEmergency binder\u201d folder with copies of the documents, ready to share with someone you trust through a share link.",
   "files": {
     "addon_binder/__init__.py": "10e73b12877c02cc49ece41e06b36be41a2ea75e2fa65285e8ceb4aa228864be",
-    "addon_binder/binder.py": "9f4a654e2cb6e9caf9350af5854b4d699838d32cb26f12e40c47106af4fdf577",
+    "addon_binder/binder.py": "97f4e1feed4c1de50b7ce1966b9437872accbc1f9a6ff4561a95aab8ec59ddd4",
     "addon_binder/schema.sql": "b693e5c99a1d9b20f0117484a59a306630b52f2e3ded67011849e07977316a36",
     "web.js": "ce59c52d509028c4ffc406b688f056184c31e16b4510680a510cc8acbf0678f5"
   }

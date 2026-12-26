@@ -418,15 +418,20 @@ def _save(request: Request) -> dict[str, Any]:
         finally:
             db.set_state(c, "binder_copies", json.dumps(mine))          # also when a copy couldn't be written: the ones before it were
         tmp, page = os.path.join(top, f".{FOLDER}.html.tmp"), os.path.join(top, f"{FOLDER}.html")
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(render(d, docs))
-        organize.match_owner(tmp, page if os.path.exists(page) else top)        # it stays whose it was
-        # The page as the last save wrote it is only replaced. (Which that was isn't known of one from before this was
-        # noted. It's kept, once, and nothing said of it.)
         wrote, kept = _wrote_page(c), ""
-        if os.path.lexists(page) and not (wrote and _its_own(page, wrote)):
-            kept = _keep_page(c, f"{FOLDER}/{FOLDER}.html")
-        os.replace(tmp, page)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(render(d, docs))
+            organize.match_owner(tmp, page if os.path.exists(page) else top)        # it stays whose it was
+            # The page as the last save wrote it is only replaced. (Which that was isn't known of one from before this was
+            # noted. It's kept, once, and nothing said of it.)
+            if os.path.lexists(page) and not (wrote and _its_own(page, wrote)):
+                kept = _keep_page(c, f"{FOLDER}/{FOLDER}.html")
+            os.replace(tmp, page)
+        except BaseException:
+            with contextlib.suppress(OSError):      # as with a copy: the folder gets shared, and nobody would see it there
+                os.unlink(tmp)
+            raise
         st = os.lstat(page)
         db.set_state(c, "binder_page", json.dumps([0, st.st_size, st.st_mtime]))
         db.set_state(c, "scan_requested", "1")

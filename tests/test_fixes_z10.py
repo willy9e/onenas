@@ -324,6 +324,9 @@ def test_what_somebody_wrote_into_the_binders_page_is_kept(bd):
     assert b"MY OWN NOTE" not in _read(PAGE) and _rows("SELECT id FROM items WHERE path = %s", PAGE) == [{"id": item}]
     kept = _ok(bd.get(f"/api/items/{item}/versions"))
     assert len(kept) == 1 and bd.get(f"/api/items/{item}/versions/{kept[0]['id']}/file").content == note
+    with db.connect() as c:                         # which read the page anew
+        scanner.scan(c)
+    assert _ok(bd.get(f"/api/items/{item}"))["versions"] == 2       # that one and the page as it is: from two on the web app lists them
     # nobody has changed it since: it's only replaced
     for _ in range(3):
         assert "changed_page" not in _ok(bd.post("/api/binder/save"))
@@ -347,6 +350,24 @@ def test_a_changed_page_in_a_locked_folder_stays_beside_the_new_one(bd):
     said = _ok(bd.post("/api/binder/save"))["changed_page"]
     beside = [f for f in _tree(BINDER) if f != f"{BINDER}.html"]
     assert len(beside) == 1 and said == f"is beside it, as {beside[0]}" and _read(f"{BINDER}/{beside[0]}") == note and b"MY OWN NOTE" not in _read(PAGE)
+
+
+def test_a_changed_page_that_cant_be_kept_isnt_written_over(bd, monkeypatch):
+    """Not in the versions, not in the Trash and not beside it (the disk is full): then it stays, and nothing half done with it."""
+    from fastapi.testclient import TestClient
+    from onenas import api, organize
+    _entry(bd, "places", "The safe")
+    _saved(bd)
+    note = _by_hand()
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(organize, "trash", full)
+    monkeypatch.setattr(organize, "place", full)
+    quiet = TestClient(api.app, raise_server_exceptions=False)
+    quiet.cookies.update(bd.cookies)
+    assert quiet.post("/api/binder/save").status_code == 500
+    assert _read(PAGE) == note and sorted(os.listdir(_full(BINDER))) == ["Documents", f"{BINDER}.html"]
 
 
 def test_a_page_from_before_this_was_noted_is_kept_once_without_a_word(bd):

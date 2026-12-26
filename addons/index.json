@@ -15,7 +15,7 @@
       "icon": "shield",
       "summary": "What someone would need if something happened to you: who to call, where things are, and the key documents.",
       "description": "Write down who to call, where things are kept, which accounts exist and where their sign-ins are kept (never the passwords themselves), insurance and wishes, and link the key documents: the will, policies, deeds, titles. It pulls in your family's records from Family & pets and what you own from Household, if you have them. Print it, or save it into an \u201cEmergency binder\u201d folder with copies of the documents, ready to share with someone you trust through a share link.",
-      "sha256": "fd163e2bc45ae7ec1288f6b892c411ad4dd744d987cea0229124bf7b5cb8badc"
+      "sha256": "c852de52997636fa1a9fa45cdf1a687ea6c2781a76f4aa4b737ff3238c0feb8b"
     },
     {
       "id": "business",
