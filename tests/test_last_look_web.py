@@ -35,3 +35,16 @@ def test_whatever_onenas_would_forget_is_asked_about_as_onenas_comes():
         "a property that isn't in the settings file": re.search(r'properties\.here \? "(.+?)" : ""', _part(sec, "  cfgLoad: () => ", "askPassword"))[1],
     }
     assert [what for what, q in questions.items() if not asked.search(q)] == []
+
+
+# ---------------------------------------------------------------- Home
+def test_home_s_greeting_leaves_the_search_button_free_on_the_narrowest_phone():
+    """Since the greeting stands in the top bar, a long day (“Wednesday, September 23”) pushed the squid beside it over the round search
+    button on a phone that's 320 wide: a small one, or one set to show everything larger. Without the squid there's room for both."""
+    with open(os.path.join(ROOT, "app", "onenas", "static", "app.css"), encoding="utf-8") as f:
+        css = f.read()
+    narrow = re.search(r"@media \(max-width:(\d+)px\)\{\.hello \.logo\{display:none\}\}", css)
+    # the bar's edges, the search button, the two on the right, the gaps between; then the squid with its gap, and the longest day
+    needs = 2 * 10 + 36 + (2 * 36 + 8) + 2 * 8 + (34 + 9) + 151
+    assert narrow and int(narrow[1]) + 1 >= needs
+    assert narrow.start() > css.index(".hello .logo{display:block}")          # or the phone's own rule goes over it

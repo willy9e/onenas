@@ -249,6 +249,8 @@ html[data-mode="dark"] .bulkbar button{border-color:rgba(0,0,0,.25)}
   .hide-sm{display:none}
 }
 @media (min-width:821px){.tabbar{display:none}}
+/* the narrowest phones: on a day with a long name the squid beside Home's greeting would lie over the search button */
+@media (max-width:345px){.hello .logo{display:none}}
 
 /* key details, ask, wizard */
 .chip.kind{background:transparent;border:1px solid var(--line);color:var(--ink)}
