@@ -99,7 +99,7 @@ async function viewOne(tab: Tab, id: number) {
     if (tab === "shows") btns.push(`<button class="primary" data-act="libPlay" data-id="${nxt.id}" data-next="1">${icon("play")} ${started ? "Resume" : "Play"} ${esc(code(nxt))}</button>`);
     if (tab === "audiobooks") btns.push(`<button class="primary" data-act="libListen" data-id="${nxt.id}" data-next="1">${icon("play")} ${started || d.seen ? "Carry on" : "Listen"}</button>`, started || d.seen ? `<button data-act="libListen" data-id="${d.files[0].id}" data-at="0">From the start</button>` : "");
     if (tab === "books") btns.push(...d.files.map(f => readable(f.ext) ? `<button class="primary" data-act="libRead" data-id="${f.id}">${icon("book")} ${f.position && !f.done ? `Carry on · ${Math.round(f.position * 100)}%` : "Read"}</button>` : ""));
-    if (tab !== "shows") btns.push(`<a class="btn" href="/api/file/${nxt.id}?download=true">${icon("download")} Download</a>`);
+    if (tab !== "shows" && !/^vts_\d\d_1\.vob$/i.test(nxt.name)) btns.push(`<a class="btn" href="/api/file/${nxt.id}?download=true">${icon("download")} Download</a>`);
     btns.push(`<button data-act="libSeen" data-done="${d.seen >= d.n ? "" : "1"}">${d.seen >= d.n ? "Mark as not finished" : tab === "movies" || tab === "shows" ? "Mark as watched" : "Mark as finished"}</button>`);
     if (tab !== "shows") btns.push(`<button data-act="open" data-id="${nxt.id}">Details</button>`);
   }

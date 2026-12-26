@@ -29,7 +29,7 @@ import requests
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 
-from . import accounts, config, db, formats, sensitive, tasks
+from . import accounts, config, db, dvd, formats, sensitive, tasks
 
 log = logging.getLogger("onenas.library")
 router = APIRouter()
@@ -59,10 +59,12 @@ def _where() -> tuple[str, list[Any]]:
     bk, c = _under("book")
     ab, d = _under("audiobook")
     video, audio = sorted(formats.VIDEO_EXT), sorted(formats.AUDIO_EXT)
-    return (f"""CASE WHEN i.ext = ANY(%s) AND {ab} THEN 'audiobook' WHEN i.ext = '.m4b' THEN 'audiobook'
+    # of a DVD's pieces only the first is listed, for all of them: a movie is its biggest title set, but episodes may each have their own
+    return (f"""CASE WHEN {dvd.IS_PART} AND NOT ({dvd.IS_FIRST} AND {tv} OR {dvd.IS_MAIN}) THEN NULL
+                     WHEN i.ext = ANY(%s) AND {ab} THEN 'audiobook' WHEN i.ext = '.m4b' THEN 'audiobook'
                      WHEN i.ext = ANY(%s) AND {tv} THEN 'episode' WHEN i.ext = ANY(%s) AND {mv} THEN 'movie'
                      WHEN i.ext = ANY(%s) THEN 'book' WHEN i.ext = '.pdf' AND {bk} THEN 'book' END""",
-            [audio, *d, video, *b, video, *a, sorted(BOOK_ANYWHERE), *c])
+            [*b, audio, *d, video, *b, video, *a, sorted(BOOK_ANYWHERE), *c])
 
 
 def is_audiobook(path: str) -> bool:
@@ -105,7 +107,10 @@ def title_year(name: str) -> tuple[str, int | None]:
 
 
 def parse_video(path: str, kind: str) -> dict[str, Any]:
-    stem, parts = os.path.splitext(posixpath.basename(path))[0], path.split("/")[:-1]
+    stem, folder = os.path.splitext(posixpath.basename(path))[0], posixpath.dirname(path)
+    if disc := dvd.PIECE.fullmatch(posixpath.basename(path)):          # the folder says what it is
+        stem, folder = f"Title {disc.group(1)}", dvd.top(folder)
+    parts = folder.split("/") if folder else []
     parent = parts[-1] if parts else ""
     if kind == "movie":
         t, y = title_year(stem)
@@ -265,11 +270,13 @@ def _secs(meta: dict[str, Any]) -> float | None:
 def describe(r: dict[str, Any]) -> dict[str, Any]:
     path, meta = r["path"], r["meta"] or {}
     folder, stem = posixpath.dirname(path), os.path.splitext(r["name"])[0]
+    if dvd.is_part(r["name"]):
+        folder = dvd.top(folder)
     base = posixpath.basename(folder)
     full = lambda *a: os.path.join(config.DATA_ROOT, *a)
     if r["want"] in ("movie", "episode"):
         d = parse_video(path, r["want"])
-        d["duration"] = _secs(meta)
+        d["duration"] = dvd.length(path) or _secs(meta)
         own = nfo(full(folder, stem + ".nfo"))
         if r["want"] == "movie":
             alone = not re.fullmatch(FOLDERS["movie"], base, re.I)
