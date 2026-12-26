@@ -95,3 +95,29 @@ def test_a_folder_thats_locked_inside_another_keeps_its_own_lock(cl):
     assert cl.post("/api/locked/remove", json={"path": "Papers/IDs", "password": TEST_PASSWORD}).json() == {"folders": []}
     _scan()
     assert _listed() == ["Papers/IDs/passport.txt", "Papers/may.txt"]
+
+
+# ---------------------------------------------------------------- accounts
+def test_a_phones_key_ends_where_its_accounts_own_right_does(cl):
+    """An account that may look only, or is kept to some folders, puts files into its own folder and nowhere else, and can't
+    make a key for another. One it had made before, as an editor, went on filling that other folder."""
+    from onenas import api
+    from fastapi.testclient import TestClient
+    os.makedirs(_full("Letters"))
+    ann = _account(cl, "Ann")
+    uid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Ann")
+    keys = {f: ann.post("/api/phone", json={"name": "Ann's phone", "folder": f}).json()["key"] for f in ("Letters", "Users/Ann")}
+    phone = TestClient(api.app)
+    sent = iter(range(100))
+
+    def send(folder):
+        r = phone.post("/api/send", params={"name": f"{next(sent)}.txt"}, content=os.urandom(8), headers={"Authorization": f"Bearer {keys[folder]}"})
+        return r.status_code
+    assert (send("Letters"), send("Users/Ann")) == (200, 200)
+    for less in ({"role": "viewer", "folders": []}, {"role": "editor", "folders": ["Letters"]}, {"role": "viewer", "folders": ["Letters"]}):
+        assert cl.put(f"/api/accounts/{uid}", json=less).status_code == 200
+        was = os.listdir(_full("Letters"))
+        assert (send("Letters"), send("Users/Ann")) == (403, 200) and os.listdir(_full("Letters")) == was, less
+    # and it's good again when the account may put files there again
+    assert cl.put(f"/api/accounts/{uid}", json={"role": "editor", "folders": []}).status_code == 200
+    assert (send("Letters"), send("Users/Ann")) == (200, 200)
