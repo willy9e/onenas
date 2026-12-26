@@ -1,6 +1,6 @@
 import type { Actions } from "./types";
 import { $, $$, ls, tgt } from "./dom";
-import { meRole } from "./router";
+import { runsIt } from "./router";
 
 // The ready-made colors: tameAccent keeps the hue, fixes the lightness for the mode and caps the
 // chroma (OKLCH), so each reads as calm and passes contrast in light and dark. A color someone picks
@@ -139,7 +139,7 @@ export function appearanceHTML(full?: boolean) {
     <h5>Accent color</h5>
     <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
       <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
-    <p class="appear-note">Custom uses the exact color you pick. ${meRole() === "owner" ? '<a href="#/settings/appearance">More in Settings</a>' : '<a href="#/me">More in your account</a>'}</p>
+    <p class="appear-note">Custom uses the exact color you pick. ${runsIt() ? '<a href="#/settings/appearance">More in Settings</a>' : '<a href="#/me">More in your account</a>'}</p>
   </div>`;
 }
 

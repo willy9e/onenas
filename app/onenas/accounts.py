@@ -156,8 +156,54 @@ def _same_home(conn, name: str, but: int | None = None) -> list[str]:
     return [r["name"] for r in conn.execute("SELECT id, name FROM users ORDER BY id").fetchall() if r["id"] != but and key(r["name"]) == key(name)]
 
 
+PROFILE = ("name", "login", "email")            # of the owner, in state as owner_<key>
+
+
+def owner_profile(conn) -> dict[str, str]:
+    """The owner's name, the name to sign in with, and email; "" for each that was never given."""
+    rows = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM state WHERE key = ANY(%s)", ([f"owner_{k}" for k in PROFILE],))}
+    return {k: rows.get(f"owner_{k}") or "" for k in PROFILE}
+
+
+def is_owners(conn, name: str) -> bool:
+    """Whether somebody who signs in with this name is the owner. An account that has it too (out of a restored backup) keeps it:
+    the owner gets in with "owner", and with no name."""
+    login = owner_profile(conn)["login"]
+    return bool(login) and login.lower() == name.lower() and not conn.execute("SELECT 1 FROM users WHERE lower(name) = lower(%s)", (name,)).fetchone()
+
+
+def shown_name(name: Any) -> str:
+    out = " ".join(str(name or "").split())
+    if len(out) > 60:
+        raise HTTPException(400, "Use a name of up to 60 characters")
+    return out
+
+
+def clean_profile(body: dict[str, Any], had: dict[str, str]) -> dict[str, str]:
+    """The owner's details with what's sent of them, checked."""
+    from .reset import EMAIL
+    p = {k: shown_name(body[k]) if k == "name" else str(body[k] or "").strip() if k in body else had[k] for k in PROFILE if k in body or k in had}
+    if not p["name"]:
+        raise HTTPException(400, "Fill in your name")
+    if not NAME_OK.match(p["login"]):
+        raise HTTPException(400, "Use a sign-in name of 1 to 40 letters, numbers, spaces, dots or dashes")
+    if p["email"] and not EMAIL.match(p["email"]):
+        raise HTTPException(400, "That doesn't look like an email address")
+    return p
+
+
+def save_profile(conn, p: dict[str, str]) -> None:
+    if conn.execute("SELECT 1 FROM users WHERE lower(name) = lower(%s)", (p["login"],)).fetchone():
+        raise HTTPException(409, "An account here signs in with that name already. Pick another.")
+    with conn.transaction():
+        for k in PROFILE:
+            db.set_state(conn, f"owner_{k}", p[k])
+
+
 def _home_free(conn, name: str, but: int | None = None) -> None:
-    """Refuse a name whose home folder another account already has."""
+    """Refuse a name whose home folder another account already has, or that the owner signs in with."""
+    if owner_profile(conn)["login"].lower() == name.lower():
+        raise HTTPException(409, "The owner signs in with that name. Pick another.")
     same = _same_home(conn, name, but)
     if any(n.lower() == name.lower() for n in same):
         raise HTTPException(409, "There's already an account with that name")
@@ -762,9 +808,7 @@ def _clean(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[str,
             raise HTTPException(400, "Owner means the NAS's owner when signing in, so an account can't have that name. Pick another.")
         out["name"] = name
     if "display" in body:
-        out["display"] = " ".join(str(body["display"] or "").split())
-        if len(out["display"]) > 60:
-            raise HTTPException(400, "Use a name of up to 60 characters")
+        out["display"] = shown_name(body["display"])
     if "level" in body:
         if body["level"] not in rights.LEVELS:
             raise HTTPException(400, "level is viewer, contributor, editor or admin")
@@ -987,8 +1031,87 @@ def delete_account(uid: int, request: Request):
 # ---------------------------------------------------------------- an account's own page
 @router.get("/api/me")
 def me():
+    """Who is signed in. `role` is one that apps from before there were Admins know; what they may do is in `rights`."""
     u = CURRENT.get()
-    return {"name": u["name"] or "Owner", "role": u["role"], "folders": u["folders"], "owner": u["role"] == "owner", "home": home_of(u)}
+    out = {"role": "editor" if u["role"] == "admin" else u["role"], "folders": u["folders"], "owner": is_owner(), "home": home_of(u),
+           "admin": runs_it(), "level": u["level"], "rights": rights.ordered(u["rights"])}
+    if not is_owner():
+        with db.connect() as c:
+            on = c.execute("SELECT totp_secret <> '' AS y FROM users WHERE id = %s", (u["id"],)).fetchone()
+        return {**out, "name": u["display"] or u["name"], "login": u["name"], "email": "", "needs_profile": False, "twofa": bool(on and on["y"])}
+    with db.connect() as c:
+        p = owner_profile(c)
+    return {**out, **p, "name": p["name"] or "Owner", "needs_profile": not (p["name"] and p["login"]), "twofa": bool(config.AUTH["totp"])}
+
+
+@router.put("/api/me")
+def edit_me(request: Request, body: dict = Body(...)):
+    """One's own details: the owner's name, sign-in name and email; an account's name as it's shown. Nobody is signed out by it."""
+    u = CURRENT.get()
+    with db.connect() as c:
+        if is_owner():
+            save_profile(c, clean_profile(body, owner_profile(c)))
+        elif "login" in body and body["login"] != u["name"] or body.get("email"):
+            raise HTTPException(403, "Only whoever runs OneNAS can change the name you sign in with")       # one's private folder is called by it
+        else:
+            name = shown_name(body.get("name"))
+            c.execute("UPDATE users SET display = %s WHERE id = %s", ("" if name == u["name"] else name, u["id"]))
+            CURRENT.set({**u, "display": "" if name == u["name"] else name})
+    activity.log("security", "Changed their own details", request)
+    return me()
+
+
+def _sessions(conn, uid: int | None, request: Request) -> list[dict[str, Any]]:
+    here = auth._digest(request.cookies.get(auth.COOKIE, ""))
+    return [{"id": r["token_hash"][:16], "created": r["created_at"], "last_seen": r["last_seen"], "ip": r["ip"], "agent": r["agent"], "current": r["token_hash"] == here}
+            for r in conn.execute("SELECT token_hash, created_at, last_seen, ip, agent FROM sessions WHERE user_id IS NOT DISTINCT FROM %s AND expires_at > now() "
+                                  "ORDER BY last_seen DESC", (uid,))]
+
+
+@router.get("/api/me/sessions")
+def my_sessions(request: Request):
+    with db.connect() as c:
+        return _sessions(c, CURRENT.get()["id"], request)
+
+
+@router.post("/api/me/sessions/{sid}/end")
+def end_my_session(sid: str, request: Request):
+    """Sign out one of one's own browsers, or with "others" all but this one."""
+    if sid != "others" and not re.fullmatch("[0-9a-f]{16}", sid):
+        raise HTTPException(400, "bad session")
+    with db.connect() as c:
+        n = sum(r["live"] for r in c.execute("""DELETE FROM sessions WHERE user_id IS NOT DISTINCT FROM %s AND token_hash <> %s AND (%s = 'others' OR left(token_hash, 16) = %s)
+                                                RETURNING expires_at > now() AS live""", (CURRENT.get()["id"], auth._digest(request.cookies.get(auth.COOKIE, "")), sid, sid)))
+        if n:
+            activity.log("security", f"Signed out {n} other browser{'s' if n != 1 else ''}", request, conn=c)
+    return {"ended": n}
+
+
+def _theirs(conn, uid: int) -> dict[str, Any]:
+    r = conn.execute("SELECT name, level FROM users WHERE id = %s", (uid,)).fetchone()
+    if not r:
+        raise HTTPException(404, "no such account")
+    not_an_admin(r["level"])
+    return r
+
+
+@router.get("/api/accounts/{uid}/sessions")
+def account_sessions(uid: int, request: Request):
+    _owner_only()
+    with db.connect() as c:
+        _theirs(c, uid)
+        return _sessions(c, uid, request)
+
+
+@router.post("/api/accounts/{uid}/signout")
+def sign_out(uid: int, request: Request):
+    """Sign an account out of every browser. It can sign in again."""
+    _owner_only()
+    with db.connect() as c:
+        who = _theirs(c, uid)["name"]
+        n = sum(r["live"] for r in c.execute("DELETE FROM sessions WHERE user_id = %s RETURNING expires_at > now() AS live", (uid,)))
+        activity.log("security", f"Signed {who} out everywhere", request, conn=c)
+    return {"ended": n}
 
 
 @router.post("/api/me/password", dependencies=[Depends(auth.one_try)])

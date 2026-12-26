@@ -124,7 +124,7 @@ def list_albums():
         rows = c.execute(f"""
             SELECT a.id, a.name, a.smart IS NOT NULL AS smart, a.owner, {cover} AS cover, a.created_at, a.others_add,
                    (SELECT count(*) FROM {shown}) AS files,
-                   (SELECT array_agg(u.name ORDER BY u.name) FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = a.id) AS shared_with,
+                   (SELECT array_agg(coalesce(nullif(u.display, ''), u.name) ORDER BY u.name) FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = a.id) AS shared_with,
                    (SELECT x.item_id FROM {shown} ORDER BY x.added_at DESC LIMIT 1) AS newest
             FROM albums a WHERE a.id = ANY(%s) ORDER BY lower(a.name)""", (*cp, *sp, *sp, aids)).fetchall()
         names = _owner_names(c)
@@ -145,8 +145,8 @@ def list_albums():
 
 
 def _owner_names(c) -> dict[str, str]:
-    names = {f"user:{r['id']}": r["name"] for r in c.execute("SELECT id, name FROM users")}
-    names["owner"] = "the owner"
+    names = {f"user:{r['id']}": r["name"] for r in c.execute("SELECT id, coalesce(nullif(display, ''), name) AS name FROM users")}
+    names["owner"] = accounts.owner_profile(c)["name"] or "the owner"
     return names
 
 
@@ -223,7 +223,7 @@ def get_album(aid: int, offset: int = Query(0, ge=0, le=100_000), limit: int = Q
     from .routes import search
     with db.connect() as c:
         a = _album(c, aid)
-        shared = [dict(r) for r in c.execute("SELECT u.id, u.name FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = %s ORDER BY u.name", (aid,))]
+        shared = [dict(r) for r in c.execute("SELECT u.id, coalesce(nullif(u.display, ''), u.name) AS name FROM album_shares s JOIN users u ON u.id = s.user_id WHERE s.album_id = %s ORDER BY u.name", (aid,))]
         sc, sp = _open_to(c, [aid])
         if a["smart"] is None:
             items = [dict(r) for r in c.execute(f"""SELECT {COLS} FROM {FILES} WHERE a.id = %s{sc}
@@ -386,10 +386,10 @@ def shared(request: Request):
         to_me = [dict(r) for r in c.execute(
             "SELECT id, path, from_who, created_at FROM folder_shares WHERE user_id = %s ORDER BY path", (uid if uid is not None else -1,))]
         mine = [dict(r) for r in c.execute(
-            """SELECT f.id, f.path, f.created_at, u.id AS user_id, u.name AS user_name FROM folder_shares f JOIN users u ON u.id = f.user_id
+            """SELECT f.id, f.path, f.created_at, u.id AS user_id, coalesce(nullif(u.display, ''), u.name) AS user_name FROM folder_shares f JOIN users u ON u.id = f.user_id
                WHERE f.from_who = %s ORDER BY f.path, u.name""", (me(),))]
         to_me, mine = locked.named(c, request, to_me), locked.named(c, request, mine)
-        users = [dict(r) for r in c.execute(f"SELECT id, name FROM users WHERE {accounts.live_sql()} ORDER BY name")
+        users = [dict(r) for r in c.execute(f"SELECT id, coalesce(nullif(display, ''), name) AS name FROM users WHERE {accounts.live_sql()} ORDER BY name")
                  if r["id"] != uid]
     for r in to_me:
         r["shared_by"] = names.get(r.pop("from_who"), "Someone")

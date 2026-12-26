@@ -123,7 +123,7 @@ def _not_a_home(conn, rel: str) -> None:
     back.)"""
     if name := accounts.whose_home(conn, rel):
         raise HTTPException(400, f"That's {name}'s private folder, called after the account, so it stays where it is. "
-                                 "Give the account another name (Settings → People & sharing) and the folder gets it too")
+                                 "Give the account another name (Settings → Accounts) and the folder gets it too")
 
 
 def _abs(rel):

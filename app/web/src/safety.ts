@@ -2,10 +2,10 @@
 import type { Actions, FileVersion, Integrity, Item, VersionsSummary } from "./types";
 import { $, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
 import { ago } from "./analytics";
-import { canManage } from "./browse";
 import { openPreview, stillOpen } from "./preview";
-import { mayOpen } from "./router";
+import { can, mayOpen } from "./router";
 import { V, yesNo } from "./settings";
+import { S } from "./state";
 
 /** Status: how far the bit-rot check has got, and any file it found changed by itself */
 export function integrityCard(g: Integrity) {
@@ -59,7 +59,7 @@ export const actions = {
     if (!stillOpen(id)) return;             // another file's details are open by now: its versions aren't these, and Put back is for this one
     $("#pvver").innerHTML = `<div class="list verlist">${vs.map(v => `<div class="it"><div class="grow"><div class="name small">${v.current ? "<b>Now</b>" : `Saved ${fmtDateTime(v.saved_at)}`}</div>
         <div class="path">${fmtBytes(v.size)}${v.mtime ? ` · dated ${fmtDateTime(v.mtime)}` : ""}</div></div>
-        ${v.current ? "" : `<a class="btn sm" href="/api/items/${id}/versions/${v.id}/file" target="_blank" rel="noopener">${icon("eye")} Open</a>${canManage() ? `<button class="sm" data-act="verRestore" data-id="${id}" data-v="${v.id}">Put back</button>` : ""}`}</div>`).join("")}</div>`;
+        ${v.current ? "" : `<a class="btn sm" href="/api/items/${id}/versions/${v.id}/file" target="_blank" rel="noopener">${icon("eye")} Open</a>${can("organize", S.current?.path) ? `<button class="sm" data-act="verRestore" data-id="${id}" data-v="${v.id}">Put back</button>` : ""}`}</div>`).join("")}</div>`;
   }),
   verRestore: el => guard(async () => {
     if (!confirm("Put this version back? The file as it is now is kept as a version too, so you can undo it.")) return;

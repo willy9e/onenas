@@ -1,7 +1,7 @@
 // What changed: files added, changed, gone and moved, by day and by folder
 import type { Actions, Changes, Params } from "./types";
 import { api, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
-import { go, meRole, render } from "./router";
+import { go, render, runsIt } from "./router";
 import { S, onPage, view } from "./state";
 import { pathText } from "./trash";
 
@@ -23,7 +23,7 @@ export async function viewChanges(params: Params) {
       <select data-act="chDays" aria-label="Period">${[1, 7, 30, 90].map(v => `<option value="${v}" ${v === days ? "selected" : ""}>${v === 1 ? "Today" : `Last ${v} days`}</option>`).join("")}</select>
       <select data-act="chKind" aria-label="Kind">${KINDS.map(([v, l]) => `<option value="${v}" ${v === kind ? "selected" : ""}>${l}</option>`).join("")}</select>
       ${folder ? `<span class="chip">${icon("folder")} ${esc(pathText(folder))} <a href="javascript:void 0" data-act="chFolder" data-v="">✕</a></span>` : ""}
-      <span class="right">${!d.hold && meRole() === "owner" ? `<button class="sm" data-act="chHold" title="Stop the off-site copy and clean-ups until you say">Put on hold</button> ` : ""}<a class="btn sm" href="#/history">Moves and approvals</a></span></div>
+      <span class="right">${!d.hold && runsIt() ? `<button class="sm" data-act="chHold" title="Stop the off-site copy and clean-ups until you say">Put on hold</button> ` : ""}<a class="btn sm" href="#/history">Moves and approvals</a></span></div>
     ${holdHTML(d.hold)}
     ${d.alert && !d.hold ? `<div class="card note bad" style="margin-bottom:12px"><b>${icon("shield")} Lots changed at once.</b> ${esc(d.alert)}</div>` : ""}
     <p class="muted small">Files added, changed, gone or moved on the NAS, as OneNAS saw them on its scans (every few minutes). A burst of changes you didn't make can be ransomware or a sync gone wrong: OneNAS alerts you when it sees one.</p>

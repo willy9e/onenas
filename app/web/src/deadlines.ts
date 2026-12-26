@@ -2,9 +2,8 @@ import type { Due } from "./api-types";
 import type { Actions, Item, Params } from "./types";
 import { $, api, esc, fmtDate, guard, icon, toast } from "./dom";
 import { DUE_LEADS, type PrefValues, inTurn, pref, setPrefs } from "./prefs";
-import { canManage } from "./browse";
 import { dueChip, money, thumbHTML } from "./items";
-import { meRole } from "./router";
+import { can, runsIt } from "./router";
 import { S, onPage, view } from "./state";
 
 /** A Coming up entry, or a dated document (add-ons list theirs the same way) */
@@ -64,11 +63,11 @@ export async function viewDeadlines(params: Params) {
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Coming up</h2>
       <select data-act="ddays" aria-label="Range">${[...new Set([30, 60, 120, 365, days])].sort((a, b) => a - b).map(d => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select>
       <div class="segl"><a href="#/deadlines?view=list${params.days ? `&days=${params.days}` : ""}" class="${calFirst ? "" : "on"}">List</a><a href="#/deadlines?view=calendar${params.days ? `&days=${params.days}` : ""}" class="${calFirst ? "on" : ""}">Calendar</a></div>
-      ${meRole() === "owner" ? `<button class="sm right" data-act="calSub">${icon("cal")} Add to my calendar</button>` : ""}</div>
-    <p class="muted small">Passports, licenses, registrations, policies, warranties, leases and bills: dates from your documents, your home inventory and your leases. Each kind reminds you in time for it (a passport 6 months ahead, a warranty a month).${canManage() ? " Fix a document's date in its preview." : ""}</p>
+      ${runsIt() ? `<button class="sm right" data-act="calSub">${icon("cal")} Add to my calendar</button>` : ""}</div>
+    <p class="muted small">Passports, licenses, registrations, policies, warranties, leases and bills: dates from your documents, your home inventory and your leases. Each kind reminds you in time for it (a passport 6 months ahead, a warranty a month).${can("organize") ? " Fix a document's date in its preview." : ""}</p>
     ${calFirst ? `<div id="calbox">${calendarHTML(cal)}</div>` : ""}
     ${rows.length ? groups.map(([label, f]) => { const g = rows.filter(f); return g.length ? `<h3>${label}</h3><div class="list">${g.map(dlRow).join("")}</div>` : ""; }).join("")
-      : `<div class="empty small">Nothing in this range yet. Dates appear as the AI reads your documents${meRole() === "owner" ? "; on the Status page you can queue older documents for key details" : ""}.</div>`}
+      : `<div class="empty small">Nothing in this range yet. Dates appear as the AI reads your documents${runsIt() ? "; on the Status page you can queue older documents for key details" : ""}.</div>`}
     ${calFirst ? "" : `<h3>Calendar</h3><div id="calbox">${calendarHTML(cal)}</div>`}
     <details class="prefgroup" style="margin-top:18px"><summary class="small"><b>Reminder times</b> <span class="muted">how far ahead each kind warns you</span></summary>${leadsHTML()}</details>`;
 }

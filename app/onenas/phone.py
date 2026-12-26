@@ -226,7 +226,7 @@ async def send(request: Request, name: str = ""):
             d = c.execute("SELECT id, who, name, folder FROM device_keys WHERE key_hash = %s", (_hash(key),)).fetchone() if key.startswith("on_") else None
             u = accounts.by_key(c, d["who"]) if d else None
             if not d or not u:
-                raise HTTPException(401, "This key isn't valid. Make a new one in OneNAS: Settings → People & sharing → Send from your phone.")
+                raise HTTPException(401, "This key isn't valid. Make a new one in OneNAS: Settings → Sharing → Send from your phone.")
             tok = accounts.CURRENT.set(u)
             try:
                 if u["role"] != "owner":

@@ -925,6 +925,52 @@ class SuggestFolder(TypedDict):
     n: int
 
 
+Right = Literal["add", "organize", "delete", "share", "ask", "addons"]
+
+
+class Me(TypedDict):
+    """Who is signed in. `role` is one that an app from before there were switches knows; what counts is `rights`."""
+    name: str
+    login: str
+    email: str
+    role: Literal["owner", "editor", "viewer"]
+    level: Literal["owner", "admin", "editor", "contributor", "viewer"]
+    rights: list[Right]
+    owner: bool
+    admin: bool                 # runs OneNAS: the owner, or an Admin
+    folders: list[str]
+    home: str | None
+    needs_profile: bool
+    twofa: bool
+
+
+class SignIn(TypedDict):
+    id: str
+    created: ISOTime
+    last_seen: ISOTime
+    ip: str | None
+    agent: str | None
+    current: bool
+
+
+class Account(TypedDict):
+    id: int
+    name: str
+    display: str
+    role: Literal["editor", "viewer"]
+    level: Literal["admin", "editor", "contributor", "viewer"]
+    rights: list[Right]
+    folders: list[str]
+    ends_on: ISODate | None
+    disabled: bool
+    ended: bool
+    twofa: bool
+    created_at: ISOTime
+    last_login: ISOTime | None
+    signed_in: NotRequired[int]
+    same_folder: NotRequired[list[str]]
+
+
 class PersonRef(TypedDict):
     id: int
     name: str
@@ -1956,6 +2002,13 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("PUT", "/api/prefs"): Prefs,
     ("DELETE", "/api/prefs"): Prefs,
     ("GET", "/api/accounts/{uid}/prefs"): Prefs,
+    ("GET", "/api/me"): Me,
+    ("PUT", "/api/me"): Me,
+    ("GET", "/api/me/sessions"): list[SignIn],
+    ("GET", "/api/accounts/{uid}/sessions"): list[SignIn],
+    ("GET", "/api/accounts"): list[Account],
+    ("POST", "/api/accounts"): Account,
+    ("PUT", "/api/accounts/{uid}"): Account,
     ("PUT", "/api/accounts/{uid}/prefs"): Prefs,
     ("GET", "/api/drives/{key}"): DriveDetail,
     ("POST", "/api/setup/test"): TestResult,

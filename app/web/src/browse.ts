@@ -3,10 +3,10 @@ import { $, SORT_LABEL, api, esc, fmtBytes, fmtDate, guard, icon, ls, refusal, t
 import { rerenderItems } from "./events";
 import { itemsHTML, layoutButtons, updateBulk } from "./items";
 import { closePreview, stillOpen } from "./preview";
-import { go, meRole, parseHash, render } from "./router";
+import { can, canAll, go, isOwner, mayOpen, parseHash, render, runsIt } from "./router";
 import { pref, setPrefs } from "./prefs";
 import type { PrefValues } from "./prefs-types";
-import { askPassword, canShare } from "./security";
+import { askPassword } from "./security";
 import { toSignIn } from "./signed-out";
 import { S, onPage, sameAddress, view } from "./state";
 
@@ -23,7 +23,7 @@ export async function viewBrowse(params: Params, rest?: string) {
   const folderHTML = (f: BrowseResult["folders"][number]) => {
     const fp = (path ? path + "/" : "") + f.name;
     return `<div class="folder ${f.locked ? "locked" : ""}" data-act="cd" data-path="${esc(fp)}">${icon(f.locked ? "lock" : drives.has(f.name) ? "drive" : "folder")}<div class="grow"><div>${esc(f.name)}</div>${sizes || f.locked ? `<div class="meta">${f.locked ? "Locked" : `${f.files.toLocaleString()} files · ${fmtBytes(f.bytes)}`}</div>` : ""}</div>
-      ${canManage() ? `<button class="x fmenu" data-act="folderMenu" data-path="${esc(fp)}" data-locked="${f.locked ? 1 : ""}" aria-label="More for ${esc(f.name)}">⋯</button>` : ""}</div>`;
+      ${isOwner() || (["organize", "delete", "share"] as const).some(r => can(r, fp)) ? `<button class="x fmenu" data-act="folderMenu" data-path="${esc(fp)}" data-locked="${f.locked ? 1 : ""}" aria-label="More for ${esc(f.name)}">⋯</button>` : ""}</div>`;
   };
   const dfold = d.folders.filter(f => drives.has(f.name)), rest2 = d.folders.filter(f => !drives.has(f.name));
   const parts = path ? path.split("/") : [];
@@ -33,13 +33,13 @@ export async function viewBrowse(params: Params, rest?: string) {
     <div class="crumbs">${icon("folder")}${crumbs}</div>
     <div class="toolbar"><span class="muted">${sizes ? `${d.folders.length} folders · ${d.files.length}${d.more ? "+" : ""} files` : ""}</span>
       <select data-act="bsort" aria-label="Sort">${["name", "newest", "oldest", "largest"].map(k => `<option value="${k}" ${sort === k ? "selected" : ""}>${SORT_LABEL[k]}</option>`).join("")}</select>
-      <span class="right row">${layoutButtons()}${path ? `<button class="sm" data-act="searchHere" data-path="${esc(path)}">${icon("search")}<span class="hide-sm">Search here</span></button>` : ""}${path ? `<button class="sm" data-act="shareFolderHere" data-path="${esc(path)}" title="Share this folder with other accounts on this NAS">${icon("users")}<span class="hide-sm">Share folder</span></button>` : ""}${path && meRole() !== "limited" ? `<button class="sm" data-act="askHere" data-path="${esc(path)}">${icon("ask")}<span class="hide-sm">Ask</span></button>` : ""}${path && canShare() ? `<button class="sm" data-act="shareFolder" data-path="${esc(path)}">${icon("link")}<span class="hide-sm">Share</span></button>` : ""}${path && canManage() ? `<button class="sm" data-act="ulHere" data-path="${esc(path)}" title="Get files from someone: a link for adding files to this folder">${icon("download")}<span class="hide-sm">Get files</span></button>` : ""}${!path && meRole() === "owner" ? `<button class="sm" data-act="goImport" title="Import a Google Takeout or iCloud export">${icon("download")}<span class="hide-sm">Import</span></button>` : ""}${canManage() ? `<button class="sm" data-act="fsNewFolder">${icon("plus")}<span class="hide-sm">New folder</span></button><button class="sm" data-act="fsUpload">${icon("upload")}<span class="hide-sm">Upload</span></button>` : ""}</span></div>
+      <span class="right row">${layoutButtons()}${path ? `<button class="sm" data-act="searchHere" data-path="${esc(path)}">${icon("search")}<span class="hide-sm">Search here</span></button>` : ""}${path && can("share", path) ? `<button class="sm" data-act="shareFolderHere" data-path="${esc(path)}" title="Share this folder with other accounts on this NAS">${icon("users")}<span class="hide-sm">Share folder</span></button>` : ""}${path && mayOpen("ask") ? `<button class="sm" data-act="askHere" data-path="${esc(path)}">${icon("ask")}<span class="hide-sm">Ask</span></button>` : ""}${path && can("share", path) ? `<button class="sm" data-act="shareFolder" data-path="${esc(path)}">${icon("link")}<span class="hide-sm">Share</span></button>` : ""}${path && can("share", path) && can("add", path) ? `<button class="sm" data-act="ulHere" data-path="${esc(path)}" title="Get files from someone: a link for adding files to this folder">${icon("download")}<span class="hide-sm">Get files</span></button>` : ""}${!path && runsIt() ? `<button class="sm" data-act="goImport" title="Import a Google Takeout or iCloud export">${icon("download")}<span class="hide-sm">Import</span></button>` : ""}${can("add", path) ? `<button class="sm" data-act="fsNewFolder">${icon("plus")}<span class="hide-sm">New folder</span></button><button class="sm" data-act="fsUpload">${icon("upload")}<span class="hide-sm">Upload</span></button>` : ""}</span></div>
     ${dfold.length ? `<h3 class="small muted">Drives</h3><div class="folders">${dfold.map(folderHTML).join("")}</div>${rest2.length ? `<h3 class="small muted">Folders</h3>` : ""}` : ""}
     ${rest2.length ? `<div class="folders">${rest2.map(folderHTML).join("")}</div>` : ""}
     ${d.more ? `<div class="note small">This folder has more files than the ${d.files.length.toLocaleString()} shown here. Search to find the others.</div>` : ""}
-    <div id="results">${d.files.length ? itemsHTML(d.files) : d.folders.length ? "" : `<div class="empty">${d.missing ? GONE : canManage() ? "Nothing here yet. Drop files on this page to upload them." : "Nothing indexed here yet."}</div>`}</div>
+    <div id="results">${d.files.length ? itemsHTML(d.files) : d.folders.length ? "" : `<div class="empty">${d.missing ? GONE : can("add", path) ? "Nothing here yet. Drop files on this page to upload them." : "Nothing indexed here yet."}</div>`}</div>
     <input type="file" id="fsFiles" multiple hidden>`;
-  if (canManage()) dropUpload(view(), () => S.browsePath || "");
+  if (can("add", path)) dropUpload(view(), () => S.browsePath || "");
 }
 
 // Upload: the Upload button, or files dropped anywhere on the Browse page. The place that pages are drawn in stays when another one is
@@ -83,7 +83,8 @@ export async function uploadFiles(fs: File[], path: string) {
 /** How many of the files somebody picked stay where they are, and why the first one does. The NAS names 20 of them at most */
 const stayed = (errors: string[], why: string) => errors.length ? `${errors.length < 20 ? errors.length : "20 or more"} ${why}: ${errors[0]}` : "";
 
-export const canManage = () => ["owner", "editor"].includes(meRole());
+/** For add-ons from before there were switches: the pages here ask can() for the right itself */
+export const canManage = () => canAll("organize");
 
 // A folder picker: type to filter every folder OneNAS knows
 type FolderEntry = string | { path?: string; name?: string };

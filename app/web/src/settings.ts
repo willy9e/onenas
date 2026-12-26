@@ -7,8 +7,9 @@ import type { Account, Actions, Backups, DriveHealth, FilesOffsite, Params, Rule
 import { appearanceHTML } from "./appearance";
 import { alertsHTML, cloudHTML, connectHTML, failed } from "./connections";
 import { $, $$, $maybe, api, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
-import { parseHash } from "./router";
-import { accountsHTML, actHTML, actLoad, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
+import { isOwner, parseHash, runsIt } from "./router";
+import { accountsHTML, loadMine, loadPerson, personHTML, wirePerson } from "./accounts-page";
+import { actHTML, actLoad, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
 import { S, onPage, view } from "./state";
 import { addonsHTML, loadAddonsList } from "./addons-page";
 import { followMove, loadMove, moveHTML } from "./movein";
@@ -36,11 +37,11 @@ export const SET_GROUPS: [group: string, label: string, steps: string[], heading
   ["drives", "Drives & folders", ["drives", "scanning", "trashdays"], "Files"], ["filing", "Filing", ["welcome", "organize", "myrules"], "Files"],
   ["photos", "Photos & media", ["immich", "photoset", "music", "library"], "Files"], ["ai", "AI", ["ai", "aipage"], "Files"],
   ["connections", "Connections", ["inbox", "alerts", "connect", "cloud", "remotepage"], "Access"],
-  ["people", "People & sharing", ["accounts", "homes", "links", "uploads", "phones"], "Access"],
+  ["accounts", "Accounts", ["accounts", "homes"], "Access"], ["sharing", "Sharing", ["links", "uploads", "phones"], "Access"],
   ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"], "Access"],
   ["backups", "Backups", ["backups", "offsite", "offfiles", "safety", "move", "cfgfile"], "System"], ["updates", "Updates", ["updates"], "System"]];
 /** Sections that were split up or renamed: where their old addresses (bookmarks, older add-ons, the iPhone app) go */
-const OLD_GROUPS: Record<string, string> = { general: "filing", rules: "filing" };
+const OLD_GROUPS: Record<string, string> = { general: "filing", rules: "filing", people: "sharing" };
 /** First-time setup asks some questions together that Settings keeps in different places */
 const SETUP_PARTS: Record<string, string[]> = { organize: ["organize", "scanning", "trashdays"], immich: ["immich", "photoset"] };
 
@@ -52,10 +53,11 @@ export const GROUP_SUB: Record<string, string> = { personalize: "How OneNAS look
   connections: "The inbox and email, alerts, calendars and other apps, cloud drives, and opening OneNAS away from home.",
   updates: SET_SUB.updates,
   backups: "OneNAS's own backups, off-site copies, the bit-rot check and earlier versions of documents.",
-  security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
-  people: "Accounts for family or friends, and links that share a file or folder with anyone." };
+  security: "How to reset your password, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
+  accounts: "You, and everyone else who can sign in to this OneNAS.",
+  sharing: "Links that share a file or folder with anyone, links for getting files from someone, and sending from your phone." };
 
-export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["library", "Movies & books"], ["uploads", "Upload links"], ["phones", "Send from your phone"], ["move", "Move to a new NAS"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"], ["menu", "Menu"], ["pages", "Pages"], ["uiopts", "Everywhere"], ["drives", "Volumes and folders"], ["scanning", "Scanning"], ["trashdays", "Trash"], ["photoset", "Photos and videos"], ["connect", "Calendars and other apps"], ["aipage", "AI add-on"], ["remotepage", "Remote access"]]);
+export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["library", "Movies & books"], ["uploads", "Upload links"], ["phones", "Send from your phone"], ["move", "Move to a new NAS"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "People"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Private folders"], ["menu", "Menu"], ["pages", "Pages"], ["uiopts", "Everywhere"], ["drives", "Volumes and folders"], ["scanning", "Scanning"], ["trashdays", "Trash"], ["photoset", "Photos and videos"], ["connect", "Calendars and other apps"], ["aipage", "AI add-on"], ["remotepage", "Remote access"]]);
 
 SET_SUB["drives"] = "Which volumes and folders OneNAS indexes, and how the NAS's drives and RAID pools are doing.";
 SET_SUB["scanning"] = "How often OneNAS looks for new files, how many it reads at once, and names to skip.";
@@ -71,7 +73,11 @@ SET_SUB["library"] = "Movies, TV, books and audiobooks: which folders they're in
 SET_SUB["move"] = "Take everything OneNAS knows to new hardware, or put a backup back.";
 SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of documents to put back.";
 
-export const groupOf = (k: string) => { const to = OLD_GROUPS[k] ?? k; return SET_GROUPS.find(g => g[0] === to) ?? SET_GROUPS.find(g => g[2].includes(to)) ?? SET_GROUPS[0]; };
+/** The parts that are the owner's alone: an Admin's Settings are without them */
+const OWNER_PARTS = ["password", "reset", "twofa", "passkeys", "sessions", "offsite", "move"];
+/** The groups, with what whoever is signed in can open of each */
+export const groups = () => isOwner() ? SET_GROUPS : SET_GROUPS.map(([k, l, parts, h]): typeof SET_GROUPS[number] => [k, l, parts.filter(p => !OWNER_PARTS.includes(p)), h]);
+export const groupOf = (k: string) => { const to = OLD_GROUPS[k] ?? k, all = groups(); return all.find(g => g[0] === to) ?? all.find(g => g[2].includes(to)) ?? all[0]; };
 
 // The boxes of a part of Settings that somebody can fill in. One is known by the setting it is for, or by its id; one that picks a file
 // can't be filled in by a page.
@@ -142,7 +148,7 @@ export async function viewSettings(params: Params, rest?: string) {
       <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>
     <div class="setmain"><h2>${steps[i][1]}</h2>${SET_SUB[S.step] ? `<p class="muted setsub">${SET_SUB[S.step]}</p>` : ""}
       <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
-  const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  tabInView();
   tuck();
   if (wizard && S.step === "welcome") loadMove().then(() => { if (here()) $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`); }).then(followMove);
   if (S.step === "ai") smartDraw();
@@ -153,6 +159,12 @@ export async function viewSettings(params: Params, rest?: string) {
 }
 
 let shown = "";          // the address the page of Settings that's on the screen was opened for
+
+/** On a phone the groups are a row that's wider than the screen: the one that's open is brought into it */
+const tabInView = () => { const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" }); };
+const setNavHTML = (gk: string) => `<nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
+      ${SET_GROUPS.map(([k, l, , h], i) => `${h !== SET_GROUPS[i - 1]?.[3] ? `<div class="setnav-g">${h}</div>` : ""}<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
+      <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>`;
 
 // Settings: one page per group, its sections one under another, saved together
 export async function viewSettingsGroup(rest?: string, params: Params = {}) {
@@ -174,7 +186,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("updates")) loads.push(api<UpdateState>("/api/updates").then(v => { S.upd = v; }));
   if (parts.includes("drives")) loads.push(loadStorage());
   S.prefTarget = null;
-  if (parts.some(p => p === "menu" || p === "pages") && (!S.cfg.me || S.cfg.me.owner)) {
+  if (parts.some(p => p === "menu" || p === "pages") && runsIt()) {
     loads.push(api<Account[]>("/api/accounts").then(v => { S.accts = v; }).catch(() => { S.accts = []; }));
     loads.push(loadTarget(params.account));
   }
@@ -183,7 +195,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("twofa")) loads.push(api<SecurityState>("/api/security").then(v => { S.sec = v; }));
   if (parts.includes("passkeys")) loads.push(api<PasskeyState>("/api/passkeys").then(v => { S.pk = v; }));
   if (parts.includes("reset")) loads.push(api<ResetSetup>("/api/reset/setup").then(v => { S.rs = v; }));
-  if (parts.includes("accounts")) loads.push(api<Account[]>("/api/accounts").then(v => { S.accts = v; }));
+  if (parts.includes("accounts")) loads.push(params.person ? loadPerson(params.person) : Promise.all([loadMine(), api<Account[]>("/api/accounts").then(v => { S.accts = v; })]));
   if (parts.includes("links")) loads.push(api<Share[]>("/api/shares").then(v => { S.links = v; }));
   if (parts.includes("uploads")) loads.push(loadUploads());
   if (parts.includes("phones")) loads.push(loadPhones());
@@ -195,18 +207,20 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
   if (!here()) return;
-  const multi = parts.length > 1, saves = !["personalize", "backups", "security", "people"].includes(gk);
+  if (parts.includes("accounts") && params.person) {
+    view().innerHTML = `<div class="setwrap">${setNavHTML(gk)}<div class="setmain">${personHTML()}</div></div>`;
+    wirePerson(); tabInView(); return;
+  }
+  const multi = parts.length > 1, saves = !["personalize", "backups", "security", "accounts", "sharing"].includes(gk);
   const own = $$<Box>(OWN).filter(typedIn);        // the same page again, after Save: what that didn't send stays typed
   view().innerHTML = `<div class="setwrap">
-    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
-      ${SET_GROUPS.map(([k, l, , h], i) => `${h !== SET_GROUPS[i - 1]?.[3] ? `<div class="setnav-g">${h}</div>` : ""}<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
-      <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>
+    ${setNavHTML(gk)}
     <div class="setmain">${searchBoxHTML()}<h2>${label}</h2><p class="muted setsub">${GROUP_SUB[gk]}</p>
       ${multi ? `<div class="setjump">${parts.map(p => `<a href="#/settings/${p}${params.account ? `?account=${encodeURIComponent(params.account)}` : ""}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
       <div class="wz" id="wz">${parts.map(p => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
       ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
   for (const was of own) { const now = $maybe<Box>(`#${was.id}`); if (now) now.value = was.value; }
-  const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  tabInView();
   if (parts.includes("menu")) wireDrag();
   tuck(); wireSearch();
   if (part && params.f) showField(part, params.f);
@@ -242,8 +256,7 @@ export const WZ: Record<string, () => string> = {
   uiopts: () => sectionHTML("ui") + `<div class="row"><button class="sm" data-act="tipsAgain">Show the first-time tips again</button></div>`,
   welcome: () => `<h3 style="margin-top:0">About your files</h3>
     <div class="field"><label>Describe yourself and what's on this NAS. The AI add-on uses this to file things the way you think.</label>
-      <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
-    ${parseHash().route === "setup" ? `<h3>Password</h3><p class="small">✓ Your password is set. Change it, and set up resetting it by email, in Settings → Security.</p>` : ""}`,
+      <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>`,
   password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser${S.sec?.sessions.some(x => x.who) ? ", the other accounts' too" : ""}.</p>
       <div class="grid2"><div class="field"><label>Current password</label><input type="password" id="pw0" autocomplete="current-password" maxlength="1024"></div><div></div>
       <div class="field"><label>New password</label><input type="password" id="pw1" autocomplete="new-password" maxlength="128"></div><div class="field"><label>Type it again</label><input type="password" id="pw2" autocomplete="new-password" maxlength="128"></div></div>
@@ -335,16 +348,17 @@ export const WZ: Record<string, () => string> = {
   safety: () => safetyHTML(S.verSum ?? null),
   addons: () => `<div id="xbox">${addonsHTML()}</div>`,
   offfiles: () => offFilesHTML(),
-  homes: () => `<p class="small muted">Each account has its own folder in <code>${esc(V("homes_folder") || "Users")}</code> (for example <code>${esc(V("homes_folder") || "Users")}/Ann</code>). Other accounts can't see what's in it anywhere in OneNAS; you, the owner, can see everything. Everything outside it is shared as each account's access allows.</p>
-    <div class="field"><label>Folder for everyone's home folders</label><input data-k="homes_folder" value="${esc(V("homes_folder") || "Users")}" style="max-width:240px"></div>
+  homes: () => `<p class="small muted">Each person has a private folder in <code>${esc(V("homes_folder") || "Users")}</code> (for example <code>${esc(V("homes_folder") || "Users")}/Ann</code>). Other people can't see what's in it anywhere in OneNAS; the owner and Admins can.</p>
+    <div class="field"><label>Folder they're kept in</label><input data-k="homes_folder" value="${esc(V("homes_folder") || "Users")}" style="max-width:240px"></div>
     <div class="row"><button class="primary sm" data-act="wzSave">Save</button></div>`,
   cfgfile: () => `<p class="small muted">One file with your settings, filing rules, saved searches, Review views, properties, playlists and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS. It has no files and no history (the backups above have those). Every backup also keeps one of these, without passwords and keys.</p>
     <div class="card" style="padding:16px">
-      <label class="row" style="gap:8px"><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>
+      ${isOwner() ? "" : `<p class="small muted">Passwords and keys can only be put in the file by the owner, and only the owner can load one.</p>`}
+      <label class="row" style="gap:8px" ${isOwner() ? "" : "hidden"}><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>
       <div id="cfgPhrase" hidden style="margin-top:10px"><div class="field"><label>Passphrase for this file (8+ characters; you'll need it to load them)</label><input id="cfgP1" type="password" autocomplete="new-password" maxlength="256"></div>
         <div class="field"><label>Type it again</label><input id="cfgP2" type="password" autocomplete="new-password" maxlength="256"></div></div>
       <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="cfgExport">${icon("download")} Download settings file</button>
-        <button class="sm" data-act="cfgPick">Load a settings file…</button><input type="file" id="cfgFile" accept=".json,application/json" hidden></div>
+        ${isOwner() ? `<button class="sm" data-act="cfgPick">Load a settings file…</button>` : ""}<input type="file" id="cfgFile" accept=".json,application/json" hidden></div>
       <div id="cfgPlan"></div></div>`,
   updates: () => updatesHTML(),
   done: () => `<h3 style="margin-top:0">Ready</h3><p>OneNAS will scan your folders, read your documents, and start putting filing suggestions in Review. The first pass over a big NAS takes a while; the Status page shows progress.</p><div id="doneChecks"></div>`,
@@ -432,6 +446,7 @@ export function inboxHTML() {
       <div class="field"><label>…when it's at least <b id="afv">${Math.round((V("auto_file_min") || 0.9) * 100)}%</b> sure</label>
         <input type="range" min="0.75" max="0.99" step="0.01" data-k="auto_file_min" data-num="1" value="${V("auto_file_min") || 0.9}" oninput="document.getElementById('afv').textContent=Math.round(this.value*100)+'%'"></div></div>
     <h3>Email import</h3>
+    ${isOwner() ? "" : `<p class="small muted">The owner sets this up: the codes for resetting the owner's password can go through the same account.</p><div hidden>`}
     <p class="muted small">Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: <code>imap.gmail.com</code> with an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>. iCloud: <code>imap.mail.me.com</code> with an app-specific password. Email is never deleted.</p>
     <div class="field"><label>Import email attachments</label>${yesNo("mail_enabled", "On", "Off")}</div>
     <div class="grid2"><div class="field"><label>Mail server (IMAP)</label><input data-k="mail_host" value="${esc(V("mail_host") || "")}" placeholder="imap.gmail.com"></div>
@@ -445,7 +460,7 @@ export function inboxHTML() {
         ${[["read", "Mark it as read"], ["move", "Move it to a folder"], ["none", "Leave it alone"]].map(([v, l]) => `<option value="${v}" ${V("mail_after") === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div class="field"><label>Folder to move it to</label><input data-k="mail_move_to" value="${esc(V("mail_move_to") || "OneNAS")}"></div>
       <div class="field"><label>Check every (minutes)</label><input type="number" min="2" data-k="mail_interval_min" data-num="1" value="${V("mail_interval_min") || 10}"></div></div>
-    <div class="row wrap"><button data-act="testMail">Test connection</button><span id="mailMsg" class="small"></span></div>`;
+    <div class="row wrap"><button data-act="testMail">Test connection</button><span id="mailMsg" class="small"></span></div>${isOwner() ? "" : "</div>"}`;
 }
 
 // What this page's buttons and links do (see events.ts)

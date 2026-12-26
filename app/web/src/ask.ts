@@ -4,7 +4,7 @@ import { pickFolder } from "./browse";
 import { $, api, errText, esc, fmtDate, guard, icon, isPhone, need, noAnswer, toast } from "./dom";
 import { money } from "./items";
 import { nasTile } from "./photos";
-import { go, meRole, parseHash } from "./router";
+import { can, go, parseHash, runsIt } from "./router";
 import { S, view } from "./state";
 import { pref } from "./prefs";
 import { forgotten, toSignIn } from "./signed-out";
@@ -33,7 +33,7 @@ export const EXAMPLES = ["When does my car insurance renew?", "How much did I pa
 
 export async function viewAsk(params: Params = {}) {
   if (!hasAddon("ai")) {
-    const own = meRole() === "owner";
+    const own = runsIt();
     view().innerHTML = `<div class="empty"><b>Ask needs the AI add-on</b><p>It answers questions from your own files, with links to them. ${own ? "It runs on this NAS or on another computer on your network." : "The owner of this NAS can add it."}</p>${own ? '<a class="btn primary" href="#/addons">Open Add-ons</a>' : ""}</div>`;
     return;
   }
@@ -130,7 +130,7 @@ const srcsHTML = (m: ChatMsg) => {
 export async function sendAsk(text: string) {
   const asked: ChatMsg = { role: "user", content: text, folder: S.askFolder || undefined };
   // "move all 2024 Duke bills into Bills/Duke": a change to files, shown first (ask_actions.py)
-  if (["owner", "editor"].includes(meRole()) && pref("ask.changes") !== "off") {
+  if (can("organize") && pref("ask.changes") !== "off") {
     const p = await api<AskPlan>("/api/ask/plan", { method: "POST", body: { text, folder: S.askFolder || undefined } }).catch((e: unknown) => ({ action: null, error: errText(e) }));
     if (p.action || "error" in p) {             // an error here means it was a change OneNAS can't make as asked
       S.chat.push(asked);

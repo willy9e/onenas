@@ -1,11 +1,10 @@
-import { canManage } from "./browse";
 import { hasAddon } from "./addons";
 import { integrityCard } from "./safety";
 import type { Integrity, Storage } from "./api-types";
 import { poolsCard } from "./storage";
 import type { Actions, Backups, DriveHealth, Intake, Move, Stats } from "./types";
 import { KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
-import { mayOpen, parseHash, renderNav, renderSideFoot } from "./router";
+import { can, mayOpen, parseHash, renderNav, renderSideFoot } from "./router";
 import { backupsReload } from "./settings";
 import { S, onPage, view } from "./state";
 import { hiddenPart, pref } from "./prefs";
@@ -160,7 +159,7 @@ function ocrFailedList(ib: Intake) {
   const fs = ib.ocr_failed, locked = fs.filter(f => f.lock).length;
   if (!fs.length) return "";
   return `<details class="small" style="margin-top:4px"><summary>${fs.length === 1 ? "Which one, and why" : "Which ones, and why"}</summary>
-    ${locked ? `<div class="muted" style="margin:6px 0">These are locked with a password, so OneNAS can't open them to add searchable text. The files themselves are fine.${canManage() ? " Click one to type its password, or to skip it." : ""}</div>` : ""}
+    ${locked ? `<div class="muted" style="margin:6px 0">These are locked with a password, so OneNAS can't open them to add searchable text. The files themselves are fine.${can("organize") ? " Click one to type its password, or to skip it." : ""}</div>` : ""}
     ${fs.map(f => `<div style="margin:6px 0"><a href="javascript:void 0" data-act="open" data-id="${f.id}" title="${esc(f.path)}">${esc(f.name)}</a>${f.lock === "ask" ? "" : `<div class="${f.lock ? "muted" : "err"}">${esc(ocrWhy(f))}</div>`}</div>`).join("")}</details>`;
 }
 

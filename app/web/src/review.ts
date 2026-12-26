@@ -2,7 +2,7 @@ import { hasAddon } from "./addons";
 import type { ActEl, Actions, BulkResult, DupeGroup, Duplicates, FolderPairs, QueueRow, ReviewView, Rule, SuggestionGroup, SuggestionGroups, HistoryRow } from "./types";
 import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, tgtEl, toast, typeName } from "./dom";
 import { thumbHTML } from "./items";
-import { mayOpen, meRole, renderNav } from "./router";
+import { mayOpen, renderNav, runsIt } from "./router";
 import { ensureFolderList } from "./search";
 import { inTurn, pref } from "./prefs";
 import { S, onPage, view } from "./state";
@@ -236,7 +236,7 @@ export async function viewReview() {
           <div class="row" style="margin-top:4px"><span class="small muted">To</span><input class="grow rvto" data-id="${s.id}" data-item="${s.item_id}" data-orig="${esc(s.to_path)}" value="${esc(rvPlaces.get(s.item_id)?.to ?? s.to_path)}" list="folderlist"></div>
           ${rvWhy(s)}</div>
         <div class="row wrap" style="flex-direction:column"><button class="sm primary" data-act="rvOne" data-v="approve" data-id="${s.id}">Approve</button><button class="sm" data-act="rvOne" data-v="reject" data-id="${s.id}">Reject</button>
-          ${meRole() === "owner" ? `<button class="sm ghost" data-act="rvRule" data-id="${s.id}" title="Always file files like this here">Make a rule</button>` : ""}</div>
+          ${runsIt() ? `<button class="sm ghost" data-act="rvRule" data-id="${s.id}" title="Always file files like this here">Make a rule</button>` : ""}</div>
       </div>`).join("") : `<div class="empty">Nothing waiting for review.</div>`}</div>`;
   // The page is drawn again after others were decided or a rule was made. A file that still waits keeps what was typed for it,
   // also one that couldn't go there: not the suggested place again, without a word. (A box that was on the page is put back
@@ -306,7 +306,7 @@ export async function viewDupes() {
   dupNow = { sets: d.total_groups, bytes: d.total_wasted };
   view().innerHTML = `<h2>Duplicates</h2>
     <div class="card"><span id="dtop">${dupTop()}</span>
-      <div class="small muted" style="margin-top:4px">Extra copies go to the <a href="#/trash">Trash</a>. Put them back from there, or undo from History. ${!d.trash_days && meRole() !== "owner" ? "Nothing is deleted until the owner empties the Trash." : d.trash_days ? `Each is deleted for good ${d.trash_days} day${d.trash_days === 1 ? "" : "s"} after it went in${meRole() === "owner" ? " (change it in Settings → Drives & folders)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>
+      <div class="small muted" style="margin-top:4px">Extra copies go to the <a href="#/trash">Trash</a>. Put them back from there, or undo from History. ${!d.trash_days && !runsIt() ? "Nothing is deleted until the owner empties the Trash." : d.trash_days ? `Each is deleted for good ${d.trash_days} day${d.trash_days === 1 ? "" : "s"} after it went in${runsIt() ? " (change it in Settings → Drives & folders)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>
     ${d.groups.length ? `<div class="toolbar"><button class="sm" data-act="dupAuto">Keep ${KEEP_LABEL[pref("dupes.keep")]} in every set below</button></div>` : ""}
     <div id="dgroups">${d.groups.map(g => `
       <div class="card dgroup" data-hash="${esc(g.hash)}">
@@ -509,7 +509,7 @@ export const actions = {
       const row = $maybe(`[data-sid="${id}"]`);
       if (row) rvLess(row.dataset.g ?? "");
       // a corrected folder: offer to make it a rule, so the next ones go there by themselves
-      if (v === "approve" && meRole() === "owner" && dir(went) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, { folder: dir(went) }, row, true);
+      if (v === "approve" && runsIt() && dir(went) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, { folder: dir(went) }, row, true);
       else if (row) await rvGone(row);
     });
   },

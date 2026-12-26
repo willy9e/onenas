@@ -952,6 +952,49 @@ export interface SuggestFolder {
   n: number;
 }
 
+/** Who is signed in. `role` is one that an app from before there were switches knows; what counts is `rights`. */
+export interface Me {
+  name: string;
+  login: string;
+  email: string;
+  role: "owner" | "editor" | "viewer";
+  level: "owner" | "admin" | "editor" | "contributor" | "viewer";
+  rights: ("add" | "organize" | "delete" | "share" | "ask" | "addons")[];
+  owner: boolean;
+  admin: boolean;
+  folders: string[];
+  home: string | null;
+  needs_profile: boolean;
+  twofa: boolean;
+}
+
+export interface SignIn {
+  id: string;
+  created: string;
+  last_seen: string;
+  ip: string | null;
+  agent: string | null;
+  current: boolean;
+}
+
+export interface Account {
+  id: number;
+  name: string;
+  display: string;
+  role: "editor" | "viewer";
+  level: "admin" | "editor" | "contributor" | "viewer";
+  rights: ("add" | "organize" | "delete" | "share" | "ask" | "addons")[];
+  folders: string[];
+  ends_on: string | null;
+  disabled: boolean;
+  ended: boolean;
+  twofa: boolean;
+  created_at: string;
+  last_login: string | null;
+  signed_in?: number;
+  same_folder?: string[];
+}
+
 export interface PersonRef {
   id: number;
   name: string;

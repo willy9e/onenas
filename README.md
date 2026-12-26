@@ -434,7 +434,7 @@ Settings in `.env` (folders, ports, extra drives) belong to each NAS and don't c
 ## Making it yours
 
 Each account has its own interface options; the owner can set another account's too (Settings →
-People & sharing → Menu & options) and lock menu items off, or the sensitive-photo setting, for it.
+Accounts → Menu & options) and lock menu items off, or the sensitive-photo setting, for it.
 
 - **Settings → Personalize → Menu**: show, hide and reorder the menu (drag, or the arrows); put it under headings
   (Files, Media, Add-ons) that fold away; let related pages share one menu item,
@@ -580,12 +580,26 @@ five wrong passwords from anyone lock out everyone who comes in that way.
 
 ## More people and sharing
 
-- **Accounts** (Settings → People & sharing): give family or a friend their own sign-in. "Can look"
-  sees everything and changes nothing; "Can look and file" can also work through Review, move,
-  rename and make playlists and share links. Either can be limited to some folders, and then only
-  search, browse and open files inside them. Settings, security, updates, backups and the activity
-  log are only the owner's. Each account has an explicit list of what it may do, so anything new
-  is closed to them until it's added.
+- **Your account**: the first page of a new OneNAS asks for your name, the name you sign in with, a password and,
+  if you like, an email address. A OneNAS from before that asks once after you sign in; your password alone, or
+  the name `owner`, keeps working. All of it is in Settings → Accounts, with two-step sign-in, passkeys and the
+  places you're signed in.
+- **Accounts for others** (Settings → Accounts): give family or a friend their own sign-in and a role.
+
+  | Role | What they can do to begin with |
+  | --- | --- |
+  | Viewer | Open and search files, and use Ask |
+  | Contributor | Also add files |
+  | Editor | Also organize, edit, delete and share files, and open add-on pages |
+  | Admin | Run OneNAS with you. Only the owner can give this role |
+
+  Under the role is a switch for each of those things, so a role is where you start and not all there is. Anyone but
+  an Admin can be kept to some folders: nothing outside them shows, in search either. Everyone has a private folder
+  where they can always add, change and delete. An account can have a last day, and be turned off for a while.
+- **What stays the owner's**: an Admin sees every file outside locked folders, private folders included, and can
+  change settings and accounts. They can't change the owner's account or another Admin's, open locked folders or see
+  that there are any, download or restore a backup, or move OneNAS. The server checks every
+  address against a list of who may use it, so anything new is closed until it's on that list.
 - **Share links**: from a file's details (Share) or a folder in Browse. Anyone with the link can
   see that file or folder (nothing beside it) until it ends (1 day to a year) or you turn it off.
   "View only" hides the download button, though people can still save what they can see.

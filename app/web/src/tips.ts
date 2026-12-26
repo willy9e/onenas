@@ -2,10 +2,9 @@
 // then never again (tips.seen, per account). Settings → Personalize turns them off or starts them over.
 import type { Actions } from "./types";
 import type { PrefValues } from "./prefs-types";
-import { canManage } from "./browse";
 import { $, api, esc, guard, icon, toast } from "./dom";
 import { inTurn, pref, setPrefs } from "./prefs";
-import { meRole } from "./router";
+import { can, limited, runsIt } from "./router";
 import { S } from "./state";
 
 const TIPS: Record<string, string> = {
@@ -37,9 +36,9 @@ export function showTip(route: string) {
   if (again) return;                                     // same page, drawn again
   el.hidden = true; now = route;
   const t = TIPS[route], seen = pref("tips.seen");
-  if (!t || !pref("ui.tips") || seen.includes(route) || (route === "photos" && meRole() === "limited")) return;
-  if (!canManage() && ["ask", "browse", "people"].includes(route)) return;          // these are about changing things, which this account can't
-  el.innerHTML = `${icon("bulb")}<span class="grow">${esc(t)}${meRole() === "owner" && OWNER_TIPS[route] ? ` ${esc(OWNER_TIPS[route])}` : ""}</span><button class="iconbtn" data-act="tipClose" aria-label="Got it">${icon("x")}</button>`;
+  if (!t || !pref("ui.tips") || seen.includes(route) || (route === "photos" && limited())) return;
+  if (!can("organize") && ["ask", "browse", "people"].includes(route)) return;          // these are about changing things, which this account can't
+  el.innerHTML = `${icon("bulb")}<span class="grow">${esc(t)}${runsIt() && OWNER_TIPS[route] ? ` ${esc(OWNER_TIPS[route])}` : ""}</span><button class="iconbtn" data-act="tipClose" aria-label="Got it">${icon("x")}</button>`;
   el.hidden = false;
   if (S.cfg.ui) S.cfg.ui["tips.seen"] = [...seen, route];
   // Only this page is added, to the list as the NAS has it now and in line with the other saves, as a folded heading of the menu is (main.ts).

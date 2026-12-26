@@ -1,11 +1,12 @@
-// The sign-in page (login.html): sign in, make the first password, two-step codes, passkeys, and password reset by email.
+// The sign-in page (login.html): sign in, make the owner's account, two-step codes, passkeys, and password reset by email.
 // Kept apart from the app so it loads fast and works before anyone is signed in.
 import { b64u, unb64u } from "./b64";
 import { signedOut } from "./signed-out";
+import { suggestName } from "./signin-name";
 import type { RequestOptionsJSON } from "./types";
 
 /** /api/auth/state */
-interface AuthState { needs_password?: boolean; signed_in?: boolean; accounts?: boolean; passkeys?: boolean }
+interface AuthState { needs_password?: boolean; signed_in?: boolean; accounts?: boolean; named?: boolean; passkeys?: boolean }
 /** What a failed request says (FastAPI puts the reason in detail) */
 interface Reply { detail?: string; needs_code?: boolean; needs_twofa?: boolean; sent_to?: string; message?: string }
 
@@ -34,7 +35,7 @@ const postJSON = (url: string, body?: unknown) =>
     // there's no password yet: it also says that for a moment after a start, before it could read its settings.
     else if (r.ok && !creating && st.signed_in === false) await signedOut();
   } catch { /* shown as a sign-in */ }
-  if (!creating && st.accounts) el("namebox").hidden = false;
+  if (!creating && (st.accounts || st.named)) el("namebox").hidden = false;
   let resetting = false, sent = false;
   const go = el<HTMLButtonElement>("go");
 
@@ -90,7 +91,7 @@ const postJSON = (url: string, body?: unknown) =>
   };
 
   el(creating ? "create" : "signin").hidden = false;
-  if (creating) { go.textContent = "Create password"; document.title = "Create your password · OneNAS"; field("n1").focus(); } else field("pw").focus();
+  if (creating) { go.textContent = "Create account and continue"; document.title = "Create your account · OneNAS"; suggestName(field("on"), field("ol")); field("on").focus(); } else field("pw").focus();
 
   // Quick hints while typing. The server checks the same rules (and a list of common passwords).
   const weak = (p: string) => {
@@ -108,9 +109,11 @@ const postJSON = (url: string, body?: unknown) =>
     let body: Record<string, string | undefined> = { password: field("pw").value, code: field("code").value.trim() || undefined, name: field("nm").value.trim() || undefined };
     if (creating) {
       const p1 = field("n1").value, p2 = field("n2").value;
+      if (!field("on").value.trim()) { say("Fill in your name"); field("on").focus(); return; }
+      if (!field("ol").value.trim()) { say("Fill in the name you'll sign in with"); field("ol").focus(); return; }
       if (weak(p1)) { say(weak(p1)); return; }
       if (p1 !== p2) { say("The passwords don't match"); return; }
-      url = "/api/setup/password"; body = { password: p1, confirm: p2 };
+      url = "/api/setup/password"; body = { password: p1, confirm: p2, name: field("on").value, login: field("ol").value, email: field("oe").value };
     }
     go.disabled = true;
     try {

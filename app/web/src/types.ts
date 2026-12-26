@@ -1,4 +1,4 @@
-import type { AskAction, AskApplied } from "./api-types";
+import type { AskAction, AskApplied, Me } from "./api-types";
 import type { SettingValues } from "./settings-types";
 // Types the browser code shares. The shapes of the server's main replies come from
 // app/onenas/schemas.py (generated into api-types.ts, and checked against real replies in the
@@ -10,7 +10,6 @@ export type ISODate = string;           // "2026-12-21"
 export type ISOTime = string;           // "2026-12-21T15:03:00+00:00"
 
 
-export interface Me { name: string; role: "owner" | "viewer" | "editor"; folders: string[]; owner: boolean; home?: string | null }
 
 export interface Config {
   update_available?: boolean;
@@ -54,8 +53,6 @@ export interface SettingsState {
 }
 
 
-/** `same_folder`: the other accounts that have this one's private folder too (Ann and "Ann." from before that was refused) */
-export interface Account { id: number; name: string; role: "viewer" | "editor"; folders: string[]; disabled: boolean; created_at: ISOTime; last_login: ISOTime | null; signed_in?: number; same_folder?: string[] }
 export interface Share { id: number; url: string | null; path: string; is_dir: boolean; note: string; download: boolean; created_at: ISOTime; created_by: string; expires_at: ISOTime | null; revoked_at: ISOTime | null; views: number; last_used: ISOTime | null; live: boolean; stopped?: string }
 export interface Passkey { id: number; name: string; rp_id: string; created_at: ISOTime; last_used: ISOTime | null }
 export interface Session { id: string; ip: string | null; agent: string | null; created: ISOTime; last_seen: ISOTime; current: boolean; who?: string }

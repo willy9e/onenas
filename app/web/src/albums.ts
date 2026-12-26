@@ -122,7 +122,7 @@ function pickUsers(title: string, chosen: number[], note: string): Promise<numbe
   return users().then(us => !here() ? null : new Promise(done => {
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><p class="muted small">${note}</p>
-      ${us.length ? us.map(u => `<label class="row"><input type="checkbox" value="${u.id}" ${chosen.includes(u.id) ? "checked" : ""}> ${esc(u.name)}</label>`).join("") : `<p>There are no other accounts on this NAS yet. The owner adds them in Settings → People.</p>`}
+      ${us.length ? us.map(u => `<label class="row"><input type="checkbox" value="${u.id}" ${chosen.includes(u.id) ? "checked" : ""}> ${esc(u.name)}</label>`).join("") : `<p>There are no other accounts on this NAS yet. Whoever runs OneNAS adds them in Settings → Accounts.</p>`}
       <div class="actions" style="justify-content:flex-end"><button data-m="cancel">Cancel</button>${us.length ? `<button class="primary" data-m="ok">Save</button>` : ""}</div></div>`;
     bg.onclick = e => {
       const m = tgtEl(e).dataset.m;

@@ -1,9 +1,8 @@
 // People: the faces OneNAS found in the NAS's photos, grouped by person (faces.py)
 import type { Actions, FaceInPhoto, People, PersonPage } from "./types";
 import { $maybe, api, esc, guard, icon, toast } from "./dom";
-import { canManage } from "./browse";
 import { nasTile } from "./photos";
-import { parseHash } from "./router";
+import { canAll, parseHash } from "./router";
 import { S, onPage, sameAddress, view } from "./state";
 
 const P: { list?: People; page?: PersonPage; shown: number } = { shown: 0 };
@@ -38,7 +37,7 @@ async function viewPerson(id: number, more = false) {
   if (!more) { P.page = d; P.shown = 0; }
   else if (P.page) P.page.photos.push(...d.photos);
   P.shown += d.photos.length;
-  const p = d.person, edit = canManage();
+  const p = d.person, edit = canAll("organize");
   const others = (P.list?.people ?? []).filter(x => x.id !== id);
   // The tiles Photos shows for the NAS's own photos: a sensitive one is blurred until tapped, where the account blurs them
   const tiles = (P.page?.photos ?? []).map(ph => nasTile(ph)).join("");
@@ -60,7 +59,7 @@ const again = (id: number) => { if (parseHash().rest === String(id)) viewPerson(
 export async function facesInPhoto(itemId: number): Promise<string> {
   const f = await api<FaceInPhoto[]>(`/api/items/${itemId}/faces`).catch((): FaceInPhoto[] => []);
   if (!f.length) return "";
-  const edit = canManage();
+  const edit = canAll("organize");
   return `<div class="pvfaces"><b class="small">In this photo</b><div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">${f.map(x =>
     `<span class="facechip">${face(x.id, "sm")}${x.person_id && x.name ? `<a href="#/people/${x.person_id}">${esc(x.name)}</a>` : edit ? `<a href="javascript:void 0" data-act="faceName" data-id="${x.id}">Name?</a>` : `<span class="muted">Someone</span>`}${edit ? `<a href="javascript:void 0" class="muted" title="Not this person" data-act="faceWrong" data-id="${x.id}">×</a>` : ""}</span>`).join("")}</div></div>`;
 }

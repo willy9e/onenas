@@ -1,7 +1,8 @@
-import type { Params, Sidebar } from "./types";
+import type { Me, Params, Sidebar } from "./types";
+import { footNameHTML, viewMe } from "./accounts-page";
 import { viewAnalytics } from "./analytics";
 import { viewAsk } from "./ask";
-import { canManage, viewBrowse } from "./browse";
+import { viewBrowse } from "./browse";
 import { viewDeadlines } from "./deadlines";
 import { $, $maybe, api, esc, fmtBytes, guard, icon } from "./dom";
 import { addonNav, addonPages, addonRoles, hasAddon } from "./addons";
@@ -22,6 +23,7 @@ import { viewOffline } from "./offline";
 import { tasksRowHTML, viewTasks } from "./tasks";
 import { viewAutomations } from "./automations";
 import { viewLibrary } from "./library";
+import { asksProfile, viewProfile } from "./profile";
 import { viewPdf } from "./pdf";
 import { viewForm } from "./form";
 import { viewCheck } from "./check";
@@ -31,7 +33,6 @@ import { viewDupes, viewReview, viewRules } from "./review";
 import { viewRecycle } from "./recycle";
 import { viewScan } from "./scan";
 import { closeFacets, viewSearch } from "./search";
-import { viewMe } from "./security";
 import { viewSettings } from "./settings";
 import { viewSimilar } from "./similar";
 import { S, arrived, onPage, opening } from "./state";
@@ -55,17 +56,49 @@ export const SETUP_PAGES = ["ai", "remote"];
 /** Not listed in the menu: the search box is on every page (Search can still be one of the phone's tabs) */
 const NOT_LISTED = ["search", ...SETUP_PAGES];
 
-// Photos/Videos/Map depend on settings, so the menu is built from these.
-export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse", "albums", "shared", "offline", "library"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines"],
-  editor: ["home", "search", "ask", "browse", "scan", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines", "pdf", "form", "review", "dupes", "similar", "history", "trash"] };
+type Right = Me["rights"][number];
+/** What an account may do, as far as the pages go by it: whoever is signed in, or one whose options the owner is setting up */
+export type Who = Pick<Me, "admin" | "rights" | "folders">;
+export const EVERYTHING: Who = { admin: true, rights: ["add", "organize", "delete", "share", "ask", "addons"], folders: [] };
 
-export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
+/** The owner, and nobody else: for what somebody could take over the owner's account with, and locked folders */
+export const isOwner = () => !S.cfg.me || S.cfg.me.owner;
+/** Whoever runs OneNAS: the owner, and Admins */
+export const runsIt = () => !S.cfg.me || S.cfg.me.admin;
+const inside = (path: string, folder: string | null | undefined) => !!folder && (path === folder || path.startsWith(`${folder}/`));
+/** Whether the account that's signed in may do this: to these files or folders, or without any, at all. As the NAS decides it (accounts.why_not):
+ *  in one's own private folder everything goes, and what somebody shared from theirs is for looking at. */
+export const can = (right: Right, ...paths: (string | null | undefined)[]): boolean => {
+  const me = S.cfg.me;
+  if (!me || me.admin) return true;
+  const on = me.rights.includes(right), homes = me.home?.split("/").slice(0, -1).join("/");
+  return paths.length ? paths.every(p => p != null && (inside(p, me.home) || (on && !inside(p, homes)))) : on;
+};
+/** Whether it's kept to some folders */
+export const limited = (who: Who = S.cfg.me ?? EVERYTHING) => !who.admin && who.folders.length > 0;
 
-/** Whether a kind of account can open a page: the owner any, the others their own list plus what the add-ons give
- *  that kind (none of those for an account kept to folders). */
-export const opens = (role: ReturnType<typeof meRole>, r: string) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r));
+/** For what isn't about one file but about everybody's: people's names, saved searches, playlists. Not for an account that's kept to some folders */
+export const canAll = (right: Right) => can(right) && !limited();
+
+// Which pages an account can open: these, whatever it may do; more when it isn't kept to some folders; and some only with a switch
+const PAGES = ["search", "browse", "albums", "shared", "offline", "library", "scan", "trash", "pdf", "form", "me"];
+const FULL_PAGES = [...PAGES, "home", "photos", "videos", "map", "people", "music", "deadlines", "history"];
+const SWITCHED: Record<string, Right[]> = { ask: ["ask"], review: ["organize"], dupes: ["organize", "delete"], similar: ["organize", "delete"] };
+
+/** What the add-ons' own lists (AddonWeb.roles) call an account: null for one that doesn't open them */
+export const addonRole = (who: Who = S.cfg.me ?? EVERYTHING) => who.admin ? "owner" as const : limited(who) || !who.rights.includes("addons") ? null : who.rights.includes("organize") ? "editor" as const : "viewer" as const;
+
+/** Whether an account can open a page */
+export const opens = (who: Who, r: string): boolean => {
+  if (who.admin) return true;
+  if (SWITCHED[r]) return SWITCHED[r].every(x => who.rights.includes(x)) && (r === "ask" || !limited(who));
+  const role = addonRole(who);
+  return (limited(who) ? PAGES : FULL_PAGES).includes(r) || (role !== null && role !== "owner" && addonRoles(role).includes(r));
+};
+/** @deprecated for add-ons from before there were switches */
+export const meRole = () => runsIt() ? "owner" : limited() ? "limited" : can("organize") ? "editor" : "viewer";
 /** The same for whoever is signed in. The menu and render() both ask this. */
-export const mayOpen = (r: string) => opens(meRole(), r);
+export const mayOpen = (r: string) => opens(S.cfg.me ?? EVERYTHING, r);
 
 /** Pages that can share one menu item, as tabs (Settings → Personalize → Menu): [option, label, icon, pages] */
 export const MERGES: [k: "menu.merge_files" | "menu.merge_photos" | "menu.merge_cleanup" | "menu.merge_history" | "menu.merge_system" | "menu.merge_review", label: string, icon: string, routes: string[]][] = [
@@ -178,13 +211,13 @@ export const sidebarData = () => sideNow ??= api<Sidebar>("/api/sidebar").catch(
 
 export async function renderSideFoot() {
   const el = $("#sidefoot"); if (!el) return;
-  if (meRole() !== "owner") {
-    el.innerHTML = `<div class="sfstat"><span class="dot"></span>${esc(S.cfg.me?.name)}<a class="right small" href="javascript:void 0" data-act="signOut">Sign out</a></div>`;
+  if (!runsIt()) {
+    el.innerHTML = `<div class="sfstat"><span class="dot"></span><span class="muted">Online</span><a class="right small" href="javascript:void 0" data-act="signOut">Sign out</a></div>${footNameHTML()}`;
     return;
   }
   const d = await sidebarData();
-  if (!pref("menu.foot") && d) { el.innerHTML = `<div class="sfcard">${tasksRowHTML()}</div><div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`; return; }
-  if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>`; return; }
+  if (!pref("menu.foot") && d) { el.innerHTML = `<div class="sfcard">${tasksRowHTML()}</div><div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>${footNameHTML()}`; return; }
+  if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>${footNameHTML()}`; return; }
   const b = d.backup, bad = b.state === "off" || b.state === "failed";
   const ago = b.day ? (() => { const h = (Date.now() - new Date(`${b.day}T${b.time}`).getTime()) / 36e5;
     return h < 1 ? "just now" : h < 24 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`; })() : "";
@@ -196,7 +229,7 @@ export async function renderSideFoot() {
       <a class="sfbk ${bad || stale ? "warn" : ""}" href="#/status">${icon(bad || stale ? "cloudoff" : "cloud")}<span>${esc(b.label)}${ago ? ` <span class="muted">${ago}</span>` : ""}</span>${bad ? '<span class="sfgo">Set up ›</span>' : ""}</a>
       ${tasksRowHTML()}
     </div>` : ""}
-    <div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`;
+    <div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>${footNameHTML()}`;
 }
 
 /** Where a menu item goes (Browse opens in its start folder) */
@@ -255,8 +288,8 @@ export function renderNav(route: string) {
   $("#themeBtn").innerHTML = icon("palette");
   $("#setBtn").innerHTML = icon("gear");
   $("#setBtn").classList.toggle("on", ["settings", "setup", "me", ...SETUP_PAGES].includes(route));
-  $("#setBtn").setAttribute("href", meRole() === "owner" ? "#/settings" : "#/me");
-  $("#setBtn").setAttribute("title", meRole() === "owner" ? "Settings" : "Your account");
+  $("#setBtn").setAttribute("href", runsIt() ? "#/settings" : "#/me");
+  $("#setBtn").setAttribute("title", runsIt() ? "Settings" : "Your account");
   refreshUpdatePill();
   $("#filterBtn").classList.toggle("hidden", route !== "search");
   renderHello(route);
@@ -292,15 +325,16 @@ export function renderMergeTabs(route: string) {
 export function renderSaved() {
   const where = S.saved.length ? pref("menu.saved") : "hide", side = $(".side"), h = $("#savedh"), box = $("#saved");
   // Not for an account kept to folders: it can't read them. A viewer runs the ones the others saved, without the bell and the ×.
-  const off = where === "hide" || meRole() === "limited";
+  const off = where === "hide" || limited();
   h.classList.toggle("hidden", off); box.classList.toggle("hidden", off);
   if (where === "top") { side.insertBefore(box, $("#nav")); side.insertBefore(h, box); }
   else { side.insertBefore(h, $("#sidefoot")); side.insertBefore(box, $("#sidefoot")); }
   $("#saved").innerHTML = S.saved.map(s =>
-    `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}<span class="grow">${esc(s.name)}</span>${canManage() ? `<button class="x bell ${s.watch ? "on" : ""}" data-act="watchSaved" data-id="${s.id}" aria-pressed="${s.watch ? "true" : "false"}" aria-label="${s.watch ? "Stop alerts for new matches" : "Alert me when something new matches"}" title="${s.watch ? "Alerts on for new matches" : "Alert me when something new matches"}">${icon("bell")}</button><button class="x" data-act="delSaved" data-id="${s.id}" aria-label="Delete">${icon("x")}</button>` : ""}</a>`).join("");
+    `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}<span class="grow">${esc(s.name)}</span>${can("organize") ? `<button class="x bell ${s.watch ? "on" : ""}" data-act="watchSaved" data-id="${s.id}" aria-pressed="${s.watch ? "true" : "false"}" aria-label="${s.watch ? "Stop alerts for new matches" : "Alert me when something new matches"}" title="${s.watch ? "Alerts on for new matches" : "Alert me when something new matches"}">${icon("bell")}</button><button class="x" data-act="delSaved" data-id="${s.id}" aria-label="Delete">${icon("x")}</button>` : ""}</a>`).join("");
 }
 
 export async function render() {
+  if (asksProfile()) { viewProfile(render); return; }
   const { route, rest, params } = parseHash();
   // Only Settings changes another account's options (the owner's "Options for…"). Anywhere else a change is one's own.
   leaveTarget(params.account);
@@ -309,7 +343,7 @@ export async function render() {
   renderNav(route); showTip(route);
   S.sel.clear(); S.selecting = false; updateBulk();
   window.scrollTo(0, 0);
-  if (!["me", "search"].includes(route) && !mayOpen(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }
+  if (!["me", "search"].includes(route) && !mayOpen(route)) { location.hash = limited() ? "#/browse" : "#/home"; return; }
   const pages: Record<string, (params: Params, rest?: string) => unknown> = { ...addonPages(), me: viewMe, scan: viewScan, trash: viewTrash, similar: viewSimilar, home: viewHome, music: viewMusic, search: viewSearch, ask: viewAsk, browse: viewBrowse, photos: (p: Params) => viewPhotos({ ...p, kind: S.cfg.media_tabs === "together" ? (p.kind || "") : "photos" }), videos: (p: Params) => viewPhotos({ ...p, kind: "videos" }), map: viewMap, people: viewPeople, albums: viewAlbums, shared: viewShared, offline: viewOffline, tasks: viewTasks, automations: viewAutomations, library: viewLibrary, pdf: viewPdf, form: viewForm, check: viewCheck, analytics: viewAnalytics, deadlines: viewDeadlines, review: viewReview, dupes: viewDupes, rules: viewRules, history: viewHistory, status: viewStatus, drives: viewDrive, addons: viewAddons, cleanup: viewCleanup, recycle: viewRecycle, changes: viewChanges, apps: viewApps, import: viewImport, settings: viewSettings, setup: viewSettings };
   const name = pages[route] ? route : "search", fn = pages[name];
   opening(name);

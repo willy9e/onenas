@@ -1,9 +1,9 @@
-// Settings → People & sharing: upload links (uploads.py) and sending from a phone (phone.py). And the
+// Settings → Sharing: upload links (uploads.py) and sending from a phone (phone.py). And the
 // dialog for a folder's upload link, in Browse.
 import type { Actions, Phones, UploadLink } from "./types";
 import { $, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
 import { pickFolder } from "./browse";
-import { meRole } from "./router";
+import { runsIt } from "./router";
 
 let ups: UploadLink[] = [], ph: Phones | null = null;
 export const loadUploads = async () => { ups = await api<UploadLink[]>("/api/upload-links").catch(() => []); };
@@ -54,7 +54,7 @@ export function uploadDialog(folder: string) {
   document.body.appendChild(bg);
   $<HTMLFormElement>("form", bg).onsubmit = e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target as HTMLFormElement)) as Record<string, string>;
     guard(async () => { const r = await api<{ url: string }>("/api/upload-links", { method: "POST", body: { folder, title: d.title, note: d.note, days: Number(d.days), max_mb: Number(d.max_mb), ask_name: d.ask === "on" } });
-      $("#ulout", bg).innerHTML = `<div class="note small"><b>Send them this:</b><div class="row"><code class="grow ellip">${esc(r.url)}</code><button type="button" class="sm" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>${/\/\/(192\.168|10\.|172\.|localhost|127\.)|\.local[:/]|\.ts\.net/.test(r.url) ? `<div class="muted" style="margin-top:6px">This address only works on your home network or Tailscale. For someone outside, OneNAS needs a public address: ${meRole() === "owner" ? "set it in Settings → Connections → Alerts, “Address you open OneNAS at”" : "the owner can set one"}.</div>` : ""}</div>`;
+      $("#ulout", bg).innerHTML = `<div class="note small"><b>Send them this:</b><div class="row"><code class="grow ellip">${esc(r.url)}</code><button type="button" class="sm" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>${/\/\/(192\.168|10\.|172\.|localhost|127\.)|\.local[:/]|\.ts\.net/.test(r.url) ? `<div class="muted" style="margin-top:6px">This address only works on your home network or Tailscale. For someone outside, OneNAS needs a public address: ${runsIt() ? "set it in Settings → Connections → Alerts, “Address you open OneNAS at”" : "the owner can set one"}.</div>` : ""}</div>`;
       $("#ulgo", bg).hidden = true; reUp(); }); };
 }
 

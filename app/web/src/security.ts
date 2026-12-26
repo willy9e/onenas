@@ -1,14 +1,13 @@
 import type { SettingKey } from "./settings-types";
 import type { ActivityState, OffsiteState, PasskeyState, ResetSetup, SecurityState, ShareTarget } from "./state";
-import type { Account, Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, Me, Share } from "./types";
+import type { Actions, B64, CfgCount, ConfigPlan, CreationOptionsJSON, Share } from "./types";
 import { b64u, unb64u } from "./b64";
 import { $, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, need, noAnswer, toast } from "./dom";
-import { go, meRole, parseHash, renderNav } from "./router";
+import { can, go, isOwner, mayOpen, parseHash, renderNav, runsIt } from "./router";
 import { followOffsite } from "./offfiles";
-import { SET_SUB, STEP_LABEL, V, WZ, drawPart, settle, saveSettings, viewSettings, wzCollect } from "./settings";
-import { wireDrag } from "./menu-settings";
+import { V, WZ, drawPart, settle, saveSettings, viewSettings, wzCollect } from "./settings";
 import { signedOut, toSignIn } from "./signed-out";
-import { S, onPage, sameAddress, view } from "./state";
+import { S, sameAddress } from "./state";
 import { saveDrivesIfChanged } from "./storage";
 
 export const ACT_KINDS: [kinds: string, label: string][] = [["", "Everything"], ["signin,signin_failed,signout", "Sign-ins"], ["signin_failed", "Failed sign-ins"], ["security", "Security changes"],
@@ -83,26 +82,6 @@ export function showCodes(codes: string[]) {
   document.body.appendChild(bg);
 }
 
-export async function viewMe() {
-  const here = onPage("me"), me = await api<Me>("/api/me");
-  S.pk = await api<PasskeyState>("/api/passkeys").catch(() => undefined);
-  if (!here()) return;
-  const what = me.owner ? "the owner" : me.folders.length ? `${(ROLE_LABEL[me.role] ?? me.role).toLowerCase()}, in ${me.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : (ROLE_LABEL[me.role] ?? me.role).toLowerCase();
-  // Settings is the owner's. Anyone else finds their own menu and the options for every page here, as Settings has them.
-  S.prefTarget = null;
-  const mine = (p: string, inner: string) => `<section class="card" style="padding:18px;margin-bottom:16px"><h3 class="wsech">${STEP_LABEL[p]}</h3><p class="muted small wsecsub">${SET_SUB[p]}</p>${inner}</section>`;
-  const own = me.owner ? "" : mine("menu", `<div id="ws-menu">${need(WZ["menu"])()}</div>`) + mine("uiopts", need(WZ["uiopts"])());
-  view().innerHTML = `<div style="max-width:640px"><h2>${esc(me.name)}</h2><p class="muted">Your account on this OneNAS: ${what}.</p>
-    <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Password</h3>
-      <div class="field"><label>Current password</label><input id="mp0" type="password" autocomplete="current-password"></div>
-      <div class="grid2"><div class="field"><label>New password (12+ characters)</label><input id="mp1" type="password" autocomplete="new-password"></div>
-        <div class="field"><label>Type it again</label><input id="mp2" type="password" autocomplete="new-password"></div></div>
-      <button class="primary sm" data-act="myPw">Change password</button></section>
-    <section class="card" style="padding:18px;margin-bottom:16px"><h3 style="margin-top:0">Passkeys</h3>${passkeysHTML()}</section>
-    ${own}<button data-act="signOut">Sign out</button></div>`;
-  wireDrag();
-}
-
 /** A new or used passkey, as JSON the server can check (a registration or a sign-in, whichever the browser made) */
 export function credJSON(c: PublicKeyCredential) {
   const r = c.response as AuthenticatorResponse & Partial<AuthenticatorAttestationResponse & AuthenticatorAssertionResponse>;
@@ -120,7 +99,7 @@ export function passkeysHTML() {
       <button class="sm" data-act="pkRemove" data-id="${k.id}">Remove</button></div>`).join("")}</div>` : "";
   return `<div id="pkbox"><p class="small muted">Sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing your password. A passkey also stands in for the two-step code.</p>
     ${list}${p.usable ? `<button class="primary sm" data-act="pkAdd" style="margin-top:10px">Add a passkey on this device</button>`
-      : `<div class="card note small">Passkeys need OneNAS on an <b>https</b> address with a name. You're on <code>${esc(location.host)}</code>. ${meRole() === "owner" ? 'The <a href="#/addons">Remote access add-on</a> gives OneNAS one through Tailscale; open that address, then add a passkey there.' : "The owner can give it one with the Remote access add-on. Open that address then, and add a passkey there."} <a href="https://github.com/willy9e/onenas#away-from-home" target="_blank" rel="noopener">More about it</a></div>`}</div>`;
+      : `<div class="card note small">Passkeys need OneNAS on an <b>https</b> address with a name. You're on <code>${esc(location.host)}</code>. ${runsIt() ? 'The <a href="#/addons">Remote access add-on</a> gives OneNAS one through Tailscale; open that address, then add a passkey there.' : "The owner can give it one with the Remote access add-on. Open that address then, and add a passkey there."} <a href="https://github.com/willy9e/onenas#away-from-home" target="_blank" rel="noopener">More about it</a></div>`}</div>`;
 }
 
 export async function pkReload() { S.pk = await api<PasskeyState>("/api/passkeys"); const b = $("#pkbox"); if (b) b.outerHTML = passkeysHTML(); }
@@ -147,38 +126,6 @@ export function resetHTML() {
 /** Password reset by email, as it stands now. The address and the code have gone to the NAS; what's typed for sending email stays until it's saved. */
 export async function rsReload() { S.rs = await api<ResetSetup>("/api/reset/setup"); settle("#rsEmail, #rsCode"); drawPart("reset", resetHTML); }
 
-export const ROLE_LABEL: Record<string, string> = { viewer: "Can look", editor: "Can look and file" };
-
-export function accountsHTML() {
-  const a = S.accts || [];
-  return `<div id="acctbox"><p class="small muted">Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.</p>
-    ${a.length ? `<div class="list">${a.map(u => `<div class="it"><div class="tn">${icon("users")}</div><div class="grow"><div class="name">${esc(u.name)}${u.disabled ? ' <span class="chip">off</span>' : ""}</div>
-      <div class="path">${ROLE_LABEL[u.role]}${u.folders.length ? ` · only ${u.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : " · every folder"}${u.last_login ? ` · last signed in ${fmtDate(u.last_login)}` : " · hasn't signed in yet"}</div>
-      ${u.same_folder ? `<div class="small warnt">Has the same private folder as ${esc(u.same_folder.join(", "))}, so each can open what the other keeps there. Give one of them another name: that one gets a new folder, and all that's in this one stays with the other.</div>` : ""}</div>
-      <a class="btn sm" href="#/settings/menu?account=${u.id}">Menu &amp; options</a><button class="sm" data-act="acctEdit" data-id="${u.id}">Edit</button></div>`).join("")}</div>` : ""}
-    <div id="acctform"></div>
-    <button class="primary sm" data-act="acctNew" style="margin-top:10px">Add an account</button></div>`;
-}
-
-export function acctForm(acct: Account | null | undefined) {
-  const f = $maybe("#acctform"); if (!f) return;
-  const isNew = !acct, u: Pick<Account, "name" | "role" | "folders"> & Partial<Account> = acct || { name: "", role: "viewer", folders: [] };
-  f.innerHTML = `<div class="card" style="padding:16px;margin-top:12px"><h4 style="margin-top:0">${isNew ? "New account" : `Edit ${esc(u.name)}`}</h4>
-    <div class="grid2"><div class="field"><label>Name they sign in with</label><input id="acName" value="${esc(u.name)}" maxlength="40" autocomplete="off"></div>
-      <div class="field"><label>What they can do</label><select id="acRole"><option value="viewer" ${u.role === "viewer" ? "selected" : ""}>Look at everything, change nothing</option>
-        <option value="editor" ${u.role === "editor" ? "selected" : ""}>Look and file (Review, moves, renames, playlists)</option></select></div></div>
-    <div class="field"><label>Folders (leave empty for all)</label><textarea id="acFolders" rows="2" placeholder="Photos/Family&#10;Documents/Shared">${esc(u.folders.join("\n"))}</textarea>
-      <div class="small muted">One per line. With folders, they can only search, browse and open files inside them.</div></div>
-    <div class="field"><label>${isNew ? "Password" : "New password (leave empty to keep it)"}</label><input id="acPw" type="password" autocomplete="new-password" maxlength="128">
-      <div class="small muted">At least 12 characters. Give it to them in person or in a password manager; they can change it after signing in.</div></div>
-    ${isNew ? "" : `<label class="row" style="gap:8px"><input type="checkbox" id="acOff" ${u.disabled ? "checked" : ""}> Turned off (can't sign in, and links they made don't open)</label>`}
-    <div class="row" style="margin-top:12px">${isNew ? "" : `<button class="sm" data-act="acctDelete" data-id="${u.id}">Delete account</button>`}
-      <span class="right row"><button class="sm" data-act="acctCancel">Cancel</button><button class="primary sm" data-act="acctSave" data-id="${isNew ? "" : u.id}">${isNew ? "Make account" : "Save"}</button></span></div></div>`;
-  $("#acName").focus();
-}
-
-export async function acctReload() { S.accts = await api<Account[]>("/api/accounts"); const b = $("#acctbox"); if (b) b.outerHTML = accountsHTML(); }
-
 export function linksHTML(list: Share[], compact: boolean) {
   const live = list.filter(x => x.live), old = list.filter(x => !x.live);
   const row = (x: Share) => `<div class="it"><div class="tn">${icon(x.is_dir ? "folder" : "link")}</div><div class="grow"><div class="name">${esc(x.path.split("/").pop())}${x.note ? ` <span class="muted small">· ${esc(x.note)}</span>` : ""}</div>
@@ -193,8 +140,8 @@ export function linksHTML(list: Share[], compact: boolean) {
 export function shareDialog(target: ShareTarget) {
   const bg = document.createElement("div"); bg.className = "modal-bg";
   bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Share ${esc(target.label)}</h3>
-    <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. ${accounts_owner() ? "You" : "The owner"} can turn it off any time in Settings → People &amp; sharing.</p>
-    <div class="grid2"><div class="field"><label>Link works for</label><select id="shDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option>${accounts_owner() ? `<option value="">No end date</option>` : ""}</select></div>
+    <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. ${runsIt() ? "You" : "The owner"} can turn it off any time in Settings → People &amp; sharing.</p>
+    <div class="grid2"><div class="field"><label>Link works for</label><select id="shDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option>${runsIt() ? `<option value="">No end date</option>` : ""}</select></div>
       <div class="field"><label>They can</label><select id="shDl"><option value="1">View and download</option><option value="0">View only</option></select></div></div>
     <div class="field"><label>Note for them (optional)</label><input id="shNote" maxlength="200" placeholder="Receipts for the driveway job"></div>
     <div id="shOut"></div>
@@ -202,9 +149,7 @@ export function shareDialog(target: ShareTarget) {
   S.shTarget = target; document.body.appendChild(bg);
 }
 
-export const accounts_owner = () => !S.cfg.me || S.cfg.me.owner;
 
-export const canShare = () => !S.cfg.me || S.cfg.me.owner || (S.cfg.me.role === "editor" && !S.cfg.me.folders.length);
 
 /** How the newest backup's copy stands. Drawn again by itself while it's on its way (followOffsite) */
 export function sendingHTML() {
@@ -324,18 +269,13 @@ export const actions = {
     toast(`Password reset by email is on, to ${r.email}`, 4000); rsReload(); }),
   rsRemove: () => guard(async () => { const pw = await askPassword("Turn off password reset by email"); if (!pw) return;
     await api("/api/reset/email/remove", { method: "POST", body: { password: pw } }); toast("Password reset by email is off"); rsReload(); }),
-  myPw: () => guard(async () => {
-    if ($<HTMLInputElement>("#mp1").value !== $<HTMLInputElement>("#mp2").value) throw new Error("The new passwords don't match");
-    await api("/api/me/password", { method: "POST", body: { current_password: $<HTMLInputElement>("#mp0").value, password: $<HTMLInputElement>("#mp1").value } });
-    emptied("#mp0", "#mp1", "#mp2"); toast("Password changed. Your other browsers are signed out.", 4000);
-  }),
   folderMenu: (el, e) => {
     e.stopPropagation(); document.querySelector(".popmenu")?.remove();
     const p = el.dataset.path, lk = !!el.dataset.locked, m = document.createElement("div"); m.className = "popmenu card";
-    m.innerHTML = [lk ? "" : `<button data-act="fsRenameFolder" data-path="${esc(p)}">Rename</button>`, lk ? "" : `<button data-act="fsMoveFolder" data-path="${esc(p)}">Move to…</button>`,
-      lk || !canShare() ? "" : `<button data-act="shareFolder" data-path="${esc(p)}">Share</button>`, lk ? "" : `<button data-act="askHere" data-path="${esc(p)}">Ask about it</button>`,
-      meRole() === "owner" ? (lk ? `<button data-act="unlockFolder" data-path="${esc(p)}">Stop locking</button>` : `<button data-act="lockFolder" data-path="${esc(p)}">Lock folder…</button>`) : "",
-      lk ? "" : `<button data-act="fsTrashFolder" data-path="${esc(p)}">Delete</button>`].join("");
+    m.innerHTML = [lk || !can("organize", p) ? "" : `<button data-act="fsRenameFolder" data-path="${esc(p)}">Rename</button>`, lk || !can("organize", p) ? "" : `<button data-act="fsMoveFolder" data-path="${esc(p)}">Move to…</button>`,
+      lk || !can("share", p) ? "" : `<button data-act="shareFolder" data-path="${esc(p)}">Share</button>`, lk || !mayOpen("ask") ? "" : `<button data-act="askHere" data-path="${esc(p)}">Ask about it</button>`,
+      isOwner() ? (lk ? `<button data-act="unlockFolder" data-path="${esc(p)}">Stop locking</button>` : `<button data-act="lockFolder" data-path="${esc(p)}">Lock folder…</button>`) : "",
+      lk || !can("delete", p) ? "" : `<button data-act="fsTrashFolder" data-path="${esc(p)}">Delete</button>`].join("");
     const b = el.getBoundingClientRect(); m.style.cssText = `position:fixed;top:${b.bottom + 4}px;left:${Math.min(b.left, innerWidth - 200)}px;z-index:60`;
     document.body.appendChild(m); setTimeout(() => addEventListener("click", () => m.remove(), { once: true }), 0);
   },
@@ -346,9 +286,9 @@ export const actions = {
     el.disabled = true;                  // pressed twice it made two links, of which only one was shown
     const r = await api<Share>("/api/shares", { method: "POST", body: { ...(t.item_id ? { item_id: t.item_id } : { path: t.path }), days: d ? Number(d) : null, download: $<HTMLInputElement>("#shDl").value === "1", note: $<HTMLInputElement>("#shNote").value } }).finally(() => { el.disabled = false; });
     const out = box?.isConnected ? $maybe("#shOut", box) : null;          // the box it was asked for in: another file's may be open by now, and this isn't the link to that
-    if (!out) { toast(`The link was made. ${accounts_owner() ? "You find it" : "The owner finds it"} in Settings → People & sharing.`, 5000); return; }   // the box was closed meanwhile
+    if (!out) { toast(`The link was made. ${runsIt() ? "You find it" : "The owner finds it"} in Settings → Sharing.`, 5000); return; }   // the box was closed meanwhile
     out.innerHTML = `<div class="field"><label>Link</label><div class="row"><input readonly value="${esc(r.url)}" id="shUrl" onfocus="this.select()"><button class="primary" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>
-      <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${fmtDateTime(r.expires_at)}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network" + (accounts_owner() ? ": set OneNAS's public address in Settings → Connections if you have one." : ". For others the owner has to give OneNAS a public address.") : ""}</div></div>`;
+      <div class="small muted" style="margin-top:4px">${r.expires_at ? `Works until ${fmtDateTime(r.expires_at)}` : "Works until you turn it off"}. ${location.hostname.match(/^(\d+\.){3}\d+$|^100\.|\.ts\.net$/) ? "This address only works for people on your Tailscale network or home network" + (runsIt() ? ": set OneNAS's public address in Settings → Connections if you have one." : ". For others the owner has to give OneNAS a public address.") : ""}</div></div>`;
     el.remove();
     if (r.url && navigator.share && matchMedia("(pointer:coarse)").matches) navigator.share({ url: r.url }).catch(() => {});
   }),
@@ -366,19 +306,6 @@ export const actions = {
     toast("Passkey added. Next time, choose “Sign in with a passkey”."); pkReload();
   }),
   pkRemove: el => guard(async () => { if (!confirm("Remove this passkey? You can still sign in with your password.")) return; await api(`/api/passkeys/${el.dataset.id}`, { method: "DELETE" }); pkReload(); }),
-  acctNew: () => acctForm(null),
-  acctEdit: el => acctForm(S.accts.find(u => u.id === Number(el.dataset.id))),
-  acctCancel: () => { $("#acctform").innerHTML = ""; },
-  acctSave: el => guard(async () => {
-    const body: { name: string; role: string; folders: string; password?: string; disabled?: boolean } = { name: $<HTMLInputElement>("#acName").value.trim(), role: $<HTMLInputElement>("#acRole").value, folders: $<HTMLInputElement>("#acFolders").value };
-    if ($<HTMLInputElement>("#acPw").value) body.password = $<HTMLInputElement>("#acPw").value;
-    if ($maybe("#acOff")) body.disabled = $<HTMLInputElement>("#acOff").checked;
-    if (el.dataset.id) await api(`/api/accounts/${el.dataset.id}`, { method: "PUT", body });
-    else await api("/api/accounts", { method: "POST", body });
-    toast(el.dataset.id ? "Saved. They'll sign in again if their rights changed." : `Account made. ${body.name} signs in with their name and password.`, 4000); acctReload();
-  }),
-  acctDelete: el => guard(async () => { if (!confirm("Delete this account? They're signed out everywhere, and the links they made stop working.")) return;
-    await api(`/api/accounts/${el.dataset.id}`, { method: "DELETE" }); acctReload(); }),
   offTest: el => guard(async () => {
     // "Testing…" stays on the button, which is off meanwhile: the test is three steps of up to two minutes each when the storage is slow. The
     // word went after a second and a half, with nothing to show that it was still going, and the button could be pressed again.

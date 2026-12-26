@@ -45,7 +45,7 @@ import { refreshTasks } from "./tasks";
 import { loadAddons } from "./addons";
 import { $, $$, $maybe, api, guard, toast } from "./dom";
 import { closePreview } from "./preview";
-import { meRole, parseHash, render, renderNav, renderSaved, renderSideFoot } from "./router";
+import { parseHash, render, renderNav, renderSaved, renderSideFoot, runsIt } from "./router";
 import { S } from "./state";
 
 export async function loadSaved() { S.saved = await api<SavedSearch[]>("/api/saved").catch((): SavedSearch[] => []); renderSaved(); }
@@ -106,7 +106,7 @@ export const actions = {
   },
   watchSaved: async (el, e) => { e.stopPropagation(); const s = S.saved.find(x => x.id === Number(el.dataset.id)); if (!s) return;
     await guard(async () => { await api(`/api/saved/${s.id}/watch`, { method: "PUT", body: { on: !s.watch } }); await loadSaved();
-      toast(!s.watch ? `You'll get an alert when something new matches “${s.name}”${(S.cfg && S.cfg.alerts === false) ? meRole() === "owner" ? ". Turn on Alerts in Settings → Connections to get it" : ". Alerts are off: the owner has to turn them on first" : ""}` : "Alerts off for this search", 3600); }); },
+      toast(!s.watch ? `You'll get an alert when something new matches “${s.name}”${(S.cfg && S.cfg.alerts === false) ? runsIt() ? ". Turn on Alerts in Settings → Connections to get it" : ". Alerts are off: the owner has to turn them on first" : ""}` : "Alerts off for this search", 3600); }); },
   delSaved: async (el, e) => { e.stopPropagation(); if (!confirm("Delete this saved search?")) return; await guard(() => api("/api/saved/" + el.dataset.id, { method: "DELETE" })); loadSaved(); },
   ruleApply: el => guard(async () => {
     const r = await api<{ matched: number; updated: number; suggested: number }>(`/api/rules/${el.dataset.id}/apply`, { method: "POST" });

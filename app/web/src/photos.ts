@@ -1,6 +1,6 @@
 import type { Actions, MapFile, MapPoints, NasPhotos, Params, Photo, PhotoPage, PhotoSearch, PictureHits, PictureState } from "./types";
 import { $, $maybe, api, errText, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, ls } from "./dom";
-import { go, meRole, render, renderNav } from "./router";
+import { go, render, renderNav, runsIt } from "./router";
 import { S, onPage, view } from "./state";
 import { pref } from "./prefs";
 
@@ -11,7 +11,7 @@ export async function viewPhotos(params: Params) {
   const base = kind === "videos" && !together ? "videos" : "photos";
   renderNav(base);
   const src = pref("photos.source"), nas = src === "nas" || (src === "both" && !S.cfg.immich);
-  if (!nas && !S.cfg.immich) { view().innerHTML = `<div class="empty">Immich isn't connected. ${meRole() === "owner" ? "Add it in Settings → Photos & media, or choose" : "Choose"} “The NAS's own folders” in this page's options.</div>`; return; }
+  if (!nas && !S.cfg.immich) { view().innerHTML = `<div class="empty">Immich isn't connected. ${runsIt() ? "Add it in Settings → Photos & media, or choose" : "Choose"} “The NAS's own folders” in this page's options.</div>`; return; }
   const q = params.q || "";
   const seg = together ? `<div class="segl">${[["", "All"], ["photos", "Photos"], ["videos", "Videos"]].map(([k, l]) =>
     `<a href="#/photos${k || q ? "?" + new URLSearchParams({ ...(k ? { kind: k } : {}), ...(q ? { q } : {}) }) : ""}" class="${kind === k ? "on" : ""}">${l}</a>`).join("")}</div>` : "";
@@ -20,7 +20,7 @@ export async function viewPhotos(params: Params) {
     <label class="psize small muted" title="Thumbnail size">${icon("grid")}<input type="range" min="70" max="340" step="10" value="${tileSize()}" data-act="ptile" aria-label="Thumbnail size"></label></div><div id="pbody"></div><div id="psent" style="height:40px"></div>`;
   applyTileSize();
   const pf = $maybe("#pform");
-  if (nas && meRole() === "owner") pictureNote();
+  if (nas && runsIt()) pictureNote();
   if (nas && !q && !pf) return nasTimeline(kind, what);
   if (pf) pf.onsubmit = e => { e.preventDefault(); const v = String(new FormData(e.target as HTMLFormElement).get("q") ?? "").trim(); go(base, { ...(together && kind ? { kind } : {}), ...(v ? { q: v } : {}) }); };
   if (nas) {

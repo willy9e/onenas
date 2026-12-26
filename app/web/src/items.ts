@@ -1,9 +1,8 @@
 import type { Actions, Item } from "./types";
-import { canManage } from "./browse";
 import { $, UI, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, snip, tgtEl, toast, typeName } from "./dom";
 import { rerenderItems } from "./events";
 import { pref } from "./prefs";
-import { render } from "./router";
+import { can, render } from "./router";
 import { S } from "./state";
 
 export function extBadge(it: ThumbOf) { return `<span class="badge-ext">${esc((it.ext || "").replace(".", "") || it.kind || "file").slice(0, 5)}</span>`; }
@@ -114,7 +113,9 @@ export function updateBulk() {
   let bar = $(".bulkbar");
   if (!S.sel.size) { bar?.remove(); return; }
   if (!bar) { bar = document.createElement("div"); bar.className = "bulkbar"; document.body.appendChild(bar); }
-  bar.innerHTML = `<strong>${S.sel.size} selected</strong>${canManage() ? `<button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button>` : ""}<button class="sm" data-act="albumAddSel">Add to album</button><button class="sm" data-act="keepOfflineSel">Keep offline</button>${canManage() ? `${canCombine() ? `<button class="sm" data-act="pdSel">${S.sel.size > 1 ? "Combine into a PDF" : "Edit pages"}</button>` : ""}<button class="sm" data-act="fsMoveSel">Move to…</button><button class="sm" data-act="fsTrashSel">Delete</button>` : ""}<button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
+  // what may be done to the ones selected, as far as they're on this page (the NAS asks again for each)
+  const paths = S.results.filter(r => S.sel.has(r.id)).map(r => r.path), edit = can("organize", ...paths);
+  bar.innerHTML = `<strong>${S.sel.size} selected</strong>${edit ? `<button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button>` : ""}<button class="sm" data-act="albumAddSel">Add to album</button><button class="sm" data-act="keepOfflineSel">Keep offline</button>${canCombine() && can("add", ...paths) ? `<button class="sm" data-act="pdSel">${S.sel.size > 1 ? "Combine into a PDF" : "Edit pages"}</button>` : ""}${edit ? `<button class="sm" data-act="fsMoveSel">Move to…</button>` : ""}${can("delete", ...paths) ? `<button class="sm" data-act="fsTrashSel">Delete</button>` : ""}<button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
 }
 
 export async function bulkEdit(body: { add_tags?: string[]; remove_tags?: string[]; category?: string }) {

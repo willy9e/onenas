@@ -88,6 +88,9 @@ TABLE: list[tuple[str, str, Need]] = [
     ("GET", r"/api/immich/(asset|thumb|video)/[^/]+", _FULL),
     ("GET", r"/api/music/(albums|artists|continue|recent|tracks|playlists(/\d+)?|position/\d+)", _FULL),
     # an account's own things
+    ("GET", r"/api/me/sessions", _ALL),
+    ("PUT", r"/api/me", _ALL),
+    ("POST", r"/api/me/sessions/[^/]+/end", _ALL),
     ("POST", r"/api/me/2fa/(start|confirm)", _ADMIN),
     ("POST", r"/api/me/2fa/(recovery|disable)", _ALL),       # it goes on being asked for when somebody is no Admin any more
     ("POST", r"/api/(logout|me/password|library/seen|albums|shared/folders|phone)", _ALL),
@@ -121,11 +124,11 @@ TABLE: list[tuple[str, str, Need]] = [
     ("POST", r"/api/(duplicates/resolve|duplicates/folders/resolve|similar/keep)", _ORG_DEL),
     # whoever runs OneNAS
     ("GET", r"/api/(settings|activity|backups|database|diagnostics|drives(/[^/]+)?|import|integrity|connections|cleanup|storage(/details)?|tasks(/now)?|updates|versions)", _ADMIN),
-    ("GET", r"/api/(accounts(/\d+/prefs)?|analytics/recycle|apps(/[^/]+/logs)?|automations|meaning|pictures/chip|recycle/(file|list)|selfcheck|sensitive|weekly/preview)", _ADMIN),
+    ("GET", r"/api/(accounts(/\d+/(prefs|sessions))?|analytics/recycle|apps(/[^/]+/logs)?|automations|meaning|pictures/chip|recycle/(file|list)|selfcheck|sensitive|weekly/preview)", _ADMIN),
     ("GET", r"/api/offsite(/files(/versions)?)?", _ADMIN),
     ("PUT", r"/api/(settings|accounts/\d+(/prefs)?|automations/\d+|rules/\d+|tasks/control)", _ADMIN),
     ("DELETE", r"/api/(accounts/\d+|addons/[^/]+|automations/\d+|cloud/[^/]+|rules/\d+)", _ADMIN),
-    ("POST", r"/api/(accounts|addons/[^/]+|analytics/scan|apps/(refresh|[^/]+/(logs|restart))|automations(/test|/\d+/existing)?)", _ADMIN),
+    ("POST", r"/api/(accounts(/\d+/signout)?|addons/[^/]+|analytics/scan|apps/(refresh|[^/]+/(logs|restart))|automations(/test|/\d+/existing)?)", _ADMIN),
     ("POST", r"/api/(backups/(run|verify)|changes/hold|cleanup/trash|cloud(/sync|/[^/]+/test)?|config-backup/export|connections/rotate|conversions/\d+/restore)", _ADMIN),
     ("POST", r"/api/(database/compact|drives/(check|[^/]+/test)|import(/cancel)?|integrity/\d+/(accept|restore)|items/\d+/(searchable|vision)|mail/check)", _ADMIN),
     ("POST", r"/api/(meaning/setup|music/organize|notify/test|offsite/(send|files/run)|pictures/(chip|setup)|reprocess|rules(/test|/\d+/apply)?|scan|searchable/all)", _ADMIN),

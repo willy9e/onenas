@@ -6,7 +6,7 @@ import { hms, marked, playOn, playQueue } from "./music";
 import { openPlayer } from "./player";
 import { openReader, readable } from "./reader";
 import { pref } from "./prefs";
-import { meRole, parseHash, render } from "./router";
+import { parseHash, render, runsIt } from "./router";
 import { onPage, sameAddress, view } from "./state";
 
 type Tab = "movies" | "shows" | "books" | "audiobooks";
@@ -78,7 +78,7 @@ let random: number[] = [];
 const emptyHTML = (tab?: Tab) => {
   const where: Record<Tab, string> = { movies: "<code>Movies</code>", shows: "<code>TV Shows</code>", books: "<code>Books</code>", audiobooks: "<code>Audiobooks</code>" };
   return `<div class="empty">${tab ? `Nothing here yet. Files in a folder named ${where[tab]} show up here by themselves.` : `Nothing here yet. Files in folders named <code>Movies</code>, <code>TV Shows</code>, <code>Books</code> or <code>Audiobooks</code> show up here by themselves.`}
-    ${meRole() === "owner" ? `<br><a href="#/settings/library">Use other folders</a>` : ""}</div>`;
+    ${runsIt() ? `<br><a href="#/settings/library">Use other folders</a>` : ""}</div>`;
 };
 
 // ---------------------------------------------------------------- one movie, show or book

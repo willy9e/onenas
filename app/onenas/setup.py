@@ -67,8 +67,9 @@ def auth_state(request: Request):
     with db.connect() as c:
         many = accounts.has_accounts(c)
         pk = passkeys.any_for(c)
+        named = bool(accounts.owner_profile(c)["login"])
     return {"needs_password": not auth.has_password(), "signed_in": is_authed(request),
-            "min_length": auth.MIN_LEN, "accounts": many, "passkeys": pk and passkeys.usable(request)}
+            "min_length": auth.MIN_LEN, "accounts": many, "named": named, "passkeys": pk and passkeys.usable(request)}
 
 
 @router.post("/api/setup/password")
@@ -81,12 +82,18 @@ def create_password(request: Request, response: Response, body: dict = Body(...)
         auth.check_strength(pw)
     except auth.PasswordError as e:
         raise HTTPException(400, str(e))
+    from . import accounts
+    # An app from before the owner had a name sends the password alone: it's asked for at the next sign-in (needs_profile)
+    who = accounts.clean_profile(body, {"email": ""} | {k: "" for k in accounts.PROFILE}) if any(k in body for k in accounts.PROFILE) else None
     if not local_host(request.headers.get("host")):
         raise HTTPException(403, "Open OneNAS at its IP address (for example http://192.168.1.10:8484) to create the password")
     with db.connect() as c:
-        # Only the first one wins, even if two browsers try at the same moment
-        made = c.execute("INSERT INTO settings (key, value, updated_at) VALUES ('password_hash', %s, now()) "
-                         "ON CONFLICT (key) DO NOTHING", (Jsonb(auth.hash_password(pw)),)).rowcount
+        with c.transaction():
+            # Only the first one wins, even if two browsers try at the same moment
+            made = c.execute("INSERT INTO settings (key, value, updated_at) VALUES ('password_hash', %s, now()) "
+                             "ON CONFLICT (key) DO NOTHING", (Jsonb(auth.hash_password(pw)),)).rowcount
+            if made and who:
+                accounts.save_profile(c, who)
         _reload(c)
         if not made:
             raise HTTPException(409, "A password is already set. Sign in instead.")
@@ -107,12 +114,18 @@ def login(request: Request, response: Response, body: dict = Body(...)):
     time.sleep(0.3)   # slow down guessing
     pw = body.get("password")
     name = str(body.get("name") or "").strip()
-    if name and name.lower() != "owner":
+    owners = not name or name.lower() == "owner"
+    if not owners:
+        from . import accounts
+        with db.connect() as c:
+            owners = accounts.is_owners(c, name)
+    if not owners:
         return _login_user(request, response, addr, name, pw, str(body.get("code") or "").strip())
     if not auth.has_password() or not auth.check_password(pw, config.AUTH["hash"]):
         auth.failed(addr)
         activity.log("signin_failed", "wrong password", request)
-        raise HTTPException(401, "Wrong password")
+        # (with a name, in the words an account gets, or they'd tell which name is the owner's)
+        raise HTTPException(401, "Wrong name or password" if name and name.lower() != "owner" else "Wrong password")
     how = "password"
     with db.connect() as c:
         if twofa.enabled():

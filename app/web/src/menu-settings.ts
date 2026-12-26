@@ -6,7 +6,7 @@ import type { PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS } from "./prefs-types";
 import { addonNav } from "./addons";
 import { $$, $maybe, api, esc, guard, icon, toast } from "./dom";
-import { GROUPS, GROUP_LABEL, MERGES, MERGE_TAB, NAV, meRole, navAll, navListed, opens, parseHash, usualGroup } from "./router";
+import { EVERYTHING, type Who, GROUP_LABEL, GROUPS, limited, MERGE_TAB, MERGES, NAV, navAll, navListed, opens, parseHash, runsIt, usualGroup } from "./router";
 import { type Field, fieldHTML, inTurn, pref, sectionHTML, setFormOpens, setPrefs } from "./prefs";
 import { drawPart } from "./settings";
 import { S } from "./state";
@@ -37,29 +37,28 @@ export function leaveTarget(next: string | undefined) {
 }
 
 function whoBar() {
-  if (S.cfg.me && !S.cfg.me.owner) return "";
+  if (!runsIt()) return "";
   const accts = S.accts ?? [];
   if (!accts.length) return "";
   const t = S.prefTarget;
   return `<div class="row wrap whobar"><span class="small muted">Options for</span><select data-prefwho="1" aria-label="Whose options">
-      <option value="">You</option>${accts.map(a => `<option value="${a.id}" ${t?.id === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>
+      <option value="">You</option>${accts.map(a => `<option value="${a.id}" ${t?.id === a.id ? "selected" : ""}>${esc(a.display || a.name)}</option>`).join("")}</select>
     ${t ? `<span class="small muted">You're changing ${esc(t.name)}'s menu and options. They can change them too, except what you lock.</span>` : ""}</div>`;
 }
 
 /** What kind of account the form is about: the one the owner is setting up (the list of accounts comes with the form;
  *  without it, nothing is left out), or whoever is signed in */
-const formRole = () => {
-  const t = S.prefTarget; if (!t) return meRole();
-  const a = (S.accts ?? []).find(x => x.id === t.id);
-  return !a ? "owner" : a.folders.length ? "limited" : a.role;
+const formWho = (): Who => {
+  const t = S.prefTarget, a = t ? (S.accts ?? []).find(x => x.id === t.id) : S.cfg.me;
+  return a ? { admin: "admin" in a ? a.admin : a.level === "admin", rights: a.rights, folders: a.folders } : EVERYTHING;
 };
-setFormOpens(page => opens(formRole(), page));          // for the options that are about a page (prefs.ts), like Home's cards
+setFormOpens(page => opens(formWho(), page));          // for the options that are about a page (prefs.ts), like Home's cards
 
 /** The pages the form is about: the ones that account can open. Another one as a phone tab wouldn't show for it, and
  *  as the start page would land it on Home. */
-const pages = () => { const role = formRole(); return navAll().filter(n => opens(role, n[0])); };
+const pages = () => { const who = formWho(); return navAll().filter(n => opens(who, n[0])); };
 /** Those of them that the menu lists: the box for Search is on every page, but it can be one of the phone's tabs */
-const listed = () => { const role = formRole(); return navListed().filter(n => opens(role, n[0])); };
+const listed = () => { const who = formWho(); return navListed().filter(n => opens(who, n[0])); };
 
 /** The items in their order (the account being edited's, as this page has it) */
 function rows(order = cur("menu.order"), all = listed()) {
@@ -73,8 +72,8 @@ export function menuHTML() {
   // the group of an item that account hasn't moved is the usual one, as in its menu: not the one it has in the menu of whoever is looking
   const groups = cur("menu.groups"), gof = cur("menu.group_of");
   const all = pages(), has = (r: string) => all.some(a => a[0] === r);
-  // The menu of an account that isn't the owner's, whoever is looking at it: what means nothing to that account is left out
-  const role = formRole(), less = role !== "owner";
+  // The menu of an account that doesn't run OneNAS, whoever is looking at it: what means nothing to that account is left out
+  const less = !formWho().admin;
   const sets = MERGES.map(([k, label, , members]) => [k, label, less ? members.filter(has) : members] as const).filter(m => m[2].length > 1);
   // a tab of which item, going by the same sets: a page that's alone of its set for this account has an item of its own
   const merged = new Map<string, string>();
@@ -86,7 +85,7 @@ export function menuHTML() {
   // The start page that's saved stays a choice, so the box shows it and any other can be picked. One that isn't a page of this account's is
   // marked as a tab is, and the page OneNAS opens on in its place is said beside it (router.ts's render): every account comes with Home, and
   // the box said just "Home" for one kept to some folders, which always lands on Browse.
-  const start = cur("menu.start"), lands = role === "limited" ? "browse" : "home";
+  const start = cur("menu.start"), lands = limited(formWho()) ? "browse" : "home";
   const starts = there.filter(a => ["home", "search", "browse", "photos", "deadlines", "review", "status"].includes(a[0]) && (has(a[0]) || a[0] === start)).map((a): [string, string] => [a[0], has(a[0]) ? a[1] : away(a[0])]);
   const sel = (i: number, v: string) => `<select data-menutab="${i}" aria-label="Tab ${i + 1}">${has(v) ? "" : `<option value="${esc(v)}" selected>${esc(away(v))}</option>`}${all.map(([r, l]) => `<option value="${r}" ${r === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
   const F = (f: Field) => fieldHTML(f);
@@ -115,7 +114,7 @@ export function menuHTML() {
     ${!less || has("review") ? F({ k: "menu.badge_review_min", label: "Only show Review's count from", unit: "waiting (0: always)" }) : ""}
     ${!less || has("deadlines") ? F({ k: "menu.badge_due", label: "Coming up's count", opts: [["month", "Due in the next 30 days"], ["week", "Due in the next 7 days"], ["overdue", "Overdue only"], ["off", "No count"]] }) : ""}
     <h3>Sidebar</h3>
-    ${role !== "limited" ? F({ k: "menu.saved", label: "Saved searches", opts: [["show", "Under the menu"], ["top", "Above the menu"], ["hide", "Hidden"]] }) : ""}
+    ${!limited(formWho()) ? F({ k: "menu.saved", label: "Saved searches", opts: [["show", "Under the menu"], ["top", "Above the menu"], ["hide", "Hidden"]] }) : ""}
     ${!less ? F({ k: "menu.foot", label: "Storage and backup card at the bottom", opts: yes("Show it", "Just what's running and the status line") }) : ""}
     ${F({ k: "menu.compact", label: "Sidebar width", opts: yes("Icons only (names when you point at one)", "Icons and names") })}`;
 }

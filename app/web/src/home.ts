@@ -4,11 +4,10 @@ import type { Due, Integrity } from "./api-types";
 import type { Actions, Analytics, Changes, DriveHealth, SearchResult, SuggestionGroups } from "./types";
 import { addonHome } from "./addons";
 import { holdHTML } from "./changes";
-import { canManage } from "./browse";
 import { $maybe, api, esc, fmtBytes, guard, icon, toast } from "./dom";
 import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
-import { mayOpen, meRole, renderNav, sidebarData } from "./router";
+import { addonRole, canAll, mayOpen, renderNav, sidebarData } from "./router";
 import { S, onPage, view } from "./state";
 import { HOME_LEADS, pref } from "./prefs";
 
@@ -53,9 +52,9 @@ export async function viewHome() {
     mine("review") ? api<SuggestionGroups>("/api/suggestions/groups?by=to").catch((): Pick<SuggestionGroups, "total" | "groups"> => ({ total: 0, groups: [] })) : Promise.resolve({ total: 0, groups: [] } as Pick<SuggestionGroups, "total" | "groups">),
     mine("due") ? api<Due[]>(`/api/deadlines?days=${dueDays}&past=0`).catch((): Due[] => []) : Promise.resolve([] as Due[]),
     nRecent && !hide.has("recent") ? api<SearchResult>(`/api/search?sort=newest&limit=${nRecent}`).catch((): Pick<SearchResult, "results"> => ({ results: [] })) : Promise.resolve({ results: [] } as Pick<SearchResult, "results">),
-    hide.has("addons") ? Promise.resolve("") : addonHome(pref("addons.home_hidden"), meRole()), mine("storage") ? api<DriveHealth>("/api/drives").catch(() => null) : Promise.resolve(null)]);
+    hide.has("addons") ? Promise.resolve("") : addonHome(pref("addons.home_hidden"), addonRole()), mine("storage") ? api<DriveHealth>("/api/drives").catch(() => null) : Promise.resolve(null)]);
   const [ig, lockedPdfs] = await Promise.all([mine("storage") ? api<Integrity>("/api/integrity").catch(() => null) : Promise.resolve(null),
-    canManage() ? api<{ files: { id: number; name: string; path: string }[] }>("/api/locked-pdfs").then(r => r.files).catch(() => []) : Promise.resolve([])]);
+    canAll("organize") ? api<{ files: { id: number; name: string; path: string }[] }>("/api/locked-pdfs").then(r => r.files).catch(() => []) : Promise.resolve([])]);
   const hold = S.cfg.move_waiting || S.cfg.hold ? (await api<Changes>("/api/changes?days=1&limit=1").catch(() => null))?.hold ?? null : null;
   if (!here()) return;
   if (mine("review")) S.pending = g.total;

@@ -5,7 +5,21 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Added
+- **An Accounts page.** Settings → Accounts has your own details (name, sign-in name, email, password, two-step
+  sign-in, passkeys, where you're signed in) and everyone else's, each on a page of their own.
+- **You have an account too.** A new OneNAS starts with "Create your account". One you already have asks for your name
+  once, after you sign in. Your password, passkeys and signed-in devices stay as they are.
+- **Roles with switches.** Viewer, Contributor, Editor and Admin, and under them a switch each for adding files,
+  organizing, deleting, sharing, Ask and add-on pages. An Admin runs OneNAS with you, but can't get at your account,
+  locked folders or backups.
+- An account can have a last day, for a guest or a tenant. You can see where someone is signed in and sign them out.
+- People who are kept to some folders can add, change and share files there, when you turn that on.
+
 ### Changed
+- Accounts you already made keep what they could do. "Can look and file" is now Editor and "Can look" is Viewer. If you
+  go back to an older OneNAS, no account can do more there than here; one it can't limit that way is turned off there.
+- People & sharing in Settings is now two pages, Accounts and Sharing. Old links still work.
 - **Tidier menus.** Home, Ask, Coming up and Review come first, then Files (Browse, Scan, Clean up, History), Media
   (Photos, Music, Movies & books) and your add-ons together under Add-ons. System is at the bottom. Trash and the
   NAS's recycle bin are now tabs in Clean up, and What changed is one in History. Search has left the side menu, as
