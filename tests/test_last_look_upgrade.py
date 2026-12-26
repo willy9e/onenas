@@ -58,3 +58,29 @@ def test_an_original_that_was_going_back_as_0_26_0_was_stopped_keeps_its_tags(cl
 def cl_root():
     from onenas import config
     return config.DATA_ROOT
+
+
+# ---------------------------------------------------------------- pages that were quick
+def test_a_search_that_finds_nothing_does_not_read_every_file_for_an_account_kept_to_folders(cl, monkeypatch):
+    """Before it offers another spelling, Search asks whether any file the account may see has the word as typed. For an
+    account kept to some folders the database took that for a reason to read every file there is, with all its words."""
+    import psycopg
+    from fastapi.testclient import TestClient
+
+    from onenas import api
+    _rows("""INSERT INTO items (path, name, ext, size, status, text_content)
+             SELECT (ARRAY['Documents/', 'Photos/2019/', 'Music/'])[1 + g %% 3] || 'File ' || g || '.pdf', 'File ' || g || '.pdf', '.pdf', 1000, 'done',
+                    (SELECT string_agg('w' || (g * k) %% 4999, ' ') FROM generate_series(1, 90) k) FROM generate_series(1, 20000) g""")
+    _rows("ANALYZE items")
+    pw = "Another-Horse-77-Battery"
+    assert cl.post("/api/accounts", json={"name": "Lim", "password": pw, "role": "viewer", "folders": ["Documents"]}).status_code == 200
+    lim = TestClient(api.app)
+    assert lim.post("/api/login", json={"name": "Lim", "password": pw}).status_code == 200
+    asked, real = [], psycopg.Cursor.execute
+    with monkeypatch.context() as m:
+        m.setattr(psycopg.Cursor, "execute", lambda self, q, p=None, **k: (asked.append((q, p)), real(self, q, p, **k))[1])
+        r = lim.get("/api/search?q=zzzxqj")
+    assert r.status_code == 200 and r.json()["results"] == []
+    (q, p), = [x for x in asked if "AS hit" in str(x[0])]
+    plan = "\n".join(x["QUERY PLAN"] for x in _rows("EXPLAIN " + q, *p))
+    assert "Seq Scan on items" not in plan, plan
