@@ -6,7 +6,7 @@ import type { Actions } from "./types";
 import { pickFolder } from "./browse";
 import { $, $$, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, localDay, need, toast } from "./dom";
 import { wireDrag } from "./menu-settings";
-import { go, isOwner, runsIt } from "./router";
+import { go, isOwner, parseHash, runsIt } from "./router";
 import { askPassword, passkeysHTML, showCodes } from "./security";
 import { SET_SUB, STEP_LABEL, WZ } from "./settings";
 import { nameFor } from "./signin-name";
@@ -83,14 +83,31 @@ async function mineAgain() {
   const b = $maybe("#youbox"); if (b) b.outerHTML = youHTML();
   drawMe();
 }
-/** The round button at the top right with the first letter of one's name: one's own account */
-export function drawMe(route?: string) {
+/** The round button at the top right with the first letter of one's name. Its menu is the way to Settings, one's own account and signing out */
+export function drawMe(on?: boolean) {
   const b = $maybe("#meBtn"), me = S.cfg.me; if (!b) return;
-  b.classList.toggle("hidden", !me); if (!me) return;
-  b.textContent = letter(me.name); b.title = `${me.name} · Your account`; b.setAttribute("aria-label", b.title);
-  b.setAttribute("href", runsIt() ? "#/settings/accounts" : "#/me");
-  if (route) b.classList.toggle("on", route === "me");
+  if (me) b.textContent = letter(me.name); else b.innerHTML = icon("gear");        // the NAS didn't say who this is: the menu is there all the same
+  b.title = me ? `${me.name} · ${runsIt() ? "Settings and your account" : "Your account"}` : "Settings"; b.setAttribute("aria-label", b.title);
+  if (on !== undefined) b.classList.toggle("on", on);
 }
+/** Closes it. Says whether it was open */
+export function closeMe() {
+  const m = $maybe(".mepop"); if (!m) return false;
+  m.remove(); $("#meBtn").setAttribute("aria-expanded", "false"); return true;
+}
+function meMenu() {
+  if (closeMe()) return;
+  const me = S.cfg.me, m = document.createElement("div"), at = parseHash();
+  const to = (href: string, ic: string, label: string, on: boolean) => `<a href="${href}" class="${on ? "on" : ""}">${icon(ic)}${label}</a>`;
+  m.className = "mepop";
+  m.innerHTML = `${me ? `<div class="mewho">${face(me.name)}<div><b>${esc(me.name)}</b><div class="small muted">${LEVEL[me.level]}</div></div></div>` : ""}
+    ${runsIt() ? to("#/settings", "gear", "Settings", at.route === "settings" && at.rest !== "accounts") : ""}
+    ${to(runsIt() ? "#/settings/accounts" : "#/me", "user", "Your account", at.route === "me" || at.rest === "accounts")}
+    <button data-act="signOut">${icon("logout")}Sign out</button>`;
+  $(".top-actions").appendChild(m); $("#meBtn").setAttribute("aria-expanded", "true");
+}
+document.addEventListener("click", e => { const t = e.target as Element; if (!t.closest("#meBtn") && (!t.closest(".mepop") || t.closest("a, button"))) closeMe(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && closeMe()) { e.stopPropagation(); $("#meBtn").focus(); } }, true);
 
 /** A box with a form in it. `send` gets the form when it's sent: the box closes once that's done, and says what's wrong when it isn't */
 function ask(title: string, inner: string, button: string, send: (f: HTMLFormElement) => Promise<unknown>) {
@@ -208,6 +225,7 @@ const again = async () => { await loadPerson(String(need(person).id)); redraw();
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
+  meMenu: () => meMenu(),
   meEdit: () => {
     const me = need(mine).me;
     ask("Your details", `<div class="field"><label>Your name</label><input name="name" maxlength="60" autocomplete="name" value="${me.name === "Owner" && !me.login ? "" : esc(me.name)}"></div>${me.owner

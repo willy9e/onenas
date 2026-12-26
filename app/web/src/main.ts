@@ -45,6 +45,7 @@ import { refreshTasks } from "./tasks";
 import { loadAddons } from "./addons";
 import { $, $$, $maybe, api, guard, toast } from "./dom";
 import { closePreview } from "./preview";
+import { closeMe } from "./accounts-page";
 import { parseHash, render, renderNav, renderSaved, renderSideFoot, runsIt } from "./router";
 import { S } from "./state";
 
@@ -56,7 +57,7 @@ export async function refreshPending() { const s = await api<{ pending: number; 
  *  closes it, so a box that waits for an answer gets its no. One with something that's shown only once (data-once) stays until its own button is pressed. */
 function closeBoxes() {
   $$(".modal-bg:not([data-once]), .lightbox").forEach(b => { b.click(); b.remove(); });
-  $maybe(".optpop")?.remove(); $maybe("#vtip")?.classList.add("hidden");
+  closeMe(); $maybe(".optpop")?.remove(); $maybe("#vtip")?.classList.add("hidden");
   const colors = $maybe(".themepop"); if (colors) { colors.remove(); $("#themeBtn").classList.remove("on"); }
 }
 

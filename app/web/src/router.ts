@@ -277,7 +277,7 @@ export function renderNav(route: string) {
   renderMergeTabs(route);
   // More has the rest of the menu and the saved searches: an account kept to folders may have neither
   const mine = barTabs(), tabs = [...mine, ...(moreGroups().length || S.saved.length ? [["more", "More", "more"]] : [])];
-  // Lit: the page's own tab, or the one of the item it is a tab of, and More for everything else but what the gear opens
+  // Lit: the page's own tab, or the one of the item it is a tab of, and More for everything else but what's in the menu at the top right
   const lit = [route, cur].find(r => mine.some(t => t[0] === r)) ?? (["settings", "setup", "me", ...SETUP_PAGES].includes(route) ? "" : "more");
   $("#tabbar").innerHTML = tabs.map(([r, label, ic]) =>
     `<a href="${r === "more" ? "javascript:void 0" : hrefOf(r)}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${r === lit ? "on" : ""}">${icon(ic)}${esc(label)}${badge(r)}</a>`).join("");
@@ -286,10 +286,7 @@ export function renderNav(route: string) {
   fold.innerHTML = icon("chevl"); fold.title = small ? "Show names in the menu" : "Fold the menu to icons";
   fold.setAttribute("aria-label", fold.title); fold.setAttribute("aria-expanded", String(!small));
   $("#themeBtn").innerHTML = icon("palette");
-  $("#setBtn").innerHTML = icon("gear");
-  $("#setBtn").classList.toggle("on", ["settings", "setup", ...SETUP_PAGES].includes(route));
-  $("#setBtn").classList.toggle("hidden", !runsIt());         // everybody else's own options are on "Your account"
-  drawMe(route);
+  drawMe(["settings", "setup", "me", ...SETUP_PAGES].includes(route));
   refreshUpdatePill();
   $("#filterBtn").classList.toggle("hidden", route !== "search");
   renderHello(route);

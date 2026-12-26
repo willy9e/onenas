@@ -234,8 +234,10 @@ def test_your_account_is_a_round_button_at_the_top_and_home_greets_by_name():
     src = lambda n: open(f"{ROOT}/app/web/src/{n}", encoding="utf-8").read()
     page = open(f"{ROOT}/app/onenas/static/index.html", encoding="utf-8").read()
     bar = page[page.index('class="top-actions"'):page.index('id="mergetabs"')]
-    assert re.findall(r'id="(\w+)"', bar) == ["updPill", "themeBtn", "setBtn", "meBtn"]
+    assert re.findall(r'id="(\w+)"', bar) == ["updPill", "themeBtn", "meBtn"]
     router, own = src("router.ts"), src("accounts-page.ts")
+    menu = own[own.index("function meMenu()"):own.index("/** A box with a form in it.")]     # the one way to Settings, and to signing out on a phone
+    assert 'runsIt() ? to("#/settings"' in menu and '"#/settings/accounts" : "#/me"' in menu and 'data-act="signOut"' in menu
     assert "footNameHTML" not in router + own and "sfme" not in own             # nor at the foot of the side menu as well
     foot = router[router.index("export async function renderSideFoot"):router.index("/** Where a menu item goes")]
     assert "S.cfg.me" not in foot
