@@ -279,7 +279,7 @@ def test_folders_with_the_same_files_keep_up_with_the_sets_below_them():
 def test_small_faults_of_the_web_apps_pages():
     router, css = _src("router.ts"), _css()
     # the arrow of a folded heading, whose pages are shown all the same while one of them is open
-    assert 'class="navgroup ${away(g) ? "shut" : ""}"' in router
+    assert 'class="navgroup ${away ? "shut" : ""}"' in router and "const away = collapsed.has(id) && !its.some(i => i[0] === cur);" in router
     # Live Photos as stills, in a file's details too
     assert 'it.live_id && pref("photos.live")) media = ' in _src("preview.ts")
     # thirty days back from the day it is here, and not from London's

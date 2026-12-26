@@ -191,20 +191,22 @@ def test_the_drives_page_is_drawn_again_without_losing_whats_typed():
     and not saved yet was gone. "Look again" drew it six seconds later, over whatever page was open by then."""
     s = _src("storage.ts")
     again = _part(s, "function redraw()", "\n}\n")
-    assert 'const was = $maybe<HTMLTextAreaElement>("#exclf")' in again and "if (!was || !box) return;" in again     # only this page has that box
-    assert "drivesHTML()" in again and "replaceWith(was)" in again
+    assert 'const was = $maybe<HTMLTextAreaElement>("#exclf")' in again and "if (!was) return;" in again     # only this page has that box
+    assert 'drawPart("drives", drivesHTML);' in again and "replaceWith(was)" in again
     # ticks and folder names go into the new table, but no other name for a drive that isn't connected any more
-    assert re.search(r"mine = touched\(\).*drivesHTML\(\).*now\.checked = i\.checked; nameGoesWith\(now\);.*!now\.readOnly\) now\.value = i\.value;", again, re.S)
+    assert re.search(r"mine = touched\(\).*drivesHTML\).*now\.checked = i\.checked; nameGoesWith\(now\);.*!now\.readOnly\) now\.value = i\.value;", again, re.S)
     assert "touched().length > 0" in _part(s, "const typed = ", "\n")          # so the wait's end below doesn't reload over them
-    assert s.count(".innerHTML = drivesHTML()") == 1                          # and nothing else draws it
+    assert s.count("drivesHTML)") == 1 and ".innerHTML = drivesHTML" not in s   # and nothing else draws it
     assert _part(s, "async function applyDrives(", "\n}\n").rstrip().endswith("redraw();")
     for act in ("drvSys", "drvRefresh"):
         assert "redraw();" in _part(s, f"  {act}: ", "\n"), act
     ready = _part(s, "function waitForRestart()", "\n}\n").split("ranOut = true;")[0]
     assert re.search(r"if \(typed\(\)\) redraw\(\);\s+else if \(\$maybe\(\"#exclf\"\)\) location\.reload\(\);", ready)
-    # settings.ts puts the page in these two places
+    # settings.ts puts the page in one of two places, and draws it again there (drawPart)
     st = _src("settings.ts")
-    assert 'id="ws-${p}"' in st and 'id="wz"' in st and '"#ws-drives, #wz"' in again
+    assert 'id="ws-${p}"' in st and 'id="wz"' in st
+    part = _part(st, "export function drawPart(", "\n}\n")
+    assert "$maybe(`#ws-${k}`)" in part and '$maybe("#wz")' in part and "if (!box) return;" in part
 
 
 # ---------------------------------------------------------------- cloud drives, and the other tests on that page
