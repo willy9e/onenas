@@ -1,6 +1,7 @@
 // Recipes: search by name or ingredient, a recipe's page, the week's meal plan and its shopping list
 import type { Actions, Params } from "@core/types";
 import type { MealPlan, Recipe, RecipeList } from "./types";
+import { canManage } from "@core/browse";
 import { $, $maybe, api, esc, guard, icon, localDay, toast } from "@core/dom";
 import { go } from "@core/router";
 import { onPage, sameAddress, view } from "@core/state";
@@ -18,13 +19,13 @@ export async function viewRecipes(params: Params, rest?: string) {
   if (!here()) return;
   all = d.recipes;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Recipes</h2><input type="search" id="rcQ" placeholder="Search by name or ingredient" value="${esc(q)}" maxlength="100" style="max-width:280px">
-      <span class="right row"><a class="btn sm primary" href="#/recipes/plan">${icon("cal")} Meal plan</a><button class="sm" data-act="rcNew">${icon("plus")} Add</button><button class="sm" data-act="rcScan">Look again</button></span></div>
+      <span class="right row"><a class="btn sm primary" href="#/recipes/plan">${icon("cal")} Meal plan</a>${canManage() ? `<button class="sm" data-act="rcNew">${icon("plus")} Add</button><button class="sm" data-act="rcScan">Look again</button>` : ""}</span></div>
     <p class="muted small">Recipes OneNAS found among your documents and photos (anything with an ingredients list and steps)${d.still_looking ? `, still looking through ${d.still_looking.toLocaleString()} more files` : ""}. Photographed recipe cards are read too.</p>
     ${d.tags.length ? `<div class="chips" style="margin-bottom:10px">${d.tags.map(t => `<a class="chip ${t.tag === tag ? "on" : ""}" href="#/recipes${t.tag === tag ? "" : `?tag=${encodeURIComponent(t.tag)}`}">${esc(t.tag)} <span class="muted">${t.n}</span></a>`).join("")}</div>` : ""}
     <div id="rcform"></div>
     ${d.recipes.length ? `<div class="list">${d.recipes.map(r => `<a class="it" href="#/recipes/${r.id}"><div class="tn"><span class="tnicon">${icon("chef")}</span></div><div class="grow"><div class="name">${esc(r.title)}</div>
         <div class="path">${[mins(r.minutes), r.servings ? `serves ${r.servings}` : "", `${r.ingredients.length} ingredients`, ...r.tags].filter(Boolean).map(esc).join(" · ")}</div></div></a>`).join("")}</div>`
-      : `<div class="empty">${q || tag ? "No recipes match." : "No recipes found yet. Recipes are found by their “Ingredients” and “Directions” (or “Instructions”, “Method”) headings; add any others by hand."}</div>`}`;
+      : `<div class="empty">${q || tag ? "No recipes match." : "No recipes found yet. Recipes are found by their “Ingredients” and “Directions” (or “Instructions”, “Method”) headings" + (canManage() ? "; add any others by hand." : ".")}</div>`}`;
   const box = $<HTMLInputElement>("#rcQ"); box.onchange = () => go("recipes", box.value.trim() ? { q: box.value.trim() } : {});
 }
 
@@ -33,7 +34,7 @@ async function viewRecipe(id: number) {
   if (!here()) return;
   view().innerHTML = `<div class="toolbar"><a href="#/recipes" class="small">‹ Recipes</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(r.title)}</h2><span class="muted">${[mins(r.minutes), r.servings ? `serves ${r.servings}` : ""].filter(Boolean).join(" · ")}</span>
-      <span class="right row">${r.item_id ? `<button class="sm" data-act="open" data-id="${r.item_id}">The original</button>` : ""}<button class="sm" data-act="rcEdit" data-id="${r.id}">Edit</button><button class="sm ghost" data-act="rcDel" data-id="${r.id}">${r.item_id ? "Not a recipe" : "Delete"}</button></span></div>
+      <span class="right row">${r.item_id ? `<button class="sm" data-act="open" data-id="${r.item_id}">The original</button>` : ""}${canManage() ? `<button class="sm" data-act="rcEdit" data-id="${r.id}">Edit</button><button class="sm ghost" data-act="rcDel" data-id="${r.id}">${r.item_id ? "Not a recipe" : "Delete"}</button>` : ""}</span></div>
     <div id="rcform"></div>
     <div class="grid2"><div class="card proprep"><h3 style="margin-top:0">Ingredients</h3><ul class="rcing">${r.ingredients.map(i => `<li>${esc(i)}</li>`).join("")}</ul></div>
       <div class="card proprep"><h3 style="margin-top:0">Steps</h3><div style="white-space:pre-wrap">${esc(r.steps ?? "")}</div></div></div>
@@ -58,15 +59,15 @@ async function viewPlan(params: Params) {
   const here = onPage("recipes"), [p, list] = await Promise.all([api<MealPlan>(`/api/meal-plan?start=${start}`), api<RecipeList>("/api/recipes")]);
   if (!here()) return;
   if (mine !== asked) return;
-  all = list.recipes;
+  all = list.recipes; const can = canManage();
   const opts = (sel: number | undefined) => `<option value="">–</option>${all.map(r => `<option value="${r.id}" ${r.id === sel ? "selected" : ""}>${esc(r.title)}</option>`).join("")}`;
   const shift = (n: number) => { const x = new Date(start + "T12:00:00"); x.setDate(x.getDate() + n); return localDay(x); };
   view().innerHTML = `<div class="toolbar"><a href="#/recipes" class="small">‹ Recipes</a></div>
     <div class="toolbar"><h2 style="margin:0">Meal plan</h2><a class="btn sm" href="#/recipes/plan?start=${shift(-7)}">‹</a><span>${new Date(start + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${new Date(shift(6) + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span><a class="btn sm" href="#/recipes/plan?start=${shift(7)}">›</a></div>
     <div class="tablewrap"><table class="small mealgrid"><tr class="muted"><td></td>${p.days.map(x => `<td>${new Date(x.day + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric" })}</td>`).join("")}</tr>
-      ${p.slots.map(sl => `<tr><td class="muted">${sl}</td>${p.days.map(x => `<td><select data-act="mpSet" data-day="${x.day}" data-slot="${sl}" aria-label="${sl} on ${x.day}">${opts(x.meals[sl]?.id)}</select></td>`).join("")}</tr>`).join("")}</table></div>
+      ${p.slots.map(sl => `<tr><td class="muted">${sl}</td>${p.days.map(x => `<td>${can ? `<select data-act="mpSet" data-day="${x.day}" data-slot="${sl}" aria-label="${sl} on ${x.day}">${opts(x.meals[sl]?.id)}</select>` : esc(x.meals[sl]?.title ?? "–")}</td>`).join("")}</tr>`).join("")}</table></div>
     <h3>Shopping list</h3>${p.shopping.length ? `<div class="card proprep"><ul class="rcing">${p.shopping.map(s => `<li><label><input type="checkbox"> <b>${esc(s.item)}</b> <span class="muted">${s.lines.length > 1 ? esc(s.lines.join(" + ")) : esc(s.lines[0] ?? "")} · ${s.recipes.map(esc).join(", ")}</span></label></li>`).join("")}</ul></div>`
-      : `<p class="muted small">Pick meals above and their ingredients add up here.</p>`}`;
+      : `<p class="muted small">${can ? "Pick meals above and their ingredients add up here." : "No meals are picked for this week."}</p>`}`;
 }
 
 export const change = {

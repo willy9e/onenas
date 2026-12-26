@@ -1,6 +1,7 @@
 // Household → Upkeep: the jobs around the house that come round again
 import type { Actions } from "@core/types";
 import type { UpkeepLog, UpkeepState, UpkeepTask } from "./types";
+import { canManage } from "@core/browse";
 import { $, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { money } from "@core/items";
 import { onPage, sameAddress, view } from "@core/state";
@@ -17,10 +18,10 @@ export const homeTabs = (on: "inventory" | "upkeep") => `<div class="segl noprin
 export async function viewUpkeep() {
   const here = onPage("upkeep"), s = await api<UpkeepState>("/api/upkeep");
   if (!here()) return;
-  U.d = s;
+  U.d = s; const can = canManage();
   const days = (t: UpkeepTask) => t.next_due ? Math.round((new Date(t.next_due + "T00:00:00").getTime() - new Date(localDay() + "T00:00:00").getTime()) / 864e5) : null;
   view().innerHTML = `${homeTabs("upkeep")}<div class="toolbar"><h2 style="margin:0">Upkeep</h2><span class="muted small">${s.tasks.length} job${s.tasks.length === 1 ? "" : "s"}${s.spent_year ? ` · ${money(s.spent_year)} in the last year` : ""}</span>
-      <button class="primary sm right" data-act="upNew">${icon("plus")} Add a job</button></div>
+      ${can ? `<button class="primary sm right" data-act="upNew">${icon("plus")} Add a job</button>` : ""}</div>
     <p class="muted small">Jobs that come round again, how often, and each time's cost and who did it. The next time for each shows in Coming up.</p>
     <div id="upform"></div>
     ${s.tasks.length ? `<div class="list">${s.tasks.map(t => { const n = days(t); return `<div class="it"><div class="tn"><span class="tnicon">${icon("house")}</span></div><div class="grow">
@@ -28,9 +29,9 @@ export async function viewUpkeep() {
         <div class="path">${[every(t.every_months), t.item_name && `for the ${t.item_name}`, t.last_done ? `last done ${d(t.last_done)}` : "never done here yet", t.times > 1 && `${t.times} times`, t.spent && `${money(t.spent)} spent`].filter(Boolean).map(x => esc(x)).join(" · ")}</div>
         ${t.next_due ? `<div class="chips" style="margin-top:4px"><span class="chip ${t.overdue ? "due over" : n !== null && n <= 14 ? "due soon" : ""}">${t.overdue ? `overdue since ${d(t.next_due)}` : `next ${d(t.next_due)}`}</span></div>` : ""}
         <div id="uplog${t.id}"></div></div>
-        <div class="row"><button class="sm primary" data-act="upDone" data-id="${t.id}">Done</button><button class="sm" data-act="upHist" data-id="${t.id}">History</button><button class="sm" data-act="upEdit" data-id="${t.id}">Edit</button></div></div>`; }).join("")}</div>`
-      : `<div class="empty">No jobs yet. Pick some to start with below, or add your own.</div>`}
-    ${s.starters.length ? `<h3>Common jobs</h3><div class="chips">${s.starters.map(x => `<button class="chip" data-act="upStarter" data-name="${esc(x.name)}" data-every="${x.every_months}">+ ${esc(x.name)} <span class="muted">(${every(x.every_months)})</span></button>`).join("")}</div>` : ""}`;
+        <div class="row">${can ? `<button class="sm primary" data-act="upDone" data-id="${t.id}">Done</button>` : ""}<button class="sm" data-act="upHist" data-id="${t.id}">History</button>${can ? `<button class="sm" data-act="upEdit" data-id="${t.id}">Edit</button>` : ""}</div></div>`; }).join("")}</div>`
+      : `<div class="empty">No jobs yet.${can ? " Pick some to start with below, or add your own." : ""}</div>`}
+    ${can && s.starters.length ? `<h3>Common jobs</h3><div class="chips">${s.starters.map(x => `<button class="chip" data-act="upStarter" data-name="${esc(x.name)}" data-every="${x.every_months}">+ ${esc(x.name)} <span class="muted">(${every(x.every_months)})</span></button>`).join("")}</div>` : ""}`;
 }
 
 function taskForm(t: Partial<UpkeepTask> = {}) {
@@ -71,7 +72,7 @@ export const actions = {
   upHist: el => guard(async () => { const id = el.dataset.id ?? "", box = $(`#uplog${id}`); const log = await api<UpkeepLog[]>(`/api/upkeep/${id}/log`);
     if (!box.isConnected) return;               // another page by now
     box.innerHTML = log.length ? `<table class="small" style="margin-top:8px">${log.map(l => `<tr><td>${d(l.done_on)}</td><td>${esc(l.who)}</td><td>${l.cost != null ? money(l.cost) : ""}</td><td>${esc(l.notes)}</td>
-        <td>${l.item_id ? `<a href="javascript:void 0" data-act="open" data-id="${l.item_id}">${esc(l.file_name ?? "receipt")}</a>` : ""}</td><td><a href="javascript:void 0" data-act="upLogDel" data-id="${l.id}" aria-label="Remove">✕</a></td></tr>`).join("")}</table>`
+        <td>${l.item_id ? `<a href="javascript:void 0" data-act="open" data-id="${l.item_id}">${esc(l.file_name ?? "receipt")}</a>` : ""}</td><td>${canManage() ? `<a href="javascript:void 0" data-act="upLogDel" data-id="${l.id}" aria-label="Remove">✕</a>` : ""}</td></tr>`).join("")}</table>`
       : `<p class="small muted">Not done yet.</p>`; }),
   upLogDel: el => guard(async () => { const here = sameAddress(); await api(`/api/upkeep-log/${el.dataset.id}`, { method: "DELETE" }); if (here()) viewUpkeep(); }),
 } satisfies Actions;

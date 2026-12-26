@@ -21,8 +21,8 @@ export interface AddonWeb {
   home?: () => Promise<string>;
   /** Buttons in a file's details */
   drawer?: (it: Item) => string;
-  /** Command palette entries [label, icon, run] */
-  palette?: [string, string, () => void][];
+  /** Command palette entries [label, icon, run], and when one shows if that isn't for everyone who may change things */
+  palette?: [string, string, () => void, (() => boolean)?][];
   /** Icons it uses that the core doesn't have (SVG path data) */
   icons?: Record<string, string>;
 }
@@ -50,7 +50,7 @@ export const addonRoles = (role: "viewer" | "editor"): string[] => ADDONS.flatMa
 export const addonDrawer = (it: Item, role: "owner" | "limited" | "viewer" | "editor") => ADDONS
   .filter(x => role === "owner" || (role !== "limited" && x.roles?.[role]?.length))
   .map(x => { try { return x.drawer?.(it) ?? ""; } catch { return ""; } }).join("");
-export const addonPalette = (): [string, string, () => void][] => ADDONS.flatMap(x => x.palette ?? []);
+export const addonPalette = () => ADDONS.flatMap(x => x.palette ?? []).filter(([, , , when]) => !when || when());
 /** The add-ons' cards on Home, for whoever can open the add-on's pages, as with their buttons above: anyone else's card was asked for each
  *  time Home opened, and the NAS refused it. */
 export async function addonHome(hidden: string[] = [], role: "owner" | "limited" | "viewer" | "editor" = "owner"): Promise<string> {

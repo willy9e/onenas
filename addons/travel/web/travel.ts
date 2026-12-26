@@ -1,6 +1,7 @@
 // Travel: trips, their bookings, and the passport check
 import type { Actions, Params } from "@core/types";
 import type { Found, Trip, TripPage } from "./types";
+import { canManage } from "@core/browse";
 import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
 import { go, parseHash } from "@core/router";
 import { onPage, sameAddress, view } from "@core/state";
@@ -16,11 +17,11 @@ export async function viewTrips(params: Params, rest?: string) {
   if (!here()) return;
   const card = (t: Trip) => `<a class="card propcard" href="#/trips/${t.id}"><div class="row">${icon("plane")}<b class="grow">${esc(t.name)}</b></div>
       <div class="propstats"><span>${when(t)}</span><span><b>${t.bookings ?? 0}</b> bookings</span>${t.passport_problems ? `<span class="err">${t.passport_problems} passport problem${t.passport_problems === 1 ? "" : "s"}</span>` : ""}</div></a>`;
-  const up = list.filter(t => !t.past), past = list.filter(t => t.past);
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Travel</h2><button class="sm primary right" data-act="trNew">${icon("plus")} Add a trip</button></div>
+  const up = list.filter(t => !t.past), past = list.filter(t => t.past), can = canManage();
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Travel</h2>${can ? `<button class="sm primary right" data-act="trNew">${icon("plus")} Add a trip</button>` : ""}</div>
     <p class="muted small">Each trip's confirmations, tickets and itineraries, found among what's on the NAS, and whether everyone's passport is good for it.</p>
     <div id="trform"></div>
-    ${up.length ? `<div class="propgrid">${up.map(card).join("")}</div>` : `<div class="empty">No trips coming up. Add one and OneNAS finds its bookings.</div>`}
+    ${up.length ? `<div class="propgrid">${up.map(card).join("")}</div>` : `<div class="empty">No trips coming up.${can ? " Add one and OneNAS finds its bookings." : ""}</div>`}
     ${past.length ? `<h3>Past trips</h3><div class="propgrid">${past.map(card).join("")}</div>` : ""}`;
 }
 
@@ -42,13 +43,13 @@ const PP: Record<string, [string, string]> = { ok: ["Good", ""], short: ["Ends t
 let asked = 0;
 
 export async function viewTrip(id: number) {
-  const here = onPage("trips"), mine = ++asked, p = await api<TripPage>(`/api/trips/${id}`), t = p.trip;
+  const here = onPage("trips"), mine = ++asked, p = await api<TripPage>(`/api/trips/${id}`), t = p.trip, can = canManage();
   if (!here()) return;
   if (mine !== asked) return;
   T.page = p;                // kept once it's the page on the screen: its buttons act on this trip
   view().innerHTML = `<div class="toolbar"><a href="#/trips" class="small">‹ Travel</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(t.name)}</h2><span class="muted">${when(t)}${t.destination ? ` · ${esc(t.destination)}` : ""}</span>
-      <span class="right row"><button class="sm" data-act="trEdit">Edit</button></span></div>
+      ${can ? `<span class="right row"><button class="sm" data-act="trEdit">Edit</button></span>` : ""}</div>
     <div id="trform"></div>
     ${t.notes ? `<div class="card note" style="white-space:pre-wrap">${esc(t.notes)}</div>` : ""}
     ${t.abroad ? `<div class="card"><b>Passports</b> <span class="small muted">${p.passports[0]?.needed_until ? `should be valid until at least ${d(p.passports[0].needed_until)}, 6 months after you're back` : "valid for 6 months after the trip"}</span>
@@ -57,9 +58,9 @@ export async function viewTrip(id: number) {
         : `<div class="small muted">Add who's going to check their passports.</div>`}</div>` : ""}
     ${p.groups.map(g => `<h3>${esc(g.label)}</h3><div class="list">${g.bookings.map(b => `<div class="it"><div class="grow"><div class="name">${b.item_id ? `<a href="javascript:void 0" data-act="open" data-id="${b.item_id}">${esc(b.title)}</a>` : esc(b.title)}</div>
         <div class="path">${[d(b.on_date), b.confirmation && `confirmation ${b.confirmation}`, b.notes].filter(Boolean).map(x => esc(x)).join(" · ")}</div></div>
-        <select class="sm" data-act="trKind" data-id="${b.id}" aria-label="Kind">${p.kinds.map(k => `<option value="${k.kind}" ${k.kind === b.kind ? "selected" : ""}>${esc(k.label)}</option>`).join("")}</select>
-        <a href="javascript:void 0" data-act="trBkDel" data-id="${b.id}" aria-label="Remove">✕</a></div>`).join("")}</div>`).join("") || `<p class="muted">No bookings yet.</p>`}
-    <div style="margin-top:16px"><div class="row"><button class="sm primary" data-act="trFind">Find its bookings</button><button class="sm" data-act="trBkNew">${icon("plus")} Add one by hand</button></div><div id="trbkform"></div><div id="trfound"></div></div>`;
+        ${can ? `<select class="sm" data-act="trKind" data-id="${b.id}" aria-label="Kind">${p.kinds.map(k => `<option value="${k.kind}" ${k.kind === b.kind ? "selected" : ""}>${esc(k.label)}</option>`).join("")}</select>
+        <a href="javascript:void 0" data-act="trBkDel" data-id="${b.id}" aria-label="Remove">✕</a>` : ""}</div>`).join("")}</div>`).join("") || `<p class="muted">No bookings yet.</p>`}
+    ${can ? `<div style="margin-top:16px"><div class="row"><button class="sm primary" data-act="trFind">Find its bookings</button><button class="sm" data-act="trBkNew">${icon("plus")} Add one by hand</button></div><div id="trbkform"></div><div id="trfound"></div></div>` : ""}`;
 }
 
 // What a button does once the NAS has answered, it does only when its page is still the open one (sameAddress, noted as the

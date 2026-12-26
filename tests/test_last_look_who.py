@@ -1,10 +1,11 @@
 """The last look before 0.27: who may see and do what. Accounts, locked folders, links, what's shared, signing in, and
 every page that names files. Each test here failed before its fix."""
 import os
+import re
 
 import pytest
 
-from conftest import TEST_PASSWORD, client, reset_db
+from conftest import ROOT, TEST_PASSWORD, client, reset_db
 
 SECRET = "Another-Strong-Pass-88"
 
@@ -137,3 +138,41 @@ def test_what_the_owner_shared_stays_the_owners_when_somebody_shares_the_same(cl
     assert cl.delete(f"/api/accounts/{num['Ed']}").status_code == 200
     seen = [f["name"] for f in vera.get("/api/browse").json()["folders"]]
     assert "Letters" in seen and "Plans" in seen and len(mine(cl)) == 2
+
+
+# What changes something on an add-on's page: for an editor too (`can`, `canManage()`), or for the owner alone
+OFFERED = [("recipes/web/recipes.ts", "can", "rcNew rcScan rcEdit rcDel mpSet"),
+           ("household/web/inventory.ts", "can", "invNew invEdit"),
+           ("household/web/upkeep.ts", "can", "upNew upStarter upDone upEdit upLogDel"),
+           ("travel/web/travel.ts", "can", "trNew trEdit trKind trBkDel trFind trBkNew"),
+           ("vehicles/web/vehicles.ts", "can", "vhNew vhEdit vhRemNew vhRemDel vhFind vhSvcNew vhSvcDel"),
+           ("rentals/web/properties.ts", "can", "unitNew unitFind unitEdit"),
+           ("rentals/web/properties.ts", "owner", "propNew propEdit")]
+
+
+@pytest.mark.parametrize("page,who,acts", OFFERED)
+def test_an_add_ons_page_offers_only_what_the_nas_lets_the_account_do(page, who, acts):
+    """Viewers and editors can open these pages since 0.27. Add, Edit, Delete and Done stood there for an account that only looks
+    as well, and Add a property for an editor: each took what was typed, and then said to ask the owner."""
+    with open(os.path.join(ROOT, "addons", page), encoding="utf-8") as f:
+        src = f.read()
+    asks = re.compile(r"\b" + (r"can(Manage\(\))?" if who == "can" else r"owner\(\)") + r"( && [^?`]*)? \? `")
+    for act in acts.split():
+        at = src.index(f'data-act="{act}"')
+        asked = [m.end() for m in asks.finditer(src, 0, at)]
+        assert asked and "` : " not in src[asked[-1]:at], act
+
+
+def test_what_the_nas_lets_an_account_do_on_an_add_ons_page():
+    """The other side of it: what those buttons go by."""
+    from onenas import accounts
+    reset_db()
+    client(addons=("recipes", "household", "travel", "vehicles", "rentals"))
+    may = lambda role, method, path: accounts.allowed({"id": 1, "name": "v", "role": role, "folders": []}, method, path)
+    for path in ("/api/recipes", "/api/inventory", "/api/upkeep", "/api/trips", "/api/vehicles", "/api/properties"):
+        assert may("viewer", "GET", path) and may("editor", "GET", path) and not may("viewer", "POST", path), path
+        assert may("editor", "POST", path) == (path != "/api/properties"), path
+    assert may("editor", "POST", "/api/properties/1/units") and not may("viewer", "POST", "/api/properties/1/units")
+    # nor is Add a property among an editor's commands (Cmd+K)
+    with open(os.path.join(ROOT, "addons/rentals/web/index.ts"), encoding="utf-8") as f:
+        assert '() => go("properties", { add: 1 }), () => meRole() === "owner"]' in f.read()

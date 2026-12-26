@@ -47,7 +47,7 @@
       "icon": "house",
       "summary": "What you own, for an insurance claim, and the upkeep that comes round again.",
       "description": "Inventory: list what you own by room and category, link each item's receipt, photos and manual, and download a claim pack (a spreadsheet plus every file). Fill an item in from a receipt with \u201cAdd to inventory\u201d. Upkeep: the furnace filter, gutters, smoke alarms and the rest, how often, when each was last done, who did it and what it cost. Warranties ending and upkeep due show in Coming up.",
-      "sha256": "9917e8801004c4bb028fdaea2205f099863e4032e7e3a80881bc427a24d896a6"
+      "sha256": "2e296d93528fd85c48bf13a06b2440a351c12e4b20e5467f4b18a76cbc7090dc"
     },
     {
       "id": "recipes",
@@ -55,7 +55,7 @@
       "icon": "chef",
       "summary": "Recipe photos and PDFs read into searchable recipes, a week's meal plan and a shopping list.",
       "description": "OneNAS finds recipes among your documents and photos (anything with ingredients and steps) and reads them into recipes you can search by ingredient. Plan the week's meals and get one shopping list for all of them.",
-      "sha256": "1c736c333cc1e7fef836c24375ec850ffe625f7eb5fa7146253e5b6331081f5a"
+      "sha256": "fcc1175721796b4cd81ecbeff3c1a40826bb1d8b2a82764afce3cd562098b324"
     },
     {
       "id": "remote",
@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "bb9b5ab7619ac872667db3f580e08f2e444d646fc32ca429644ae2a6bb00ac8a"
+      "sha256": "1b79d707da8c7e432998281a1f24491d54f571c8ba45e872197456c359b8bcc6"
     },
     {
       "id": "resumes",
@@ -111,7 +111,7 @@
       "icon": "plane",
       "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
       "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
-      "sha256": "d8187b416a11ef57dafef83b80bf74d3167fe5398a3886f3935eb9120f3fddb5"
+      "sha256": "06a1cafbc893f65422464d12700bcff7f7da10032218b2ac2ea0e1e4c05c248e"
     },
     {
       "id": "vehicles",
