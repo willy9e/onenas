@@ -175,6 +175,24 @@ def test_a_locked_export_in_the_folder_that_was_picked_is_passed_over(imp, shut)
     assert "Imports/Takeout is in a locked folder" in _refused(imp, "Imports") and "Imports/Google Drive/c.txt" not in _tree("Imports")
 
 
+def test_a_folder_thats_left_out_of_onenas_stays_out_of_imports_too(imp, monkeypatch):
+    """Nobody finds what's in there, and with the folder around it, it was copied to where everybody does."""
+    from onenas import config
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["Y2/All/Old laptop", "Y2/All/Takeout", "Y2/All/Papers/Secret"])
+    src = "Y2/All"
+    for rel in ("note.txt", "Old laptop/Letters/a.txt", "Papers/b.txt", "Papers/Secret/c.txt", "Papers/Secret of the sea/d.txt"):
+        _put(f"{src}/{rel}", rel)
+    _link("../Papers/Secret/c.txt", f"{src}/Links/c.txt")
+    _put(f"{src}/Takeout/Drive/e.txt", "an export, which can well be left out so that nothing is in OneNAS twice")
+    st = _run(imp, [src])
+    assert _tree("Imports") == ["Imports/All/Papers/Secret of the sea/d.txt", "Imports/All/Papers/b.txt", "Imports/All/note.txt", "Imports/Google Drive/e.txt"], (st, _tree("Imports"))
+    told = dict(x.split(": ", 1) for x in st["errors"])
+    assert set(told) == {"All/Old laptop", "All/Papers/Secret", "All/Links/c.txt"} and all("left out of OneNAS" in told[x] for x in ("All/Old laptop", "All/Papers/Secret")), st
+    # chosen itself, or something in it, it's what is wanted
+    st = _run(imp, [f"{src}/Old laptop/Letters", f"{src}/Papers/Secret"])
+    assert st["imported"] == 2 and not st["errors"] and {"Imports/Letters/a.txt", "Imports/Secret/c.txt"} <= set(_tree("Imports")), (st, _tree("Imports"))
+
+
 def test_a_folder_thats_turned_into_a_link_meanwhile_isnt_followed_either(imp, tmp_path):
     from onenas import importer
     (tmp_path / "a.txt").write_text("the key to everything")

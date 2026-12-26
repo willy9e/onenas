@@ -298,6 +298,8 @@ def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callabl
     real = os.path.realpath(full)
     own: set[str] = set()               # the files met in here, by where they really are
     others = {*_archives(full), *_takeouts(full, shut)}       # exports of their own, not files of this one
+    # A folder that the owner left out of OneNAS stays out of Imports too. But not when the export is in one: that's what was chosen
+    left_out = [] if accounts._in(_rel(full), config.EXCLUDE_FOLDERS) else config.EXCLUDE_FOLDERS
     # A Mac unpacks every part of a Takeout beside the last one: Takeout, "Takeout 2", "Takeout 3". The number
     # is left off: where a file goes, and which record is a photo's, is found by its path in the export.
     top = re.sub(r"^(Takeout) \d+$", r"\1", os.path.basename(full), flags=re.I)
@@ -346,6 +348,9 @@ def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callabl
             elif locked.is_locked(None, _rel(p), shut):
                 dirs.remove(d)
                 out.append(_refused(inside(p), None, "it's a locked folder: what's in there wasn't imported"))
+            elif accounts._in(_rel(p), left_out):
+                dirs.remove(d)
+                out.append(_refused(inside(p), None, "it's a folder that's left out of OneNAS: what's in there wasn't imported"))
         for n in names:
             if dp == full and n in others:
                 continue
