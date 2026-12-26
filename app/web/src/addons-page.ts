@@ -1,10 +1,12 @@
 // Add-ons (in the menu, and a setup step): features only some people need, added or removed here.
 import type { Actions, Addons } from "./types";
 import { api, esc, guard, icon, toast } from "./dom";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 export async function viewAddons() {
+  const here = onPage("addons");
   await loadAddonsList();
+  if (!here()) return;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Add-ons</h2></div><div id="xbox" style="max-width:820px">${addonsHTML()}</div>`;
 }
 
@@ -29,8 +31,9 @@ const redraw = () => { const box = document.getElementById("xbox"); if (box) box
 
 export const actions = {
   xAdd: el => guard(async () => {
-    el.disabled = true; el.textContent = "Adding…";
+    const add = el.innerHTML; el.disabled = true; el.textContent = "Adding…";
     try { S.xs = await api<Addons>(`/api/addons/${el.dataset.id}`, { method: "POST" }); }
+    catch (e) { el.innerHTML = add; throw e; }             // it isn't being added any more
     finally { el.disabled = false; }
     toast("Added. Reloading to show it…"); setTimeout(() => location.reload(), 700);
   }),

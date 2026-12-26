@@ -3,7 +3,8 @@
 import type { Actions, Automation, Reminder } from "./types";
 import { $, $maybe, api, debounce, errText, esc, field, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { ensureFolderList } from "./search";
-import { S, view } from "./state";
+import { stillOpen } from "./preview";
+import { S, onPage, view } from "./state";
 
 let list: Automation[] = [];
 const WHERE: Record<string, string> = { any: "name, folder or text", name: "name", path: "folder path", text: "text" };
@@ -17,11 +18,13 @@ function sentence(a: Pick<Automation, "match" | "actions">) {
 }
 
 export async function viewAutomations() {
-  list = await api<Automation[]>("/api/automations");
+  const here = onPage("automations"), now = await api<Automation[]>("/api/automations");
+  if (!here()) return;
+  list = now;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Automations</h2><span class="right"><button class="primary" data-act="auNew">New automation</button></span></div>
     <p class="muted small">When a file arrives, OneNAS does these by itself, once its text has been read. Unlike filing rules, they don't wait for the AI. Moves are in History, where you can undo them.</p>
     ${list.map((a, i) => `<div class="card"><div class="row wrap"><button class="toggle ${a.enabled ? "on" : ""}" data-act="auToggle" data-i="${i}" aria-label="${a.enabled ? "Turn off" : "Turn on"}"></button><b class="grow auname">${esc(a.name)}</b>
-        <button class="sm" data-act="auRun" data-i="${i}">Run on files already here</button><button class="sm" data-act="auEdit" data-i="${i}">Edit</button><button class="sm danger" data-act="auDel" data-i="${i}">Delete</button></div>
+        <button class="sm" data-act="auRun" data-i="${i}" ${a.enabled ? "" : 'disabled title="Turn it on first"'}>Run on files already here</button><button class="sm" data-act="auEdit" data-i="${i}">Edit</button><button class="sm danger" data-act="auDel" data-i="${i}">Delete</button></div>
       <div class="small" style="margin-top:6px">${sentence(a)}</div>
       ${a.times ? `<details class="small" style="margin-top:8px"><summary class="muted">Done ${a.times.toLocaleString()} time${a.times === 1 ? "" : "s"}, last ${fmtDateTime(a.recent[0]?.at)}</summary>${a.recent.map(r => `<div class="row" style="padding:4px 0"><a href="javascript:void 0" data-act="open" data-id="${r.id}" class="ellip">${esc(r.name)}</a><span class="muted">${esc(r.said)}</span></div>`).join("")}</details>` : `<div class="small muted" style="margin-top:6px">Hasn't run yet.</div>`}</div>`).join("")
       || `<div class="empty">None yet. Some ideas:<div class="row wrap" style="justify-content:center;margin-top:12px">${IDEAS.map((x, i) => `<button class="sm" data-act="auIdea" data-i="${i}">${esc(x.name)}</button>`).join("")}</div></div>`}`;
@@ -62,11 +65,14 @@ function form(a: Draft) {
   const f = $<HTMLFormElement>("#auf");
   const read = () => { const d = Object.fromEntries(new FormData(f)) as Record<string, string>; return { name: d.name, enabled: a.enabled ?? true, match: { field: d.field, match_type: d.match_type, pattern: d.pattern, folder: d.mfolder, category: d.mcat },
     actions: { folder: d.folder, review: d.review === "1", category: d.category, add_tags: d.add_tags.split(","), remind_before: d.remind_before, remind_after: d.remind_after, note: d.note, notify: d.notify === "on" } }; };
-  const test = debounce(async () => { const b = read(), t = $maybe("#autest"); if (!t) return;
+  // As in a rule's form (ruleForm in review.ts): by the time the NAS has counted, this form may be closed, another one open in its
+  // place, or more typed. The line is this form's own, and gets the newest count only
+  let asked = 0;
+  const test = debounce(async () => { const n = ++asked, b = read(), t = $("#autest", f), late = () => n !== asked || !f.isConnected; if (late()) return;
     if (!b.match.pattern.trim() && !b.match.folder.trim() && !b.match.category) { t.textContent = "Say which files it's for."; return; }
-    try { const r = await api<{ matched: number; sample: { path: string }[] }>("/api/automations/test", { method: "POST", body: b });
-      t.innerHTML = `<b>${r.matched.toLocaleString()}</b> file${r.matched === 1 ? "" : "s"} already here match${r.matched === 1 ? "es" : ""}. They stay as they are; this is for ones that arrive from now on.${r.sample.length ? `<div class="sample">${r.sample.map(s => esc(s.path)).join("<br>")}</div>` : ""}`; }
-    catch (e) { t.innerHTML = `<span class="err">${esc(errText(e))}</span>`; } }, 400);
+    try { const r = await api<{ matched: number; sample: { path: string }[] }>("/api/automations/test", { method: "POST", body: b }); if (late()) return;
+      t.innerHTML = `<b>${r.matched.toLocaleString()}</b> file${r.matched === 1 ? "" : "s"} already here match${r.matched === 1 ? "es" : ""}. ${r.matched === 1 ? "It stays as it is; this" : r.matched ? "They stay as they are; this" : "This"} is for ones that arrive from now on.${r.sample.length ? `<div class="sample">${r.sample.map(s => esc(s.path)).join("<br>")}</div>` : ""}`; }
+    catch (e) { if (!late()) t.innerHTML = `<span class="err">${esc(errText(e))}</span>`; } }, 400);
   f.oninput = test; test();
   bg.onclick = e => { if (e.target === bg || (e.target as HTMLElement).dataset.m) bg.remove(); };
   f.onsubmit = e => { e.preventDefault(); guard(async () => { await api(a.id ? `/api/automations/${a.id}` : "/api/automations", { method: a.id ? "PUT" : "POST", body: read() }); bg.remove(); toast("Saved"); viewAutomations(); }); };
@@ -78,7 +84,7 @@ export async function remindersHTML(id: number, ends: string | null | undefined)
   return `${r.map(x => `<div class="row small">${icon("bell")}<span class="grow">${esc(x.text || "Reminder")} <span class="muted">${x.due ? fmtDate(x.due) : "once it has an end date"}${x.before_days != null ? ` (${x.before_days} days before it ends)` : ""}${x.sent_at ? " · sent" : ""}</span></span><button class="x" data-act="rmDrop" data-id="${x.id}" data-item="${id}" data-ends="${esc(ends ?? "")}" aria-label="Remove">${icon("x")}</button></div>`).join("")}
     <button class="sm" data-act="rmAdd" data-item="${id}" data-ends="${esc(ends ?? "")}">${icon("bell")} Remind me…</button>`;
 }
-const showReminders = async (id: number, ends: string) => { const b = $maybe("#pvrem"); if (b) b.innerHTML = await remindersHTML(id, ends); };
+const showReminders = async (id: number, ends: string) => { const b = stillOpen(id) ? $maybe("#pvrem") : null; if (b) b.innerHTML = await remindersHTML(id, ends); };
 
 export const actions = {
   auNew: () => form({ name: "", match: { ...M }, actions: {} }),

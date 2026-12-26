@@ -8,14 +8,13 @@ recipe without those headings isn't found; add it by hand. Anything found that i
 be marked "not a recipe" and won't come back.
 """
 import re
-from collections import Counter
 from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
 from onenas import accounts, db
-from onenas.addon_kit import number, text, words
+from onenas.addon_kit import number, seen_sql, text, words
 
 router = APIRouter()
 HEAD_ING = re.compile(r"^[ \t#*•-]*(ingredients?|what you(?:'ll| will)? need|you will need)\b[^\n]{0,30}$", re.I | re.M)
@@ -78,20 +77,13 @@ def scan(conn, limit: int = 40) -> int:
     return len(rows)
 
 
-def _visible(c, rows):
-    """Recipes read from files this account may see (and those typed in)."""
-    if accounts.is_owner():
-        return rows
-    paths = {r["id"]: r["path"] for r in c.execute("SELECT id, path FROM items WHERE id = ANY(%s)", ([x["item_id"] for x in rows if x["item_id"]],))}
-    return [r for r in rows if not r["item_id"] or accounts.in_scope(paths.get(r["item_id"], ""))]
-
-
 COLS = "id, item_id, title, ingredients, tags, minutes, servings"
 
 
 @router.get("/api/recipes")
 def list_recipes(q: str = Query("", max_length=100), tag: str = Query("", max_length=40)):
-    sql, args = f"SELECT {COLS} FROM recipes WHERE NOT hidden", []
+    known, kp = seen_sql("recipes.item_id")         # those read from files this account may see, and those typed in
+    sql, args = f"SELECT {COLS} FROM recipes WHERE NOT hidden{known}", [*kp]
     if q:
         sql += " AND (title ILIKE %s OR array_to_string(ingredients, ' ') ILIKE %s)"
         args += [f"%{q}%", f"%{q}%"]
@@ -99,16 +91,17 @@ def list_recipes(q: str = Query("", max_length=100), tag: str = Query("", max_le
         sql += " AND %s = ANY(tags)"
         args.append(tag)
     with db.connect() as c:
-        rows = _visible(c, c.execute(sql + " ORDER BY lower(title) LIMIT 1000", args).fetchall())
-        n = Counter(t for r in _visible(c, c.execute("SELECT item_id, tags FROM recipes WHERE NOT hidden").fetchall()) for t in r["tags"])
-        tags = [{"tag": t, "n": k} for t, k in sorted(n.items(), key=lambda x: (-x[1], x[0]))[:30]]
-        left = c.execute("SELECT count(*) AS n FROM items WHERE NOT recipe_checked AND status = 'done' AND kind = ANY(%s)", (list(KINDS),)).fetchone()["n"]
+        rows = c.execute(sql + " ORDER BY lower(title) LIMIT 1000", args).fetchall()
+        tags = c.execute(f"SELECT t AS tag, count(*) AS n FROM recipes, unnest(tags) t WHERE NOT hidden{known} GROUP BY t ORDER BY 2 DESC, 1 LIMIT 30", kp).fetchall()
+        own, op = accounts.scope_items()
+        left = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE NOT recipe_checked AND status = 'done' AND kind = ANY(%s)", (*op, list(KINDS))).fetchone()["n"]
     return {"recipes": rows, "tags": tags, "still_looking": left}
 
 
 def _get(c, rid: int) -> dict[str, Any]:
-    r = c.execute("SELECT r.*, i.path FROM recipes r LEFT JOIN items i ON i.id = r.item_id WHERE r.id = %s", (rid,)).fetchone()
-    if not r or (r["path"] and not accounts.in_scope(r["path"])):
+    known, kp = seen_sql("r.item_id")
+    r = c.execute(f"SELECT r.*, i.path FROM recipes r LEFT JOIN items i ON i.id = r.item_id WHERE r.id = %s{known}", (rid, *kp)).fetchone()
+    if not r:
         raise HTTPException(404, "No such recipe")
     return r
 
@@ -198,10 +191,10 @@ def meal_plan(start: str = Query("", max_length=10)):
     except ValueError:
         raise HTTPException(400, "start is a date")
     days = [s + timedelta(days=i) for i in range(7)]
+    known, kp = seen_sql("r.item_id")
     with db.connect() as c:
-        rows = c.execute("""SELECT m.day, m.slot, r.id, r.item_id, r.title, r.ingredients, r.tags, r.minutes, r.servings FROM meal_plan m
-                             JOIN recipes r ON r.id = m.recipe_id WHERE m.day BETWEEN %s AND %s""", (days[0], days[-1])).fetchall()
-        rows = _visible(c, rows)
+        rows = c.execute(f"""SELECT m.day, m.slot, r.id, r.item_id, r.title, r.ingredients, r.tags, r.minutes, r.servings FROM meal_plan m
+                             JOIN recipes r ON r.id = m.recipe_id WHERE m.day BETWEEN %s AND %s{known}""", (days[0], days[-1], *kp)).fetchall()
     by = {(r["day"], r["slot"]): r for r in rows}
     return {"start": s, "slots": list(SLOTS), "days": [{"day": d, "meals": {sl: by.get((d, sl)) for sl in SLOTS}} for d in days],
             "shopping": shopping(rows)}

@@ -4,7 +4,7 @@ import type { BankList, BankReport, BankTxn, BankUpdate, Property, ReceiptCandid
 import { $, $maybe, api, esc, fmtDate, guard, icon, qs, tgt, toast } from "@core/dom";
 import { money } from "@core/items";
 import { go, parseHash } from "@core/router";
-import { view } from "@core/state";
+import { onPage, sameAddress, view } from "@core/state";
 
 const SHOW: [string, string][] = [["all", "All"], ["untagged", "Needs a property or line"], ["receipt", "No receipt"]];
 
@@ -17,9 +17,10 @@ const filtersOf = (p: Params): BankView => ({ show: p.show || "all", property_id
   q: p.q || "", year: Number(p.year || 0), rows: [], total: 0 });
 
 export async function viewBank(params: Params) {
-  const v = bv = filtersOf(params);
+  const here = onPage("bank"), v = bv = filtersOf(params);
   const [d, ps] = await Promise.all([api<BankList>(`/api/bank?${qs({ show: v.show, property_id: v.property_id || null, account: v.account || null, q: v.q || null, year: v.year || null })}`),
     api<Property[]>("/api/properties")]);
+  if (!here()) return;
   list = d; props = ps; v.rows = d.rows; v.total = d.total;
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Bank</h2>
       <span class="muted small">${d.counts.all.toLocaleString()} transaction${d.counts.all === 1 ? "" : "s"} from ${d.files} export${d.files === 1 ? "" : "s"}</span>
@@ -99,15 +100,15 @@ document.addEventListener("change", e => {
     go("bank", { ...filterParams(bv), [k]: el.value.trim() || null });
   }
   if (act === "bkSet") guard(async () => {
-    const k = el.dataset.k ?? "", id = Number(el.dataset.id);
+    const k = el.dataset.k ?? "", id = Number(el.dataset.id), here = sameAddress();
     const body = k === "property_id" ? { property_id: el.value ? Number(el.value) : null } : { line: el.value || null };
     const r = await setTxn(id, body);
-    if (r.also) { toast(`Also tagged ${r.also} other payment${r.also === 1 ? "" : "s"} to ${r.txn.payee || "this payee"}`, 3500); setTimeout(() => viewBank(parseHash().params), 1200); }
+    if (r.also) { toast(`Also tagged ${r.also} other payment${r.also === 1 ? "" : "s"} to ${r.txn.payee || "this payee"}`, 3500); setTimeout(() => { if (here()) viewBank(parseHash().params); }, 1200); }
   });
   if (act === "bkAcct") guard(async () => {
-    const r = await api<{ also: number }>("/api/bank/accounts", { method: "PUT", body: { account: el.dataset.account, property_id: el.value ? Number(el.value) : null } });
+    const here = sameAddress(), r = await api<{ also: number }>("/api/bank/accounts", { method: "PUT", body: { account: el.dataset.account, property_id: el.value ? Number(el.value) : null } });
     toast(el.value ? `Tagged ${r.also} transaction${r.also === 1 ? "" : "s"} from this account` : "The account is mixed again; tagged transactions stay as they are", 3500);
-    viewBank(parseHash().params);
+    if (here()) viewBank(parseHash().params);
   });
 });
 
@@ -117,9 +118,10 @@ export const actions = {
     toast(`Reading ${r.queued} export${r.queued === 1 ? "" : "s"} again. New transactions show up in a minute; your tags stay.`, 4500); }),
   bkMore: () => guard(async () => {
     const v = bv; if (!v) return;
-    const d = await api<BankList>(`/api/bank?${qs({ ...filterParams(v), limit: 200, offset: v.rows.length })}`);
+    const rows = $("#bkrows"), d = await api<BankList>(`/api/bank?${qs({ ...filterParams(v), limit: 200, offset: v.rows.length })}`);
+    if (!rows.isConnected) return;              // another page by now, or the list drawn anew
     v.rows = v.rows.concat(d.rows);
-    $("#bkrows").insertAdjacentHTML("beforeend", d.rows.map(rowHTML).join(""));
+    rows.insertAdjacentHTML("beforeend", d.rows.map(rowHTML).join(""));
     if (v.rows.length >= v.total) $maybe('[data-act="bkMore"]')?.remove();
   }),
   bkFind: el => guard(async () => {

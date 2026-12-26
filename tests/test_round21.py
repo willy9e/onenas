@@ -239,6 +239,8 @@ def test_every_check_runs_and_is_remembered(cl, monkeypatch):
 
 def test_ai_check_says_whats_wrong(cl, monkeypatch):
     import requests
+    from conftest import add_addons
+    add_addons(("ai",))
     from addon_ai import check
     from onenas import config, meaning, targets
     monkeypatch.setattr(config, "OLLAMA_URL", "http://user:secret@192.168.1.9:11434")

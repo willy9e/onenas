@@ -236,15 +236,13 @@ def test_taking_access_back_takes_all_of_it(two):
     seen = lambda who: {x["id"] for x in who.get(f"/api/albums/{album}").json()["items"]}
     assert seen(bob) == {it, ids["family"]} and seen(vic) == {ids["family"]}
     assert vic.get(f"/api/albums/{album}/file/{it}").status_code == 404
-    link = bob.post("/api/upload-links", json={"folder": sub}).json()["url"].rsplit("/", 1)[1]
-    assert out.get(f"/u/{link}").status_code == 200
+    assert bob.post("/api/upload-links", json={"folder": sub}).status_code == 403          # nor let others put files there: it's his to look at
     with db.connect() as c:                                   # one passed on before this was refused
         c.execute("INSERT INTO folder_shares (path, user_id, from_who) VALUES (%s, %s, %s)", (sub, u["Vic"], f"user:{u['Bob']}"))
     for s in [x for x in ann.get("/api/shared").json()["mine"] if x["user_id"] == u["Bob"]]:
         ann.delete(f"/api/shared/folders/{s['id']}")
     assert bob.get(f"/api/file/{it}").status_code == vic.get(f"/api/file/{it}").status_code == 404
     assert seen(bob) == {ids["family"]} and bob.get(f"/api/albums/{album}/file/{it}").status_code == 404
-    assert out.get(f"/u/{link}").status_code == 404
     # Ann's own photos in an album she shares do show, which is what it's for
     album = ann.post("/api/albums", json={"name": "Trip", "items": [ids["photo"]]}).json()["id"]
     ann.put(f"/api/albums/{album}/share", json={"users": [u["Bob"]]})

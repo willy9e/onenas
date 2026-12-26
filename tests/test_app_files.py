@@ -89,6 +89,34 @@ def test_leaving_them_out_later_is_not_a_deletion(nas, monkeypatch):
     assert {r["path"] for r in nas.execute("SELECT path FROM file_events WHERE kind = 'deleted'").fetchall()} == {"Library/Dune.epub", mine}
 
 
+def test_leaving_out_a_big_backup_doesnt_look_like_an_empty_main_folder(nas, monkeypatch):
+    """The first scan that leaves programs' files out finds next to nothing of what was known: with a laptop's backup, most of it was theirs.
+    They're on the disk all the same, so nobody is asked whether the main folder is there, and nothing goes on hold."""
+    from onenas import changes, config, scanner
+    monkeypatch.setattr(config, "APP_FILES", False)
+    apps = {f"{MAC}/Library/Caches/{n}/pic.png" for n in range(260)} | {f"{MAC}/Library/{n}/x.db" for n in ("Preferences", "Containers", "Keychains")}
+    put(*apps, "Documents/a.pdf", "Documents/b.pdf")
+    assert len(indexed(nas)) == 265
+    monkeypatch.setattr(config, "APP_FILES", True)
+    assert indexed(nas) == {"Documents/a.pdf", "Documents/b.pdf"}
+    assert changes.held(nas) is None and scanner.main_away(nas) is None
+    assert nas.execute("SELECT count(*) AS n FROM file_events WHERE kind = 'deleted'").fetchone()["n"] == 0
+
+
+def test_a_main_folder_that_isnt_there_is_still_asked_about(nas):
+    """Leaving programs' files out goes by what's on the disk: nothing is, so nothing is taken off the lists."""
+    from onenas import changes
+    known = {f"Documents/{n}.pdf" for n in range(30)}
+    put(*known, *APPS)
+    assert indexed(nas) == known
+    shutil.move(os.path.join(NAS, "Documents"), NAS + "_away")
+    shutil.move(os.path.join(NAS, "4TB"), NAS + "_away/4TB")
+    try:
+        assert indexed(nas) == known and (changes.held(nas) or {}).get("by") == "main"
+    finally:
+        shutil.rmtree(NAS + "_away", ignore_errors=True)
+
+
 def test_index_it_anyway(nas, monkeypatch):
     from onenas import config
     put(*YOURS, *APPS)

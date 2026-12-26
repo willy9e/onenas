@@ -1,8 +1,8 @@
 // Apps: the Docker containers on the NAS (OneNAS's own, Immich, Tailscale...), whether each is
 // running and healthy, its CPU and memory, whether a newer image is out, a restart button and its log.
 import type { Actions, App, AppLog, Apps } from "./types";
-import { $, $maybe, api, esc, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
-import { S, view } from "./state";
+import { $, api, esc, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
+import { S, onPage, view } from "./state";
 import { pref } from "./prefs";
 
 const ago = (s: number | null) => s == null ? "" : s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`;
@@ -37,7 +37,8 @@ function row(a: App) {
 }
 
 export async function viewApps() {
-  const d = S.apps = await api<Apps>("/api/apps");
+  const here = onPage("apps"), d = S.apps = await api<Apps>("/api/apps");
+  if (!here()) return;
   const pins = pref("apps.pins").map(x => x.toLowerCase());
   const pinned = (a: App) => pins.includes(a.name.toLowerCase()) || pins.includes((a.service || "").toLowerCase());
   const list = d.apps.filter(a => !(pref("apps.hide_stopped") && a.state !== "running" && !d.problems.includes(a.name)) && !(pref("apps.hide_onenas") && a.built_here && /onenas/i.test(a.project + a.name)));
@@ -62,23 +63,25 @@ export const actions: Actions = {
   appRestart: el => guard(async () => {
     const n = el.dataset.name ?? "";
     if (!confirm(`Restart ${n}? It stops for a few seconds.`)) return;
-    await api(`/api/apps/${encodeURIComponent(n)}/restart`, { method: "POST" });
+    // The NAS takes up to ten seconds to answer while the updater is still on the request before this one
+    el.disabled = true; el.textContent = "Asking…";
+    try { await api(`/api/apps/${encodeURIComponent(n)}/restart`, { method: "POST" }); }
+    finally { el.disabled = false; el.textContent = "Restart"; }
     toast(`Restarting ${n}…`); setTimeout(() => guard(viewApps), 6000);
   }),
   appLogs: el => guard(async () => {
-    const n = el.dataset.name ?? "";
-    await api(`/api/apps/${encodeURIComponent(n)}/logs`, { method: "POST" });
-    const box = $("#applog");
+    const n = el.dataset.name ?? "", url = `/api/apps/${encodeURIComponent(n)}/logs`, box = $("#applog");
     box.innerHTML = `<div class="card"><div class="row"><b class="grow">${esc(n)}: recent log</b><button class="sm" data-act="appLogClose">Close</button></div><pre class="applogpre small">Asking for the log…</pre></div>`;
     box.scrollIntoView({ block: "start" });
+    const pre = $("#applog pre");       // this log's own place: off the page once it's closed or another log is asked for
+    try { await api(url, { method: "POST" }); } catch (e) { if (pre.isConnected) box.innerHTML = ""; throw e; }
     for (let i = 0; i < 20; i++) {
       await new Promise(r => setTimeout(r, 1500));
-      const l = await api<AppLog>(`/api/apps/${encodeURIComponent(n)}/logs`);
-      const pre = $maybe("#applog pre");
-      if (!pre) return;
+      if (!pre.isConnected) return;
+      const l = await api<AppLog>(url);
       if (l.ready) { pre.textContent = l.text || "(empty)"; pre.scrollTop = pre.scrollHeight; return; }
     }
-    const pre = $maybe("#applog pre"); if (pre) pre.textContent = "The log didn't arrive. Is the updater service running?";
+    pre.textContent = "The log didn't arrive. Is the updater service running?";
   }),
   appLogClose: () => { $("#applog").innerHTML = ""; },
 };

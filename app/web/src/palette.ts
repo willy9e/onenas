@@ -7,42 +7,42 @@ import { addonNav, addonPalette, hasAddon } from "./addons";
 import { A } from "./events";
 import { openPreview } from "./preview";
 import { openRename } from "./rename";
-import { SETUP_PAGES, go, navItems } from "./router";
-import { SET_GROUPS, STEP_LABEL } from "./settings";
+import { addonRole, can, go, mayOpen, navItems, runsIt, SETUP_PAGES } from "./router";
+import { STEP_LABEL, groups } from "./settings";
 import { S } from "./state";
 import { refreshUpdatePill } from "./updates";
 
-/** label, icon, what it does, and (optionally) when it shows */
+/** label, icon, what it does, and when it shows: not to an account the NAS would refuse it to, or whose page it isn't */
 export const ACTIONS: [label: string, icon: string, run: () => unknown, when?: () => boolean][] = [
-  ["Back up OneNAS now", "bolt", () => A.backupNow()],
+  ["Back up OneNAS now", "bolt", () => A.backupNow(), () => runsIt()],
   ["Check for updates", "bolt", () => guard(async () => { const u = await api<UpdateState>("/api/updates/check", { method: "POST" }); S.cfg = await api<Config>("/api/config"); refreshUpdatePill();
-    toast(u.available ? `OneNAS ${u.latest} is available: Settings → Updates` : u.check && !u.check.ok ? u.check.message ?? "Couldn't check for updates" : "OneNAS is up to date", 4000); })],
-  ["Look for new files now", "bolt", () => A.scan()],
+    toast(u.available ? `OneNAS ${u.latest} is available: Settings → Updates` : u.check && !u.check.ok ? u.check.message ?? "Couldn't check for updates" : "OneNAS is up to date", 4000); }), () => runsIt()],
+  ["Look for new files now", "bolt", () => A.scan(), () => runsIt()],
   ["Switch to dark mode", "bolt", () => { ls("mode", "dark"); refreshAppearance(); }, () => document.documentElement.dataset.mode !== "dark"],
   ["Switch to light mode", "bolt", () => { ls("mode", "light"); refreshAppearance(); }, () => document.documentElement.dataset.mode === "dark"],
-  ["Rename files in bulk (select files in Search or Browse first)", "bolt", () => S.sel.size ? openRename([...S.sel]) : go("browse")],
-  ["Review history (undo)", "history", () => { S.rv = { ...S.rv, tab: "history" }; go("review"); }],
-  ["Clean up: free space", "trash", () => go("cleanup")],
-  ["Recycle bin: what's in it", "trash", () => go("recycle")],
-  ["Import from Google Takeout or iCloud", "download", () => go("import")],
-  ["Apps: Docker containers", "box", () => go("apps")],
-  ["Drives & folders", "drive", () => go("settings", {}, "drives")],
-  ["What changed this week", "history", () => go("changes")],
+  ["Rename files in bulk (select files in Search or Browse first)", "bolt", () => S.sel.size ? openRename([...S.sel]) : go("browse"), () => can("organize")],
+  ["Review history (undo)", "history", () => { S.rv = { ...S.rv, tab: "history" }; go("review"); }, () => mayOpen("review")],
+  ["Clean up: free space", "trash", () => go("cleanup"), () => mayOpen("cleanup")],
+  ["Recycle bin: what's in it", "trash", () => go("recycle"), () => runsIt()],
+  ["Import from Google Takeout or iCloud", "download", () => go("import"), () => mayOpen("import")],
+  ["Apps: Docker containers", "box", () => go("apps"), () => mayOpen("apps")],
+  ["Drives & folders", "drive", () => go("settings", {}, "drives"), () => runsIt()],
+  ["What changed this week", "history", () => go("changes"), () => mayOpen("changes")],
 ];
 
 export function paletteItems(q: string): PaletteEntry[] {
   const t = q.trim().toLowerCase(), has = (x: string) => !t || x.toLowerCase().includes(t);
   const out: PaletteEntry[] = [];
-  [...navItems(), ...addonNav().filter(n => SETUP_PAGES.includes(n[0]))].forEach(([r, l, ic]) => has(l) && out.push({ label: l, hint: "Go to", ic, run: () => go(r) }));
-  SET_GROUPS.forEach(([g, gl, parts]) => {
+  [...navItems(), ...addonNav().filter(n => SETUP_PAGES.includes(n[0]) && mayOpen(n[0]))].forEach(([r, l, ic]) => has(l) && out.push({ label: l, hint: "Go to", ic, run: () => go(r) }));
+  if (runsIt()) groups().forEach(([g, gl, parts]) => {
     if (has(`settings ${gl}`)) out.push({ label: `Settings › ${gl}`, hint: "Go to", ic: "gear", run: () => go("settings", {}, g) });
     if (parts.length > 1) parts.forEach(p => has(`settings ${STEP_LABEL[p]}`) && !has(`settings ${gl}`) && out.push({ label: `Settings › ${gl} › ${STEP_LABEL[p]}`, hint: "Go to", ic: "gear", run: () => go("settings", {}, p) }));
   });
   ACTIONS.forEach(([l, ic, run, when]) => (!when || when()) && has(l) && out.push({ label: l, hint: "Action", ic, run }));
-  addonPalette().forEach(([l, ic, run]) => has(l) && out.push({ label: l, hint: "Action", ic, run }));
+  if (["owner", "editor"].includes(addonRole() ?? "")) addonPalette().forEach(([l, ic, run]) => has(l) && out.push({ label: l, hint: "Action", ic, run }));
   if (t) {
     out.push({ label: `Search files for “${q.trim()}”`, hint: "Search", ic: "search", run: () => go("search", { q: q.trim() }) });
-    if (hasAddon("ai")) out.push({ label: `Ask: ${q.trim()}`, hint: "Ask", ic: "ask", run: () => { go("ask"); setTimeout(() => sendAsk(q.trim()), 50); } });
+    if (hasAddon("ai") && mayOpen("ask")) out.push({ label: `Ask: ${q.trim()}`, hint: "Ask", ic: "ask", run: () => { go("ask"); setTimeout(() => sendAsk(q.trim()), 50); } });
   }
   return out.slice(0, 40);
 }

@@ -10,7 +10,7 @@ export interface ReviewState {
   by: string; min: number; max: number; kind: string; src: string; q: string; key: string | null; tab: "queue" | "history";
 }
 export interface ReviewHistory { status: string; q: string; rows: HistoryRow[]; offset: number; total?: number; sel?: Set<number> }
-export interface PlayerState { queue: Item[]; i: number; cur?: Item; shuffle?: boolean; orig?: Item[]; saved?: number; long?: boolean; resumeAt?: number | null; book?: boolean; sleep?: ReturnType<typeof setTimeout> }
+export interface PlayerState { queue: Item[]; i: number; cur?: Item; shuffle?: boolean; orig?: Item[]; saved?: number; kept?: number; long?: boolean; resumeAt?: number | null; book?: boolean; sleep?: ReturnType<typeof setTimeout> }
 export interface ScanPage { id: string; w: number; h: number; corners: [number, number][]; found: boolean; rotate: number }
 export interface ScanState { pages: ScanPage[]; cur: number; color: boolean; look?: string; name?: string }
 export interface PaletteState { i: number; items: PaletteEntry[]; files: Item[]; q: string; t?: ReturnType<typeof setTimeout> }
@@ -29,10 +29,11 @@ export interface PasskeyState { usable: boolean; here: string; passkeys: Passkey
 export interface ResetSetup { email: string; pending: string | null; can_send: boolean; smtp: { host: string; port: number; user: string; from: string }; twofa: boolean }
 export interface OffsiteState { configured: boolean; kind: string; status: { state: string; message: string; at: string; kept?: number } | null; last: string | null; kinds: Record<string, string>; newest_local: string | null }
 export interface ConfigFileState { text: string; name: string; replace: boolean; phrase?: string; plan?: ConfigPlan }
-/** A cloud drive OneNAS copies onto the NAS, and how its last copy went */
+/** A cloud drive OneNAS copies onto the NAS, and how its last copy went (`more`: its time was up before it was through, and
+ *  the next one goes on with the rest) */
 export interface CloudDrive {
   name: string; type: string; folder: string | null; dest: string | null; label: string;
-  status: { ok: boolean; at: string; copied?: number; error?: string } | null;
+  status: { ok: boolean; at: string; copied?: number; error?: string; more?: boolean; part?: string[]; cut?: boolean } | null;
 }
 /** /api/connections */
 export interface ConnectionsState {
@@ -59,7 +60,6 @@ export interface State {
   current?: Item;
   cleanup?: (() => void) | null;
   browsePath?: string;
-  locked?: string[];
   // pages
   rv: ReviewState;
   rvh?: ReviewHistory;
@@ -126,3 +126,24 @@ export const S: State = {
 };
 
 export const view = () => $("#view");
+
+let page = "", opened = 0, address = "";
+/** While a page loads, the one before is still on the screen, and can be pressed: its address, and what it starts with */
+let before: { address: string; first: Element | null } | null = null;
+const stillBefore = () => before !== null && view().firstElementChild === before.first;
+/** render() says which page it opens (router.ts), and when that one has come */
+export const opening = (name: string) => {
+  before = { address: before && stillBefore() ? before.address : address, first: view().firstElementChild };
+  address = location.hash; page = name; opened++;
+};
+export const arrived = () => { before = null; };
+/** For a page that asks the NAS for something before it draws. Called first, with the page's own name; what comes back says,
+ *  once the answers are in, whether that page is still the one that's open. Drawn without asking, a page left while it
+ *  loaded covers the one opened since, and what it leaves in S belongs to another page than the one on the screen. */
+export const onPage = (...names: string[]) => { const n = opened; return () => n === opened && names.includes(page); };
+/** For what a button brings once the NAS has answered: its page drawn again, the player, a book. Called as it's pressed; what comes back
+ *  says whether the same address is still open. The page's name wouldn't do there: the next album or PDF is a page of the same name.
+ *  Pressed on a page that was left already, while the next one loads, it's that page's address that counts: the one in the bar is the
+ *  next one's, and Delete led away from there to the list of what was deleted. Not for what comes up over whichever page is open (a
+ *  film, a book, a box to pick in: `over`). That was asked for last, and nothing else has been opened since: it comes. */
+export const sameAddress = (over?: "over") => { const at = !over && before && stillBefore() ? before.address : location.hash; return () => location.hash === at; };

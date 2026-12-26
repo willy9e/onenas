@@ -3,7 +3,7 @@ import type { Actions, BinFile, BinFolder, BinListing, Params, RecyclePage } fro
 import { $$, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, toast } from "./dom";
 import { ago } from "./analytics";
 import { parseHash } from "./router";
-import { S, view } from "./state";
+import { S, onPage, sameAddress, view } from "./state";
 
 const count = (n: number) => `${n.toLocaleString()} file${n === 1 ? "" : "s"}`;
 const query = (folder: string, path: string) => `folder=${encodeURIComponent(folder)}&path=${encodeURIComponent(path)}`;
@@ -26,8 +26,11 @@ const folder = (b: BinFolder, open: boolean) => `<details class="card bin" data-
     <div class="bincols">${list("Largest files", b, b.largest)}${list("Oldest files", b, b.oldest)}</div></details>`;
 
 export async function viewRecycle(params: Params = {}) {
-  if (params.folder) return viewInside(String(params.folder), String(params.path ?? ""));
+  const here = onPage("recycle");
+  if (!here()) return;
+  if (params.folder) return viewInside(String(params.folder), String(params.path ?? ""), here);
   const r = await api<RecyclePage>("/api/analytics/recycle"), b = r.bin;
+  if (!here()) return;
   const drawn = $$<HTMLDetailsElement>(".bin"), opened = new Set(drawn.filter(d => d.open).map(d => d.dataset.bin));   // drawn again while measuring: keep what's open
   const where = b?.root ? `<b>${esc(b.root)}</b>` : "your OneNAS folder";
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Recycle bin</h2>${b ? `<span class="muted">${fmtBytes(b.bytes)} in ${count(b.files)}</span>` : ""}
@@ -43,8 +46,9 @@ export async function viewRecycle(params: Params = {}) {
 }
 
 /** One folder inside a recycle folder, as it is on the disk now */
-async function viewInside(top: string, path: string) {
+async function viewInside(top: string, path: string, here: () => boolean) {
   const d = await api<BinListing>(`/api/recycle/list?${query(top, path)}`);
+  if (!here()) return;
   const parts = path ? path.split("/") : [];
   const crumbs = [`<a href="#/recycle">Recycle bin</a>`, ...[top, ...parts].map((p, i) => i === parts.length ? `<b>${esc(p)}</b>` : `<a href="${inside(top, parts.slice(0, i).join("/"))}">${esc(p)}</a>`)];
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">${esc(parts.length ? parts[parts.length - 1] : "Recycle bin")}</h2></div>
@@ -58,5 +62,10 @@ async function viewInside(top: string, path: string) {
 }
 
 export const actions = {
-  rbScan: () => guard(async () => { await api("/api/analytics/scan", { method: "POST" }); toast("Measuring the NAS in the background. This page updates when it's done."); await viewRecycle(); }),
+  rbScan: () => guard(async () => {
+    const here = sameAddress();
+    await api("/api/analytics/scan", { method: "POST" });
+    toast("Measuring the NAS in the background. This page updates when it's done.");
+    if (here()) await viewRecycle();
+  }),
 } satisfies Actions;

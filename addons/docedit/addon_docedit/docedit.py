@@ -13,7 +13,9 @@ can be undone.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -22,6 +24,7 @@ import os
 import secrets
 import tempfile
 import time
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,8 +34,9 @@ import requests
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
-from onenas import accounts, activity, addon_services, config, db, extract, versions
+from onenas import accounts, activity, addon_services, config, db, extract, intake, organize, versions
 
 log = logging.getLogger("onenas.docedit")
 router = APIRouter()
@@ -105,13 +109,14 @@ def jwt_read(token: str) -> dict[str, Any]:
         raise HTTPException(403, "bad token")
 
 
-def link_sig(item_id: int, key: str, until: int, what: str) -> str:
-    msg = f"{what}:{item_id}:{key}:{until}".encode()
+def link_sig(item_id: int, key: str, until: int, what: str, by: str = "") -> str:
+    msg = (f"{what}:{item_id}:{key}:{until}" + (f":{by}" if by else "")).encode()
     return hmac.new(secret().encode(), msg, hashlib.sha256).hexdigest()[:40]
 
 
-def _check_link(item_id: int, key: str, until: int, sig: str, what: str) -> None:
-    if until < time.time() or not hmac.compare_digest(link_sig(item_id, key, until, what), sig or ""):
+def _check_link(item_id: int, key: str, until: int, sig: str, what: str, by: str = "") -> None:
+    # as bytes: a letter like ö in text is an error to compare_digest, not a difference
+    if until < time.time() or not hmac.compare_digest(link_sig(item_id, key, until, what, by).encode(), (sig or "").encode()):
         raise HTTPException(403, "link expired")
 
 
@@ -132,7 +137,7 @@ def status():
 @router.post("/api/docedit/start")
 def start():
     """Ask again for the server to be started (after an error, say)."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
     secret()
     with db.connect() as c:
@@ -176,7 +181,8 @@ def editor_config(item_id: int, request: Request, mode: str = "edit"):
     if not dt:
         raise HTTPException(400, "ONLYOFFICE can't open this kind of file")
     u = accounts.current()
-    can_edit = mode == "edit" and ext in EDITABLE and u["role"] in ("owner", "editor")
+    can_edit = mode == "edit" and ext in EDITABLE and accounts.may("organize", it["path"])
+    by = str(u.get("id") or "owner")
     key = doc_key(it)
     until = int(time.time()) + LINK_HOURS * 3600
     q = f"k={key}&u={until}"
@@ -190,8 +196,8 @@ def editor_config(item_id: int, request: Request, mode: str = "edit"):
         "editorConfig": {
             "mode": "edit" if can_edit else "view",
             "lang": "en",
-            "callbackUrl": f"{SELF}/docedit/save/{item_id}?{q}&s={link_sig(item_id, key, until, 'save')}",
-            "user": {"id": str(u.get("id") or "owner"), "name": u.get("name") or "Owner"},
+            "callbackUrl": f"{SELF}/docedit/save/{item_id}?{q}&by={by}&s={link_sig(item_id, key, until, 'save', by)}",
+            "user": {"id": by, "name": u.get("display") or u.get("name") or "Owner"},
             "customization": {"forcesave": True, "autosave": True, "compactHeader": True, "uiTheme": "theme-system",
                               "goback": False, "feedback": False, "help": False, "chat": False},
         },
@@ -212,7 +218,8 @@ def serve_file(item_id: int, k: str = "", u: int = 0, s: str = ""):
     full = os.path.join(config.DATA_ROOT, it["path"])
     if not os.path.isfile(full):
         raise HTTPException(404, "missing")
-    return FileResponse(full, filename=it["name"])
+    # a person's file, like any that OneNAS sends: whatever passes it on to the server isn't to keep a copy
+    return FileResponse(full, filename=it["name"], headers={"Cache-Control": "private, no-store"})
 
 
 # ---------------------------------------------------------------- saving
@@ -227,24 +234,29 @@ def _fetch_edited(url: str) -> bytes:
 
 
 def save_bytes(conn, item_id: int, data: bytes, who: str = "") -> str:
-    """Write the edited file over the original, keeping the original as an earlier version."""
+    """Write the edited file over the original, keeping what that holds now as an earlier version, also when OneNAS
+    hasn't read it since it changed. One that can't be kept isn't written over. When the save doesn't work out it's
+    an OSError, the file is as it was, and the activity log says so: nobody may be looking at the editor any more."""
     it = conn.execute("SELECT id, path, ext, hash, size, mtime FROM items WHERE id = %s", (item_id,)).fetchone()
     if not it:
         raise HTTPException(404, "not found")
     full = os.path.join(config.DATA_ROOT, it["path"])
-    if it["hash"]:
-        try:
-            versions._keep_now(conn, it)
-        except OSError as e:
-            log.warning("couldn't keep the earlier version of %s: %s", it["path"], e)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-edit-")
-    with os.fdopen(fd, "wb") as out:
-        out.write(data)
+    tmp = ""
     try:
-        os.chmod(tmp, os.stat(full).st_mode & 0o777)
-    except OSError:
-        pass
-    os.replace(tmp, full)
+        if not versions._keep_now(conn, it):
+            raise OSError("it couldn't be kept as an earlier version first")
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-edit-")
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+        intake.match_owner(tmp, full if os.path.exists(full) else os.path.dirname(full))        # it stays whose it was
+        os.replace(tmp, full)
+    except OSError as e:
+        if tmp:                         # under its hidden name nobody would see it there, or clear it
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        log.warning("couldn't save the edited %s: %s", it["path"], e)
+        activity.log("edit", f"Couldn't save {it['path']} from the document editor: {e.strerror or e}. The file is as it was", conn=conn)
+        raise
     st = os.stat(full)
     h = extract.file_hash(full, st.st_size)
     conn.execute("UPDATE items SET hash = %s, size = %s, mtime = %s, status = 'new', updated_at = now() WHERE id = %s",
@@ -253,11 +265,46 @@ def save_bytes(conn, item_id: int, data: bytes, who: str = "") -> str:
     return it["path"]
 
 
+# One save of a document at a time, in the order the server reported them: the last to come is the newest, however
+# long the one before it takes. (A document's turn is kept for as long as a save of it is waited for.)
+_saving: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def _may_save(conn, item_id: int, users: list[str]) -> bool:
+    """Whether those who changed the document may still do that: their account can have been turned off, or got other
+    switches or folders, while it was open."""
+    it = conn.execute("SELECT path FROM items WHERE id = %s", (item_id,)).fetchone()
+    if not it:
+        return False
+    who = [accounts.by_key(conn, "owner" if x == "owner" else f"user:{x}") if x == "owner" or x.isdecimal() else None for x in users]
+    return all(u is not None and accounts.may("organize", it["path"], u) for u in who)
+
+
+def _save_edited(item_id: int, url: str, users: list[str]) -> bool:
+    """Fetch the document the server has saved and write it over the original. False when either didn't work out."""
+    with db.connect() as c:
+        if not _may_save(c, item_id, users):
+            activity.log("edit", "Didn't save a document from the editor: whoever changed it can't change that file any more", conn=c, who="")
+            return False
+    who = ", ".join(users)
+    try:
+        content = _fetch_edited(url)
+    except requests.RequestException as e:
+        log.warning("couldn't fetch the edited file: %s", e)
+        return False
+    with db.connect() as c:
+        try:
+            save_bytes(c, item_id, content, who=who)
+        except OSError:
+            return False
+    return True
+
+
 @router.post("/docedit/save/{item_id}")
-async def callback(item_id: int, request: Request, k: str = "", u: int = 0, s: str = ""):
+async def callback(item_id: int, request: Request, k: str = "", u: int = 0, s: str = "", by: str = ""):
     """The server's report on an open file. Status 2 (everyone closed it) and 6 (saved while open)
     carry the edited file. Always answered {"error": 0} once handled, as ONLYOFFICE expects."""
-    _check_link(item_id, k, u, s, "save")
+    _check_link(item_id, k, u, s, "save", by)
     try:
         body = await request.json()
     except ValueError:
@@ -271,14 +318,13 @@ async def callback(item_id: int, request: Request, k: str = "", u: int = 0, s: s
         raise HTTPException(403, "wrong document")
     st = int(data.get("status") or 0)
     if st in (2, 6) and data.get("url"):
-        try:
-            content = _fetch_edited(str(data["url"]))
-        except requests.RequestException as e:
-            log.warning("couldn't fetch the edited file: %s", e)
-            return JSONResponse({"error": 1})
-        users = ", ".join(str(x) for x in (data.get("users") or []))
-        with db.connect() as c:
-            save_bytes(c, item_id, content, who=users)
+        # Who changed it last. The link is of whoever opened it last, who may only be looking
+        users = [str(x) for x in (data.get("users") or [])] or [by or "owner"]
+        turn = _saving.get(item_id) or _saving.setdefault(item_id, asyncio.Lock())
+        async with turn:
+            # Not here, where every request of everybody's is answered from: the server may take two minutes over the file
+            if not await run_in_threadpool(_save_edited, item_id, str(data["url"]), users):
+                return JSONResponse({"error": 1})            # the editor tells whoever has it open
     return {"error": 0}
 
 
@@ -286,10 +332,9 @@ async def callback(item_id: int, request: Request, k: str = "", u: int = 0, s: s
 @router.post("/api/docedit/convert/{item_id}")
 def convert(item_id: int):
     """A modern copy of an old-format file (report.doc → report.docx) beside it, to edit."""
-    if accounts.current()["role"] not in ("owner", "editor"):
-        raise HTTPException(403, "Your account can't change files")
     with db.connect() as c:
         it = _item(c, item_id)
+    accounts.need("add", it["path"])
     ext = (it["ext"] or "").lower()
     to = CONVERT_TO.get(ext)
     if not to:
@@ -305,17 +350,22 @@ def convert(item_id: int):
         raise HTTPException(502, f"The editor couldn't convert it: {e}")
     if out.get("error") or not out.get("fileUrl"):
         raise HTTPException(502, f"The editor couldn't convert it (error {out.get('error')})")
-    data = _fetch_edited(out["fileUrl"])
-    folder = os.path.dirname(it["path"])
-    base = os.path.splitext(it["name"])[0]
-    name, n = f"{base}.{to}", 1
-    while os.path.exists(os.path.join(config.DATA_ROOT, folder, name)):
-        n += 1
-        name = f"{base} ({n}).{to}"
-    rel = os.path.join(folder, name) if folder else name
-    full = os.path.join(config.DATA_ROOT, rel)
-    with open(full, "wb") as f:
-        f.write(data)
+    try:
+        data = _fetch_edited(out["fileUrl"])
+    except requests.RequestException as e:
+        raise HTTPException(502, f"The editor couldn't convert it: {e}")
+    folder = os.path.dirname(os.path.join(config.DATA_ROOT, it["path"]))
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".onenas-edit-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        intake.match_owner(tmp, folder)
+        full = organize.place(tmp, os.path.join(folder, f"{os.path.splitext(it['name'])[0]}.{to}"))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    rel = os.path.relpath(full, config.DATA_ROOT)
     from onenas import scanner
     with db.connect() as c:
         new_id = scanner.index_one(c, rel)
@@ -343,7 +393,6 @@ async def proxy(rest: str, request: Request):
     if ".." in rest.split("/"):
         raise HTTPException(400, "bad path")
     body = await request.body() if request.method in ("POST", "PUT") else None
-    from starlette.concurrency import run_in_threadpool
     try:
         r = await run_in_threadpool(lambda: requests.request(
             request.method, f"{DS}/{rest}", params=list(request.query_params.multi_items()), headers=_fwd_headers(request),
@@ -375,7 +424,6 @@ async def proxy_ws(ws: WebSocket, rest: str):
     hdrs = {"X-Forwarded-Host": ws.headers.get("host", ""), "X-Forwarded-Proto": "https" if ws.url.scheme == "wss" else "http",
             "X-Forwarded-Prefix": PREFIX}
     await ws.accept()
-    import asyncio
     try:
         async with connect(target, additional_headers=hdrs, max_size=None, open_timeout=10) as up:
             async def down():

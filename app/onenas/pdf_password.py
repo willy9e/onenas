@@ -118,6 +118,7 @@ def answer(item_id: int, body: dict = Body(...)):
     """{"password": "..."}: read it with this, once. {"skip": true}: leave it filed by its name, and don't ask."""
     with db.connect() as c:
         it = _item(c, item_id)
+        accounts.need("organize", it["path"])
         if body.get("skip"):
             c.execute("UPDATE items SET pdf_lock = 'skip' WHERE id = %s", (item_id,))
             return {"ok": True, "words": 0}

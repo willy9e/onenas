@@ -11,7 +11,8 @@ from datetime import date
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from onenas import activity, config, db, reading
+from onenas import accounts, activity, config, db, reading
+from onenas.addon_kit import money, without_unseen
 from . import properties
 
 router = APIRouter()
@@ -33,13 +34,20 @@ def _clean(body, new):
         elif k in ("tenant", "notes"):
             v = str(v or "").strip()[:500]
         elif k in ("rent", "deposit"):
-            v = None if v in (None, "") else round(float(str(v).replace("$", "").replace(",", "")), 2)
+            v = money(v, k)
         elif k in ("lease_start", "lease_end"):
             v = date.fromisoformat(str(v)) if v else None
         elif k == "lease_item_id":
             v = int(v) if v else None
         out[k] = v
     return out
+
+
+def _lease(c, v: dict, had: int | None = None) -> None:
+    """A lease is named by somebody who may see that file, and it has to be there. The one a unit has already stays,
+    whoever saves the unit."""
+    if v.get("lease_item_id") and v["lease_item_id"] != had and not accounts.seen(c, [v["lease_item_id"]]):
+        raise HTTPException(404, "No such lease")
 
 
 def _prop(c, pid):
@@ -83,7 +91,7 @@ def list_units(pid: int, year: int = Query(None, ge=1990, le=2200)):
     year = year or date.today().year
     with db.connect() as c:
         p = _prop(c, pid)
-        units = c.execute("SELECT * FROM units WHERE property_id = %s ORDER BY lower(name)", (pid,)).fetchall()
+        units = without_unseen(c, c.execute("SELECT * FROM units WHERE property_id = %s ORDER BY lower(name)", (pid,)).fetchall(), "lease_item_id")
         roll = rent_roll(c, p, year, units)
     today = date.today()
     for u in units:
@@ -97,6 +105,7 @@ def add_unit(pid: int, request: Request, body: dict = Body(...)):
     v = _clean(body, True)
     with db.connect() as c:
         _prop(c, pid)
+        _lease(c, v)
         if c.execute("SELECT count(*) AS n FROM units WHERE property_id = %s", (pid,)).fetchone()["n"] >= 200:
             raise HTTPException(400, "That's the most units a property can have here (200)")
         cols = ", ".join(v)
@@ -111,11 +120,13 @@ def edit_unit(uid: int, body: dict = Body(...)):
     if not v:
         raise HTTPException(400, "nothing to change")
     with db.connect() as c:
+        if had := c.execute("SELECT lease_item_id FROM units WHERE id = %s", (uid,)).fetchone():
+            _lease(c, v, had["lease_item_id"])
         r = c.execute(f"UPDATE units SET {', '.join(f'{k} = %s' for k in v)}, updated_at = now() WHERE id = %s RETURNING *",
                       (*v.values(), uid)).fetchone()
-    if not r:
-        raise HTTPException(404, "no such unit")
-    return r
+        if not r:
+            raise HTTPException(404, "no such unit")
+        return without_unseen(c, [r], "lease_item_id")[0]
 
 
 @router.delete("/api/units/{uid}")
@@ -191,4 +202,4 @@ def coming_up(conn, days, past):
     return [{"id": None, "unit_id": u["id"], "property_id": u["property_id"], "title": f"{u['property']} · {u['name']}" + (f" ({u['tenant']})" if u["tenant"] else ""),
              "name": u["name"], "expires": u["lease_end"], "source": "lease", "what": "lease", "label": "Lease ends", "warn_days": NOTICE_DAYS,
              "path": "", "amount": u["rent"], "file_id": u["lease_item_id"], "link": f"#/properties/{u['property_id']}", "icon": "house"}
-            for u in ending(conn, days)]
+            for u in without_unseen(conn, ending(conn, days), "lease_item_id")]

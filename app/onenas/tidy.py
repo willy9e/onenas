@@ -42,7 +42,7 @@ def tidy_name(item: dict) -> str | None:
     title = _clean(item.get("title") or "", 60)
     parts = [p for p in (when, who, what) if p]
     if not who and not what:
-        if not title or is_junk(title):
+        if not title or is_junk(title + ext):           # with its ending: a dot in "Dr. Smith referral" isn't where that begins
             return None
         parts = [p for p in (when, title) if p]
     if len(parts) < 2 and not title:
@@ -50,7 +50,7 @@ def tidy_name(item: dict) -> str | None:
     if who and title and not what and title.lower() != who.lower() and who.lower() not in title.lower():
         parts.append(title)
     name = " ".join(parts)
-    return (name + ext) if name and not is_junk(name) else None
+    return (name + ext) if name and not is_junk(name + ext) else None
 
 
 def wanted(item: dict) -> bool:

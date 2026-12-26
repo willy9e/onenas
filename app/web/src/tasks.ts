@@ -2,7 +2,7 @@
 // (tasks.py). The sidebar's card shows the short version and opens this page.
 import type { Actions, Task, Tasks, TasksNow } from "./types";
 import { $, $$, $maybe, api, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
-import { meRole, parseHash } from "./router";
+import { parseHash, runsIt } from "./router";
 import { view } from "./state";
 
 const n = (x: number) => x.toLocaleString();
@@ -20,7 +20,7 @@ export function tasksRowHTML(): string {
 
 /** Keeps the sidebar's line current, while this tab is on screen */
 export async function refreshTasks() {
-  if (document.hidden || meRole() !== "owner" || !$maybe("#sftask")) return;
+  if (document.hidden || !runsIt() || !$maybe("#sftask")) return;
   last = await api<TasksNow>("/api/tasks/now").catch(() => last);
   const el = $maybe("#sftask"); if (el) { el.outerHTML = tasksRowHTML(); $maybe("#sftask")?.classList.toggle("busy", !!last?.jobs.length); }
 }

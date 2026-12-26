@@ -70,7 +70,8 @@ def test_accounts_and_what_each_can_do(owner):
     assert _tc().post("/api/login", json={"name": "Mom", "password": GOOD}).status_code == 401      # the owner's password isn't hers
     assert _tc().post("/api/login", json={"name": "Nobody", "password": OTHER}).status_code == 401
     mom = _signin("MOM")                                                                              # any case
-    assert mom.get("/api/me").json() == {"name": "Mom", "role": "viewer", "folders": [], "owner": False, "home": "Users/Mom"}
+    me = mom.get("/api/me").json()
+    assert {k: me[k] for k in ("name", "role", "folders", "owner", "home", "admin")} == {"name": "Mom", "role": "viewer", "folders": [], "owner": False, "home": "Users/Mom", "admin": False}
     assert mom.get(f"/api/file/{tax}").status_code == 200 and mom.get("/api/search?q=income").json()["total"] == 1
     # a viewer changes nothing, and never reaches the owner's pages
     for method, path in [("post", "/api/suggestions/1/approve"), ("put", "/api/settings"), ("post", "/api/accounts"),
@@ -117,8 +118,8 @@ def test_accounts_and_what_each_can_do(owner):
 
 def test_every_route_is_listed_for_other_accounts():
     """A route nobody listed is closed to other accounts (owner-only) rather than open by accident."""
-    from onenas import accounts, api
-    viewer = {"id": 1, "name": "v", "role": "viewer", "folders": []}
+    from onenas import accounts, api, rights
+    viewer = {"id": 1, "name": "v", "role": "viewer", "rights": frozenset(), "folders": []}
     limited = {**viewer, "folders": ["A"]}
     paths = api.app.openapi()["paths"]              # app.routes has only the app's own: a router's are nested in it
     assert len(paths) > 200
@@ -130,8 +131,11 @@ def test_every_route_is_listed_for_other_accounts():
             if p.startswith(("/api/settings", "/api/accounts", "/api/security", "/api/updates", "/api/backups", "/api/config-backup",
                              "/api/activity", "/api/connections", "/api/offsite", "/api/setup", "/api/cloud", "/api/drives")):
                 assert not accounts.allowed(viewer, m, p), (m, p)
-            own = ("/api/logout", "/api/me/", "/api/passkeys", "/api/prefs", "/api/phone", "/api/albums", "/api/shared/folders", "/api/library/progress",
+            own = ("/api/logout", "/api/me", "/api/shares/1/end", "/api/capture/page", "/api/passkeys", "/api/prefs", "/api/phone", "/api/albums", "/api/shared/folders", "/api/library/progress",
                    "/api/library/seen", "/api/play/")             # their own sign-in, options, albums and place in a film
+            need = rights.need_for(m, p)
+            if need and need.kind == "file":
+                continue                # asked again for the files it's about, where they're known: tests/test_accounts_files.py
             if m != "GET" and not p.startswith(own):
                 assert not accounts.allowed(limited, m, p), (m, p)
 

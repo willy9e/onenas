@@ -2,15 +2,18 @@
 
 Tagged music outside the music folder gets a filing suggestion like Music/Artist/Album/01 Title.mp3.
 Audio with no tags at all (voice memos, recordings) goes to Audio/Recordings/<year>. Files already
-inside the music folder, or in an app's library (iTunes, Music), are never moved. Like every
+inside the music folder, or in an app's library (iTunes, Music), are never moved, and neither is
+what the Library lists as an audiobook: its author and title are tags like a song's. Like every
 suggestion, nothing moves until it's approved in Review."""
+import json
 import os
 import posixpath
 import re
+from contextlib import suppress
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from . import accounts, config, db, formats, organize
+from . import accounts, config, db, formats, library, organize
 
 router = APIRouter()
 LIBRARY_HINTS = ("/itunes/", "/itunes media/", "/music/media.localized/", "/music library/", "/apple music/")
@@ -38,6 +41,9 @@ def target(item, meta):
     music = (config.MUSIC_FOLDER or "Music").strip("/")
     if config.in_library(path) or any(h in low for h in LIBRARY_HINTS):
         return None
+    from . import library
+    if library.is_audiobook(path):
+        return None                                   # the Library has it as an audiobook, where it is
     if low.startswith("/" + music.lower() + "/"):
         return None                                   # already in the music folder: it's yours to arrange
     ext = os.path.splitext(item["name"])[1]
@@ -51,13 +57,35 @@ def target(item, meta):
         folder = posixpath.join(music, artist or "Unknown artist", album or "Singles")
         name = f"{int(track.group()):02d} {title}{ext}" if track and title else (f"{title}{ext}" if title else item["name"])
         what = ", ".join(x for x in (artist and f"artist {artist}", album and f"album {album}") if x)
-        return folder, name, 0.95 if artist and album else 0.8, f"Music, from the file's tags: {what}"
+        return folder, name, 0.95 if artist and album else 0.8, TAGS + what
     # no tags: a recording; file it by year
     rec = (config.RECORDINGS_FOLDER or "Audio/Recordings").strip("/")
     if low.startswith("/" + rec.lower() + "/"):
         return None
     year = item["mtime"].year if item.get("mtime") else None
-    return (posixpath.join(rec, str(year)) if year else rec), item["name"], 0.75, "An audio recording with no music tags, filed by year"
+    return (posixpath.join(rec, str(year)) if year else rec), item["name"], 0.75, UNTAGGED
+
+
+TAGS, UNTAGGED = "Music, from the file's tags: ", "An audio recording with no music tags, filed by year"
+
+
+def leave_audiobooks(conn) -> int:
+    """Once per list of audiobook folders: the suggestions that were made for audiobooks before they were left
+    alone (up to 0.23.14 each one was offered a place under Music) are taken out of Review. Only what still
+    waits: nothing that was approved or turned down is touched."""
+    from . import library
+    sig = json.dumps(["audiobooks", sorted(config.AUDIOBOOK_FOLDERS)])
+    if db.get_state(conn, "music_audiobooks") == sig:
+        return 0
+    where, args = library._where()
+    n = 0
+    for s in conn.execute(f"""SELECT s.id FROM suggestions s JOIN items i ON i.id = s.item_id
+                              WHERE s.status = 'pending' AND (s.reason LIKE %s OR s.reason = %s) AND ({where}) = 'audiobook'""",
+                          (TAGS + "%", UNTAGGED, *args)).fetchall():
+        with suppress(organize.MoveError), organize._deciding(conn, s["id"]):         # one that's being approved at this moment is left to that
+            n += conn.execute("DELETE FROM suggestions WHERE id = %s AND status = 'pending'", (s["id"],)).rowcount
+    db.set_state(conn, "music_audiobooks", sig)
+    return n
 
 
 def suggest(conn, item, meta):
@@ -77,10 +105,16 @@ def suggest(conn, item, meta):
     if conn.execute("SELECT 1 FROM suggestions WHERE item_id=%s AND (status='pending' OR (status='rejected' AND to_path=%s))",
                     (item["id"], to)).fetchone():
         return None
+    # The folders for music and for recordings are named by the owner, in Settings: everybody's audio may go there also
+    # when that's in somebody's private folder. What is in a private folder stays in it.
+    if not organize.allowed(conn, item["path"], to, by_rule=True):
+        return None
     return conn.execute("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) VALUES (%s, %s, %s, %s, %s) RETURNING id",
                         (item["id"], item["path"], to, reason, conf)).fetchone()["id"]
 
 
+# Every list here ends with the account's own limits (accounts.scope_sql): an account never gets the
+# audio in somebody else's home folder, not its name, its tags, its cover or a count that includes it.
 AUDIO = "ext = ANY(%s)"
 ART = "coalesce(nullif(meta->>'Album artist', ''), nullif(meta->>'Artist', ''), 'Unknown artist')"
 ALB = "coalesce(nullif(meta->>'Album', ''), CASE WHEN coalesce(meta->>'Artist', '') = '' THEN 'Recordings' ELSE 'Singles' END)"
@@ -109,25 +143,26 @@ def albums(q: str = Query("", max_length=100), artist: str = Query("", max_lengt
     if artist:
         w += f" AND {ART} = %s"
         p.append(artist)
-    mine, mp = accounts.scope_items()
+    sc, sp = accounts.scope_sql()
     with db.connect() as c:
-        rows = c.execute(f"""{mine}SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
+        rows = c.execute(f"""SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
                                     (array_agg(id ORDER BY (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name))[1] AS cover
-                             FROM items WHERE {AUDIO}{w} GROUP BY 1, 2 ORDER BY 1, 2 LIMIT 2000""",
-                         [*mp, sorted(formats.AUDIO_EXT), *p]).fetchall()
-        total = c.execute(f"{mine}SELECT count(*) AS n, count(DISTINCT {ART}) AS artists FROM items WHERE {AUDIO}",
-                          [*mp, sorted(formats.AUDIO_EXT)]).fetchone()
+                             FROM items WHERE {AUDIO}{w}{sc} GROUP BY 1, 2 ORDER BY 1, 2 LIMIT 2000""",
+                         [sorted(formats.AUDIO_EXT), *p, *sp]).fetchall()
+        # the line above the albums ("12 songs · 3 artists") is about the albums listed: the same search, artist and options
+        total = c.execute(f"SELECT count(*) AS n, count(DISTINCT {ART}) AS artists FROM items WHERE {AUDIO}{w}{sc}",
+                          [sorted(formats.AUDIO_EXT), *p, *sp]).fetchone()
     return {"albums": rows, "tracks": total["n"], "artists": total["artists"]}
 
 
 @router.get("/api/music/artists")
 def artists(q: str = Query("", max_length=100)):
     w, p = _q(q)
-    mine, mp = accounts.scope_items()
+    sc, sp = accounts.scope_sql()
     with db.connect() as c:
-        return c.execute(f"""{mine}SELECT {ART} AS artist, count(*) AS n, count(DISTINCT {ALB}) AS albums, min(id) AS cover
-                             FROM items WHERE {AUDIO}{w} GROUP BY 1 ORDER BY 1 LIMIT 2000""",
-                         [*mp, sorted(formats.AUDIO_EXT), *p]).fetchall()
+        return c.execute(f"""SELECT {ART} AS artist, count(*) AS n, count(DISTINCT {ALB}) AS albums, min(id) AS cover
+                             FROM items WHERE {AUDIO}{w}{sc} GROUP BY 1 ORDER BY 1 LIMIT 2000""",
+                         [sorted(formats.AUDIO_EXT), *p, *sp]).fetchall()
 
 
 @router.get("/api/music/tracks")
@@ -140,14 +175,14 @@ def tracks(q: str = Query("", max_length=100), artist: str | None = Query(None, 
     if album is not None:
         w += f" AND {ALB} = %s"
         p.append(album)
-    mine, mp = accounts.scope_items()
+    sc, sp = accounts.scope_sql()
     with db.connect() as c:
-        rows = c.execute(f"""{mine}SELECT id, path, name, ext, {ART} AS artist, {ALB} AS album, meta->>'Title' AS title,
+        rows = c.execute(f"""SELECT id, path, name, ext, {ART} AS artist, {ALB} AS album, meta->>'Title' AS title,
                                     meta->>'Artist' AS track_artist, meta->>'Track' AS track, meta->>'Length' AS length,
                                     meta->>'Year' AS year, meta->>'Genre' AS genre
-                             FROM items WHERE {AUDIO}{w}
+                             FROM items WHERE {AUDIO}{w}{sc}
                              ORDER BY 5, 6, (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name LIMIT %s""",
-                         [*mp, sorted(formats.AUDIO_EXT), *p, limit]).fetchall()
+                         [sorted(formats.AUDIO_EXT), *p, *sp, limit]).fetchall()
     return rows
 
 
@@ -174,13 +209,14 @@ TRACK_COLS = f"""i.id, i.path, i.name, i.ext, {ART.replace('meta', 'i.meta')} AS
 @router.get("/api/music/recent")
 def recent(limit: int = Query(24, ge=1, le=100)):
     """Albums with the newest songs first."""
-    mine, mp = accounts.scope_items()
+    w, p = _q("")                                     # without the recordings an account keeps out of Music, like the other lists
+    sc, sp = accounts.scope_sql()
     with db.connect() as c:
-        return c.execute(f"""{mine}SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
+        return c.execute(f"""SELECT {ART} AS artist, {ALB} AS album, count(*) AS n, max(meta->>'Year') AS year,
                                     (array_agg(id ORDER BY (substring(meta->>'Track' FROM '^[0-9]+'))::int NULLS LAST, name))[1] AS cover,
                                     max(id) AS newest
-                             FROM items WHERE {AUDIO} GROUP BY 1, 2 ORDER BY newest DESC LIMIT %s""",
-                         [*mp, sorted(formats.AUDIO_EXT), limit]).fetchall()
+                             FROM items WHERE {AUDIO}{w}{sc} GROUP BY 1, 2 ORDER BY newest DESC LIMIT %s""",
+                         [sorted(formats.AUDIO_EXT), *p, *sp, limit]).fetchall()
 
 
 def _name(v):
@@ -198,11 +234,12 @@ def _ids(v, n=2000):
 
 @router.get("/api/music/playlists")
 def playlists():
-    mine, mp = accounts.scope_items()
+    """Playlists are everybody's. Each account's count and cover are of the songs it may see, like the list it opens."""
+    sc, sp = accounts.scope_sql("i.path")
     with db.connect() as c:
-        return c.execute(f"""{mine}SELECT p.id, p.name, count(i.id) AS n, (array_agg(i.id ORDER BY pi.pos) FILTER (WHERE i.id IS NOT NULL))[1] AS cover
-                            FROM playlists p LEFT JOIN playlist_items pi ON pi.playlist_id = p.id LEFT JOIN items i ON i.id = pi.item_id
-                            GROUP BY p.id ORDER BY lower(p.name)""", mp).fetchall()
+        return c.execute(f"""SELECT p.id, p.name, count(pi.item_id) AS n, (array_agg(pi.item_id ORDER BY pi.pos))[1] AS cover
+                             FROM playlists p LEFT JOIN (playlist_items pi JOIN items i ON i.id = pi.item_id{sc}) ON pi.playlist_id = p.id
+                             GROUP BY p.id ORDER BY lower(p.name)""", sp).fetchall()
 
 
 @router.post("/api/music/playlists")
@@ -217,9 +254,9 @@ def new_playlist(body: dict = Body(...)):
 
 
 def _add(c, pid, ids):
+    sc, sp = accounts.scope_sql()                     # a song is put on a playlist by somebody who can see it
     top = c.execute("SELECT coalesce(max(pos), 0) AS m FROM playlist_items WHERE playlist_id=%s", (pid,)).fetchone()["m"]
-    ids = accounts.own_ids(c, ids)
-    real = {r["id"] for r in c.execute(f"SELECT id FROM items WHERE id = ANY(%s) AND {AUDIO}", (ids, sorted(formats.AUDIO_EXT)))}
+    real = {r["id"] for r in c.execute(f"SELECT id FROM items WHERE id = ANY(%s) AND {AUDIO}{sc}", (ids, sorted(formats.AUDIO_EXT), *sp))}
     n = 0
     for i in ids:
         if i in real and c.execute("INSERT INTO playlist_items (playlist_id, item_id, pos) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
@@ -237,11 +274,11 @@ def _pl(c, pid):
 
 @router.get("/api/music/playlists/{pid}")
 def playlist(pid: int):
-    mine, mp = accounts.scope_items()
     with db.connect() as c:
         p = _pl(c, pid)
-        p["tracks"] = c.execute(f"""{mine}SELECT {TRACK_COLS} FROM playlist_items pi JOIN items i ON i.id = pi.item_id
-                                    WHERE pi.playlist_id = %s ORDER BY pi.pos""", (*mp, pid)).fetchall()
+        sc, sp = accounts.scope_sql("i.path")
+        p["tracks"] = c.execute(f"""SELECT {TRACK_COLS} FROM playlist_items pi JOIN items i ON i.id = pi.item_id
+                                    WHERE pi.playlist_id = %s{sc} ORDER BY pi.pos""", (pid, *sp)).fetchall()
     return p
 
 
@@ -253,12 +290,19 @@ def edit_playlist(pid: int, body: dict = Body(...)):
         if "name" in body:
             c.execute("UPDATE playlists SET name=%s WHERE id=%s", (_name(body["name"]), pid))
         if "ids" in body:
-            ids = _ids(body["ids"])
-            sc, sp = accounts.scope_sql()        # someone else's private songs aren't shown here, so they aren't left out on purpose
-            c.execute(f"""DELETE FROM playlist_items WHERE playlist_id=%s AND NOT (item_id = ANY(%s))
-                          AND item_id IN (SELECT id FROM items WHERE true{sc})""", (pid, ids, *sp))
-            for n, i in enumerate(ids, 1):
-                c.execute("UPDATE playlist_items SET pos=%s WHERE playlist_id=%s AND item_id=%s", (n, pid, i))
+            place = {i: n for n, i in enumerate(_ids(body["ids"]))}        # sent twice: its last place counts
+            # The account sends back the list it was shown, and that list leaves out the songs in other
+            # people's home folders. Those are not "left out" by it: they stay on the playlist, each
+            # where it was, and the account's own songs take the other places in the order it asked for.
+            sc, sp = accounts.scope_sql("i.path")
+            have = c.execute(f"""SELECT pi.item_id AS id, i.id IS NOT NULL AS mine FROM playlist_items pi LEFT JOIN items i ON i.id = pi.item_id{sc}
+                                 WHERE pi.playlist_id = %s ORDER BY pi.pos, pi.item_id""", (*sp, pid)).fetchall()
+            mine = [r["id"] for r in have if r["mine"]]
+            want = iter(sorted((i for i in mine if i in place), key=place.__getitem__))
+            order = [next(want) if r["mine"] else r["id"] for r in have if not r["mine"] or r["id"] in place]
+            c.execute("DELETE FROM playlist_items WHERE playlist_id=%s AND item_id = ANY(%s)", (pid, [i for i in mine if i not in place]))
+            c.execute("""UPDATE playlist_items pi SET pos = o.n FROM unnest(%s::bigint[]) WITH ORDINALITY AS o(id, n)
+                         WHERE pi.playlist_id = %s AND pi.item_id = o.id""", (order, pid))
     return playlist(pid)
 
 
@@ -277,35 +321,33 @@ def delete_playlist(pid: int):
     return {"ok": True}
 
 
-# Long audio (audiobooks, podcasts, lectures) picks up where you stopped
+# Long audio (audiobooks, podcasts, lectures) picks up where you stopped: each account has its own places
 @router.put("/api/music/position/{item_id}")
 def save_position(item_id: int, body: dict = Body(...)):
-    try:
-        pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0) or None
-    except (TypeError, ValueError):
-        raise HTTPException(400, "bad position")
+    pos, dur = library.how_far(body)
+    sc, sp = accounts.scope_sql()                     # a file the account can't see is, here too, as if it weren't there
     with db.connect() as c:
-        if not accounts.own_ids(c, [item_id]):
-            raise HTTPException(404, "no such file")
         if dur and pos >= dur - 30:                   # finished: start from the top next time
-            c.execute("DELETE FROM play_positions WHERE item_id=%s", (item_id,))
+            c.execute("DELETE FROM listen_progress WHERE who=%s AND item_id=%s", (library.me(), item_id))
         else:
-            c.execute("""INSERT INTO play_positions (item_id, position, duration) SELECT id, %s, %s FROM items WHERE id=%s
-                         ON CONFLICT (item_id) DO UPDATE SET position=EXCLUDED.position, duration=EXCLUDED.duration, updated_at=now()""",
-                      (max(0.0, pos), dur, item_id))
+            c.execute(f"""INSERT INTO listen_progress (who, item_id, position, duration) SELECT %s, id, %s, %s FROM items WHERE id=%s{sc}
+                          ON CONFLICT (who, item_id) DO UPDATE SET position=EXCLUDED.position, duration=EXCLUDED.duration, updated_at=now()""",
+                      (library.me(), max(0.0, pos), dur, item_id, *sp))
     return {"ok": True}
 
 
 @router.get("/api/music/position/{item_id}")
 def get_position(item_id: int):
+    sc, sp = accounts.scope_sql("i.path")
     with db.connect() as c:
-        r = c.execute("SELECT position, duration FROM play_positions WHERE item_id=%s", (item_id,)).fetchone() if accounts.own_ids(c, [item_id]) else None
+        r = c.execute(f"""SELECT pp.position, pp.duration FROM listen_progress pp JOIN items i ON i.id = pp.item_id
+                          WHERE pp.who=%s AND pp.item_id=%s{sc}""", (library.me(), item_id, *sp)).fetchone()
     return r or {"position": 0, "duration": None}
 
 
 @router.get("/api/music/continue")
 def continue_listening():
-    mine, mp = accounts.scope_items()
+    sc, sp = accounts.scope_sql("i.path")
     with db.connect() as c:
-        return c.execute(f"""{mine}SELECT {TRACK_COLS}, pp.position, pp.duration FROM play_positions pp JOIN items i ON i.id = pp.item_id
-                             WHERE pp.position > 30 ORDER BY pp.updated_at DESC LIMIT 12""", mp).fetchall()
+        return c.execute(f"""SELECT {TRACK_COLS}, pp.position, pp.duration FROM listen_progress pp JOIN items i ON i.id = pp.item_id
+                             WHERE pp.who=%s AND pp.position > 30{sc} ORDER BY pp.updated_at DESC LIMIT 12""", (library.me(), *sp)).fetchall()

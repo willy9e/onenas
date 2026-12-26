@@ -123,9 +123,10 @@ def test_existing_data_brings_its_addons(bare):
 
 def test_viewers_see_addons_owner_adds(bare):
     from onenas import accounts
-    viewer = {"id": 1, "name": "v", "role": "viewer", "folders": []}
+    viewer = {"id": 1, "name": "v", "role": "viewer", "rights": frozenset(["addons"]), "folders": []}
     assert not accounts.allowed(viewer, "POST", "/api/addons/rentals")
     assert accounts.allowed(viewer, "GET", "/api/addons")
     bare.post("/api/addons/rentals")
     assert accounts.allowed(viewer, "GET", "/api/properties/3")
+    assert not accounts.allowed({**viewer, "rights": frozenset(["ask"])}, "GET", "/api/properties/3")          # without the switch
     assert not accounts.allowed(viewer, "GET", "/api/bank")          # the bank stays the owner's

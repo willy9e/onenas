@@ -4,44 +4,56 @@ import type { Actions, Item, Params, PdfInfo, SearchResult } from "./types";
 import { $, $$, $maybe, api, dirOf, esc, guard, icon, ls, need, toast } from "./dom";
 import { go } from "./router";
 import { chipsHTML } from "./form";
-import { S, view } from "./state";
+import { closePreview } from "./preview";
+import { S, onPage, sameAddress, view } from "./state";
 
 interface Mark { kind: "black" | "stamp"; x: number; y: number; w: number; h: number; image?: string; label?: string }
 interface Page { item: number; page: number; turn: number; marks: Mark[]; w: number; h: number; key: number }
-let files: PdfInfo[] = [], pages: Page[] = [], sel = new Set<number>(), nextKey = 1, changed = false;
+/** The files as they were read. `total` is how many pages one really has (only the first 3,000 are listed), and `state` a word for the file as it was */
+let files: PdfInfo[] = [], pages: Page[] = [], sel = new Set<number>(), nextKey = 1, changed = false, opened = "";
 
 export async function viewPdf(_: Params, rest?: string) {
   const ids = (rest || "").split(",").map(Number).filter(Boolean);
   if (!ids.length) { view().innerHTML = `<div class="empty">Open a PDF's details and press <b>Edit pages</b>, or select several PDFs and pictures and press <b>Combine into a PDF</b>.</div>`; return; }
-  files = []; pages = []; sel = new Set(); changed = ids.length > 1;
-  for (const id of ids) await addFile(id);
-  draw();
+  // Drawn again because something else is done now, like a folder's move that took its time, or an option was changed: what was
+  // done to the pages here and isn't saved yet stays
+  if (changed && opened === rest && $maybe(".pdgrid")) { redraw(); return; }
+  opened = ""; files = []; pages = []; sel = new Set(); changed = ids.length > 1;
+  for (const id of ids) if (!await addFile(id)) return;
+  opened = rest ?? ""; draw();
 }
 
+/** A file's pages, after those that are here. False when the page was left while they were read: the list is another PDF's by then. */
 async function addFile(id: number) {
-  const f = await api<PdfInfo>(`/api/pdf/${id}`);
+  const here = onPage("pdf"), f = await api<PdfInfo>(`/api/pdf/${id}`);
+  if (!here()) return false;
   if (!files.some(x => x.id === f.id)) files.push(f);
   pages.push(...f.pages.map(([w, h], page): Page => ({ item: f.id, page, turn: 0, marks: [], w, h, key: nextKey++ })));
+  return true;
 }
 
 const shown = (p: Page) => p.turn % 180 ? { w: p.h, h: p.w } : { w: p.w, h: p.h };
 const marksHTML = (p: Page) => p.marks.map(m => `<span class="pdmark ${m.kind}" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${m.image ? `<img src="${m.image}" alt="">` : ""}</span>`).join("");
+/** Where a page's picture is. The browser keeps one for ten minutes, so its address says what the file was when it was read: after a save, or a change
+ *  on the NAS, page 3 is another page, and with the old picture on it the wrong page would be taken out. */
+const picture = (p: Page, width: number) => `/api/pdf/${p.item}/page/${p.page}?w=${width}&state=${files.find(f => f.id === p.item)?.state ?? ""}`;
 /** A page's picture, turned the way it will be */
 function faceHTML(p: Page, width: number) {
   const s = shown(p), side = p.turn % 180;
-  return `<span class="pdface" style="aspect-ratio:${s.w}/${s.h}"><img loading="lazy" draggable="false" alt="" src="/api/pdf/${p.item}/page/${p.page}?w=${width}" style="${p.turn ? `transform:translate(-50%,-50%) rotate(${p.turn}deg);` : "transform:translate(-50%,-50%);"}width:${side ? s.h / s.w * 100 : 100}%">${marksHTML(p)}</span>`;
+  return `<span class="pdface" style="aspect-ratio:${s.w}/${s.h}"><img loading="lazy" draggable="false" alt="" src="${picture(p, width)}" style="${p.turn ? `transform:translate(-50%,-50%) rotate(${p.turn}deg);` : "transform:translate(-50%,-50%);"}width:${side ? s.h / s.w * 100 : 100}%">${marksHTML(p)}</span>`;
 }
 
 function draw() {
-  const first = files[0], multi = files.length > 1, pdf0 = first.pdf && !multi, n = sel.size;
+  const first = files[0], multi = files.length > 1, pdf0 = first.pdf && !multi, n = sel.size, cut = files.filter(f => f.total > f.pages.length);
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0" class="ellip">${multi ? "Combine into a PDF" : esc(first.name)}</h2><span class="muted small">${pages.length} page${pages.length === 1 ? "" : "s"}</span></div>
     ${files.some(f => f.signed) ? `<div class="note small">This PDF has a digital signature. Any change makes that signature invalid, so keep the original.</div>` : ""}
+    ${cut.map(f => `<div class="note small">Only the first ${f.pages.length.toLocaleString()} of ${multi ? `${esc(f.name)}'s` : "its"} ${f.total.toLocaleString()} pages are shown here. The rest won't be in what you save${pdf0 ? ", so it can't replace the original" : ""}.</div>`).join("")}
     ${pdf0 && first.form ? `<div class="note small row wrap"><span class="grow">This is a form with ${first.form} box${first.form === 1 ? "" : "es"} to fill in.</span><a class="btn sm" href="#/form/${first.id}">${icon("pen")} Fill it in</a></div>` : ""}
     <div class="toolbar pdbar"><button class="sm" data-act="pdAdd">${icon("plus")} Add pages…</button><span class="pdsep"></span>
       <button class="sm" data-act="pdAll">${n === pages.length ? "Select none" : "Select all"}</button><button class="sm" data-act="pdTurn" ${n ? "" : "disabled"}>${icon("repeat")} Turn</button>
       <button class="sm" data-act="pdDrop" ${n && n < pages.length ? "" : "disabled"}>${icon("trash")} Remove</button><button class="sm" data-act="pdTake" ${n && n < pages.length ? "" : "disabled"} title="Save just these pages as a file of their own">${n === 1 ? "Save this page apart" : `Save these ${n || ""} apart`}</button>
       ${pdf0 && pages.length > 1 && !changed ? `<button class="sm" data-act="pdSplit">Split into files…</button>` : ""}
-      <span class="right row"><button class="primary" data-act="pdSave" ${changed ? "" : "disabled"}>Save as a new file</button>${pdf0 ? `<button data-act="pdReplace" ${changed ? "" : "disabled"}>Replace the original</button>` : ""}</span></div>
+      <span class="right row"><button class="primary" data-act="pdSave" ${changed ? "" : "disabled"}>Save as a new file</button>${pdf0 && !cut.length ? `<button data-act="pdReplace" ${changed ? "" : "disabled"}>Replace the original</button>` : ""}</span></div>
     <p class="muted small">Tap a page to sign it, type on it or black something out. Drag pages to reorder them.</p>
     <div class="pdgrid">${pages.map((p, i) => `<div class="pdpage ${sel.has(p.key) ? "sel" : ""}" draggable="true" data-i="${i}"><a href="javascript:void 0" data-act="pdMark" data-i="${i}" aria-label="Page ${i + 1}: sign, type or black out">${faceHTML(p, 320)}</a>
       <div class="row small"><label class="row"><input type="checkbox" data-pick="${p.key}" ${sel.has(p.key) ? "checked" : ""} aria-label="Select page ${i + 1}"> ${i + 1}</label><span class="grow"></span>
@@ -57,6 +69,8 @@ function draw() {
 }
 const redraw = () => { const y = scrollY; draw(); scrollTo(0, y); };
 const body = (list: Page[]) => list.map(p => ({ item: p.item, page: p.page, turn: p.turn, marks: p.marks.map(({ label: _l, ...m }) => m) }));
+/** What each file these pages come from was when it was opened here. The NAS saves nothing when one has changed since: the page numbers would be other pages' */
+const seen = (list: Page[]) => Object.fromEntries(files.filter(f => list.some(p => p.item === f.id)).map(f => [f.id, f.state]));
 const picked = () => pages.filter(p => sel.has(p.key));
 
 async function saved(req: Record<string, unknown>, say: string) {
@@ -89,7 +103,7 @@ function markPage(i: number) {
   const box = $("#pmP", bg);
   const paint = () => {
     const z = shown(p);
-    box.innerHTML = `<span class="pdface" style="aspect-ratio:${z.w}/${z.h};width:min(100%,calc((90vh - 150px) * ${z.w / z.h}))"><img draggable="false" alt="" src="/api/pdf/${p.item}/page/${p.page}?w=1400" style="transform:translate(-50%,-50%) rotate(${p.turn}deg);width:${p.turn % 180 ? z.h / z.w * 100 : 100}%">
+    box.innerHTML = `<span class="pdface" style="aspect-ratio:${z.w}/${z.h};width:min(100%,calc((90vh - 150px) * ${z.w / z.h}))"><img draggable="false" alt="" src="${picture(p, 1400)}" style="transform:translate(-50%,-50%) rotate(${p.turn}deg);width:${p.turn % 180 ? z.h / z.w * 100 : 100}%">
       ${p.marks.map((m, k) => `<span class="pdmark live ${m.kind}" data-k="${k}" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${m.image ? `<img src="${m.image}" alt="${esc(m.label ?? "")}" draggable="false">` : ""}<button data-x="${k}" aria-label="Take it off">×</button><i data-r="${k}"></i></span>`).join("")}</span>`;
     const face = $(".pdface", box);
     face.classList.toggle("draw", tool === "black");
@@ -117,7 +131,7 @@ function markPage(i: number) {
   $("#pmD", bg).onclick = () => text(new Date().toLocaleDateString());
   $("#pmS", bg).onclick = async () => { const g = await signature(); if (g) stamp(g.url, g.ratio, .28, "Signature"); };
   $("#pmB", bg).onclick = () => { tool = tool ? "" : "black"; $("#pmB", bg).classList.toggle("primary", !!tool); $("#pmH", bg).textContent = tool ? "Drag over what should go. When you save, this page becomes a picture, so what's underneath is really gone (and its text can't be searched)." : "Drag what you add to move it, or its corner to resize it. Tap × to take it off."; paint(); };
-  $("#pmR", bg).onclick = () => { if (p.marks.length && !confirm("Turn the page? What you added to it comes off.")) return; p.marks = []; p.turn = (p.turn + 90) % 360; paint(); };
+  $("#pmR", bg).onclick = () => { if (p.marks.length && !confirm("Turn the page? What you added to it is removed.")) return; p.marks = []; p.turn = (p.turn + 90) % 360; paint(); };
   const before = JSON.stringify([p.turn, p.marks]);
   $("#pmOk", bg).onclick = () => { bg.remove(); if (JSON.stringify([p.turn, p.marks]) !== before) changed = true; redraw(); };
   paint();
@@ -160,7 +174,12 @@ export function signature(): Promise<{ url: string; ratio: number } | null> {
     c.onpointerup = () => { c.onpointermove = null; };
     const end = (v: { url: string; ratio: number } | null) => { bg.remove(); res(v); };
     $("#sgr", bg).onclick = () => { g.clearRect(0, 0, c.width, c.height); ink = false; }; $("#sgx", bg).onclick = () => end(null);
-    const so = $maybe("#sgo", bg); if (so) so.onclick = () => { const im = new Image(); im.onload = () => end({ url: old, ratio: im.width / im.height }); im.src = old; };
+    // The saved one goes by the tick as well: with it taken off, it's used this once more and then forgotten
+    const so = $maybe("#sgo", bg); if (so) so.onclick = () => { const keep = $<HTMLInputElement>("#sgk", bg).checked, im = new Image();
+      im.onload = () => { if (!keep) ls("sign", ""); end({ url: old, ratio: im.width / im.height }); };
+      // one that can't be shown any more would be a button that does nothing: forget it, and say what to do
+      im.onerror = () => { ls("sign", ""); so.remove(); toast("The saved signature can't be read any more. Draw it again."); };
+      im.src = old; };
     $("#sgy", bg).onclick = () => {
       if (!ink) { toast("Draw your signature first"); return; }
       const d = g.getImageData(0, 0, c.width, c.height).data; let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;       // trim the empty edges
@@ -186,20 +205,21 @@ function pickFile(): Promise<number | null> {
 }
 
 export const actions = {
-  pdOpen: el => go("pdf", {}, el.dataset.id ?? ""),
+  // Read anew also when its pages are here already: "Open it again", says the NAS when the file has changed and can't be saved
+  pdOpen: el => { closePreview(); opened = ""; go("pdf", {}, el.dataset.id ?? ""); },
   pdSel: () => { const ids = [...S.sel]; go("pdf", {}, ids.join(",")); },
-  pdAdd: () => guard(async () => { const id = await pickFile(); if (id) { await addFile(id); changed = true; redraw(); } }),
+  pdAdd: () => guard(async () => { const id = await pickFile(); if (id && await addFile(id)) { changed = true; redraw(); } }),
   pdAll: () => { sel = sel.size === pages.length ? new Set() : new Set(pages.map(p => p.key)); redraw(); },
-  pdTurn: () => { const l = picked(); if (l.some(p => p.marks.length) && !confirm("Turn these pages? What you added to them comes off.")) return; l.forEach(p => { p.turn = (p.turn + 90) % 360; p.marks = []; }); changed = true; redraw(); },
+  pdTurn: () => { const l = picked(); if (l.some(p => p.marks.length) && !confirm("Turn these pages? What you added to them is removed.")) return; l.forEach(p => { p.turn = (p.turn + 90) % 360; p.marks = []; }); changed = true; redraw(); },
   pdDrop: () => { pages = pages.filter(p => !sel.has(p.key)); sel.clear(); changed = true; redraw(); },
   pdMove: el => { const i = Number(el.dataset.i), j = i + Number(el.dataset.d); [pages[i], pages[j]] = [pages[j], pages[i]]; changed = true; redraw(); },
   pdMark: el => markPage(Number(el.dataset.i)),
-  pdTake: () => guard(async () => { const n = await askName("Save these pages", files[0].name.replace(/\.[^.]+$/, "") + " (pages)"); if (n) await saved({ pages: body(picked()), name: n }, "Saved"); }),
-  pdSave: () => guard(async () => { const n = await askName("Save as a new file", files[0].name.replace(/\.[^.]+$/, "") + (files.length > 1 ? " (combined)" : " (edited)")); if (!n) return; await saved({ pages: body(pages), name: n }, "Saved"); changed = false; redraw(); }),
+  pdTake: () => guard(async () => { const n = await askName("Save these pages", files[0].name.replace(/\.[^.]+$/, "") + " (pages)"); if (n) await saved({ pages: body(picked()), name: n, seen: seen(picked()) }, "Saved"); }),
+  pdSave: () => guard(async () => { const here = onPage("pdf"), n = await askName("Save as a new file", files[0].name.replace(/\.[^.]+$/, "") + (files.length > 1 ? " (combined)" : " (edited)")); if (!n) return; await saved({ pages: body(pages), name: n, seen: seen(pages) }, "Saved"); if (here()) { changed = false; redraw(); } }),
   pdReplace: () => guard(async () => {
-    const black = pages.some(p => p.marks.some(m => m.kind === "black"));
+    const id = files[0].id, here = sameAddress(), black = pages.some(p => p.marks.some(m => m.kind === "black"));
     if (!confirm(`Replace ${files[0].name}? The one before is kept under its Earlier versions.${black ? " That earlier version still has what you blacked out." : ""}`)) return;
-    await saved({ pages: body(pages), replace: files[0].id }, "Replaced"); await viewPdf({}, String(files[0].id)); }),
+    await saved({ pages: body(pages), replace: id, seen: seen(pages) }, "Replaced"); if (here()) { changed = false; await viewPdf({}, String(id)); } }),
   pdSplit: () => guard(async () => { const v = prompt("How many pages in each file?", "1"); if (!v) return;
     const r = await api<{ made: { path: string }[] }>("/api/pdf/split", { method: "POST", body: { item: files[0].id, every: Number(v) || 1 } }); toast(`Made ${r.made.length} files next to it`, 4000); }),
 } satisfies Actions;

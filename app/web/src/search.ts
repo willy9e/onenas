@@ -1,25 +1,39 @@
-import type { Actions, FacetRow, Facets, Params, PhotoSearch, PictureHits, SearchResult, Suggestions } from "./types";
-import { $, KIND_LABEL, SORT_LABEL, api, esc, guard, icon, ls, qs, typeName } from "./dom";
+import type { Actions, FacetRow, Facets, Params, PersonPage, PhotoSearch, PictureHits, SearchResult, Suggestions } from "./types";
+import { $, $maybe, KIND_LABEL, SORT_LABEL, api, errText, esc, guard, icon, ls, qs, typeName } from "./dom";
 import { pref } from "./prefs";
 import { itemsHTML, layoutButtons, thumbHTML } from "./items";
 import { nasTile, photoTile } from "./photos";
-import { go, setParams } from "./router";
-import { S, view } from "./state";
+import { canAll, go, setParams } from "./router";
+import { S, onPage, view } from "./state";
 
-export const FILTER_KEYS = ["kind", "doc_type", "correspondent", "category", "tag", "folder", "ext", "date_from", "date_to", "size_min", "size_max"];
+export const FILTER_KEYS = ["person", "kind", "doc_type", "correspondent", "category", "tag", "folder", "ext", "date_from", "date_to", "size_min", "size_max"];
+/** A size as it goes to the NAS, which reads megabytes with a point: a phone's number keys have a comma where its language
+ *  writes one, so "0,5" is a half. Not where the comma could as well part the thousands ("1,024") or stands beside a point
+ *  ("1.024,5"): what's meant there is a guess, so it goes as it was typed and the NAS says that it can't read it */
+export const megabytes = (typed: string) => /^[+-]?\d*,\d+$/.test(typed) && !/^[+-]?[1-9]\d{0,2},\d{3}$/.test(typed) ? typed.replace(",", ".") : typed;
 
-export const CSV_KEYS = ["kind", "category", "tag", "doc_type", "correspondent"];
+export const CSV_KEYS = ["person", "kind", "category", "tag", "doc_type", "correspondent"];
+/** The values of one of those, which go with commas between them. A sender or tag can have a comma of its own
+ *  ("Acme, Inc."): one with a space after it, or nothing, is part of the name, and only a bare comma parts two, as the NAS reads them */
+const csvValues = (v: string | undefined) => (v || "").split(/,(?![ ,]|$)/).filter(x => /[^\s,]/.test(x));
 
 /** The search's own parameters plus this account's defaults (Search's options) */
 function withDefaults(p: Params): Params {
   const out: Params = { ...p };
   if (!out.sort) { const d = pref("search.sort"); if (d !== "relevance" || p.q) out.sort = d === "relevance" ? "" : d; }
   if (pref("search.mode") === "exact" && p.q && !p.mode) { out.mode = "keyword"; out.exact = "1"; }
-  if (!p.kind && pref("search.exclude_kinds").length) out.not_kind = pref("search.exclude_kinds").join(",");
+  // an ending says the kind as well: whoever asks for .dmg files wants to see them, archives left out or not
+  if (!p.kind && !p.ext && pref("search.exclude_kinds").length) out.not_kind = pref("search.exclude_kinds").join(",");
   if (!p.category && pref("search.exclude_categories").length) out.not_category = pref("search.exclude_categories").join(",");
   for (const k of Object.keys(out)) if (out[k] === "") delete out[k];
   return out;
 }
+
+/** The sort and the mode a search gets when its address names none: this account's Search options, else the
+ *  usual ones. A choice on the results page is written into the address only when it differs from these, so it
+ *  holds against the account's option, and an address (or a saved search) says nothing it doesn't need to. */
+export const usualSort = (p: Params) => withDefaults({ ...p, sort: "" }).sort || (p.q ? "relevance" : "newest");
+export const usualMode = (p: Params) => withDefaults({ ...p, mode: "" }).mode || "hybrid";
 
 export async function viewSearch(params: Params) {
   S.params = params; S.results = []; S.offset = 0;
@@ -31,9 +45,9 @@ export async function viewSearch(params: Params) {
     <div class="grow">
       <div class="toolbar"><strong id="total" class="muted"></strong>
         ${params.q ? `<select data-act="mode" aria-label="Search mode">
-          ${[["hybrid", "Smart + keyword"], ["keyword", "Keyword"], ["semantic", "Smart only"]].map(([v, l]) => `<option value="${v}" ${(params.mode || "hybrid") === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
-        <select data-act="sort" aria-label="Sort">${Object.entries(SORT_LABEL).filter(([k]) => params.q || k !== "relevance").map(([k, l]) => `<option value="${k}" ${(params.sort || withDefaults(params).sort || (params.q ? "relevance" : "newest")) === k ? "selected" : ""}>${l}</option>`).join("")}</select>
-        <span class="right row">${layoutButtons()}<button class="sm" data-act="saveSearch">${icon("star")}<span class="hide-sm">Save</span></button><button class="sm" data-act="saveSmart" title="Save as a smart album: an album that keeps itself up to date">${icon("album")}<span class="hide-sm">Smart album</span></button></span>
+          ${[["hybrid", "Smart + keyword"], ["keyword", "Keyword"], ["semantic", "Smart only"]].map(([v, l]) => `<option value="${v}" ${(params.mode || usualMode(params)) === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
+        <select data-act="sort" aria-label="Sort">${Object.entries(SORT_LABEL).filter(([k]) => params.q || k !== "relevance").map(([k, l]) => `<option value="${k}" ${(params.sort || usualSort(params)) === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <span class="right row">${layoutButtons()}${canAll("organize") ? `<button class="sm" data-act="saveSearch">${icon("star")}<span class="hide-sm">Save</span></button>` : ""}<button class="sm" data-act="saveSmart" title="Save as a smart album: an album that keeps itself up to date">${icon("album")}<span class="hide-sm">Smart album</span></button></span>
       </div>
       <div class="chips active-filters" id="activef" style="margin-bottom:10px"></div>
       <div id="note"></div><div id="photostrip"></div><div id="picstrip"></div>
@@ -42,10 +56,13 @@ export async function viewSearch(params: Params) {
       <div class="more" id="more"></div>
     </div></div>`;
   renderActiveFilters();
+  if (params.person) nameThem(csvValues(params.person));
   loadFacets();
   if (params.q && S.cfg.immich) loadPhotoStrip(params.q);
   if (params.q && S.cfg.pictures && !params.kind) loadPictureStrip(params.q);
-  await loadResults(true);
+  // Refused (a size or a date the NAS can't read): it says why where the results would be, until it's put right
+  const box = $("#results");
+  await loadResults(true).catch((e: unknown) => { box.innerHTML = `<div class="empty">${esc(errText(e))}</div>`; });
 }
 
 // ---------------------------------------------------------------- recent searches (this browser)
@@ -59,7 +76,9 @@ const recentHTML = () => { const r = recentSearches(); return r.length ? `<div c
 
 // ---------------------------------------------------------------- suggestions while typing
 let sugT: ReturnType<typeof setTimeout> | undefined, sugSeq = 0, sugIdx = -1;
-function sugBox() { let b = document.getElementById("sugbox"); if (!b) { b = document.createElement("div"); b.id = "sugbox"; b.className = "sugbox"; b.setAttribute("role", "listbox"); $("#qform").appendChild(b); } return b; }
+/** It can have the focus itself (not by Tab): Safari takes the focus out of the box when a link in the list is pressed, and Home's
+ *  search box on a phone is a round button without it. The list went from under the finger, and the press came to nothing */
+function sugBox() { let b = document.getElementById("sugbox"); if (!b) { b = document.createElement("div"); b.id = "sugbox"; b.className = "sugbox"; b.tabIndex = -1; b.setAttribute("role", "listbox"); $("#qform").appendChild(b); } return b; }
 export function closeSuggest() { document.getElementById("sugbox")?.remove(); sugIdx = -1; }
 async function suggest(q: string) {
   const seq = ++sugSeq;
@@ -100,13 +119,22 @@ qEl().addEventListener("keydown", e => {
 });
 document.addEventListener("click", e => { const t = e.target as HTMLElement; if (!t.closest("#qform")) closeSuggest(); else if (t.closest("a.sug")) setTimeout(closeSuggest, 0); });
 
+/** Whose photos a search keeps to ("Search within", on a person's page), by the numbers the address has. Asked for with
+ *  each search: somebody may have been given a name, or another one, since */
+const whose = new Map<string, string>();
+async function nameThem(ids: string[]) {
+  await Promise.all(ids.map(async id => { const d = await api<PersonPage>(`/api/people/${encodeURIComponent(id)}?limit=1`).catch(() => null); if (d) whose.set(id, d.person.name ?? ""); }));
+  if ($maybe("#activef")) renderActiveFilters();
+}
+
 export function renderActiveFilters() {
   const p = S.params, out = [];
   for (const k of FILTER_KEYS) {
     if (!p[k]) continue;
-    const vals = CSV_KEYS.includes(k) ? p[k].split(",") : [p[k]];
+    const vals = CSV_KEYS.includes(k) ? csvValues(p[k]) : [p[k]];
     for (const v of vals) {
       let label = v;
+      if (k === "person") label = `Photos of ${whose.get(v) || "one person"}`;
       if (k === "kind") label = KIND_LABEL[v] || v;
       if (k === "doc_type") label = typeName(v);
       if (k === "category" && v === "__none__") label = "Uncategorized";
@@ -121,8 +149,10 @@ export function renderActiveFilters() {
 }
 
 export async function loadResults(reset: boolean) {
+  const here = onPage("search");
   const p = { ...withDefaults(S.params), limit: pref("search.limit"), offset: reset ? 0 : S.results.length };
   const data = await api<SearchResult>("/api/search?" + qs(p));
+  if (!here()) return;
   S.results = reset ? data.results : S.results.concat(data.results);
   S.total = data.total;
   $("#total").textContent = `${S.total.toLocaleString()} ${S.total === 1 ? "file" : "files"}`;
@@ -133,9 +163,13 @@ export async function loadResults(reset: boolean) {
 }
 
 export async function loadFacets() {
-  const p = Object.fromEntries(Object.entries(S.params).filter(([k]) => k === "q" || k === "exact" || FILTER_KEYS.includes(k)));
-  const f = await api<Facets>("/api/facets?" + qs(p));
-  const P = S.params, has = (k: string, v: string) => (P[k] || "").split(",").includes(v);
+  const here = onPage("search");
+  // Counted for the search as it's run: with this account's defaults, and within one person's photos
+  const p = Object.fromEntries(Object.entries(withDefaults(S.params)).filter(([k]) => ["q", "exact", "not_kind", "not_category", "person", "sensitive"].includes(k) || FILTER_KEYS.includes(k)));
+  // No lists when the search is refused, but the boxes are there, with what was typed in them to put right
+  const f = await api<Facets>("/api/facets?" + qs(p)).catch((): Facets => ({ kind: [], category: [], doc_type: [], correspondent: [], tag: [], year: [] }));
+  if (!here()) return;
+  const P = S.params, has = (k: string, v: string) => csvValues(P[k]).includes(v);
   const values = (key: string, rows: FacetRow[]) => rows.map(r =>
     `<div class="fv ${has(key, String(r.v)) ? "on" : ""}" data-act="facet" data-k="${key}" data-v="${esc(r.v)}">${esc(key === "kind" ? (KIND_LABEL[r.v] || r.v) : key === "category" && r.v === "__none__" ? "Uncategorized" : key === "doc_type" ? typeName(r.v) : r.v)}<span class="n">${r.n.toLocaleString()}</span></div>`).join("");
   const list = (key: string, rows: FacetRow[], label: string) => rows.length ? `<div class="facet"><h5>${label}</h5>${values(key, rows)}</div>` : "";
@@ -152,7 +186,7 @@ export async function loadFacets() {
   $("#facets").innerHTML = `
     <div class="row mobile-only" style="margin-bottom:10px"><strong class="grow">Filters</strong><button class="ghost" data-act="toggleFacets">${icon("x")}</button></div>
     ${list("kind", f.kind, "File type")}${types(f.doc_type || [])}${list("correspondent", f.correspondent || [], "From")}${list("category", f.category, "Category")}
-    ${f.tag.length ? `<div class="facet"><h5>Tags</h5><div class="chips">${f.tag.map(r => `<span class="chip" style="cursor:pointer;${has("tag", r.v) ? "background:var(--accent);color:var(--accent-ink)" : ""}" data-act="facet" data-k="tag" data-v="${esc(r.v)}">${esc(r.v)} <span class="muted">${r.n}</span></span>`).join("")}</div></div>` : ""}
+    ${f.tag.length ? `<div class="facet"><h5>Tags</h5><div class="chips">${f.tag.map(r => `<span class="chip" style="cursor:pointer;${has("tag", r.v) ? "background:var(--fill);color:var(--accent-ink)" : ""}" data-act="facet" data-k="tag" data-v="${esc(r.v)}">${esc(r.v)} <span${has("tag", r.v) ? "" : ' class="muted"'}>${r.n}</span></span>`).join("")}</div></div>` : ""}
     ${years}
     <div class="facet"><h5>Date</h5><div class="two"><input type="date" data-act="fin" data-k="date_from" value="${esc(P.date_from || "")}" aria-label="From"><input type="date" data-act="fin" data-k="date_to" value="${esc(P.date_to || "")}" aria-label="To"></div></div>
     <div class="facet"><h5>Size (MB)</h5><div class="two"><input inputmode="decimal" placeholder="min" data-act="fin" data-k="size_min" value="${esc(P.size_min || "")}"><input inputmode="decimal" placeholder="max" data-act="fin" data-k="size_max" value="${esc(P.size_max || "")}"></div></div>
@@ -161,7 +195,8 @@ export async function loadFacets() {
 }
 
 export async function loadPhotoStrip(q: string) {
-  const r = await api<PhotoSearch>("/api/photos?q=" + encodeURIComponent(q)).catch(() => null);
+  const here = onPage("search"), r = await api<PhotoSearch>("/api/photos?q=" + encodeURIComponent(q)).catch(() => null);
+  if (!here()) return;
   if (!r || !r.results || !r.results.length) return;
   $("#photostrip").innerHTML = `<h3>Photos in Immich</h3><div class="pgrid" style="margin-bottom:14px">${r.results.slice(0, 12).map(photoTile).join("")}</div><h3>Files</h3>`;
   S.photoList = r.results;
@@ -169,7 +204,8 @@ export async function loadPhotoStrip(q: string) {
 
 /** Photos on the NAS that look like the words (pictures.py), above the files */
 export async function loadPictureStrip(q: string) {
-  const r = await api<PictureHits>(`/api/pictures/search?limit=12&q=${encodeURIComponent(q)}`).catch(() => null), box = $("#picstrip");
+  const here = onPage("search"), r = await api<PictureHits>(`/api/pictures/search?limit=12&q=${encodeURIComponent(q)}`).catch(() => null), box = $("#picstrip");
+  if (!here()) return;
   if (!r?.items.length || !box) return;
   box.innerHTML = `<a class="hhead" href="#/photos?q=${encodeURIComponent(q)}"><h3>Photos that look like this</h3>${icon("arrow")}</a><div class="pgrid" style="margin-bottom:14px">${r.items.map(nasTile).join("")}</div>`;
 }
@@ -183,7 +219,7 @@ export async function ensureFolderList() {
 }
 
 export function toggleCsv(key: string, v: string) {
-  const set = new Set((S.params[key] || "").split(",").filter(Boolean));
+  const set = new Set(csvValues(S.params[key]));
   set.has(v) ? set.delete(v) : set.add(v);
   setParams({ [key]: [...set].join(",") });
 }
@@ -194,13 +230,14 @@ export function closeFacets() { $("#facets")?.classList.remove("open"); $(".draw
 export const actions = {
   clearRecent: el => { ls(RECENT, "[]"); el.closest(".recent")?.remove(); },
   detect: el => guard(async () => {
-    $("#detectMsg").textContent = "Looking…";
-    const f = await api<Record<string, { url: string; port: number }>>("/api/setup/detect", { method: "POST" }); const hit = f[el.dataset.svc ?? ""];
-    if (!hit) { $("#detectMsg").textContent = "Not found on the usual ports. Enter the address yourself."; return; }
+    const msg = $("#detectMsg"); msg.textContent = "Looking…";
+    const f = await api<Record<string, { url: string; port: number }>>("/api/setup/detect", { method: "POST" }).catch((e: unknown) => { msg.textContent = ""; throw e; }); const hit = f[el.dataset.svc ?? ""];
+    if (!msg.isConnected) return;               // it takes a few seconds: another page is open by now
+    if (!hit) { msg.textContent = "Not found on the usual ports. Enter the address yourself."; return; }
     const pre = "immich";
     $<HTMLInputElement>(`[data-k="${pre}_url"]`).value = hit.url;
     const pub = $<HTMLInputElement>(`[data-k="${pre}_public_url"]`); if (!pub.value) pub.value = `${location.protocol}//${location.hostname}:${hit.port}`;
-    $("#detectMsg").textContent = `Found on port ${hit.port}.`;
+    msg.textContent = `Found on port ${hit.port}.`;
   }),
   more: () => guard(() => loadResults(false)),
   exactSearch: (el, e) => { e?.preventDefault?.(); setParams({ exact: "1" }); },

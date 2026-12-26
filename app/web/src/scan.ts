@@ -1,11 +1,16 @@
 import type { ScanState } from "./state";
 import type { Actions } from "./types";
-import { $, $maybe, api, esc, fmtDate, guard, icon, need, toast } from "./dom";
-import { S, view } from "./state";
+import { $, $maybe, api, esc, fmtDate, guard, icon, need, noAnswer, toast } from "./dom";
+import { S, onPage, view } from "./state";
 import { pref, scanName } from "./prefs";
+import { toSignIn } from "./signed-out";
 
-/** The scan in progress (one is started when there isn't one) */
-export const scanState = (): ScanState => S.scan ??= { pages: [], cur: -1, color: false, look: pref("scan.color"), name: scanName() };
+/** The scan in progress (one is started when there isn't one). It has a name once somebody typed one, and a look once
+ *  somebody chose one. Until then both boxes are filled in from Scan's options as they're drawn: the next scan is started
+ *  as soon as one is saved, so in an app that stays open a {date} filled in here would be the day of the scan before, and
+ *  a look that was changed in the options since would only count for the scan after it. */
+export const scanState = (): ScanState => S.scan ??= { pages: [], cur: -1, color: false };
+const look = (sc: ScanState) => sc.look ?? pref("scan.color");
 
 export async function viewScan() {
   scanState();
@@ -31,8 +36,8 @@ export function scanRender() {
     <div class="row wrap scanbtns"><button class="sm" data-act="scanRot">↻ Turn</button><button class="sm" data-act="scanDel">Remove page</button>
       <span class="right row"><button class="sm" data-act="scanCam">${icon("camera")} Add a page</button></span></div>
     <div class="scanstrip">${sc.pages.map((q, i) => `<button class="${i === sc.cur ? "on" : ""}" data-act="scanGo" data-i="${i}"><img src="/api/capture/page/${q.id}" alt="" style="transform:rotate(${q.rotate || 0}deg)"><span>${i + 1}</span></button>`).join("")}</div>
-    <div class="card scansave"><div class="grid2"><div class="field"><label>Name</label><input id="scanName" value="${esc(sc.name || "")}" placeholder="Scan ${fmtDate(Date.now())}"></div>
-      <div class="field"><label>Look</label><select id="scanColor">${[["bw", "Clean black and white (best for text)"], ["gray", "Grayscale"], ["color", "Color, as photographed"]].map(([v, l]) => `<option value="${v}" ${sc.look === v ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
+    <div class="card scansave"><div class="grid2"><div class="field"><label>Name</label><input id="scanName" value="${esc(sc.name ?? scanName())}" placeholder="Scan ${fmtDate(Date.now())}"></div>
+      <div class="field"><label>Look</label><select id="scanColor">${[["bw", "Clean black and white (best for text)"], ["gray", "Grayscale"], ["color", "Color, as photographed"]].map(([v, l]) => `<option value="${v}" ${look(sc) === v ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
       <div class="row"><span class="muted small">${sc.pages.length} page${sc.pages.length === 1 ? "" : "s"}</span><button class="primary right" data-act="scanSave">Save PDF</button></div></div>`;
   scanDrag();
 }
@@ -53,11 +58,15 @@ export function scanDrag() {
     p.corners[i] = [Math.min(1, Math.max(0, p.corners[i][0] + m[0])), Math.min(1, Math.max(0, p.corners[i][1] + m[1]))]; draw(); });
 }
 
-export async function scanUpload(files: File[]) {
+/** The photos that were read before the connection broke are shown as pages too: unseen, they'd be picked again, and be in the PDF twice */
+export const scanUpload = (files: File[]) => scanRead(files).catch((e: unknown) => { scanRender(); throw e; });
+
+async function scanRead(files: File[]) {
   const sc = scanState();
   for (const f of files) {
     toast(`Reading ${files.length > 1 ? "photos" : "the photo"}…`, 1500);
-    const r = await fetch("/api/capture/page", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f });
+    const r = await fetch("/api/capture/page", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f }).catch(noAnswer);
+    if (r.status === 401) { await toSignIn(r); return; }
     if (!r.ok) { let m = "Couldn't read that photo"; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { } toast(m, 4000); continue; }
     const d = (await r.json()) as { id: string; width: number; height: number; corners: [number, number][]; found: boolean };
     const whole: [number, number][] = [[0, 0], [1, 0], [1, 1], [0, 1]];
@@ -72,9 +81,10 @@ async function saveScan(el: HTMLInputElement | HTMLButtonElement | null) {
   const sc = scanState(); if (el) { el.disabled = true; el.textContent = "Saving…"; }
   try {
     const r = await api<{ pages: number; path: string; inbox: boolean }>("/api/capture/save", { method: "POST", body: { pages: sc.pages.map(p => ({ id: p.id, corners: p.corners, rotate: p.rotate || 0 })),
-      name: ($maybe<HTMLInputElement>("#scanName")?.value ?? sc.name ?? "").trim(), look: $maybe<HTMLSelectElement>("#scanColor")?.value ?? sc.look,
+      name: ($maybe<HTMLInputElement>("#scanName")?.value ?? sc.name ?? scanName()).trim(), look: $maybe<HTMLSelectElement>("#scanColor")?.value ?? look(sc),
       folder: pref("scan.folder") || undefined, review: pref("scan.review") } });
-    S.scan = null; toast(`Saved ${r.pages} page${r.pages === 1 ? "" : "s"} to ${r.path}${r.inbox ? ". OneNAS will make it searchable and suggest where it goes." : ""}`, 5000); viewScan();
+    S.scan = null; toast(`Saved ${r.pages} page${r.pages === 1 ? "" : "s"} to ${r.path}${r.inbox ? ". OneNAS will make it searchable and suggest where it goes." : ""}`, 5000);
+    if (onPage("scan")()) viewScan();                            // another page may be open by now
   } finally { if (el?.isConnected) { el.disabled = false; el.textContent = "Save PDF"; } }
 }
 

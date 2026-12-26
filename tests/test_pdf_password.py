@@ -143,6 +143,8 @@ def test_status_says_which_pdfs_need_a_password(monkeypatch, tmp_path):
 
 def test_who_may_answer():
     from onenas import accounts
-    ed, vw, lim = ({"role": r, "folders": f} for r, f in (("editor", []), ("viewer", []), ("editor", ["Docs"])))
-    assert accounts.allowed(ed, "POST", "/api/items/5/pdf-password") and accounts.allowed(ed, "POST", "/api/locked-pdfs/skip")
-    assert not accounts.allowed(vw, "POST", "/api/items/5/pdf-password") and not accounts.allowed(lim, "POST", "/api/items/5/pdf-password")
+    ed, vw, lim = ({"id": 5, "name": "Eve", "role": r, "rights": frozenset(on), "folders": f} for r, on, f in (
+        ("editor", ["organize"], []), ("viewer", ["ask"], []), ("editor", ["organize"], ["Docs"])))
+    assert accounts.allowed(ed, "POST", "/api/locked-pdfs/skip") and not accounts.allowed(vw, "POST", "/api/locked-pdfs/skip")
+    # which file it is decides the rest (tests/test_accounts_files.py asks the address itself)
+    assert [accounts.may("organize", "Docs/a.pdf", u) for u in (ed, vw, lim)] == [True, False, True] and not accounts.may("organize", "Tax/a.pdf", lim)

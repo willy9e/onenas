@@ -32,6 +32,13 @@ def invalidate():
     _cache["at"] = 0.0
 
 
+def one_at_a_time(conn):
+    """In a transaction that looks for a rule and stores it if it isn't there. The same request can come twice: its
+    first answer got lost, or the button was clicked twice. The second waits here, and then finds the first one's
+    rule. (Not an index that allows each rule once: a NAS that has two alike by now couldn't make it.)"""
+    conn.execute("LOCK TABLE rules IN SHARE ROW EXCLUSIVE MODE")
+
+
 def validate(rule):
     if rule.get("field") not in FIELDS:
         raise ValueError("field must be one of " + ", ".join(FIELDS))
@@ -49,7 +56,7 @@ def validate(rule):
         if _NESTED.search(rule["pattern"]):
             raise ValueError("that regex repeats a group that already repeats, like (a+)+, which can take "
                              "forever on long files. Simplify it")
-    if rule.get("target_folder") and not organize.safe_rel(rule["target_folder"]):
+    if rule.get("target_folder") and not organize.safe_rel(rule["target_folder"], exact=True):
         raise ValueError("target folder must be a relative path inside the share")
 
 
@@ -110,8 +117,7 @@ def apply_result(rule, result):
             tags.append(t)
     result["tags"] = tags[:12]
     if rule.get("target_folder"):
-        result["suggested_folder"] = rule["target_folder"]
-        result["by_rule"] = True
+        result["suggested_folder"], result["by_rule"] = rule["target_folder"], True
         result["suggested_name"] = ""          # keep the file's own name
         result["confidence"] = 1.0
         result["reason"] = f"Rule: {rule['name']}"

@@ -11,6 +11,7 @@ How far each person got is their own (library_progress). Playing is in player.py
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -62,6 +63,18 @@ def _where() -> tuple[str, list[Any]]:
                      WHEN i.ext = ANY(%s) AND {tv} THEN 'episode' WHEN i.ext = ANY(%s) AND {mv} THEN 'movie'
                      WHEN i.ext = ANY(%s) THEN 'book' WHEN i.ext = '.pdf' AND {bk} THEN 'book' END""",
             [audio, *d, video, *b, video, *a, sorted(BOOK_ANYWHERE), *c])
+
+
+def is_audiobook(path: str) -> bool:
+    """_where()'s rule for one path: an .m4b anywhere, or any audio in one of the audiobook folders."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".m4b":
+        return True
+    if ext not in formats.AUDIO_EXT:
+        return False
+    if config.AUDIOBOOK_FOLDERS:
+        return any(path.startswith(f + "/") for f in config.AUDIOBOOK_FOLDERS)
+    return re.search(rf"(^|/)({FOLDERS['audiobook']})/", path, re.I) is not None
 
 
 # ---------------------------------------------------------------- names -> titles
@@ -189,7 +202,7 @@ def _pic(folder: str, *names: str) -> str | None:
 # ---------------------------------------------------------------- sorting files into the Library (worker)
 def _todo_sql() -> tuple[str, list[Any]]:
     k, p = _where()
-    return f"""FROM (SELECT i.id, i.path, i.name, i.ext, i.mtime, i.meta, i.status, i.title AS doc_title, {k} AS want FROM items i) i
+    return f"""FROM (SELECT i.id, i.path, i.name, i.ext, i.mtime, i.added_at, i.meta, i.status, i.title AS doc_title, {k} AS want FROM items i) i
                LEFT JOIN library l ON l.item_id = i.id""", p
 
 
@@ -214,7 +227,8 @@ def next_batch(conn) -> int:
     if time.time() - _swept > 600:          # files that were moved out, or whose folder isn't one of these any more
         _swept = time.time()
         conn.execute(f"DELETE FROM library WHERE item_id IN (SELECT l.item_id {f} WHERE l.item_id IS NOT NULL AND i.want IS NULL)", p)
-    rows = conn.execute(f"SELECT i.* {f} WHERE {TODO} ORDER BY i.id LIMIT %s",
+    from . import scanner
+    rows = conn.execute(f"SELECT i.* {f} WHERE {TODO}{scanner.reachable_sql(conn, 'i.')} ORDER BY i.id LIMIT %s",
                         [*p, BATCH]).fetchall()
     for r in rows:
         tasks.note(r["path"])
@@ -321,10 +335,16 @@ API = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p/w500"
 
 
+class Refused(requests.HTTPError):
+    """themoviedb.org doesn't know the key. (A poster that isn't there is an HTTPError too, and says nothing of the key.)"""
+
+
 def _tmdb(path: str, **q: Any) -> dict[str, Any]:
     key = config.TMDB_KEY
     h = {"Authorization": f"Bearer {key}"} if len(key) > 40 else {}
     r = requests.get(API + path, params={**q, **({} if h else {"api_key": key})}, headers=h, timeout=15)
+    if r.status_code in (401, 403):
+        raise Refused(f"{r.status_code} from themoviedb.org", response=r)
     r.raise_for_status()
     return r.json()
 
@@ -334,21 +354,53 @@ def test_key() -> str | None:
         _tmdb("/configuration")
         return None
     except requests.HTTPError as e:
-        return "themoviedb.org didn't accept that key" if e.response is not None and e.response.status_code in (401, 403) else "themoviedb.org didn't answer as expected"
+        return "themoviedb.org didn't accept that key" if isinstance(e, Refused) else "themoviedb.org didn't answer as expected"
     except requests.RequestException:
         return "Couldn't reach themoviedb.org"
 
 
+# Why nothing came at the last try, for the Library's first page: in the log alone, a key that themoviedb.org refuses was
+# a Library whose posters and descriptions never come, and nobody told why.
+SAID = "tmdb_said"
+LATER = "so posters and descriptions wait. It's asked again within half an hour."
+
+
+def _mark(key: str) -> str:
+    """Which key a sentence is about, without keeping the key a second time."""
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def _why(e: Exception) -> str:
+    if isinstance(e, (Refused, UnicodeError)):          # UnicodeError: a long key goes in a header, which takes plain letters only
+        return "themoviedb.org didn't accept the key in Settings → Photos & media → Movies & books, so no posters or descriptions come from it."
+    if isinstance(e, requests.HTTPError):
+        return "themoviedb.org didn't answer as expected, " + LATER
+    return "themoviedb.org couldn't be reached, " + LATER
+
+
+def said(conn) -> str | None:
+    """What the Library tells the owner while themoviedb.org gives nothing. Nothing once the key is another one, or gone."""
+    try:
+        was = json.loads(db.get_state(conn, SAID) or "null")
+    except ValueError:
+        return None
+    if not isinstance(was, dict) or not config.TMDB_KEY or was.get("key") != _mark(config.TMDB_KEY):
+        return None
+    return str(was.get("said") or "") or None
+
+
 _genres: dict[str, dict[int, str]] = {}
 _wait_until = 0.0
+_wait_key = ""                  # the key that has to wait: another one, just saved in Settings, is tried at once
 
 
 def look_up(conn, n: int = 5) -> int:
-    global _wait_until
-    if not config.TMDB_KEY or time.time() < _wait_until:
+    global _wait_until, _wait_key
+    if not config.TMDB_KEY or (time.time() < _wait_until and _wait_key == config.TMDB_KEY):
         return 0
     rows = conn.execute("""SELECT kind, grp, min(coalesce(series, title)) AS title, min(title) AS movie, max(year) AS year FROM library
                            WHERE kind IN ('movie', 'episode') AND grp <> '' AND looked_up IS NULL GROUP BY kind, grp ORDER BY max(added_at) DESC LIMIT %s""", (n,)).fetchall()
+    key = config.TMDB_KEY
     for r in rows:
         tv = r["kind"] == "episode"
         what, name = ("tv", r["title"]) if tv else ("movie", r["movie"])
@@ -371,10 +423,13 @@ def look_up(conn, n: int = 5) -> int:
                 if not os.path.exists(os.path.join(CACHE, cover)):
                     os.makedirs(CACHE, exist_ok=True)
                     img = requests.get(IMG + str(hit["poster_path"]), timeout=30)
-                    img.raise_for_status()
-                    with open(os.path.join(CACHE, cover + ".tmp"), "wb") as f:
-                        f.write(img.content)
-                    os.replace(os.path.join(CACHE, cover + ".tmp"), os.path.join(CACHE, cover))
+                    if img.status_code in (404, 410):
+                        cover = None        # named, but not there any more. That's about this film alone: stopping here kept all those after it waiting for good
+                    else:
+                        img.raise_for_status()
+                        with open(os.path.join(CACHE, cover + ".tmp"), "wb") as f:
+                            f.write(img.content)
+                        os.replace(os.path.join(CACHE, cover + ".tmp"), os.path.join(CACHE, cover))
             if hit:
                 gs = [_genres[what][g] for g in hit.get("genre_ids") or [] if g in _genres[what]]
                 y = str(hit.get("release_date") or hit.get("first_air_date") or "")[:4]
@@ -386,10 +441,12 @@ def look_up(conn, n: int = 5) -> int:
                     db.set_state(conn, f"show:{r['grp']}"[:300], json.dumps({"overview": hit["overview"], "rating": hit.get("vote_average")}))
             else:
                 conn.execute("UPDATE library SET looked_up = now() WHERE kind = %s AND grp = %s", (r["kind"], r["grp"]))
-        except requests.RequestException as e:
+        except (requests.RequestException, UnicodeError) as e:    # UnicodeError: a long key goes in a header, which takes plain letters only
             log.info("themoviedb.org: %s", type(e).__name__)      # its message can hold the address, with the key in it
-            _wait_until = time.time() + 1800
+            _wait_until, _wait_key = time.time() + 1800, key
+            db.set_state(conn, SAID, json.dumps({"key": _mark(key), "said": _why(e)}))
             return 0
+    db.set_state(conn, SAID, None)          # it answered, or nothing waits for it: there's nothing to tell
     return len(rows)
 
 
@@ -412,6 +469,15 @@ def me() -> str:
 def _scope() -> tuple[str, list[Any]]:
     sc, sp = accounts.scope_sql("i.path")
     return sc + sensitive.sql("i."), sp
+
+
+def _marked(c, ids: list[int], show: bool = False) -> set[int]:
+    """Of these files, those whose picture here is marked sensitive: the file is, or the cover beside it. (show: each
+    stands for its whole show, whose poster is no more sensitive for one episode that is.)"""
+    own = "i.sensitive AND l.cover IS NULL" if show else "i.sensitive"
+    return {r["item_id"] for r in c.execute(f"""SELECT l.item_id FROM library l JOIN items i ON i.id = l.item_id
+                                                LEFT JOIN items p ON l.cover LIKE 'nas:%%' AND p.path = substr(l.cover, 5)
+                                                WHERE l.item_id = ANY(%s) AND (p.sensitive OR {own})""", (ids,))}
 
 
 CARD = """l.grp, min(l.item_id) FILTER (WHERE l.cover IS NOT NULL) AS with_cover, (array_agg(l.item_id ORDER BY l.season, l.episode, i.path))[1] AS id,
@@ -440,6 +506,9 @@ def _cards(c, kind: str, q: str = "", genre: str = "", sort: str = "title", limi
                      [me(), kind, *sp, *args, limit]).fetchall()
     for r in rows:
         r["cover"] = r.pop("with_cover") or r["id"]
+    marked = _marked(c, [r["cover"] for r in rows], show=kind == "episode")
+    for r in rows:
+        r["sensitive"] = r["cover"] in marked          # for the page, to blur it for an account that blurs those
         r["added"] = r["added"].isoformat() if r["added"] else None
         r["kind"] = "show" if kind == "episode" else kind
     return rows
@@ -457,8 +526,10 @@ def front():
                                                           WHERE l.grp <> '' {sc} GROUP BY l.kind""", sp)}
         going = _continue(c)
         new = {k: _cards(c, v, sort="added", limit=14) for k, v in KIND.items() if counts.get(v)}
-        waiting_ = left(c) if accounts.is_owner() else 0
-    return {"counts": {k: int(counts.get(v, 0)) for k, v in KIND.items()}, "going": going, "recent": new, "waiting": waiting_, "tmdb": bool(config.TMDB_KEY)}
+        waiting_ = left(c) if accounts.runs_it() else 0
+        why = said(c) if accounts.runs_it() else None      # the key is the owner's to put right
+    return {"counts": {k: int(counts.get(v, 0)) for k, v in KIND.items()}, "going": going, "recent": new, "waiting": waiting_, "tmdb": bool(config.TMDB_KEY),
+            **({"tmdb_said": why} if why else {})}
 
 
 def _continue(c) -> list[dict[str, Any]]:
@@ -484,7 +555,8 @@ def _continue(c) -> list[dict[str, Any]]:
         out.append(r)
         if len(out) >= 16:
             break
-    return out
+    marked = _marked(c, [r["id"] for r in out])
+    return [{**r, "sensitive": r["id"] in marked} for r in out]
 
 
 def _next(c, item_id: int) -> dict[str, Any] | None:
@@ -523,18 +595,19 @@ def one(tab: str, id: int = Query(...)):
     with db.connect() as c:
         g = c.execute(f"SELECT l.grp FROM library l JOIN items i ON i.id = l.item_id WHERE l.item_id = %s AND l.kind = %s {sc}", [id, KIND[tab], *sp]).fetchone()
         if not g:
-            raise HTTPException(404, "That isn't in the Library any more")
+            raise HTTPException(404, "That isn't in Movies & books any more")
         card = _cards(c, KIND[tab], grp=g["grp"])
         files = c.execute(f"""SELECT l.item_id AS id, l.title, l.season, l.episode::real AS episode, l.duration, l.overview, l.rating, i.name, i.path, i.ext, i.size, i.meta->>'Resolution' AS resolution,
-                                     coalesce(p.position, 0) AS position, coalesce(p.done, false) AS done, coalesce(p.place, '') AS place, p.updated_at
+                                     coalesce(p.position, 0) AS position, coalesce(p.done, false) AS done, coalesce(p.place, '') AS place, p.updated_at,
+                                     coalesce(i.sensitive, false) AS sensitive
                               FROM library l JOIN items i ON i.id = l.item_id LEFT JOIN library_progress p ON p.item_id = l.item_id AND p.who = %s
                               WHERE l.kind = %s AND l.grp = %s {sc} ORDER BY (l.season = 0), l.season, l.episode NULLS LAST, i.path""",
                           [me(), KIND[tab], g["grp"], *sp]).fetchall()
-        genres = c.execute("SELECT genres FROM library WHERE kind = %s AND grp = %s ORDER BY cardinality(genres) DESC LIMIT 1", (KIND[tab], g["grp"])).fetchone()
+        genres = c.execute(f"""SELECT l.genres FROM library l JOIN items i ON i.id = l.item_id WHERE l.kind = %s AND l.grp = %s {sc}
+                               ORDER BY cardinality(l.genres) DESC LIMIT 1""", [KIND[tab], g["grp"], *sp]).fetchone()
         show: dict[str, Any] = {}
-        if tab == "shows":
-            top = c.execute("SELECT i.path FROM library l JOIN items i ON i.id = l.item_id WHERE l.kind = 'episode' AND l.grp = %s LIMIT 1", (g["grp"],)).fetchone()
-            d = posixpath.dirname(top["path"])
+        if tab == "shows" and files:
+            d = posixpath.dirname(files[0]["path"])
             d = posixpath.dirname(d) if SEASON.match(posixpath.basename(d)) else d
             show = nfo(os.path.join(config.DATA_ROOT, d, "tvshow.nfo")) or json.loads(db.get_state(c, f"show:{g['grp']}"[:300]) or "{}")
         # where to carry on: the one last touched if it isn't finished, else the next one
@@ -568,7 +641,11 @@ def cover(item_id: int):
     from . import thumbs
     with db.connect() as c:
         it = _file(c, item_id)
-    v = it["cover"] or ""
+        v = it["cover"] or ""
+        # the cover beside it is a picture of its own: it may be marked sensitive though this file isn't
+        pic = c.execute("SELECT id FROM items WHERE path = %s", (v[4:],)).fetchone() if v.startswith("nas:") else None
+        if pic:
+            sensitive.check_item(c, pic["id"])
     out = None
     if v.startswith("nas:"):
         full = os.path.join(config.DATA_ROOT, v[4:])
@@ -586,13 +663,23 @@ def cover(item_id: int):
     return FileResponse(out, media_type=thumbs.media_type(out), headers={"Cache-Control": "private, max-age=86400"})
 
 
+def how_far(body: dict[str, Any]) -> tuple[float, float | None]:
+    """Where somebody is in a film, a recording or a book, and how long that is, as the apps send them. 400 for what
+    isn't a number that can be kept: 1e999 is one to whoever sends it and infinity here, and a list with that in it
+    can't be sent to anybody. The database doesn't take 1e300 or 1e-300 either."""
+    try:
+        pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0)
+    except (TypeError, ValueError, OverflowError):      # OverflowError: a whole number of hundreds of digits
+        raise HTTPException(400, "bad position")
+    if not (abs(pos) < 1e9 and abs(dur) < 1e9):         # as for a settings file's: no recording is thirty years long
+        raise HTTPException(400, "bad position")
+    return round(pos, 6), round(dur, 6) or None
+
+
 @router.put("/api/library/progress/{item_id}")
 def set_progress(item_id: int, body: dict = Body(...)):
     """{position, duration, place} while playing or reading; {done: true|false} to mark it; {forget: true}."""
-    try:
-        pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0) or None
-    except (TypeError, ValueError):
-        raise HTTPException(400, "bad position")
+    pos, dur = how_far(body)
     with db.connect() as c:
         it = _file(c, item_id)
         if body.get("forget"):
@@ -602,7 +689,9 @@ def set_progress(item_id: int, body: dict = Body(...)):
             done = bool(body["done"])
             pos = 0.0
         elif it["lib"] == "book":
-            done = pos >= 0.995
+            # An EPUB's place is a share of its text, and its last screen is seldom the very end of it. A PDF's or a
+            # comic's is its page over its pages, and 1 on the last: by 99.5 % one of 400 pages was read on its 399th.
+            done = pos >= (0.995 if (it["ext"] or "").lower() == ".epub" else 1.0)
         else:
             # finished a little before the end, where the credits run (2% for a movie, seconds for a track)
             done = bool(dur and pos >= dur - min(180.0, max(5.0, dur * (0.04 if it["lib"] != "audiobook" else 0.005))))
@@ -753,4 +842,7 @@ def comic_page(item_id: int, n: int):
         if not 0 <= n < len(pages):
             raise HTTPException(404)
         data = _read(z, pages[n])
-    return Response(data, media_type=mimetypes.guess_type(pages[n])[0] or "image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+    # Sent as what its ending says, which is what made it a page (_comic_pages). Asked of the whole name, "aa:x.svg?2.jpg"
+    # is an address to mimetypes, and a picture that can hold scripts (delivery.shown).
+    kind = mimetypes.guess_type("x" + os.path.splitext(pages[n])[1])[0] or "image/jpeg"
+    return Response(data, media_type=kind, headers={"Cache-Control": "private, max-age=3600"})

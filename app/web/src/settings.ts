@@ -1,25 +1,26 @@
 import { hasAddon } from "./addons";
 import { safetyHTML } from "./safety";
 import type { VersionsSummary } from "./api-types";
-import type { ActivityState, ConnectionsState, OffsiteState, PasskeyState, ResetSetup, SecurityState, UpdateState } from "./state";
+import type { ConnectionsState, OffsiteState, PasskeyState, ResetSetup, SecurityState, UpdateState } from "./state";
 import type { SecretSetting, SettingKey, SettingValues } from "./settings-types";
 import type { Account, Actions, Backups, DriveHealth, FilesOffsite, Params, Rule, SettingsState, Share, TestResult } from "./types";
 import { appearanceHTML } from "./appearance";
-import { alertsHTML, cloudHTML, connectHTML } from "./connections";
-import { $, $$, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
-import { parseHash } from "./router";
-import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
-import { S, view } from "./state";
+import { alertsHTML, cloudHTML, connectHTML, failed } from "./connections";
+import { $, $$, $maybe, api, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
+import { isOwner, parseHash, runsIt } from "./router";
+import { accountsHTML, loadMine, loadPerson, personHTML, wirePerson } from "./accounts-page";
+import { actHTML, actLoad, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
+import { S, onPage, view } from "./state";
 import { addonsHTML, loadAddonsList } from "./addons-page";
-import { loadMove, moveHTML } from "./movein";
+import { followMove, loadMove, moveHTML } from "./movein";
 import { loadPhones, loadUploads, phonesHTML, uploadsHTML } from "./phone";
-import { offFilesHTML } from "./offfiles";
+import { followOffsite, offFilesHTML } from "./offfiles";
 import { backupCard, drivesCard } from "./status";
 import { pollUpdate, updatesHTML, watchSystem } from "./updates";
 import { drivesHTML, loadStorage } from "./storage";
 import { loadTarget, lockSensitiveHTML, menuHTML, pagesWrapHTML, wireDrag } from "./menu-settings";
 import { pagesHTML, sectionHTML } from "./prefs";
-import { searchBoxHTML, showField, tuck, wireSearch } from "./settings-search";
+import { bringUp, closeFound, searchBoxHTML, showField, tuck, wireSearch } from "./settings-search";
 
 // One line under each page's title in Settings
 export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "What OneNAS recognizes by itself: what files are about, and who and what is in photos.",
@@ -36,11 +37,11 @@ export const SET_GROUPS: [group: string, label: string, steps: string[], heading
   ["drives", "Drives & folders", ["drives", "scanning", "trashdays"], "Files"], ["filing", "Filing", ["welcome", "organize", "myrules"], "Files"],
   ["photos", "Photos & media", ["immich", "photoset", "music", "library"], "Files"], ["ai", "AI", ["ai", "aipage"], "Files"],
   ["connections", "Connections", ["inbox", "alerts", "connect", "cloud", "remotepage"], "Access"],
-  ["people", "People & sharing", ["accounts", "homes", "links", "uploads", "phones"], "Access"],
+  ["accounts", "Accounts", ["accounts", "homes"], "Access"], ["sharing", "Sharing", ["links", "uploads", "phones"], "Access"],
   ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"], "Access"],
   ["backups", "Backups", ["backups", "offsite", "offfiles", "safety", "move", "cfgfile"], "System"], ["updates", "Updates", ["updates"], "System"]];
 /** Sections that were split up or renamed: where their old addresses (bookmarks, older add-ons, the iPhone app) go */
-const OLD_GROUPS: Record<string, string> = { general: "filing", rules: "filing" };
+const OLD_GROUPS: Record<string, string> = { general: "filing", rules: "filing", people: "sharing" };
 /** First-time setup asks some questions together that Settings keeps in different places */
 const SETUP_PARTS: Record<string, string[]> = { organize: ["organize", "scanning", "trashdays"], immich: ["immich", "photoset"] };
 
@@ -52,10 +53,11 @@ export const GROUP_SUB: Record<string, string> = { personalize: "How OneNAS look
   connections: "The inbox and email, alerts, calendars and other apps, cloud drives, and opening OneNAS away from home.",
   updates: SET_SUB.updates,
   backups: "OneNAS's own backups, off-site copies, the bit-rot check and earlier versions of documents.",
-  security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
-  people: "Accounts for family or friends, and links that share a file or folder with anyone." };
+  security: "How to reset your password, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
+  accounts: "You, and everyone else who can sign in to this OneNAS.",
+  sharing: "Links that share a file or folder with anyone, links for getting files from someone, and sending from your phone." };
 
-export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["library", "Movies & books"], ["uploads", "Upload links"], ["phones", "Send from your phone"], ["move", "Move to a new NAS"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"], ["menu", "Menu"], ["pages", "Pages"], ["uiopts", "Everywhere"], ["drives", "Volumes and folders"], ["scanning", "Scanning"], ["trashdays", "Trash"], ["photoset", "Photos and videos"], ["connect", "Calendars and other apps"], ["aipage", "AI add-on"], ["remotepage", "Remote access"]]);
+export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["library", "Movies & books"], ["uploads", "Upload links"], ["phones", "Send from your phone"], ["move", "Move to a new NAS"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "People"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Private folders"], ["menu", "Menu"], ["pages", "Pages"], ["uiopts", "Everywhere"], ["drives", "Volumes and folders"], ["scanning", "Scanning"], ["trashdays", "Trash"], ["photoset", "Photos and videos"], ["connect", "Calendars and other apps"], ["aipage", "AI add-on"], ["remotepage", "Remote access"]]);
 
 SET_SUB["drives"] = "Which volumes and folders OneNAS indexes, and how the NAS's drives and RAID pools are doing.";
 SET_SUB["scanning"] = "How often OneNAS looks for new files, how many it reads at once, and names to skip.";
@@ -71,16 +73,43 @@ SET_SUB["library"] = "Movies, TV, books and audiobooks: which folders they're in
 SET_SUB["move"] = "Take everything OneNAS knows to new hardware, or put a backup back.";
 SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of documents to put back.";
 
-export const groupOf = (k: string) => { const to = OLD_GROUPS[k] ?? k; return SET_GROUPS.find(g => g[0] === to) ?? SET_GROUPS.find(g => g[2].includes(to)) ?? SET_GROUPS[0]; };
+/** The parts that are the owner's alone: an Admin's Settings are without them */
+const OWNER_PARTS = ["password", "reset", "twofa", "passkeys", "sessions", "offsite", "move"];
+/** The groups, with what whoever is signed in can open of each */
+export const groups = () => isOwner() ? SET_GROUPS : SET_GROUPS.map(([k, l, parts, h]): typeof SET_GROUPS[number] => [k, l, parts.filter(p => !OWNER_PARTS.includes(p)), h]);
+export const groupOf = (k: string) => { const to = OLD_GROUPS[k] ?? k, all = groups(); return all.find(g => g[0] === to) ?? all.find(g => g[2].includes(to)) ?? all[0]; };
 
-/** Draw a section again, keeping its heading */
-export function drawPart(k: string, html: string) {
-  const box = $maybe(`#ws-${k}`); if (!box) { const w = $maybe("#wz"); if (w) w.innerHTML = html; return; }
-  box.querySelectorAll(":scope > :not(.wsech):not(.wsecsub)").forEach(e => e.remove());
-  box.insertAdjacentHTML("beforeend", html);
+// The boxes of a part of Settings that somebody can fill in. One is known by the setting it is for, or by its id; one that picks a file
+// can't be filled in by a page.
+type Box = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+const BOXES = "input[data-k]:not([type=file]), select[data-k], textarea[data-k], input[id]:not([type=file]), select[id], textarea[id]";
+const nameOf = (b: Box) => b.dataset.k ? `setting ${b.dataset.k}` : `id ${b.id}`;
+/** What a box was drawn with, which is what is saved: for a list, the choice marked in it, or its first */
+const drawnWith = (b: Box) => b instanceof HTMLSelectElement ? ([...b.options].find(o => o.defaultSelected) ?? b.options[0])?.value ?? "" : b.defaultValue;
+/** Whether a box holds something else than that: typed, and not saved yet */
+const typedIn = (b: Box) => b instanceof HTMLInputElement && b.type === "checkbox" ? b.checked !== b.defaultChecked : b.value !== drawnWith(b);
+/** Boxes back to what they were drawn with: what was typed in them has been dealt with, and isn't kept when their part is drawn again */
+export const settle = (boxes: string) => $$<Box>(boxes).forEach(b => { b.value = drawnWith(b); });
+
+/** Draws a part of Settings again, below its heading: in its section on a Settings page, or on the setup's card while that step is the open one.
+ *  The NAS may only have answered once another page was opened. That part isn't on the screen then, and what is stays as it is.
+ *  What was typed in the part and isn't saved yet stays in its box, as in Drives & folders (storage.ts). The part is drawn from what is saved:
+ *  a token typed just before "Check now", or a cloud drive half filled in when another was taken off, was emptied. */
+export function drawPart(k: string, html: () => string) {
+  const box = $maybe(`#ws-${k}`) ?? (parseHash().route === "setup" && S.step === k ? $maybe("#wz") : null);
+  if (!box) return;
+  const head = $$(":scope > .wsech, :scope > .wsecsub", box).map(x => x.outerHTML).join("");
+  const typed = new Map($$<Box>(BOXES, box).filter(typedIn).map(b => [nameOf(b), b]));
+  box.innerHTML = head + html();
+  for (const now of $$<Box>(BOXES, box)) {
+    const was = typed.get(nameOf(now));
+    if (!was || was.tagName !== now.tagName) continue;
+    if (now instanceof HTMLInputElement && was instanceof HTMLInputElement && now.type === "checkbox") now.checked = was.checked; else now.value = was.value;
+  }
 }
 
-export const wzPart = (k: string) => $maybe(`#ws-${k}`) || $("#wz");
+// Boxes with a button of their own that sends them, which Save doesn't: a new cloud drive, and the address and the code for password resets
+const OWN = "#cdName, #cdType, #cdFolder, #cdDest, #cdTok, #rsEmail, #rsCode";
 
 /** A setting's current value, typed by name (see settings-types.ts) */
 export const V = <K extends SettingKey>(k: K): SettingValues[K] => need(S.st, "Settings").values[k];
@@ -89,13 +118,16 @@ export const isSet = (k: SettingKey): boolean => { const v: unknown = need(S.st,
 
 export async function viewSettings(params: Params, rest?: string) {
   if (parseHash().route === "settings") return viewSettingsGroup(rest, params);
+  const here = onPage("setup");
   S.st = await api<SettingsState>("/api/settings");
+  if (!here()) return;
   const wizard = parseHash().route === "setup";
   S.step = rest || "welcome";
   if (S.step === "updates") S.upd = await api<UpdateState>("/api/updates");
   if (S.step === "addons") await loadAddonsList();
   if (S.step === "drives") await loadStorage();
   if (["alerts", "connect", "cloud"].includes(S.step)) S.conn = await api<ConnectionsState>("/api/connections");
+  if (!here()) return;
   const steps = wizard ? STEPS.filter(s => s[0] !== "appearance") : STEPS.filter(s => s[0] !== "done");
   const i = Math.max(0, steps.findIndex(s => s[0] === S.step));
   const base = wizard ? "setup" : "settings";
@@ -116,15 +148,23 @@ export async function viewSettings(params: Params, rest?: string) {
       <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>
     <div class="setmain"><h2>${steps[i][1]}</h2>${SET_SUB[S.step] ? `<p class="muted setsub">${SET_SUB[S.step]}</p>` : ""}
       <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
-  const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  tabInView();
   tuck();
-  if (wizard && S.step === "welcome") loadMove().then(() => $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`));
+  if (wizard && S.step === "welcome") loadMove().then(() => { if (here()) $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`); }).then(followMove);
   if (S.step === "ai") smartDraw();
   if (S.step === "done") doneChecks();
   if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
   if (S.step === "updates" && S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate();
   if (S.step === "updates") watchSystem();
 }
+
+let shown = "";          // the address the page of Settings that's on the screen was opened for
+
+/** On a phone the groups are a row that's wider than the screen: the one that's open is brought into it */
+const tabInView = () => { const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" }); };
+const setNavHTML = (gk: string) => `<nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
+      ${SET_GROUPS.map(([k, l, , h], i) => `${h !== SET_GROUPS[i - 1]?.[3] ? `<div class="setnav-g">${h}</div>` : ""}<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
+      <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>`;
 
 // Settings: one page per group, its sections one under another, saved together
 export async function viewSettingsGroup(rest?: string, params: Params = {}) {
@@ -133,11 +173,20 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   // Someone else's options are only their menu and pages: the rest of this page is this browser's and yours
   const parts = params.account && gk === "personalize" ? ["menu", "pages"] : all;
   S.step = gk; S.wizard = false;
+  // Another address of the page that's open: one of the links under its title, a setting that was looked for, or Back from there. While something is typed
+  // on it and not saved yet, that part is only brought into view: drawn again, the page lost it, and Save at its end says it saves everything on it.
+  // (Under Personalize every choice is saved as it's made.)
+  const at = part ?? parts[0], moved = location.hash !== shown; shown = location.hash;
+  if (moved && gk !== "personalize" && $maybe(`.wsec#ws-${at}`) && $$<Box>("#wz input, #wz select, #wz textarea").some(typedIn)) {
+    closeFound(); if (part && params.f) showField(part, params.f); else if (part) $(`#ws-${part}`).scrollIntoView({ block: "start" });
+    return;
+  }
+  const here = onPage("settings");
   const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];
   if (parts.includes("updates")) loads.push(api<UpdateState>("/api/updates").then(v => { S.upd = v; }));
   if (parts.includes("drives")) loads.push(loadStorage());
   S.prefTarget = null;
-  if (parts.some(p => p === "menu" || p === "pages") && (!S.cfg.me || S.cfg.me.owner)) {
+  if (parts.some(p => p === "menu" || p === "pages") && runsIt()) {
     loads.push(api<Account[]>("/api/accounts").then(v => { S.accts = v; }).catch(() => { S.accts = []; }));
     loads.push(loadTarget(params.account));
   }
@@ -146,27 +195,32 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("twofa")) loads.push(api<SecurityState>("/api/security").then(v => { S.sec = v; }));
   if (parts.includes("passkeys")) loads.push(api<PasskeyState>("/api/passkeys").then(v => { S.pk = v; }));
   if (parts.includes("reset")) loads.push(api<ResetSetup>("/api/reset/setup").then(v => { S.rs = v; }));
-  if (parts.includes("accounts")) loads.push(api<Account[]>("/api/accounts").then(v => { S.accts = v; }));
+  if (parts.includes("accounts")) loads.push(params.person ? loadPerson(params.person) : Promise.all([loadMine(), api<Account[]>("/api/accounts").then(v => { S.accts = v; })]));
   if (parts.includes("links")) loads.push(api<Share[]>("/api/shares").then(v => { S.links = v; }));
   if (parts.includes("uploads")) loads.push(loadUploads());
   if (parts.includes("phones")) loads.push(loadPhones());
   if (parts.includes("move")) loads.push(loadMove());
   if (parts.includes("offfiles")) loads.push(api<FilesOffsite>("/api/offsite/files").then(v => { S.offf = v; }).catch(() => { S.offf = null; }));
   if (parts.includes("offsite")) loads.push(api<OffsiteState>("/api/offsite").then(v => { S.off = v; }));
-  if (parts.includes("activity")) { const act = S.act = { ...S.act, offset: 0 }; loads.push(api<ActivityState["d"]>(actURL()).then(v => { act.d = v; })); }
+  if (parts.includes("activity")) loads.push(actLoad());
   if (parts.includes("safety")) loads.push(api<VersionsSummary>("/api/versions").then(v => { S.verSum = v; }).catch(() => { S.verSum = null; }));
   if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
-  const multi = parts.length > 1, saves = !["personalize", "backups", "security", "people"].includes(gk);
+  if (!here()) return;
+  if (parts.includes("accounts") && params.person) {
+    view().innerHTML = `<div class="setwrap">${setNavHTML(gk)}<div class="setmain">${personHTML()}</div></div>`;
+    wirePerson(); tabInView(); return;
+  }
+  const multi = parts.length > 1, saves = !["personalize", "backups", "security", "accounts", "sharing"].includes(gk);
+  const own = $$<Box>(OWN).filter(typedIn);        // the same page again, after Save: what that didn't send stays typed
   view().innerHTML = `<div class="setwrap">
-    <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
-      ${SET_GROUPS.map(([k, l, , h], i) => `${h !== SET_GROUPS[i - 1]?.[3] ? `<div class="setnav-g">${h}</div>` : ""}<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
-      <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>
+    ${setNavHTML(gk)}
     <div class="setmain">${searchBoxHTML()}<h2>${label}</h2><p class="muted setsub">${GROUP_SUB[gk]}</p>
       ${multi ? `<div class="setjump">${parts.map(p => `<a href="#/settings/${p}${params.account ? `?account=${encodeURIComponent(params.account)}` : ""}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
       <div class="wz" id="wz">${parts.map(p => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
       ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
-  const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  for (const was of own) { const now = $maybe<Box>(`#${was.id}`); if (now) now.value = was.value; }
+  tabInView();
   if (parts.includes("menu")) wireDrag();
   tuck(); wireSearch();
   if (part && params.f) showField(part, params.f);
@@ -174,6 +228,15 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("ai")) smartDraw();
   if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
     if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); watchSystem(); }
+  if (parts.includes("offfiles")) followOffsite();
+  if (parts.includes("move")) followMove();
+}
+
+/** Settings → Backups a moment after a backup was asked for, a try of one, or a look at the drives: what's said of those, and of the copy that's on
+ *  its way off-site. Nothing else is drawn, as in followOffsite: where the copies go may be being typed below. */
+export async function backupsReload() {
+  [S.bk, S.hl] = await Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]);
+  drawPart("backups", WZ.backups); followOffsite(true);
 }
 
 export function svcStep(svc: string, ku: "immich_url", kp: "immich_public_url", kt: "immich_api_key", label: string, help: string, port: number) {
@@ -193,9 +256,8 @@ export const WZ: Record<string, () => string> = {
   uiopts: () => sectionHTML("ui") + `<div class="row"><button class="sm" data-act="tipsAgain">Show the first-time tips again</button></div>`,
   welcome: () => `<h3 style="margin-top:0">About your files</h3>
     <div class="field"><label>Describe yourself and what's on this NAS. The AI add-on uses this to file things the way you think.</label>
-      <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
-    ${parseHash().route === "setup" ? `<h3>Password</h3><p class="small">✓ Your password is set. Change it, and set up resetting it by email, in Settings → Security.</p>` : ""}`,
-  password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser.</p>
+      <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>`,
+  password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser${S.sec?.sessions.some(x => x.who) ? ", the other accounts' too" : ""}.</p>
       <div class="grid2"><div class="field"><label>Current password</label><input type="password" id="pw0" autocomplete="current-password" maxlength="1024"></div><div></div>
       <div class="field"><label>New password</label><input type="password" id="pw1" autocomplete="new-password" maxlength="128"></div><div class="field"><label>Type it again</label><input type="password" id="pw2" autocomplete="new-password" maxlength="128"></div></div>
       <p class="small muted">At least 12 characters. A few unrelated words make a strong password that's easy to remember.</p>
@@ -263,12 +325,12 @@ export const WZ: Record<string, () => string> = {
          <div class="row wrap"><button class="sm" data-act="tfRecovery">New recovery codes</button><button class="sm" data-act="tfOff">Turn off</button></div>`
       : `<p class="small muted">Add a second step to signing in: a 6-digit code from an authenticator app on your phone (Google Authenticator, 1Password, Authy, Microsoft Authenticator…). Someone who learns your password still can't get in.</p>
          <button class="primary sm" data-act="tfStart">Turn on two-step sign-in</button>`}
-      <p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (the Remote access add-on gives it one), so they aren't offered on <code>${esc(location.host)}</code>.</p></div>`;
+      ${S.pk?.usable === false ? `<p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (the Remote access add-on gives it one), so they aren't offered on <code>${esc(location.host)}</code>.</p>` : ""}</div>`;
   },
   sessions: () => {
     const ss = S.sec?.sessions || [];
     return `<div class="list">${ss.map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.agent || "Unknown browser")}${x.current ? ' <span class="chip">this browser</span>' : ""}</div>
-        <div class="path">${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${fmtDateTime(x.last_seen)}</div></div>
+        <div class="path">${x.who ? `${esc(x.who)} · ` : ""}${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${fmtDateTime(x.last_seen)}</div></div>
         ${x.current ? "" : `<button class="sm" data-act="sesEnd" data-id="${x.id}">Sign out</button>`}</div>`).join("")}</div>
       ${ss.filter(x => !x.current).length ? `<button class="sm" data-act="sesOthers" style="margin-top:10px">Sign out everywhere else</button>` : ""}`;
   },
@@ -286,16 +348,17 @@ export const WZ: Record<string, () => string> = {
   safety: () => safetyHTML(S.verSum ?? null),
   addons: () => `<div id="xbox">${addonsHTML()}</div>`,
   offfiles: () => offFilesHTML(),
-  homes: () => `<p class="small muted">Each account has its own folder in <code>${esc(V("homes_folder") || "Users")}</code> (for example <code>${esc(V("homes_folder") || "Users")}/Ann</code>). Other accounts can't see what's in it anywhere in OneNAS; you, the owner, can see everything. Everything outside it is shared as each account's access allows.</p>
-    <div class="field"><label>Folder for everyone's home folders</label><input data-k="homes_folder" value="${esc(V("homes_folder") || "Users")}" style="max-width:240px"></div>
+  homes: () => `<p class="small muted">Each person has a private folder in <code>${esc(V("homes_folder") || "Users")}</code> (for example <code>${esc(V("homes_folder") || "Users")}/Ann</code>). Other people can't see what's in it anywhere in OneNAS; the owner and Admins can.</p>
+    <div class="field"><label>Folder they're kept in</label><input data-k="homes_folder" value="${esc(V("homes_folder") || "Users")}" style="max-width:240px"></div>
     <div class="row"><button class="primary sm" data-act="wzSave">Save</button></div>`,
   cfgfile: () => `<p class="small muted">One file with your settings, filing rules, saved searches, Review views, properties, playlists and how OneNAS looks: to keep somewhere safe, or to load into a new or rebuilt OneNAS. It has no files and no history (the backups above have those). Every backup also keeps one of these, without passwords and keys.</p>
     <div class="card" style="padding:16px">
-      <label class="row" style="gap:8px"><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>
+      ${isOwner() ? "" : `<p class="small muted">Passwords and keys can only be put in the file by the owner, and only the owner can load one.</p>`}
+      <label class="row" style="gap:8px" ${isOwner() ? "" : "hidden"}><input type="checkbox" id="cfgSecrets"> Include passwords and keys (mail, Immich, GitHub, calendar link…), locked with a passphrase</label>
       <div id="cfgPhrase" hidden style="margin-top:10px"><div class="field"><label>Passphrase for this file (8+ characters; you'll need it to load them)</label><input id="cfgP1" type="password" autocomplete="new-password" maxlength="256"></div>
         <div class="field"><label>Type it again</label><input id="cfgP2" type="password" autocomplete="new-password" maxlength="256"></div></div>
       <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="cfgExport">${icon("download")} Download settings file</button>
-        <button class="sm" data-act="cfgPick">Load a settings file…</button><input type="file" id="cfgFile" accept=".json,application/json" hidden></div>
+        ${isOwner() ? `<button class="sm" data-act="cfgPick">Load a settings file…</button>` : ""}<input type="file" id="cfgFile" accept=".json,application/json" hidden></div>
       <div id="cfgPlan"></div></div>`,
   updates: () => updatesHTML(),
   done: () => `<h3 style="margin-top:0">Ready</h3><p>OneNAS will scan your folders, read your documents, and start putting filing suggestions in Review. The first pass over a big NAS takes a while; the Status page shows progress.</p><div id="doneChecks"></div>`,
@@ -310,7 +373,9 @@ export function wzCollect() {
     if (!el.matches("input, select, textarea, [data-list]")) return;
     const raw = el.value;
     let v: string | number | boolean | string[] = raw;
-    if (el.dataset.list === "lines") v = raw.split("\n").map(x => x.trim()).filter(Boolean);
+    // A box to tick holds "on", ticked or not: every Save under Connections turned the weekly email on, and none could turn it off
+    if (el.type === "checkbox") v = el.checked;
+    else if (el.dataset.list === "lines") v = raw.split("\n").map(x => x.trim()).filter(Boolean);
     else if (el.dataset.list === "checks") v = [...el.querySelectorAll<HTMLInputElement>("input:checked")].map(i => i.value);
     else if (el.dataset.num) v = Number(raw);
     else if (el.dataset.bool) v = raw === "true";
@@ -319,9 +384,21 @@ export function wzCollect() {
   return o;
 }
 
+/** Save what the page holds. A value the NAS can't use is refused with the setting's inner name ("bad value for reset_email"),
+ *  which stands on no page: the name beside its box is said instead, and the box is brought into sight. */
+export async function saveSettings(vals: ReturnType<typeof wzCollect>) {
+  if (!Object.keys(vals).length) return;
+  try { S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals }); }
+  catch (e) {
+    const key = /^bad value for (\w+)$/.exec(errText(e))?.[1], field = key && $maybe(`#wz [data-k="${key}"]`)?.closest<HTMLElement>(".field"), name = field && field.querySelector("label")?.textContent?.trim();
+    if (!field || !name) throw e;
+    bringUp(field); throw new Error(`OneNAS can't use what's in “${name}”. Nothing was saved.`);
+  }
+}
+
 export async function doneChecks() {
   const m = await api<Smart>("/api/meaning").catch(() => null);
-  const out = [`Search by meaning: ${m?.ready ? "on" : m?.downloading ? "downloading" : '<span class="muted">off</span>'}`, `AI: ${hasAddon("ai") ? "added" : '<span class="muted">not added (you can later, in Add-ons)</span>'}`,
+  const out = [`Search by meaning: ${m?.ready && m.on ? "on" : m?.downloading ? "downloading" : '<span class="muted">off</span>'}`, `AI: ${hasAddon("ai") ? "added" : '<span class="muted">not added (you can later, in Add-ons)</span>'}`,
     `Immich: ${V("immich_url") ? "set" : '<span class="muted">skipped</span>'} · Password: on`];
   const el = $("#doneChecks"); if (el) el.innerHTML = out.map(x => `<div class="small" style="margin:4px 0">${x}</div>`).join("");
 }
@@ -331,7 +408,8 @@ interface Smart { on: boolean; ready: boolean; downloading: boolean; percent: nu
 async function smartDraw() {
   const [m, p] = await Promise.all([api<Smart>("/api/meaning").catch(() => null), api<Smart>("/api/pictures").catch(() => null)]), box = $maybe("#smart");
   if (!box) return;
-  const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="small muted">${what}${d.error ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
+  // The NAS keeps what went wrong at the last Turn on until the next one: beside a part that's on and working it's old news
+  const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="small muted">${what}${d.error && !(d.ready && d.on) ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
     ${d.downloading ? `<span class="small muted"><span class="spin"></span> ${d.percent ?? 0}%</span>` : d.ready && d.on ? `<span class="chip">On${d.left ? `, ${d.left.toLocaleString()} to go` : ""}</span><button class="sm" data-act="smartOff" data-key="${key}">Turn off</button>`
       : `<button class="sm primary" data-act="smartOn" data-w="${act}">Turn on${d.ready ? "" : ` (${fmtBytes(d.bytes)})`}</button>`}</div>`;
   box.innerHTML = row(m, "Search by meaning", "Finds “what I paid the roofer” even if the file never says roofer, and suggests folders from where files like it already are.", "meaning", "meaning_search")
@@ -370,6 +448,7 @@ export function inboxHTML() {
       <div class="field"><label>…when it's at least <b id="afv">${Math.round((V("auto_file_min") || 0.9) * 100)}%</b> sure</label>
         <input type="range" min="0.75" max="0.99" step="0.01" data-k="auto_file_min" data-num="1" value="${V("auto_file_min") || 0.9}" oninput="document.getElementById('afv').textContent=Math.round(this.value*100)+'%'"></div></div>
     <h3>Email import</h3>
+    ${isOwner() ? "" : `<p class="small muted">The owner sets this up: the codes for resetting the owner's password can go through the same account.</p><div hidden>`}
     <p class="muted small">Saves attachments (bills, statements, receipts) from your email into the inbox. Gmail: <code>imap.gmail.com</code> with an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">app password</a>. iCloud: <code>imap.mail.me.com</code> with an app-specific password. Email is never deleted.</p>
     <div class="field"><label>Import email attachments</label>${yesNo("mail_enabled", "On", "Off")}</div>
     <div class="grid2"><div class="field"><label>Mail server (IMAP)</label><input data-k="mail_host" value="${esc(V("mail_host") || "")}" placeholder="imap.gmail.com"></div>
@@ -383,7 +462,7 @@ export function inboxHTML() {
         ${[["read", "Mark it as read"], ["move", "Move it to a folder"], ["none", "Leave it alone"]].map(([v, l]) => `<option value="${v}" ${V("mail_after") === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div class="field"><label>Folder to move it to</label><input data-k="mail_move_to" value="${esc(V("mail_move_to") || "OneNAS")}"></div>
       <div class="field"><label>Check every (minutes)</label><input type="number" min="2" data-k="mail_interval_min" data-num="1" value="${V("mail_interval_min") || 10}"></div></div>
-    <div class="row wrap"><button data-act="testMail">Test connection</button><span id="mailMsg" class="small"></span></div>`;
+    <div class="row wrap"><button data-act="testMail">Test connection</button><span id="mailMsg" class="small"></span></div>${isOwner() ? "" : "</div>"}`;
 }
 
 // What this page's buttons and links do (see events.ts)
@@ -396,13 +475,22 @@ export const actions = {
   }),
   smartOn: el => guard(async () => { await api(`/api/${el.dataset.w}/setup`, { method: "POST" }); await smartDraw(); }),
   smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.key ?? ""]: false } }); await smartDraw(); }),
-  rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("connect", connectHTML()); toast("New link made"); }),
-  cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim();
-    $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';
-    await api("/api/cloud", { method: "POST", body: { name, type: $<HTMLInputElement>("#cdType").value, folder: $<HTMLInputElement>("#cdFolder").value, dest: $<HTMLInputElement>("#cdDest").value || "", token: $<HTMLInputElement>("#cdTok").value } });
-    const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" });
-    S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML()); toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
+  rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("connect", connectHTML); toast("New link made"); }),
+  cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim(), msg = $("#cdMsg");
+    msg.innerHTML = '<span class="muted">Checking…</span>';
+    try { await api("/api/cloud", { method: "POST", body: { name, type: $<HTMLInputElement>("#cdType").value, folder: $<HTMLInputElement>("#cdFolder").value, dest: $<HTMLInputElement>("#cdDest").value || "", token: $<HTMLInputElement>("#cdTok").value } }); }
+    catch (e) { msg.innerHTML = ""; throw e; }
+    // It's added now, so the page shows it, however the test goes or even if it can't be asked for
+    const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" }).catch(failed);
+    const conn = await api<ConnectionsState>("/api/connections").catch(() => null);
+    if (conn) S.conn = conn;
+    if (msg.isConnected) {                       // the test can take a minute: another page may be open by now
+      // the drive is on the list now: what was typed for it is done with, and its boxes are empty again when the part is drawn
+      if (conn && $<HTMLInputElement>("#cdName").value.trim() === name) settle("#cdName, #cdType, #cdFolder, #cdDest, #cdTok");
+      if (conn) drawPart("cloud", cloudHTML); else msg.textContent = "Added. Reload the page to see it.";
+    }
+    toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
     if (t.ok) await api("/api/cloud/sync", { method: "POST" }); }),
-  cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}`, { method: "DELETE" }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML()); }),
-  cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML()); }),
+  cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.${S.conn?.cloud_running ? " A copy is running now: a file that's on its way goes to the Trash as far as it has come, and Activity, under Security, says which. Look there before you delete anything in the cloud." : ""}`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}`, { method: "DELETE" }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML); }),
+  cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML); }),
 } satisfies Actions;

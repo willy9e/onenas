@@ -60,7 +60,7 @@ def test_new_install_is_locked_until_a_password_is_created(fresh):
     ck = r.headers["set-cookie"].lower()
     assert "httponly" in ck and "samesite=strict" in ck and "path=/" in ck
     assert cl.get("/api/stats").status_code == 200                 # signed in right away
-    assert cl.get("/api/auth/state").json() == {"needs_password": False, "signed_in": True, "min_length": 12, "accounts": False, "passkeys": False}
+    assert cl.get("/api/auth/state").json() == {"needs_password": False, "signed_in": True, "min_length": 12, "accounts": False, "passkeys": False, "named": False}
 
     # The first password wins: nobody can set another one through setup
     other = _tc()

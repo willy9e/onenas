@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, HTTPException
 from onenas import accounts, config, db, meaning, setup, targets
 
 from . import local
+from .ollama import within
 
 log = logging.getLogger("onenas.ai")
 router = APIRouter()
@@ -18,8 +19,16 @@ FIELDS = ("ollama_url", "ollama_model", "embed_model", "vision_model", "vision_m
 
 
 def _owner() -> None:
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
+
+
+def _value(key: str, v: Any) -> Any:
+    """A field as it's saved, or a no in the words Settings has for it."""
+    try:
+        return config.SETTINGS[key][1](v)
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"bad value for {key}")
 
 
 @router.get("/api/ai")
@@ -36,17 +45,20 @@ def state():
 def save(body: dict = Body(...)):
     """Use Ollama on another computer (or none: an empty address)."""
     _owner()
-    v = {k: body[k] for k in FIELDS if k in body}
+    # Every field is checked before any is saved, as in Settings: when one couldn't be used, the ones before it
+    # were saved already, and the AI on this NAS was turned off.
+    v = {k: _value(k, body[k]) for k in FIELDS if k in body}
     if v.get("ollama_url"):
         try:
-            targets.check(config._url(v["ollama_url"]))
+            targets.check(v["ollama_url"])
         except targets.BadTarget as e:
             raise HTTPException(400, str(e))
     with db.connect() as c:
-        if "ollama_url" in v and config._url(v["ollama_url"]) != local.URL:
+        if "ollama_url" in v and v["ollama_url"] != local.URL:
             local.turn_off(c)
-        for k, x in v.items():
-            setup._save(c, k, config.SETTINGS[k][1](x))
+        with c.transaction():
+            for k, x in v.items():
+                setup._save(c, k, x)
         setup._reload(c)
     return state()
 
@@ -59,20 +71,40 @@ def on_this_nas(body: dict = Body(...)):
     return state()
 
 
+NOT_OLLAMA = "It may be another program's address, or another port: Ollama's is 11434 unless it was changed."
+
+
+def installed(r: requests.Response) -> list[str] | None:
+    """The models named in an answer to /api/tags, or None when it isn't Ollama's: a router's page, or what another program
+    says there, is no AI with nothing installed. Ollama's is the list of its models, each with its name: with none yet an
+    empty list, and null is taken for the same."""
+    try:
+        said = r.json() if r.ok else None
+    except ValueError:
+        said = None
+    listed = said["models"] if isinstance(said, dict) and "models" in said else ""
+    if listed is None:
+        listed = []
+    if not isinstance(listed, list) or not all(isinstance(m, dict) and isinstance(m.get("name"), str) for m in listed):
+        return None
+    return sorted(m["name"] for m in listed)
+
+
 @router.post("/api/ai/test")
 def test(body: dict = Body(...)):
     _owner()
     url = config._url(body.get("url"))
     try:
         targets.check(url)
-        r = requests.get(f"{url}/api/tags", timeout=6, allow_redirects=False)
-        r.raise_for_status()
-        models = sorted(m["name"] for m in r.json().get("models", []))
+        r = requests.get(f"{url}/api/tags", timeout=6, allow_redirects=False, hooks=within(20))
     except targets.BadTarget as e:
         return {"ok": False, "message": str(e)}
     except (requests.RequestException, ValueError) as e:
-        return {"ok": False, "message": f"Couldn't reach {url or 'that address'}: {type(e).__name__}"}
-    return {"ok": True, "models": models, "message": f"Connected: {len(models)} models installed"}
+        return {"ok": False, "message": f"Couldn't reach {url or 'that address'}: {type(e).__name__}. Is that computer awake, and is Ollama set to listen on the network?"}
+    models = installed(r)
+    if models is None:
+        return {"ok": False, "message": f"Something answers at {url}, but not as Ollama does. {NOT_OLLAMA}"}
+    return {"ok": True, "models": models, "message": f"Connected: {len(models)} model{'' if len(models) == 1 else 's'} installed"}
 
 
 @router.post("/api/ai/speed")
@@ -88,7 +120,7 @@ def speed(body: dict = Body(...)):
 
     from . import ollama
     model = str(body.get("model") or "").strip() or ollama.filing_model()
-    many = max(1, min(4, int(body.get("parallel") or 1)))
+    many = _value("ai_parallel", body.get("parallel"))
     with db.connect() as c:
         rows = [dict(r) for r in c.execute(
             """SELECT id, path, name, ext, kind, size, text_content, meta, locked, category, tags, ocr_source, vision_requested, read_by FROM items
@@ -130,8 +162,8 @@ def check_now():
     from onenas import tasks
 
     from . import ollama
-    there = ollama.alive()
-    ok = there and ollama.answers(45)          # a question, as reading asks: "it's answering" was said of one that only opened the door
+    there = ollama.there()
+    ok = bool(there) and ollama.answers(45)    # a question, as reading asks: "it's answering" was said of one that only opened the door
     with db.connect() as c:
         if ok and db.get_state(c, "ai_ok") == "0":
             db.set_state(c, "ai_check", "1")
@@ -139,6 +171,7 @@ def check_now():
         tasks.wake()
     return {"ok": ok, "message": "It's answering. Reading picks up in a moment." if ok else
             "That computer is there, but the AI on it didn't answer a question. It may be busy with a file, or loading its model: try again in a few minutes." if there else
+            f"Something answers at {config.OLLAMA_URL}, but not as Ollama does. {NOT_OLLAMA}" if there is False else
             f"Still no answer from {config.OLLAMA_URL or 'the AI'}. Is that computer awake, and is Ollama running?"}
 
 
@@ -167,7 +200,7 @@ def _pull(url, model):
 
 @router.post("/api/ai/pull")
 def pull(body: dict = Body(...)):
-    model = (body.get("model") or "").strip()
+    model = str(body.get("model") or "").strip()
     url = config._url(body.get("url") or config.OLLAMA_URL)
     if not model:
         raise HTTPException(400, "model required")
@@ -197,7 +230,7 @@ def test_embed(body: dict = Body(...)):
     except targets.BadTarget as e:
         return {"ok": False, "message": str(e)}
     try:
-        r = requests.post(f"{url}/api/embed", json={"model": model, "input": "test"}, timeout=60)
+        r = requests.post(f"{url}/api/embed", json={"model": model, "input": "test"}, timeout=60, hooks=within(60))
         r.raise_for_status()
         dim = len(r.json()["embeddings"][0])
     except Exception as e:

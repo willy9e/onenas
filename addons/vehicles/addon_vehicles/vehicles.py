@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from onenas import accounts, activity, db
-from onenas.addon_kit import day, mentioning, money, number, text, words
+from onenas.addon_kit import day, mentioning, money, number, text, without_unseen, words
 
 router = APIRouter()
 FIELDS = ("name", "year", "make", "model", "vin", "plate", "mileage", "mileage_on", "reg_expires", "insurance_expires",
@@ -160,9 +160,12 @@ def vehicle_page(vid: int):
         v = _get(c, vid)
         log = c.execute("""SELECT s.*, i.path AS receipt_path FROM vehicle_service s LEFT JOIN items i ON i.id = s.item_id
                            WHERE s.vehicle_id = %s ORDER BY s.done_on DESC, s.id DESC""", (vid,)).fetchall()
-        for x in log:
-            if x["receipt_path"] and not accounts.in_scope(x["receipt_path"]):       # someone else's private file
-                x["receipt_path"] = x["item_id"] = None
+        # The receipt is there by its number. One this account may not see, somebody's private paper or a picture it
+        # hides, isn't named to it: the entry stands without. (The number of one in the Trash stays: it gets it back.)
+        seen = accounts.seen(c, [s["item_id"] for s in log if s["item_id"]])
+        for s in log:
+            if s["receipt_path"] and s["item_id"] not in seen:
+                s.update(item_id=None, receipt_path=None)
         by_year = c.execute("""SELECT extract(year FROM done_on)::int AS year, coalesce(sum(cost), 0)::float AS total, count(*) AS n
                                FROM vehicle_service WHERE vehicle_id = %s GROUP BY 1 ORDER BY 1 DESC""", (vid,)).fetchall()
         docs = mentioning(c, terms(v), limit=100)
@@ -185,12 +188,11 @@ def _service(body: dict, new: bool) -> dict[str, Any]:
     return s
 
 
-def _own_receipt(c, s: dict[str, Any]) -> None:
-    """The receipt has to be a file this account can open: the log shows where it is."""
-    if s.get("item_id"):
-        r = c.execute("SELECT path FROM items WHERE id = %s", (s["item_id"],)).fetchone()
-        if not r or not accounts.in_scope(r["path"]):
-            raise HTTPException(404, "No such document")
+def _receipt(c, s: dict, had: int | None = None) -> None:
+    """A receipt is named by somebody who may see it: by its number alone, the vehicle's page told where any file on
+    the NAS is and what it's called. The one an entry has already stays, whoever changes the entry."""
+    if s.get("item_id") and s["item_id"] != had and not accounts.seen(c, [s["item_id"]]):
+        raise HTTPException(404, "No such receipt")
 
 
 @router.post("/api/vehicles/{vid}/service")
@@ -198,7 +200,7 @@ def add_service(vid: int, body: dict = Body(...)):
     s = _service(body, True)
     with db.connect() as c:
         _get(c, vid)
-        _own_receipt(c, s)
+        _receipt(c, s)
         return c.execute(f"INSERT INTO vehicle_service (vehicle_id, {', '.join(s)}) VALUES (%s, {', '.join(['%s'] * len(s))}) RETURNING *",
                          (vid, *s.values())).fetchone()
 
@@ -207,11 +209,13 @@ def add_service(vid: int, body: dict = Body(...)):
 def edit_service(sid: int, body: dict = Body(...)):
     s = _service(body, False)
     with db.connect() as c:
-        _own_receipt(c, s)
+        had = c.execute("SELECT item_id FROM vehicle_service WHERE id = %s", (sid,)).fetchone()
+        if had:
+            _receipt(c, s, had["item_id"])
         r = c.execute(f"UPDATE vehicle_service SET {', '.join(f'{k} = %s' for k in s)} WHERE id = %s RETURNING *", (*s.values(), sid)).fetchone() if s else None
-    if not r:
-        raise HTTPException(404, "No such service")
-    return r
+        if not r:
+            raise HTTPException(404, "No such service")
+        return without_unseen(c, [r])[0]
 
 
 @router.delete("/api/vehicle-service/{sid}")

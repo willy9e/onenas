@@ -52,10 +52,11 @@ def settings(c) -> dict[str, Any]:
 @router.put("/api/business/settings")
 def save_settings(body: dict = Body(...)):
     from onenas import organize
-    folders = [f for f in (organize.safe_rel(str(x).strip().strip("/")) for x in (body.get("folders") or [])[:20]) if f]
-    s = {"folders": folders, "tag": text(body.get("tag"), 40).lower() or "business", "rate": number(body.get("rate"), "rate", 0, 10, whole=False) or 0,
-         "name": text(body.get("name"), 80)}
     with db.connect() as c:
+        kept = settings(c)["folders"]
+        folders = [f for f in (organize.picked(str(x), kept) for x in (body.get("folders") or [])[:20]) if f]
+        s = {"folders": folders, "tag": text(body.get("tag"), 40).lower() or "business", "rate": number(body.get("rate"), "rate", 0, 10, whole=False) or 0,
+             "name": text(body.get("name"), 80)}
         db.set_state(c, "business", json.dumps(s))
     return s
 

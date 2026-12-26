@@ -9,6 +9,6 @@
     "addon_family/__init__.py": "c134fd7456213e95eeaecda6db5384280eea14d0c1b13cabaaf06e8970afd5f1",
     "addon_family/family.py": "df73d1112fc998e335422dab35dc64ae2974ccb8c0768b0ad41cd4123e65497f",
     "addon_family/schema.sql": "a6aca0b4fb3667058a7832d80934c33d82da2f8d3f2e7ef1bf1f10fb426c7292",
-    "web.js": "bfdfffbebc8d436cfaf4f245240559421e9f7e52979433292c71f5ca9b85adb3"
+    "web.js": "5adeda3810a072eee752983804a04b4df3b9aef0f2425b229285c1ae7130c364"
   }
 }
