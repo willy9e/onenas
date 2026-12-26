@@ -479,6 +479,21 @@ def nas(tmp_path):
         n.drop()
 
 
+def test_the_first_backup_waits_until_onenas_has_started_once(nas):
+    """On a new installation the database is there a little before OneNAS has made its tables. The backup was made in between: with
+    nothing in it, so its check failed, and System check and an alert said so until the next night."""
+    nas.env["BACKUP_VERIFY_DAYS"] = "30"
+    shutil.rmtree(nas.out)
+    shutil.rmtree(nas.st)
+    nas.sql("ALTER TABLE items RENAME TO not_yet")
+    nas.script()
+    assert not os.listdir(nas.out) and not (nas.st / "backup-status.json").exists() and not (nas.st / "backup-last-day").exists()
+    nas.sql("ALTER TABLE not_yet RENAME TO items")
+    nas.script()
+    checked = json.loads((nas.st / "backup-verify.json").read_text())
+    assert len(list(nas.out.glob("onenas-*.dump"))) == 1 and (checked["ok"], checked["items"]) == (True, 3)
+
+
 def test_a_number_a_file_had_isnt_given_to_another_after_a_restore(nas):
     """A browser keeps a thumbnail for a week under the file's number, and links and offline files go by it too."""
     given = nas.add("d", "e", "f", "g", "h")
