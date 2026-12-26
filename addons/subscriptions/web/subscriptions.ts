@@ -13,7 +13,8 @@ const EVERY: Record<string, string> = { weekly: "a week", monthly: "a month", qu
 
 export async function viewSubscriptions() {
   const here = onPage("subscriptions"), mine = ++asked, s = await api<Subs>("/api/subscriptions");
-  if (!here() || mine !== asked) return;      // of two marks made one after another, what was asked for last is drawn, not what comes last
+  if (!here()) return;
+  if (mine !== asked) return;                  // of two marks made one after another, what was asked for last is drawn, not what comes last
   const on = s.subscriptions.filter(x => x.active), old = s.subscriptions.filter(x => !x.active);
   const row = (x: Sub) => `<div class="it subrow ${x.status === "cancel" ? "cancel" : ""}"><div class="grow"><div class="name">${esc(x.name)} ${x.status ? `<span class="chip">${STATUS[x.status]}</span>` : ""}${x.price_rise ? `<span class="chip due">up from ${money(x.price_rise.from)}</span>` : ""}</div>
       <div class="path">${money(x.amount)} ${EVERY[x.cadence]} · ${x.times} charges since ${d(x.since)} · last ${d(x.last)}${x.active ? ` · next about ${d(x.next)}` : ""} · from ${x.source === "bank" ? "the bank" : "receipts"}${x.name !== x.found_as ? ` (“${esc(x.found_as)}”)` : ""}</div></div>

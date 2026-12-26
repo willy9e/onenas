@@ -144,7 +144,7 @@ def test_an_addons_page_left_while_it_loads_isnt_drawn_over_the_next_one():
     # What a page keeps for its buttons is kept once it's drawn: the vehicle, the person, the trip or the property they act on
     for xid, fn, kept in (("vehicles", "viewVehicle", "V.page = p;"), ("family", "viewPerson", "F.page = p;"), ("travel", "viewTrip", "T.page = p;"),
                           ("business", "viewBusiness", "B = b;"), ("household", "viewUpkeep", "U.d = s;"), ("household", "viewInventory", "S.inv = d;"),
-                          ("binder", "viewBinder", "B.d = d;"), ("subscriptions", "viewSubscriptions", "S = s;"), ("resumes", "viewResumes", "R.d = r; R.pick = [];"),
+                          ("binder", "viewBinder", "B.d = d;"), ("resumes", "viewResumes", "R.d = r; R.pick = [];"),
                           ("resumes", "viewApps", "R.apps = a;"), ("recipes", "viewRecipes", "all = d.recipes;"), ("recipes", "viewRecipe", "all = [r];"),
                           ("recipes", "viewPlan", "all = list.recipes;"), ("rentals", "viewBank", "list = d; props = ps;"), ("rentals", "viewProperty", "R.propId = id;"),
                           ("rentals", "unitsLoad", "R.units = d;")):

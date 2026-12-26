@@ -37,7 +37,8 @@ let asked = 0;
 
 export async function viewPerson(id: number, params: Params) {
   const here = onPage("family"), mine = ++asked, p = await api<PersonPage>(`/api/family/${id}`), pr = p.person;
-  if (!here() || mine !== asked) return;
+  if (!here()) return;
+  if (mine !== asked) return;
   F.page = p;                // kept once it's the page on the screen: its buttons act on this person
   const print = params.print === "1";
   view().innerHTML = `<div class="toolbar noprint"><a href="#/family" class="small">‹ Family & pets</a></div>

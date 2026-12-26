@@ -43,7 +43,8 @@ let asked = 0;
 
 export async function viewTrip(id: number) {
   const here = onPage("trips"), mine = ++asked, p = await api<TripPage>(`/api/trips/${id}`), t = p.trip;
-  if (!here() || mine !== asked) return;
+  if (!here()) return;
+  if (mine !== asked) return;
   T.page = p;                // kept once it's the page on the screen: its buttons act on this trip
   view().innerHTML = `<div class="toolbar"><a href="#/trips" class="small">‹ Travel</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(t.name)}</h2><span class="muted">${when(t)}${t.destination ? ` · ${esc(t.destination)}` : ""}</span>

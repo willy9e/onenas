@@ -272,7 +272,7 @@ def test_whats_picked_one_after_another_is_kept_and_shows(tmp_path, monkeypatch)
     showed the second one under its old kind. And a mark on a subscription sent the whole of it, by what the page knew: "To cancel",
     and a new name before the page was drawn again, kept only the name. (Tried in a browser.)"""
     for xid, fn in (("family", "viewPerson"), ("travel", "viewTrip"), ("subscriptions", "viewSubscriptions")):
-        _in_turn(_part(_page(xid, xid), f"export async function {fn}(", "\n}\n"), "mine = ++asked, ", " = await api<", "if (!here() || mine !== asked) return;", "view().innerHTML = ")
+        _in_turn(_part(_page(xid, xid), f"export async function {fn}(", "\n}\n"), "mine = ++asked, ", " = await api<", "if (!here()) return;", "if (mine !== asked) return;", "view().innerHTML = ")
     page = _page("subscriptions", "subscriptions")
     assert '{ method: "PUT", body: picked });' in page and "await mark(key, { name: n.trim() });" in page and 'await mark(key, { status: v as Sub["status"] });' in page
     # the NAS changes what it's sent, and leaves the rest
