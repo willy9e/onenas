@@ -163,6 +163,21 @@ def test_what_was_made_of_a_private_document_stays_private_when_folders_changed_
     assert (_shown(dad, trip), _shown(ad, trip), _shown(kid, trip)) == (ALL, ALL, [])
 
 
+def test_what_was_made_of_files_in_a_locked_folder_stays_the_owners_when_that_is_elsewhere_after_a_restore(ad):
+    """It goes by where the files were and by what's locked now: the two have to go on naming the same folder."""
+    from onenas import db
+    kid = _account(ad, "Kid")
+    doc, rec, trip = _made_of(ad, "Family/Secret")
+    _file("Family/else.txt")
+    _ok(ad.post("/api/locked", json={"path": "Family/Secret"}))
+    assert (_shown(ad, trip), _shown(kid, trip)) == (ALL, [])
+    os.rename(_full("Family"), _full("Household"))
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", "1")
+    _ok(ad.post("/api/move/folder", json={"from": "Family", "to": "Household"}))
+    assert (_shown(ad, trip), _shown(kid, trip)) == (ALL, [])
+
+
 def test_documents_that_went_before_the_update_are_known_as_far_as_the_trash_knows_them(ad):
     """What's in the Trash says where it was, and so does the line in History of what went through it."""
     from onenas import addons, db
