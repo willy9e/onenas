@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.28.0 - 2026-12-26
+
 ### Added
 - **Files that say little themselves get a tag and a category** by their name. Nearly 1,200 endings are known: disk images (`iso`),
   installers, fonts, `temporary` files (.tmp and unfinished downloads), `xml`, `log`, `database`, `app data`, CAD, music and
