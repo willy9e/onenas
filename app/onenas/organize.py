@@ -710,8 +710,12 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
                     cut = m["id"]
                 break
             else:
-                if not os.path.lexists(_full(src)) or _kept_moves(what, src, dst) and os.path.lexists(_full(dst)):
-                    return None                 # it has done the same, note and all: what's kept there is about this very file
+                if not os.path.lexists(_full(src)):
+                    return None                 # it has done the same, note and all
+                if _kept_moves(what, src, dst) and os.path.lexists(_full(dst)):         # what's kept there is about what has just come there
+                    if what == "restored":
+                        raise Taken("there's already something with that name there")
+                    return None
                 mine = conn.execute("""INSERT INTO moving (what, from_path, to_path, item_id, suggestion_id, ref, batch, target, size)
                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
                                     (what, src, dst, *(more.get(k) for k in ("item_id", "suggestion_id", "ref", "batch", "target", "size")))).fetchone()
@@ -832,17 +836,19 @@ def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, uni
 
 def _go(conn, m: dict[str, Any], to: str | Callable[[], str], unique: bool = True) -> None:
     """The move itself. Something else may take the name at the last moment: then it's the next one that's free."""
+    from . import storage
     src = _full(m["from_path"])
 
-    def sure() -> MoveError | None:             # it was pulled out right then: the copy is in the folder underneath
+    def sure() -> MoveError | None:             # it was pulled out right then: this is in the folder underneath
         with suppress(psycopg.Error):
             return _no_drive(conn, m["from_path"], m["to_path"])
         return None
+    ask = [sure] if any(d["name"] == m["to_path"].split("/")[0] for d in storage.configured(conn)) else []       # only an added drive can be
     for _ in range(20):
         dst = _full(m["to_path"])
         make_dirs(os.path.dirname(dst))
         try:
-            return _transfer(src, dst, _tmp(m, dst), sure)
+            return _transfer(src, dst, _tmp(m, dst), *ask)
         except FileExistsError:
             if not unique:
                 raise Taken("there's already something with that name there") from None
