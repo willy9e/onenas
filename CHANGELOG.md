@@ -19,6 +19,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ### Fixed
 - On a phone, More lists every page that isn't one of your tabs. Scan was missing, and so was Review for anyone who
   had taken it off the tab bar. Saved searches only show once you have one.
+- In Settings → AI, "On" and the Turn off button beside each smart feature are level with each other, and photo search
+  on the graphics chip says On too.
 
 ## 0.26.0 - 2026-12-25
 

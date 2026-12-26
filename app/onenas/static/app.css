@@ -918,3 +918,6 @@ details.adv{margin-top:8px;border-top:1px solid var(--line);padding-top:12px}det
 .spin{display:inline-block;width:12px;height:12px;vertical-align:-1px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:taskspin 1s linear infinite}
 .raqr svg{display:block;width:150px;height:150px;border-radius:8px}
 table.apps{table-layout:fixed;min-width:860px}table.apps tbody tr:last-child td{border-bottom:0}
+/* Smart features: "On" and its button beside the words, level with each other; under them on a phone */
+#smart .it{align-items:center;cursor:default}#smart .it:hover{border-color:var(--line)}#smart .it>.chip,#smart .it>button{flex:none}
+@media (max-width:640px){#smart .it{flex-wrap:wrap}#smart .it>.grow{flex:1 0 100%}#smart .it>button{margin-left:auto}}
