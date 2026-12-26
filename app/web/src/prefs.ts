@@ -53,11 +53,12 @@ export function applyUi() {
   if (!confirmWrapped) {
     confirmWrapped = true;
     const native = window.confirm.bind(window);
-    // "Ask before" setting: always, only before deleting, or never
+    // "Ask before" setting: always, only before deleting, or never. Which questions those are goes by their words: one that says
+    // what OneNAS would delete or forget needs one of these in it, or it's answered yes without anybody seeing it.
     window.confirm = (msg?: string) => {
       const how = pref("ui.confirm");
       if (how === "never") return true;
-      if (how === "deletes" && !/delet|remov|empty|trash|permanent|forget|erase/i.test(msg ?? "")) return true;
+      if (how === "deletes" && !/delet|remov|empty|trash|permanent|forg[eo]t|erase/i.test(msg ?? "")) return true;
       return native(msg);
     };
   }

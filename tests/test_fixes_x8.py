@@ -159,7 +159,7 @@ def test_replace_keeps_what_hangs_on_a_property_or_a_saved_search(rentals):
     assert [(x["name"], x["watch"], x["id"] == leases) for x in _rows("SELECT * FROM saved_searches ORDER BY id")] == [("Leases", True, True), ("Cars", False, False)]
     assert _rows("SELECT watch_last_id FROM saved_searches WHERE id = %s", leases)[0]["watch_last_id"] == file and _look() == []          # it looks for something else: from now on
     asks = _src("security.ts").split("  cfgLoad: () => ", 1)[1].split("askPassword", 1)[0]
-    assert 'c.plan?.properties.here ? " A property that isn\'t in the file goes, with its units and tenants." : ""' in asks
+    assert 'c.plan?.properties.here ? " A property that isn\'t in the file is removed, with its units and tenants." : ""' in asks
 
 
 def test_two_of_one_name_both_come_out_of_a_settings_file(rentals):

@@ -413,7 +413,7 @@ export const actions = {
     const c = S.cfgFile; if (!c) return;
     // Units and tenants aren't in the file: those of a property that it has too stay
     if (c.replace && !confirm("Replace your filing rules, saved searches, properties, playlists and Review views with the ones in this file?"
-      + (c.plan?.properties.here ? " A property that isn't in the file goes, with its units and tenants." : ""))) return;
+      + (c.plan?.properties.here ? " A property that isn't in the file is removed, with its units and tenants." : ""))) return;
     const pw = await askPassword("Load this settings file"); if (!pw) return;
     const r = await api<{ done: Record<string, number>; not_loaded?: Record<string, string>; browser: Record<string, string> | null }>("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || undefined, password: pw } });
     if (r.browser) for (const [k, v] of Object.entries(r.browser)) { try { if (k.startsWith("onenas.")) localStorage.setItem(k, v); } catch { } }
