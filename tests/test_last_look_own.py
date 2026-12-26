@@ -49,3 +49,15 @@ def test_what_signs_others_out_or_loses_something_is_asked_first():
                          ("pdf.ts", "Turn the page?"), ("pdf.ts", "Turn these pages?")):
         said = src[name][src[name].index(begins):]
         assert words.search(said[:re.search(r'["`]\)', said).start()]), begins
+
+
+def test_the_option_for_disk_alerts_says_all_it_turns_off():
+    """It was called "The NAS is almost full". Whoever took the tick out, tired of that one, wasn't told of a failing drive either,
+    nor of a pool that has lost one, of files that were damaged on the disk, or of many that change at once."""
+    label = re.search(r'\["disk", "([^"]+)"\]', (APP / "web/src/connections.ts").read_text())[1]
+    for word in ("almost full", "failing", "damaged files", "changed at once"):
+        assert word in label, word
+    told = (APP / "onenas/notify.py").read_text()
+    assert told.count('if "disk" in ev:') >= 4 and '"disk" in config.NOTIFY_EVENTS' in (APP / "onenas/changes.py").read_text()
+    readme = (APP.parent / "README.md").read_text()
+    assert "Settings → Alerts" not in readme and "Trouble with the disks" in readme          # it moved with the new menus

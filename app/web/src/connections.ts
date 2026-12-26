@@ -14,7 +14,7 @@ export const NOTIFY_HELP: Record<string, string> = {
   webhook: 'OneNAS POSTs JSON <code>{title, message, event, url}</code> to this address. A Home Assistant webhook automation works well here.',
 };
 
-export const EVENTS = [["due", "Things coming due"], ["review", "Files waiting in Review or the inbox"], ["backup", "A backup is overdue"], ["disk", "The NAS is almost full"], ["update", "A OneNAS update is out"], ["signin", "Someone signs in from a new browser, or keeps typing a wrong password"]];
+export const EVENTS = [["due", "Things coming due"], ["review", "Files waiting in Review or the inbox"], ["backup", "A backup is overdue"], ["disk", "Trouble with the disks: almost full, a drive that's failing, damaged files, or many files changed at once"], ["update", "A OneNAS update is out"], ["signin", "Someone signs in from a new browser, or keeps typing a wrong password"]];
 
 export function alertsHTML() {
   const p = V("notify_provider") || "off", tok = V("notify_token").set, ev = V("notify_events") || [];

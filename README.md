@@ -290,7 +290,8 @@ Then restore the `.dump` and `.env` as described above. Without the passphrase t
 Every 30 days each file is re-read, slowly (about 30 MB/s, in short turns), and compared with the
 checksum OneNAS took when it first read it. A file whose contents changed while its size and date
 didn't was damaged on the disk, not edited; it shows on Status and Home and sends an alert
-(Settings → Alerts → Disk). `INTEGRITY_DAYS` changes how often, 0 stops it.
+(Settings → Connections → Alerts, "Trouble with the disks"). `INTEGRITY_DAYS` changes how often, 0 stops
+it.
 
 OneNAS also keeps a copy of each version of your PDFs and Office documents (`VERSIONS_KEEP`, 10
 per file; files up to `VERSIONS_MAX_MB`, 25 MB) in `.onenas-versions` in your files folder, stored
@@ -499,13 +500,13 @@ OneNAS doesn't create or change RAID: your NAS's own storage manager does. It re
 NAS's kernel keeps (mdadm's `/proc/mdstat`, btrfs in `/sys/fs/btrfs`, ZFS pool states, LVM) every
 few minutes, and shows each pool on Status and in Drives & folders: its RAID level, its drives,
 and whether it's healthy, checking, degraded or rebuilding (with progress and time left). A pool
-that degrades, rebuilds or stops sends an alert (Settings → Alerts → Disk).
+that degrades, rebuilds or stops sends an alert (Settings → Connections → Alerts).
 
 ## Drive health
 
 The `health` service reads each drive's SMART data once an hour with `smartctl` and shows it in
 Status and on Home: model, temperature, age, wear and any reallocated or pending sectors. A drive
-that needs attention or is failing sends an alert (Settings → Alerts → Disk). It runs privileged so
+that needs attention or is failing sends an alert (Settings → Connections → Alerts). It runs privileged so
 `smartctl` can reach the disks, and has no network. Most USB drives don't share SMART data and show
 as "no health data". To turn it off, set `DRIVE_HEALTH=off` in `.env`. The same service notes how
 the storage is laid out (for Drives & folders); for that it shares the NAS's process list
