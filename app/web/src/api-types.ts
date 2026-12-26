@@ -1481,6 +1481,7 @@ export interface AskAction {
   what: string;
   target: string;
   folder: string | null;
+  day: string;
   count: number;
   too_many: boolean;
   ids: number[];

@@ -1450,6 +1450,7 @@ class AskAction(TypedDict):
     what: str
     target: str
     folder: str | None             # the folder it's kept to ("Only in ..." on the Ask page); None: the whole NAS
+    day: ISODate                   # the day it was asked on: goes back with the yes, so that "last month" is still the same one
     count: int
     too_many: bool
     ids: list[int]

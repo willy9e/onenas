@@ -227,7 +227,7 @@ def test_ask_keeps_a_change_to_its_folder(cl):
 def test_the_ask_page_sends_its_folder_with_a_change():
     s = _web("ask.ts")
     assert 'api<AskPlan>("/api/ask/plan", { method: "POST", body: { text, folder: S.askFolder || undefined } })' in s
-    assert "body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined }" in s
+    assert "body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined," in s
     assert "in <b>${esc(a.folder)}</b>" in s                         # and the card says where
 
 

@@ -97,8 +97,8 @@ export function fmtAnswer(m: ChatMsg) {
 
 // The total Ask worked out for a "how much" question, with every document it counted
 export function totalsHTML(t: AskTotals) {
-  // the time it's of: the years the question named, and the days it meant by "last month" or "in the last three years"
-  const when = [...(t.years.length ? [`in ${t.years.join(", ")}`] : []), ...(t.days ?? []).map(([a, b]) => `from ${fmtDate(a)} to ${fmtDate(b)}`)].join(" and ");
+  // the time it's of: the years the question named, and the days it meant by "yesterday", "in May" or "in the last three years"
+  const when = [...(t.years.length ? [`in ${t.years.join(", ")}`] : []), ...(t.days ?? []).map(([a, b]) => a === b ? `on ${fmtDate(a)}` : `from ${fmtDate(a)} to ${fmtDate(b)}`)].join(" and ");
   if (!t.n) return `<div class="asktot muted small">No documents with an amount mention ${esc(t.words.join(" and "))}${when && " " + when}.</div>`;
   const yrs = Object.entries(t.by_year);
   return `<details class="asktot"><summary><b>${money(t.sum)}</b> across ${t.n.toLocaleString()} document${t.n === 1 ? "" : "s"} mentioning ${esc(t.words.join(" and "))}${when && " " + when}${t.capped ? " (first 500)" : ""}
@@ -169,7 +169,7 @@ export const actions = {
   askApply: el => guard(async () => {
     const m: Card | undefined = S.chat[Number(el.dataset.i)]; if (!m?.action || working.has(m)) return;
     working.add(m); renderChat();
-    try { m.applied = await api<AskApplied>("/api/ask/apply", { method: "POST", body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined } }); }
+    try { m.applied = await api<AskApplied>("/api/ask/apply", { method: "POST", body: { text: m.request, ids: m.action.ids, folder: m.action.folder ?? undefined, day: m.action.day } }); }
     finally { working.delete(m); keepChat(); renderChat(); }
   }),
   askCancel: el => { const i = Number(el.dataset.i); S.chat.splice(i - 1, 2); keepChat(); renderChat(); },

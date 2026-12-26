@@ -374,14 +374,14 @@ def ai(tmp_path, monkeypatch):
     from datetime import date
 
     from addon_ai import ask
-    from onenas import ask_actions
+    from onenas import ask_actions, times
 
     class Day(date):
         @classmethod
         def today(cls):
             return cls(2026, 6, 15)
-    monkeypatch.setattr(ask, "date", Day)
-    monkeypatch.setattr(ask_actions, "date", Day)
+    for at in (ask, ask_actions, times):
+        monkeypatch.setattr(at, "date", Day)
     return t
 
 
@@ -481,7 +481,7 @@ def test_the_card_under_an_answer_says_which_days_its_total_is_of():
     """It named the years a total was of. Of a stretch of days it would say nothing, as if it were of all there is."""
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "web", "src", "ask.ts"), encoding="utf-8") as f:
         card = f.read().split("export function totalsHTML(", 1)[1].split("\n}\n", 1)[0]
-    assert "(t.days ?? []).map(([a, b]) => `from ${fmtDate(a)} to ${fmtDate(b)}`)" in card          # a conversation kept from before has none
+    assert "(t.days ?? []).map(([a, b]) => a === b ? `on ${fmtDate(a)}` : `from ${fmtDate(a)} to ${fmtDate(b)}`)" in card          # a conversation kept from before has none
     assert card.count('${when && " " + when}') == 2 and "t.years.length ? ` in " not in card         # with a total, and without one
 
 

@@ -411,14 +411,14 @@ def test_a_total_is_of_the_years_asked_about(cl, monkeypatch, when, years):
     """"From 2019 to 2021" added up 2019 and 2021, and the AI was told to go by that. "In 1988" added up every year."""
     from datetime import date
     from addon_ai import ask
-    from onenas import ask_actions
+    from onenas import ask_actions, times
 
     class Day(date):
         @classmethod
         def today(cls):
             return cls(2026, 6, 1)
-    monkeypatch.setattr(ask, "date", Day)
-    monkeypatch.setattr(ask_actions, "date", Day, raising=False)
+    for at in (ask, ask_actions, times):
+        monkeypatch.setattr(at, "date", Day)
     ids, sent = _duke(), _hear(monkeypatch)
     lines = _ask(cl, f"How much did I pay Duke {when}?")
     t = _one(lines, "totals")

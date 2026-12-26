@@ -1,17 +1,16 @@
 """Ask questions of your files: the best matching documents, a total worked out here when the question
 needs one, and the AI's answer from them."""
-import calendar
 import json
 import logging
 import re
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
 
 import requests
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import StreamingResponse
 
-from onenas import accounts, ask_actions, config, db, faces, organize, pictures, prefs, reading, sensitive
+from onenas import accounts, config, db, faces, organize, pictures, reading, sensitive, times
 from onenas.routes.common import _live_pairs, _taken_sql
 
 from . import ollama
@@ -80,108 +79,18 @@ TOTAL_Q = re.compile(r"\b(how much|total|sum|spent|spend|paid|pay for|cost|costs
 STOP = set("""how much did does do i we my our me spend spent total sum paid pay for on in the a an of to at all
 cost costs what was were is are been this last year years so far expense expenses money dollars amount altogether
 overall since from between and or with get got have has had there their be by per each month months during over within""".split())
-# "Last month", "this week", "in the last three years": a stretch of days, which no list of years says. How many may be
-# in figures or in a word, or a rough one ("a few" are three). What stands before it may say that the time until then
-# is meant ("before last month"), and from which year ("from 2024 to last month"); a year after it is the one it's in
-# ("the last three months of 2025", "this month last year").
-ONES = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
-TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
-ROUGH = {"couple": 2, "few": 3, "several": 3}
-COUNT = rf"\d{{1,4}}|(?:{'|'.join(TENS)})(?:[ -](?:{'|'.join(ONES[:9])}))?|{'|'.join(ONES)}|(?:a )?couple(?: of)?|few|several"
-A_YEAR = r"(?:last|this) year|(?:19|20)\d\d"
-UNTIL = "before|prior to|until|till|up to|through|by"
-STRETCH = re.compile(rf"\b(?:(?:from |since )?(?P<from>{A_YEAR}) (?P<to>to|{UNTIL}) |between (?P<between>{A_YEAR}) and |(?P<side>since|{UNTIL}) )?(?:the )?"
-                     r"(?:(?P<which>this|last) (?P<one>week|month)|(?P<two>week|month) before last(?: week| month)?|past (?P<past>day|week|month|year)"
-                     rf"|(?:last|past|previous) (?:(?:\d\d?|{'|'.join(ONES)}) ?(?:-|–|or|to) ?)?(?P<n>{COUNT}) (?P<unit>day|week|month|year)s?)\b"
-                     rf"(?: (?:of|in) (?P<of>{A_YEAR})\b| (?P<same>last year)\b)?", re.I)
-ONWARDS = re.compile(r"\b(?:(?:from|since) )?(?:the )?last (week|month) (?:onwards?|on(?=[,.?!]|$)|(?:up )?(?:to|until|till|through) (?:now|today|date|this (?:week|month)))\b", re.I)
-EVER = date(1900, 1, 1)             # where "before last month" begins, as "before 2020" does (ask_actions.years_in)
-
-
-def _count(said: str) -> int:
-    """ "24", "three", "twenty-four" or "a couple of" as a number."""
-    said = said.lower()
-    if said.isdigit():
-        return int(said)
-    if rough := [n for word, n in ROUGH.items() if word in said]:
-        return rough[0]
-    tens, _, ones = said.replace("-", " ").partition(" ")
-    return (TENS.index(tens) + 2) * 10 + (ONES.index(ones) + 1 if ones else 0) if tens in TENS else ONES.index(tens) + 1
-
-
-def _months_before(day: date, n: int) -> date:
-    """The same day of the month `n` months earlier, or that month's last when it has no such day: 28 February for 31 May."""
-    y, m = divmod(day.year * 12 + day.month - 1 - n, 12)
-    return date(y, m + 1, min(day.day, calendar.monthrange(y, m + 1)[1])) if y > 0 else date.min
-
-
-def _around(c, day: date, unit: str) -> tuple[date, date]:
-    """The whole month or week a day is in. A week begins on the day the account has chosen for its calendars."""
-    if unit == "month":
-        return day.replace(day=1), day.replace(day=calendar.monthrange(day.year, day.month)[1])
-    first = day - timedelta(days=(day.weekday() + (prefs.effective(c)["ui.week"] == "sun")) % 7)
-    return first, first + timedelta(days=6)
-
-
-def _stretch(c, m: re.Match[str]) -> tuple[date, date]:
-    """The days one of those means. "Last month" is the whole month before this one, as "last year" is a whole year;
-    "the last three months" are the three up to today, or to the end of the year they're said to be of."""
-    today = at = date.today()                       # at: the day it's counted from
-
-    def year(said: str) -> int:
-        return int(said) if said.isdigit() else today.year - said.lower().startswith("last")
-    one = (m["one"] or m["two"] or "").lower()
-    back = 2 if m["two"] else (m["which"] or "").lower() == "last"
-    past = year(m["of"] or m["same"] or "this year")
-    ends = bool(m["of"]) and past < today.year and bool(back or not one)
-    if ends:
-        at = date(past + 1, 1, 1)
-    elif past < today.year:                         # "this month last year": as if it were said then
-        at = _months_before(today, 12 * (today.year - past))
-    if one and not ends:
-        first, last = _around(c, _months_before(at, back) if one == "month" else at - timedelta(days=7 * back), one)
-    else:
-        n, unit = _count(m["n"] or "1"), (m["unit"] or m["past"] or one).lower()
-        first = _months_before(at, n * (12 if unit == "year" else 1)) if unit in ("month", "year") else at - timedelta(days=n * (7 if unit == "week" else 1))
-        last = at - timedelta(days=ends)
-    first, side = max(first, EVER), (m["to"] or m["side"] or "").lower()
-    if side == "since":                             # "since last month" goes on to the end of this one
-        last = max(last, _around(c, today, one)[1] if one else today)
-    elif side in ("before", "prior to"):
-        first, last = EVER, first - timedelta(days=1)
-    elif side and one:                              # "until last month" has that month in it, as "until 2020" has that year
-        first = EVER
-    if begin := m["from"] or m["between"]:
-        first = date(year(begin), 1, 1)
-    return first, last
-
-
-def stretches(c, q: str) -> tuple[list[tuple[date, date]], str]:
-    """The stretches of days a question means, the earliest first, and the question without them."""
-    q = re.sub(r"\bprevious (?=(?:week|month|year)\b)", "last ", q, flags=re.I)
-    q = ONWARDS.sub(r"since last \1", q)                # "from last month until today"
-    days: list[tuple[date, date]] = []
-    for first, last in sorted(_stretch(c, m) for m in STRETCH.finditer(q)):         # two that meet or overlap are one: "last month and this month"
-        if days and first <= days[-1][1] + timedelta(days=1):
-            days[-1] = (days[-1][0], max(days[-1][1], last))
-        else:
-            days.append((first, last))
-    return days, STRETCH.sub(" ", q)
 
 
 def totals(c, q, folder=None):
-    """Total of the amounts on documents matching a "how much" question, or None. Asked about one
+    """Total of the amounts on documents matching a "how much" question, or None: also when nothing is found and the
+    question says a time that wasn't understood ("last summer"), which isn't the same as $0. Asked about one
     folder, the folder's own name ("Gastonia") isn't needed in the documents."""
     if not TOTAL_Q.search(q):
         return None
     q = " ".join(q.split())
-    days, rest = stretches(c, q)                # first: the 2000 of "the last 2000 days" is no year
-    now = date.today().year
-    for said, year in (("(?:the )?year before last(?: year)?", now - 2), ("last year", now - 1), ("this year", now)):
-        rest = re.sub(rf"\b{said}\b", str(year), rest, flags=re.I)      # and then "from 2019 to last year" is read as any years are
-    years, rest = ask_actions.years_in(rest)
+    years, days, rest = times.read(c, q)
     if not days and re.search(r"\bso far\b", q, re.I):       # "so far this month" isn't the year
-        years.add(now)
+        years.add(date.today().year)
     year_list = sorted(years)
     words = [w for w in re.findall(r"[a-z0-9]{3,}", rest.lower()) if w not in STOP]
     if folder:
@@ -214,9 +123,11 @@ def totals(c, q, folder=None):
         by_year[y] = by_year.get(y, 0.0) + float(r["amount"])
     if len(year_list) > 12:           # "before 2020": the ones there was something in, not a hundred of them
         year_list = [y for y in year_list if y in by_year] or year_list[-1:]
-    if rows and days and days[0][0] == EVER and rows[-1]["d"] <= days[0][1]:           # "before last month": from the first there was, not from 1900
+    if rows and days and days[0][0] == times.EVER and rows[-1]["d"] <= days[0][1]:           # "before last month": from the first there was, not from 1900
         days[0] = (rows[-1]["d"], days[0][1])
     spans = [[d.isoformat() for d in one] for one in days]
+    if not rows and (times.unread(rest) or re.search(r"\btoday\b", q, re.I)):       # nor is what something costs "today" what came in on this day
+        return None
     if not rows:
         return {"words": words, "years": year_list, "days": spans, "n": 0, "sum": 0.0, "by_year": {}, "rows": []}
     return {"words": words, "years": year_list, "days": spans, "n": len(rows), "sum": round(sum(float(r["amount"]) for r in rows), 2),
@@ -402,7 +313,7 @@ def ask(body: dict = Body(...)):
         if tot:
             cites = {r["id"]: i + 1 for i, r in enumerate(src)}
             listed = "; ".join(f"[{cites[r['id']]}] ${float(r['amount']):,.2f}" for r in tot["rows"] if r["id"] in cites)
-            when = " and ".join([f"in {', '.join(map(str, tot['years']))}"] * bool(tot["years"]) + [f"from {a} to {b}" for a, b in tot["days"]])
+            when = " and ".join([f"in {', '.join(map(str, tot['years']))}"] * bool(tot["years"]) + [f"on {a}" if a == b else f"from {a} to {b}" for a, b in tot["days"]])
             context += (f"\n\nTotal OneNAS worked out (use these numbers, don't add them up yourself): "
                         f"{tot['n']} document{'s' if tot['n'] != 1 else ''} with an amount that mention "
                         f"{' and '.join(tot['words'])}{' ' + when if when else ''}: "

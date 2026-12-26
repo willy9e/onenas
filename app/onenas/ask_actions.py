@@ -18,7 +18,8 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import accounts, activity, config, db, files, livephoto, locked, organize, scanner, sensitive
+from . import accounts, activity, config, db, files, livephoto, locked, organize, scanner, sensitive, times
+from .times import years_in  # noqa: F401  (an AI add-on from before OneNAS read all times itself asks for it here)
 
 router = APIRouter()
 LIMIT = 2000
@@ -41,22 +42,15 @@ PATTERNS = [
     # folder is what follows the last "to": the files may have one too ("the letters to grandma").
     ("move", re.compile(LEAD + r"(?:move |" + PUT + ")" + ALL + r"(?P<what>.+) to " + FOLDER + r"(?: folder)?[.!]?$", re.I)),
 ]
+# "Move the bills in May to Taxes", "set the category of the letters from March to May to Personal": what follows the first
+# "in" or "to" is a time of the files', and what they go to comes after the next
+NEXT = re.compile(r" (?:in ?to|under|in|to|as) ", re.I)
+GOES_TO = {"move": re.compile(FOLDER, re.I), "category": re.compile(NAME, re.I)}
 QUOTES = str.maketrans("“”„‟«»″‘’‚‛′", '"' * 7 + "'" * 5)          # the ones a phone types, as a keyboard has them
 QUOTED = re.compile(r'"([^"]+)"(?=(?: folder)?[.!]?$)', re.I)       # a name in quotes, at the end
 THANKS = re.compile(r"(?:(?:[,.!]| [-–])? (?:please|pls|thanks|thx|thank you(?: very much)?))+[.!]*$", re.I)
 STOP = {"all", "the", "my", "of", "from", "files", "file", "documents", "document", "docs", "everything", "anything", "stuff",
         "things", "and", "for", "to", "that", "are", "is", "in", "on", "with", "any", "every", "each", "ones", "which", "those"}
-YEAR = re.compile(r"\b(19[89]\d|20\d\d)\b")
-# "from 2019 to 2021", "2019-2021", "between 2019 and 2021": 2020 is meant too. So it is with a day or a month in
-# figures: "from 1/2019 to 3/2021", "from 2019-01-01 to 2021-03-31"
-DAY, DAY_AFTER = r"(?:\d\d?[/.]){0,2}", r"(?:-\d\d?){0,2}"
-SPAN = re.compile(YEAR.pattern + DAY_AFTER + r",?(?: and)?(?: up)? ?(?:to|till|until|through|-|–) ?" + DAY + YEAR.pattern
-                  + r"|\bbetween " + DAY + YEAR.pattern + DAY_AFTER + " (?:and|&) " + DAY + YEAR.pattern, re.I)
-# and so are the years after, or before: "since 2020", "before 2020", "no older than 2020", "from 2020 on"
-LATER = ("since", "after", "newer than", "later than")
-OPEN = re.compile(r"\b(not? )?(" + "|".join(LATER) + "|before|older than|earlier than|prior to|until|till|up to) " + YEAR.pattern, re.I)
-ONWARDS = re.compile(r"(?:\bfrom )?" + YEAR.pattern + r" (?:onwards?|(?:up )?(?:to|till|until) (?:now|today|date|this year))\b"
-                     r"|\bfrom " + YEAR.pattern + r" on(?=[,.?!]|$)", re.I)         # "in 2020 on the roof" is that year
 
 
 def parse(text: str) -> dict[str, str] | None:
@@ -81,7 +75,13 @@ def _asked(text: str) -> dict[str, str] | None:
             if not m:
                 continue
             a, b = quoted.span(1) if quoted else m.span("target")
-            what, target = said[m.start("what"):m.end("what")].strip(), said[a:b].strip()
+            begins, ends = m.span("what")
+            if kind in GOES_TO and not quoted and not times.only(said[a:b]):
+                for later in reversed([*NEXT.finditer(said, a, b)]):
+                    if times.only(said[a:later.start()]) and (to := GOES_TO[kind].fullmatch(said, later.end(), b)):
+                        m, ends, a = to, later.start(), to.start("target")
+                        break
+            what, target = said[begins:ends].strip(), said[a:b].strip()
             whole = said[m.start("the"):b].strip() if kind == "move" and m["the"] and not m["folder"] and not quoted else ""
             if not quoted and len(target) > 1 and target[0].translate(QUOTES) == target[-1].translate(QUOTES) == "'":
                 target, whole = target[1:-1].strip(), ""        # in single quotes. One by itself belongs to the name: '90s music, Our Parents’
@@ -90,35 +90,6 @@ def _asked(text: str) -> dict[str, str] | None:
             if what and target:
                 return {"kind": kind, "what": what, "target": target, "whole": whole}
     return None
-
-
-def years_in(text: str) -> tuple[set[int], str]:
-    """The years a sentence means (none: it doesn't say), and the sentence without them. Also what a total in Ask
-    goes by (addons/ai), so that "from 2019 to 2021" is the same three years there."""
-    years: set[int] = set()
-    text = ONWARDS.sub(lambda m: f"since {m[1] or m[2]}", " ".join(text.split()))
-    for m in SPAN.finditer(text):
-        first, last = sorted(int(y) for y in m.groups() if y)
-        years.update(range(first, last + 1))
-    text = SPAN.sub(" ", text)
-    since: list[int] = []
-    until: list[int] = []
-    for m in OPEN.finditer(text):
-        word = m[2].lower()
-        turn = int(m[3]) + (word in ("after", "newer than", "later than", "until", "till", "up to"))         # the first year on its later side
-        if (word in LATER) != bool(m[1]):               # "not before 2020" is since then
-            since.append(turn)
-        else:
-            until.append(turn - 1)
-    text = OPEN.sub(" ", text)
-    if since and until and min(since) <= max(until):    # "after 2018 but before 2021": what lies between, not all there is
-        years.update(range(min(since), max(until) + 1))
-    else:
-        for y in since:
-            years.update(range(y, max(y, date.today().year) + 1))       # one still to come is a year too, not "any"
-        for y in until:
-            years.update(range(1900, y + 1))
-    return years | {int(y) for y in YEAR.findall(text)}, YEAR.sub(" ", text)
 
 
 def _folder(body: dict) -> str | None:
@@ -143,16 +114,26 @@ def _ids(said: Any) -> set[int]:
     return ids
 
 
-def _match(c, what: str, kind: str, target: str, folder: str | None = None, ids: set[int] | None = None) -> list[dict[str, Any]]:
-    """The files a phrase like "2024 Duke bills" or "everything from State Farm" means: all of them, or
-    those in one folder (and below), or those among `ids`. More than LIMIT of them when there are more. Those that
+def _said_on(body: dict) -> date:
+    """The day a change's list was made on, as its plan says it. "Last month" is that day's: the yes may come after
+    midnight, or days later on a page that was left open, and means the files that were shown."""
+    try:
+        return date.fromisoformat(str(body.get("day") or ""))
+    except ValueError:
+        return date.today()
+
+
+def _match(c, what: str, kind: str, target: str, today: date, folder: str | None = None, ids: set[int] | None = None) -> list[dict[str, Any]]:
+    """The files a phrase like "2024 Duke bills", "everything from State Farm" or "last month's receipts" means: all of
+    them, or those in one folder (and below), or those among `ids`. `today`: the day it was said on, by which last month
+    goes. More than LIMIT of them when there are more. Those that
     are as asked already (they have the tag, the category, or are in that folder) are left out here, before
     the limit: counted in, the first LIMIT would be found again each time, and "ask again for the rest"
     would never get past them."""
-    years, rest = years_in(what)
+    years, days, rest = times.read(c, what, today)
     rest = re.sub(r"\b(from|by|sent by)\b", " ", rest, flags=re.I)
     words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{2,}", rest) if w.lower() not in STOP]
-    if not words and not years:
+    if not words and not years and not days:
         return []
     sc, sp = accounts.scope_sql()
     sql = "SELECT id, path, name, tags, category, locked FROM items WHERE path NOT LIKE '\\_to\\_delete/%%'" + sc + sensitive.sql()
@@ -167,9 +148,10 @@ def _match(c, what: str, kind: str, target: str, folder: str | None = None, ids:
         sql += " AND (tsv @@ to_tsquery('english', %s) OR meta_tsv @@ to_tsquery('english', %s) OR lower(path) LIKE %s)"
         q = " & ".join(words)
         args += [q, q, "%" + "%".join(words) + "%"]
-    if years:
-        sql += " AND extract(year FROM coalesce(doc_date, mtime::date)) = ANY(%s)"
-        args.append(sorted(years))
+    if years or days:                       # by the day on the document, else the day its file last changed: as Ask's totals go
+        day = "coalesce(doc_date, mtime::date)"
+        sql += f" AND ({' OR '.join([f'extract(year FROM {day}) = ANY(%s)'] * bool(years) + [f'{day} BETWEEN %s::date AND %s::date'] * len(days))})"
+        args += [sorted(years)] * bool(years) + [d.isoformat() for one in days for d in one]
     # the same three tests as _preview's
     if kind == "move":
         sql += " AND path <> (%s::text || name)"
@@ -319,17 +301,18 @@ def plan(body: dict = Body(...)):
     folder = _folder(body)
     with db.connect() as c:
         target = _target(c, p["kind"], p["target"], p["whole"])
-        rows = _match(c, p["what"], p["kind"], target, folder)
+        today = date.today()
+        rows = _match(c, p["what"], p["kind"], target, today, folder)
     more = len(rows) > LIMIT
     changes = _preview(p["kind"], target, rows[:LIMIT])
-    return {"action": {"kind": p["kind"], "what": p["what"], "target": target, "folder": folder, "count": len(changes), "too_many": more,
-                       "ids": [x["id"] for x in changes], "items": changes[:SHOW]}}
+    return {"action": {"kind": p["kind"], "what": p["what"], "target": target, "folder": folder, "day": today.isoformat(), "count": len(changes),
+                       "too_many": more, "ids": [x["id"] for x in changes], "items": changes[:SHOW]}}
 
 
 @router.post("/api/ask/apply")
 def apply(request: Request, body: dict = Body(...)):
-    """{"text", "ids", "folder"}: do what the request says to the files shown in its preview
-    (with the folder its plan was kept to, if it was). "errors" names the first 20 files that
+    """{"text", "ids", "folder", "day"}: do what the request says to the files shown in its preview
+    (with the folder its plan was kept to, if it was, and the day the plan was made on). "errors" names the first 20 files that
     couldn't be changed, or aren't what they were when the list was made; "failed" counts them all."""
     _allowed()
     p = _asked(str(body.get("text") or "")[:500])
@@ -339,7 +322,7 @@ def apply(request: Request, body: dict = Body(...)):
     folder = _folder(body)
     with db.connect() as c:
         target = _target(c, p["kind"], p["target"], p["whole"])
-        changes = _preview(p["kind"], target, _match(c, p["what"], p["kind"], target, folder, want))
+        changes = _preview(p["kind"], target, _match(c, p["what"], p["kind"], target, _said_on(body), folder, want))
         errors = _left_alone(c, p["kind"], target, want - {x["id"] for x in changes})
         done, before = 0, []
         batch = None
