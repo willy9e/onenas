@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from .. import accounts, activity, config, db, files, locked, organize, rename, rules
+from .. import accounts, activity, config, db, files, films, locked, organize, rename, rules
 from .common import conn
 from .filing_rules import check_folder, sees_typed
 
@@ -48,6 +48,9 @@ def _view_filter(f):
         else:
             sql += " AND i.kind = ANY(%s)"
             params.append(KIND_GROUPS[kind])
+    if f.get("found"):
+        sql += " AND s.folder AND s.found = %s"
+        params.append(str(f["found"]))
     for k, col in (("src", "regexp_replace(s.from_path, '/?[^/]*$', '')"), ("q", "regexp_replace(s.from_path, '^.*/', '')")):
         v = str(f.get(k) or "").strip()[:200]
         if v:
@@ -124,7 +127,7 @@ def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), ma
     with conn() as c:
         where, params = _group_filter(c, "", None, min_conf, {"max_conf": max_conf, "kind": kind, "src": src, "q": q})
         groups = c.execute(
-            f"""SELECT {GROUP_BY[by]} AS key, count(*) AS n, round(avg(s.confidence)::numeric, 2)::float AS avg_conf,
+            f"""SELECT {GROUP_BY[by]} AS key, count(*) AS n, count(*) FILTER (WHERE s.folder) AS folders, round(avg(s.confidence)::numeric, 2)::float AS avg_conf,
                        (array_agg(regexp_replace(s.from_path, '^.*/', '') ORDER BY s.confidence DESC))[1:3] AS examples
                 FROM suggestions s JOIN items i ON i.id = s.item_id
                 WHERE {where}
@@ -133,8 +136,8 @@ def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), ma
         # newest of them, for it to stop at
         fit = c.execute(f"SELECT count(*) AS n, max(s.id) AS newest FROM suggestions s JOIN items i ON i.id = s.item_id WHERE {where}",
                         params).fetchone()
-        total = waiting(c)
-    return {"total": total, "matching": fit["n"], "newest": fit["newest"], "groups": groups}
+        total, found = waiting(c), films.found(c, _seen(c))
+    return {"total": total, "matching": fit["n"], "newest": fit["newest"], "groups": groups, "found": found}
 
 
 def waiting(c) -> int:
@@ -225,6 +228,8 @@ def _rule_from(c, sid, folder):
                      WHERE s.id = %s""", (_number(c, sid),)).fetchone()
     if not s:
         raise HTTPException(404, "no such suggestion")
+    if s["folder"]:
+        raise HTTPException(400, "That's a whole folder, and rules are for files")
     suggested = posixpath.dirname(s["to_path"])
     folder = organize.picked(folder or suggested, (suggested,))
     if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
@@ -298,7 +303,7 @@ def rule_create(sid: int, body: dict = Body(default={})):
         rules.invalidate()
         where, params = rules.sql_where(rule)
         stay, home = _stays(c, rule["target_folder"])
-        ids = [r["id"] for r in c.execute(f"""SELECT s.id FROM suggestions s WHERE s.status = 'pending'
+        ids = [r["id"] for r in c.execute(f"""SELECT s.id FROM suggestions s WHERE s.status = 'pending' AND NOT s.folder
                                                AND s.item_id IN (SELECT id FROM items WHERE {where}{stay}) ORDER BY s.id""", (*params, *home))]
         # One that the rule sends somewhere else is put there as a new suggestion, under a number of its own,
         # instead of being changed where it stands: a Review page read before the rule still has the old
@@ -363,7 +368,7 @@ def _destination(c, sid, to_path=None):
     locked folder, someone else's private one, the Trash or an app's library. A folder means into it, under
     the name suggested, and a name typed without the file's ending, or with another, gets it added: no app
     could tell any more what's in the file."""
-    s = c.execute("SELECT from_path, to_path FROM suggestions WHERE id=%s AND status='pending'", (_number(c, sid),)).fetchone()
+    s = c.execute("SELECT from_path, to_path, folder FROM suggestions WHERE id=%s AND status='pending'", (_number(c, sid),)).fetchone()
     if not s:
         raise organize.MoveError("suggestion not pending")
     typed = str(to_path or "").strip()
@@ -375,15 +380,19 @@ def _destination(c, sid, to_path=None):
             rel = posixpath.join(rel, suggested)
             accounts.check_path(rel)            # Users itself may be seen by all, what's right in it may not
         else:
-            ending = os.path.splitext(now)[1]
+            ending = "" if s["folder"] else os.path.splitext(now)[1]
             if not rel.lower().endswith(ending.lower()):
                 rel += ending
             if posixpath.basename(rel) not in (now, suggested):
                 files._name(posixpath.basename(rel))
     files._not_ours(rel)        # also what's on the card itself: a rule from before may still name one of OneNAS's own folders
-    files._not_the_nas(c, rel)
+    files._not_the_nas(c, rel, folder=s["folder"])
     files._guard(c, rel)
     accounts.need("organize", rel)
+    if s["folder"]:         # as when it's moved in Browse
+        files._whole(c, s["from_path"])
+        files._not_a_home(c, s["from_path"])
+        files._not_drive(c, s["from_path"])
     if other:               # after the lock was looked at: what's in a locked folder isn't told to anyone
         _makeable(rel, s["to_path"])
     return rel if typed else None
@@ -431,7 +440,7 @@ def bulk(request: Request, body: dict = Body(...)):
             if g.get("key") is None and not g.get("all"):
                 raise HTTPException(400, "pick a group")
             where, params = _group_filter(c, g.get("by") or "to", None if g.get("all") else str(g["key"]), min_conf,
-                                          {k: g.get(k) for k in ("max_conf", "kind", "src", "q")})
+                                          {k: g.get(k) for k in ("max_conf", "kind", "src", "q", "found")})
             if g.get("upto") is not None:
                 try:
                     params.append(int(g["upto"]))
@@ -480,7 +489,7 @@ def suggestion_history(request: Request, status: str = "", q: str = Query("", ma
     with conn() as c:
         where, params = _history_where(c, request, status, q)
         rows = c.execute(
-            f"""SELECT s.id, s.item_id, s.from_path, s.to_path, s.status, s.error, s.decided_at, s.confidence,
+            f"""SELECT s.id, s.item_id, s.from_path, s.to_path, s.status, s.error, s.decided_at, s.confidence, s.folder,
                        i.ext, i.kind, i.path AS now, coalesce(i.sensitive, false) AS sensitive, m.id AS move_id, m.undone_at,
                        EXISTS (SELECT 1 FROM suggestions p WHERE p.item_id = s.item_id AND p.status = 'pending') AS has_pending
                 FROM suggestions s LEFT JOIN items i ON i.id = s.item_id

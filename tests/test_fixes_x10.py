@@ -176,7 +176,7 @@ def test_a_file_decided_by_itself_counts_in_all_the_numbers_on_the_page():
     more files than a press would take."""
     js = _page("review.ts")
     one = _between(js, "  rvOne: ", "\n  rvRule: ")
-    assert "if (row) rvLess(row.dataset.g ?? \"\");" in one, "only the number in the menu went along"
+    assert "if (row) rvLess(row.dataset.g ?? \"\", row.dataset.found);" in one, "only the number in the menu went along"
     less = _between(js, "function rvLess(", "\n}\n")
     for part in ("g.total--", "g.matching--", "x.n--", "rvWaiting(g)", "rvGroupHTML(x)", ".rvtabs .badge"):
         assert part in less, part

@@ -50,7 +50,7 @@ export async function viewLibrary(params: Params, rest?: string) {
     if (!here()) return;
     going = d.going;
     const any = Object.values(d.counts).some(Boolean);
-    view().innerHTML = `${head()}${any ? tabsHTML("all", d.counts) : ""}${goingHTML(d.going)}
+    view().innerHTML = `${head()}${any ? tabsHTML("all", d.counts) : ""}${foundHTML(d.found)}${goingHTML(d.going)}
       ${TABS.filter(([k]) => d.recent[k]?.length).map(([k, l]) => `<a class="hhead librow" href="#/library/${k}?sort=added"><h3>New in ${l === "TV shows" ? "TV" : l}</h3>${icon("arrow")}</a><div class="libline">${(d.recent[k] ?? []).map(cardHTML).join("")}</div>`).join("")}
       ${any ? "" : emptyHTML()}
       ${d.waiting ? `<p class="muted small">${d.waiting.toLocaleString()} more file${d.waiting === 1 ? " is" : "s are"} being sorted. They show up here as they're done.</p>` : ""}
@@ -74,6 +74,9 @@ export async function viewLibrary(params: Params, rest?: string) {
   const g = $maybe("#libg"); if (g) g.onchange = e => jump({ genre: (e.target as HTMLSelectElement).value });
 }
 let random: number[] = [];
+
+/** Movies and shows that lie elsewhere wait in Review: said here too, where they're missed */
+const foundHTML = (n: number) => n ? `<div class="card row wrap"><span class="grow">Found ${n.toLocaleString()} folder${n === 1 ? "" : "s"} with movies or TV shows elsewhere on your NAS. Once ${n === 1 ? "it's" : "they're"} moved, ${n === 1 ? "it shows" : "they show"} up here.</span><a class="btn sm primary" href="#/review">See ${n === 1 ? "it" : "them"} in Review</a></div>` : "";
 
 const emptyHTML = (tab?: Tab) => {
   const where: Record<Tab, string> = { movies: "<code>Movies</code>", shows: "<code>TV Shows</code>", books: "<code>Books</code>", audiobooks: "<code>Audiobooks</code>" };

@@ -298,7 +298,17 @@ class MapPoints(TypedDict):
 class SuggestionGroup(TypedDict):
     key: str | None
     n: int
+    folders: int        # how many of them are whole folders
     avg_conf: float
+    examples: list[str]
+
+
+class FoundFilms(TypedDict):
+    """Folders with movies or shows in them that lie outside the Library's folders (films.py), by where they would go."""
+    kind: str           # movie or show
+    to: str
+    n: int
+    newest: int
     examples: list[str]
 
 
@@ -307,6 +317,7 @@ class SuggestionGroups(TypedDict):
     matching: int       # how many fit the filters, also in groups past the 200 sent
     newest: int | None  # the last of those to come in: sent back as `upto`, a press takes only what was counted
     groups: list[SuggestionGroup]
+    found: list[FoundFilms]
 
 
 class QueueRow(TypedDict):
@@ -330,6 +341,8 @@ class QueueRow(TypedDict):
     correspondent: str | None
     doc_type: str | None
     sensitive: bool     # marked sensitive: its picture is blurred for an account that blurs those
+    folder: bool        # from_path and to_path are a whole folder's; item_id is the biggest video in it
+    found: str | None   # movie or show: found by its name (films.py)
 
 
 class HistoryRow(TypedDict):
@@ -345,6 +358,7 @@ class HistoryRow(TypedDict):
     ext: str | None
     kind: str | None
     sensitive: bool     # as in QueueRow
+    folder: bool        # as in QueueRow
     move_id: int | None
     undone_at: ISOTime | None
     has_pending: bool
@@ -387,6 +401,7 @@ class Move(TypedDict):
     to_path: str
     moved_at: ISOTime
     undone_at: ISOTime | None
+    folder: bool        # a whole folder, filed by Review
     batch: str | None
 
 
@@ -1825,6 +1840,7 @@ LibRecent = TypedDict("LibRecent", {"movies": NotRequired[list[LibCard]], "shows
 
 class Library(TypedDict):
     counts: LibCounts
+    found: int                          # movies and shows found outside the Library's folders, waiting in Review
     recent: LibRecent
     waiting: int
     tmdb: bool

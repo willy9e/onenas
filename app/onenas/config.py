@@ -187,6 +187,8 @@ MEDIA_TABS = env("MEDIA_TABS", "separate")
 MUSIC_MENU = env("MUSIC_MENU", "true").lower() == "true"
 MUSIC_ORGANIZE = env("MUSIC_ORGANIZE", "true").lower() == "true"
 MUSIC_FOLDER = env("MUSIC_FOLDER", "Music")
+# Look for movies and shows outside the Library's folders, and suggest in Review where they go (films.py)
+MOVIES_ORGANIZE = env("MOVIES_ORGANIZE", "true").lower() == "true"
 
 # Off-site backup (Settings → Backups): where each nightly backup is also copied, encrypted
 OFFSITE_KIND = env("OFFSITE_KIND", "")            # "" (off) | s3 | sftp
@@ -429,6 +431,7 @@ SETTINGS = {
     "mail_move_to": ("MAIL_MOVE_TO", lambda v: str(v or "OneNAS").strip() or "OneNAS", False),
     "music_menu": ("MUSIC_MENU", _bool, False),
     "music_organize": ("MUSIC_ORGANIZE", _bool, False),
+    "movies_organize": ("MOVIES_ORGANIZE", _bool, False),
     "offsite_kind": ("OFFSITE_KIND", lambda v: v if v in ("", "s3", "sftp") else _bad(), False),
     "offsite_endpoint": ("OFFSITE_ENDPOINT", lambda v: _host(v), False),
     "offsite_region": ("OFFSITE_REGION", lambda v: str(v or "").strip()[:40], False),
