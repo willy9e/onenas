@@ -3,9 +3,9 @@ import type { Actions, Album, Artist, Item, Params, Playlist, PlaylistDetail } f
 import { $, $$, $maybe, api, esc, guard, icon, ls, need, toast } from "./dom";
 import { A } from "./events";
 import { refreshPending } from "./main";
-import { render } from "./router";
+import { canAll, render, runsIt } from "./router";
 import { pref } from "./prefs";
-import { S, view } from "./state";
+import { S, onPage, sameAddress, view } from "./state";
 
 export const MU_TABS: [tab: string, label: string][] = [["albums", "Albums"], ["recent", "Recently added"], ["artists", "Artists"], ["songs", "Songs"], ["playlists", "Playlists"]];
 
@@ -30,34 +30,39 @@ export function continueHTML(c: Item[]) {
 export const coverHTML = (id: number | null | undefined, cls = "") => id ? `<span class="mucover ${cls}"><img loading="lazy" src="/api/thumb/${id}" alt="" data-fallback="♪"></span>` : `<span class="mucover ${cls}">${icon("music")}</span>`;
 
 export async function viewMusic(params: Params) {
+  const here = onPage("music");
   const tab = params.tab || ({ tracks: "songs" } as Record<string, string>)[pref("music.tab")] || pref("music.tab"), q = params.q || "", artist = params.artist, album = params.album;
   const head = (n: string) => `<div class="toolbar"><h2 style="margin:0">Music</h2>${n}
-      <input type="search" class="right" data-act="muQ" placeholder="Search music…" value="${esc(q)}" aria-label="Search music" style="max-width:260px">
-      <button class="sm" data-act="muOrganize" title="Suggest where audio files outside your music folder belong">Find where music belongs</button></div>`;
+      <input type="search" class="right" data-act="muQ" placeholder="Search music…" value="${esc(q)}" maxlength="100" aria-label="Search music" style="max-width:260px">
+      ${runsIt() ? `<button class="sm" data-act="muOrganize" title="Suggest where audio files outside your music folder belong">Find where music belongs</button>` : ""}</div>`;
   if (params.playlist) {
     const pl = await api<PlaylistDetail>(`/api/music/playlists/${Number(params.playlist)}`), t = pl.tracks;
+    if (!here()) return;
     S.muList = t; S.muPl = pl;
     view().innerHTML = `${head("")}<a class="small" href="#/music?tab=playlists">‹ Playlists</a>
       <div class="mualbum">${coverHTML(t[0] && t[0].id, "big")}<div><div class="muted small">Playlist</div><h2 style="margin:4px 0">${esc(pl.name)}</h2>
         <div class="muted">${t.length} song${t.length === 1 ? "" : "s"}</div>
-        <div class="row wrap" style="margin-top:14px">${playBtns(t.length)}<button class="sm" data-act="plRename">Rename</button><button class="sm" data-act="plDelete">Delete playlist</button></div></div></div>
-      ${t.length ? tracksHTML(t, true, true) : `<div class="empty">Empty. Add songs with the + next to any song.</div>`}`;
+        <div class="row wrap" style="margin-top:14px">${playBtns(t.length)}${canAll("organize") ? `<button class="sm" data-act="plRename">Rename</button><button class="sm" data-act="plDelete">Delete playlist</button>` : ""}</div></div></div>
+      ${t.length ? tracksHTML(t, true, true) : `<div class="empty">Empty.${canAll("organize") ? " Add songs with the + next to any song." : ""}</div>`}`;
     return;
   }
   if (tab === "playlists") {
     const pls = await api<Playlist[]>("/api/music/playlists");
-    view().innerHTML = `${head("")}${muTabs(tab, q)}<div class="row" style="margin-bottom:12px"><button class="sm primary" data-act="plNew">New playlist</button></div>
+    if (!here()) return;
+    view().innerHTML = `${head("")}${muTabs(tab, q)}${canAll("organize") ? `<div class="row" style="margin-bottom:12px"><button class="sm primary" data-act="plNew">New playlist</button></div>` : ""}
       ${pls.length ? `<div class="mugrid">${pls.map(p => `<a href="#/music?playlist=${p.id}" class="mucard">${coverHTML(p.cover)}<b>${esc(p.name)}</b><span class="muted small">${p.n} song${p.n === 1 ? "" : "s"}</span></a>`).join("")}</div>`
-        : `<div class="empty">No playlists yet. Make one here, or press + next to any song.</div>`}`;
+        : `<div class="empty">No playlists yet.${canAll("organize") ? " Make one here, or press + next to any song." : ""}</div>`}`;
     return;
   }
   if (tab === "recent") {
     const [rec, cont] = await Promise.all([api<Album[]>("/api/music/recent?limit=48"), api<Item[]>("/api/music/continue")]);
+    if (!here()) return;
     view().innerHTML = `${head("")}${muTabs(tab, q)}${continueHTML(cont)}${rec.length ? `<h3 style="margin:18px 0 10px">Newest albums</h3>${albumCards(rec)}` : muEmpty("")}`;
     return;
   }
   if (album !== undefined) {
     const t = await api<Item[]>(`/api/music/tracks?artist=${encodeURIComponent(artist || "")}&album=${encodeURIComponent(album)}`);
+    if (!here()) return;
     S.muList = t;
     const year = t.find(x => x.year)?.year;
     view().innerHTML = `${head("")}<a class="small" href="#/music${artist ? `?tab=albums&artist=${encodeURIComponent(artist)}` : ""}">‹ ${artist ? esc(artist) : "Albums"}</a>
@@ -69,12 +74,14 @@ export async function viewMusic(params: Params) {
   }
   if (tab === "songs") {
     const t = await api<Item[]>(`/api/music/tracks?q=${encodeURIComponent(q)}&limit=1000`);
+    if (!here()) return;
     S.muList = t;
     view().innerHTML = `${head(`<span class="muted small">${t.length.toLocaleString()} song${t.length === 1 ? "" : "s"}${t.length === 1000 ? " (first 1,000)" : ""}</span>`)}${muTabs(tab, q)}${t.length ? `<div class="row" style="margin-bottom:12px">${playBtns(t.length)}</div>${tracksHTML(t, true, false)}` : muEmpty(q)}`;
     return;
   }
   if (tab === "artists" && !artist) {
     const a = await api<Artist[]>(`/api/music/artists?q=${encodeURIComponent(q)}`);
+    if (!here()) return;
     view().innerHTML = `${head(`<span class="muted small">${a.length.toLocaleString()} artist${a.length === 1 ? "" : "s"}</span>`)}${muTabs(tab, q)}
       ${a.length ? `<div class="list">${a.map(x => `<a class="it" href="#/music?tab=albums&artist=${encodeURIComponent(x.artist)}"><div class="tn">${coverHTML(x.cover)}</div><div class="grow"><div class="name">${esc(x.artist)}</div>
         <div class="path">${x.albums} album${x.albums === 1 ? "" : "s"} · ${x.n} song${x.n === 1 ? "" : "s"}</div></div></a>`).join("")}</div>` : muEmpty(q)}`;
@@ -82,7 +89,8 @@ export async function viewMusic(params: Params) {
   }
   const [d, cont] = await Promise.all([api<{ albums: Album[]; tracks: number; artists: number }>(`/api/music/albums?q=${encodeURIComponent(q)}${artist ? `&artist=${encodeURIComponent(artist)}` : ""}`),
     artist || q ? [] : api<Item[]>("/api/music/continue")]);
-  view().innerHTML = `${head(`<span class="muted small">${d.tracks.toLocaleString()} songs · ${d.artists.toLocaleString()} artists</span>`)}${artist ? `<a class="small" href="#/music?tab=artists">‹ Artists</a><h3>${esc(artist)}</h3>` : muTabs("albums", q)}
+  if (!here()) return;
+  view().innerHTML = `${head(`<span class="muted small">${d.tracks.toLocaleString()} song${d.tracks === 1 ? "" : "s"} · ${d.artists.toLocaleString()} artist${d.artists === 1 ? "" : "s"}</span>`)}${artist ? `<a class="small" href="#/music?tab=artists">‹ Artists</a><h3>${esc(artist)}</h3>` : muTabs("albums", q)}
     ${continueHTML(cont)}${d.albums.length ? albumCards(d.albums) : muEmpty(q)}`;
 }
 
@@ -93,16 +101,23 @@ export const muEmpty = (q: string) => `<div class="empty">${q ? "Nothing matches
 export function tracksHTML(t: Item[], showAlbum: boolean, inPl: boolean) {
   return `<div class="card mutracks"><table>${t.map((x, i) => `<tr data-act="muPlay" data-i="${i}" class="${S.player?.cur?.id === x.id ? "on" : ""}">
     <td class="num muted">${(x.track || "").replace(/\/.*/, "") || "·"}</td><td><b>${esc(x.title || x.name.replace(/\.[^.]+$/, ""))}</b>${showAlbum || (x.track_artist && x.track_artist !== x.artist) ? `<div class="muted small">${esc([x.track_artist || x.artist, showAlbum && x.album].filter(Boolean).join(" · "))}</div>` : ""}</td>
-    <td class="num muted">${esc(x.length || "")}</td><td class="rvact nowrap">${inPl ? `<a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="-1" class="small" title="Move up">↑</a> <a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="1" class="small" title="Move down">↓</a> <a href="javascript:void 0" data-act="plRemove" data-i="${i}" class="small" title="Remove from playlist">✕</a>`
+    <td class="num muted">${esc(x.length || "")}</td><td class="rvact nowrap">${!canAll("organize") ? "" : inPl ? `<a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="-1" class="small" title="Move up">↑</a> <a href="javascript:void 0" data-act="plMove" data-i="${i}" data-d="1" class="small" title="Move down">↓</a> <a href="javascript:void 0" data-act="plRemove" data-i="${i}" class="small" title="Remove from playlist">✕</a>`
       : `<a href="javascript:void 0" data-act="plAdd" data-id="${x.id}" class="small" title="Add to a playlist">+</a>`} <a href="javascript:void 0" data-act="open" data-id="${x.id}" class="small" title="Details">⋯</a></td></tr>`).join("")}</table></div>`;
 }
 
 // The player stays at the bottom while you move around OneNAS
 export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: number }) {
   const x = list[i]; if (!x) return;
-  const player: PlayerState = S.player = { ...(S.player || {}), queue: list, i, cur: x };
-  if (how || !list.includes(S.player?.cur ?? x)) player.book = !!how?.book;
-  if (how?.at) player.resumeAt = how.at;
+  leaveOff();
+  // Next, Previous and the end of a track hand back the list that's playing; anything else starts another one
+  const was = S.player, same = was?.queue === list;
+  const player: PlayerState = S.player = { ...(was || {}), queue: list, i, cur: x };
+  // another list is a song again after an audiobook, and plays in its own order: Shuffle belonged to the old list
+  if (how || !same) player.book = !!how?.book;
+  if (!same) { player.shuffle = false; player.orig = undefined; }
+  // Where to start and whether its place is kept are for each file anew: one that hadn't loaded yet (its disk was
+  // waking up) would hand its place to this one, or have 0:00 saved over the place this one is at
+  player.long = false; player.resumeAt = how?.at ?? null; player.kept = undefined;
   let bar = $maybe("#player");
   if (!bar) {
     bar = document.createElement("div"); bar.id = "player"; bar.className = "player";
@@ -123,8 +138,10 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
       const p = S.player; if (!p || !p.cur) return;
       p.long = p.book || isLong(p.cur, a0.duration);
       if (p.book) { if (p.resumeAt) a0.currentTime = p.resumeAt; p.resumeAt = null; a0.playbackRate = Number(ls("bookrate")) || 1; return; }
-      if (p.long && p.resumeAt == null && pref("music.resume")) api<{ position: number }>(`/api/music/position/${p.cur.id}`).then(r => { if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {});
-      else if (p.resumeAt) a0.currentTime = p.resumeAt;
+      if (p.long && p.resumeAt == null && pref("music.resume")) {
+        p.long = false;            // no place to keep until the NAS has said where it was left: 0:00 would go over that, also when it couldn't say
+        api<{ position: number }>(`/api/music/position/${p.cur.id}`).then(r => { p.long = true; if (r.position > 5 && S.player?.cur === p.cur) a0.currentTime = r.position; }).catch(() => {});
+      } else if (p.resumeAt) a0.currentTime = p.resumeAt;
       p.resumeAt = null;
     });
   }
@@ -132,13 +149,20 @@ export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: 
   part('[data-act="muShufToggle"]').setAttribute("aria-pressed", player.shuffle ? "true" : "false");
   const au = part<HTMLAudioElement>("audio");
   bar.classList.toggle("book", !!player.book); if (!player.book) au.playbackRate = 1;
-  part(".pcov").innerHTML = player.book ? `<span class="mucover"><img src="/api/library/cover/${x.id}" alt="" data-fallback="♪"></span>` : coverHTML(x.id);
+  // A book's cover that's marked sensitive is blurred until tapped for an account that blurs them, as a file's picture is in a list.
+  // One that hides them gets the sign for none: the NAS sends it no cover, but the browser may have kept one from before
+  const sens = x.sensitive ? pref("photos.sensitive") : "show", veiled = sens === "blur";
+  const cover = sens === "hide" ? `<span class="badge-ext">♪</span>` : `<img src="/api/library/cover/${x.id}" alt="" data-fallback="♪">`;
+  part(".pcov").innerHTML = player.book ? `<span class="mucover tn">${veiled ? `<span class="sens" style="width:100%;height:100%">${cover}</span>` : cover}</span>` : coverHTML(x.id);
   part(".pmeta b").textContent = x.title || x.name.replace(/\.[^.]+$/, "");
   part(".pmeta span").textContent = [x.track_artist || x.artist, x.album].filter(Boolean).join(" · ");
   player.saved = Date.now();
-  au.src = `/api/file/${x.id}`; if (player.book) au.defaultPlaybackRate = Number(ls("bookrate")) || 1; au.play().catch(() => {});
+  // a new file starts at the audio's default speed, so that has to be 1 again for a song after a book
+  au.defaultPlaybackRate = player.book ? Number(ls("bookrate")) || 1 : 1;
+  au.src = `/api/file/${x.id}`; au.play().catch(() => {});
   if ("mediaSession" in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: x.title || x.name, artist: x.track_artist || x.artist || "", album: x.album || "", artwork: [{ src: `/api/thumb/${x.id}`, sizes: "400x400", type: "image/jpeg" }] });
+    // The phone's lock screen shows the picture to whoever picks the phone up: it gets none of a marked one, unless the account shows them
+    navigator.mediaSession.metadata = new MediaMetadata({ title: x.title || x.name, artist: x.track_artist || x.artist || "", album: x.album || "", artwork: x.sensitive && pref("photos.sensitive") !== "show" ? [] : [{ src: `/api/thumb/${x.id}`, sizes: "400x400", type: "image/jpeg" }] });
     navigator.mediaSession.setActionHandler("nexttrack", () => A.muNext());
     navigator.mediaSession.setActionHandler("previoustrack", () => A.muPrev());
   }
@@ -150,15 +174,49 @@ export const LONG_GENRES = /audiobook|podcast|spoken|lecture|speech/i;
 
 export const isLong = (x: Item, dur: number) => /\.m4b$/i.test(x.name || "") || LONG_GENRES.test(x.genre || "") || dur >= 20 * 60;
 
+/** Another file is about to play, or the player closed: the place in the one playing until now is kept, as Pause keeps it. The
+ *  audio itself says nothing when it's handed another file. One that has just ended is kept as finished already, and one
+ *  that's paused was kept then: once more would take back a "Mark as finished" that was pressed since */
+function leaveOff() {
+  const au = $maybe<HTMLAudioElement>("#player audio");
+  if (au && !au.ended && !(au.paused && isKept(au.currentTime))) savePos(false);
+}
+
+/** Whether this is the place the NAS was last told of for what's in the player */
+const isKept = (at: number) => S.player?.kept != null && Math.abs(at - S.player.kept) < 1;
+
+/** Parts of a book were marked as finished, or as not finished. The place in the one that's in the player isn't kept any more
+ *  then: the next time, seconds later or when the player is closed, would take the mark back. It is again from the next part
+ *  on, once the mark is taken away, or when that part is gone on with */
+export function marked(ids: number[], done: boolean) {
+  const p = S.player, au = $maybe<HTMLAudioElement>("#player audio");
+  if (!p?.book || !p.cur || !au || !ids.includes(p.cur.id)) return;
+  if (done && au.paused) p.kept = au.currentTime;
+  else if (au.readyState > 0) p.long = !done;
+}
+
+/** Go on with a file that's in the player already. It knows the place there to the second; the NAS is told of it now and
+ *  then. False when it isn't what's in the player, or has come to its end there. Or when it was paused here and the NAS has
+ *  it somewhere else by now (`at`): played on on the phone, say, or marked as finished */
+export function playOn(id: number, at: number, book = true) {
+  const au = $maybe<HTMLAudioElement>("#player audio");
+  const here = !!S.player?.book === book && S.player?.cur?.id === id && !!au && au.readyState > 0 && !au.ended && (!au.paused || isKept(at));
+  if (here) { if (S.player?.book) S.player.long = true; au.play().catch(() => {}); }
+  return here;
+}
+
 export function savePos(done: boolean) {
   const p = S.player, au = $maybe<HTMLAudioElement>("#player audio"); if (!p || !p.cur || !au || !p.long) return;
   p.saved = Date.now();
-  if (p.book) { api(`/api/library/progress/${p.cur.id}`, { method: "PUT", body: done ? { done: true } : { position: au.currentTime, duration: au.duration || null } }).catch(() => {}); return; }
-  api(`/api/music/position/${p.cur.id}`, { method: "PUT", body: { position: done ? au.duration : au.currentTime, duration: au.duration || null } }).catch(() => {});
+  const at = au.currentTime, told = () => { p.kept = at; };
+  if (p.book) { api(`/api/library/progress/${p.cur.id}`, { method: "PUT", body: done ? { done: true } : { position: at, duration: au.duration || null } }).then(told).catch(() => {}); return; }
+  api(`/api/music/position/${p.cur.id}`, { method: "PUT", body: { position: done ? au.duration : at, duration: au.duration || null } }).then(told).catch(() => {});
 }
 
 export function pickPlaylist(ids: number[]) {
+  const here = sameAddress("over");
   return api<Playlist[]>("/api/music/playlists").then(pls => {
+    if (!here()) return;
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:380px"><h3 style="margin-top:0">Add to a playlist</h3>
       <div class="list">${pls.map(p => `<a class="it" href="javascript:void 0" data-act="plPick" data-id="${p.id}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="path">${p.n} song${p.n === 1 ? "" : "s"}</div></div></a>`).join("")}</div>
@@ -179,22 +237,27 @@ export const actions = {
     if (p.shuffle) { p.orig = p.queue; p.queue = [cur, ...shuffled(p.queue.filter(x => x !== cur))]; p.i = 0; }
     else if (p.orig) { p.queue = p.orig; p.i = Math.max(0, p.queue.findIndex(x => x.id === cur.id)); }
     toast(p.shuffle ? "Shuffle on" : "Shuffle off", 1400); },
-  muResume: el => { const x = S.muCont[Number(el.dataset.i)]; if (!x) return; playQueue([x], 0); if (S.player) S.player.resumeAt = x.position; },
+  // Where it's to go on is asked for now: since the page was drawn it may have played on, in the player below it or on the phone
+  muResume: el => guard(async () => { const was = S.muCont[Number(el.dataset.i)]; if (!was) return;
+    const { position } = await api<{ position: number }>(`/api/music/position/${was.id}`), x = { ...was, position };
+    if (playOn(x.id, position, false)) return;
+    playQueue([x], 0); if (S.player) S.player.resumeAt = x.position; }),
   plAdd: el => guard(() => pickPlaylist([Number(el.dataset.id)])),
   plPick: el => guard(async () => {
-    const id = el.dataset.id; let name: string;
+    const id = el.dataset.id, box = el.closest(".modal-bg"); let name: string;      // the box it was asked for in: by the time the NAS answers another song's may be open
     if (id === "new") { name = ($<HTMLInputElement>("#plname").value || "").trim(); if (!name) { $("#plname").focus(); return; }
       await api("/api/music/playlists", { method: "POST", body: { name, ids: S.plPending } }); }
     else { const r = await api<{ added: number }>(`/api/music/playlists/${id}/add`, { method: "POST", body: { ids: S.plPending } }); name = el.querySelector(".name")?.textContent ?? "the playlist";
-      if (!r.added) { $(".modal-bg")?.remove(); toast(`Already in ${name}`); return; } }
-    $(".modal-bg")?.remove(); toast(`Added to ${name}`);
+      if (!r.added) { box?.remove(); toast(`Already in ${name}`); return; } }
+    box?.remove(); toast(`Added to ${name}`);
   }),
   plNew: () => guard(async () => { const n = prompt("Name the playlist"); if (!n || !n.trim()) return;
-    const p = await api<Playlist>("/api/music/playlists", { method: "POST", body: { name: n.trim() } }); location.hash = `#/music?playlist=${p.id}`; }),
+    const here = sameAddress(), p = await api<Playlist>("/api/music/playlists", { method: "POST", body: { name: n.trim() } }); if (here()) location.hash = `#/music?playlist=${p.id}`; }),
   plRename: () => guard(async () => { const n = prompt("Rename the playlist", need(S.muPl, "The playlist").name); if (!n || !n.trim()) return;
     await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { name: n.trim() } }); render(); }),
-  plDelete: () => guard(async () => { if (!confirm(`Delete the playlist "${need(S.muPl, "The playlist").name}"? The songs stay where they are.`)) return;
-    await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "DELETE" }); location.hash = "#/music?tab=playlists"; }),
+  plDelete: () => guard(async () => { const { id, name } = need(S.muPl, "The playlist"); if (!confirm(`Delete the playlist "${name}"? The songs stay where they are.`)) return;
+    const here = sameAddress(); await api(`/api/music/playlists/${id}`, { method: "DELETE" });
+    if (here()) location.hash = "#/music?tab=playlists"; else $maybe(`a.mucard[href="#/music?playlist=${id}"]`)?.remove(); }),        // back at the list by then: its card goes
   plMove: el => guard(async () => { const ids = S.muList.map(x => x.id), i = Number(el.dataset.i), j = i + Number(el.dataset.d);
     if (j < 0 || j >= ids.length) return; [ids[i], ids[j]] = [ids[j], ids[i]];
     await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { ids } }); render(); }),
@@ -202,7 +265,7 @@ export const actions = {
     await api(`/api/music/playlists/${need(S.muPl, "The playlist").id}`, { method: "PUT", body: { ids } }); render(); }),
   muPrev: () => { const p = S.player; if (!p) return; const au = $maybe<HTMLAudioElement>("#player audio"); if (au && au.currentTime > 3) au.currentTime = 0; else if (p.i > 0) playQueue(p.queue, p.i - 1); },
   muSkip: el => { const a = $maybe<HTMLAudioElement>("#player audio"); if (a) a.currentTime = Math.max(0, a.currentTime + Number(el.dataset.s)); },
-  muClose: () => { savePos(false); clearTimeout(S.player?.sleep); const b = $maybe("#player"); if (b) { b.querySelector("audio")?.pause(); b.remove(); } document.body.classList.remove("hasplayer"); S.player = null; },
+  muClose: () => { leaveOff(); clearTimeout(S.player?.sleep); const b = $maybe("#player"); if (b) { b.querySelector("audio")?.pause(); b.remove(); } document.body.classList.remove("hasplayer"); S.player = null; },
   muOrganize: () => guard(async () => {
     const r = await api<{ suggested: number }>("/api/music/organize", { method: "POST" });
     toast(r.suggested ? `${r.suggested.toLocaleString()} suggestion${r.suggested === 1 ? "" : "s"} waiting in Review. Nothing moves until you approve.` : "Your audio files are already where they belong.", 5000);

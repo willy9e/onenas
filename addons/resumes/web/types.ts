@@ -1,7 +1,7 @@
 // The Resumes add-on's replies
 import type { ISODate } from "@core/types";
 
-export interface ResumeDoc { item_id: number; title: string; name: string; path: string; ext: string | null; kind: string | null; dated: ISODate | null; current: boolean }
+export interface ResumeDoc { item_id: number; title: string; name: string; path: string; ext: string | null; kind: string | null; dated: ISODate | null; current: boolean; sensitive: boolean }
 export interface ResumePerson { name: string; resumes: ResumeDoc[]; covers: ResumeDoc[] }
 export interface Resumes { people: ResumePerson[]; hidden: number }
 export interface DiffLine { op: "same" | "added" | "removed"; text: string }

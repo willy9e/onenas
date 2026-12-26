@@ -1,7 +1,7 @@
 // Finding a setting (the box at the top of Settings), and folding rarely used ones away under
 // "More options". The list of settings is read from the pages themselves, so it can't fall behind.
 import { $, $$, $maybe, esc } from "./dom";
-import { SET_GROUPS, SET_SUB, STEP_LABEL, WZ } from "./settings";
+import { groups, SET_SUB, STEP_LABEL, WZ } from "./settings";
 
 // Settings most people never touch. They still save with the rest, and search finds them.
 const ADVANCED = ["embed_model", "vision_model", "vision_mode", "photo_folders", "exclude_patterns", "scan_interval_min", "extract_workers", "trash_days",
@@ -29,13 +29,13 @@ interface Hit { part: string; label: string; field: string; words: string; rank:
 // words people use that aren't on the page
 const ALSO: Record<string, string> = { ai: "ollama llm gpu gemma chatgpt ai smart faces tags meaning semantic", twofa: "2fa mfa otp authenticator google", reset: "forgot forgotten password recover smtp", phones: "iphone ipad shortcut camera roll upload", offsite: "s3 backblaze b2 dropbox cloud backup rclone",
   offfiles: "s3 backblaze b2 cloud backup rclone", cloud: "google drive dropbox onedrive icloud sync", alerts: "ntfy pushover notifications telegram discord push", appearance: "dark mode light theme color accent", uiopts: "font size currency date clock compact tips",
-  immich: "photos api key", inbox: "scanner imap gmail email", sessions: "devices logged in sign out", accounts: "users family members", links: "share public", uploads: "file request drop", move: "migrate restore new hardware", cfgfile: "export import json",
+  immich: "photos api key", inbox: "scanner imap gmail email", sessions: "devices logged in sign out", accounts: "users family members role admin permissions rights password email name", links: "share public", uploads: "file request drop", move: "migrate restore new hardware", cfgfile: "export import json",
   drives: "raid volumes exclude folders index smart", library: "movies plex tmdb posters transcode graphics gpu 4k books", aipage: "ollama llm gpu gemma chatgpt ask summaries", remotepage: "tailscale cloudflare pangolin vpn away outside https", scanning: "skip exclude ignore interval speed tika reader", trashdays: "delete empty bin", photoset: "ocr photo folders videos", safety: "checksum corruption versions history", menu: "sidebar navigation tabs badges order hide", passkeys: "face id touch id fingerprint", connect: "calendar ics home assistant whisper" };
 let index: Hit[] | null = null;
 
 function build(): Hit[] {
   const out: Hit[] = [], text = (e: Element | null) => (e?.textContent ?? "").replace(/\s+/g, " ").trim();
-  for (const [, group, parts] of SET_GROUPS) for (const part of parts) {
+  for (const [, group, parts] of groups()) for (const part of parts) {
     out.push({ part, label: STEP_LABEL[part], field: "", words: `${group} ${STEP_LABEL[part]} ${SET_SUB[part] ?? ""} ${ALSO[part] ?? ""}`.toLowerCase(), rank: 1 });
     const box = document.createElement("template");
     try { box.innerHTML = WZ[part](); } catch { continue; }                  // needs something only its own page loads
@@ -57,6 +57,9 @@ function find(q: string): Hit[] {
   return index.filter(h => ws.every(w => h.words.includes(w))).map(h => [score(h), h] as const).sort((a, b) => b[0] - a[0]).slice(0, 25).map(x => x[1]);
 }
 
+/** What was looked for is on the page that's open: the results go, or they'd stay in its place */
+export const closeFound = () => { const q = $maybe<HTMLInputElement>("#setq"); if (q?.value) { q.value = ""; q.dispatchEvent(new Event("input")); } };
+
 export const searchBoxHTML = () => `<div class="setfind"><input type="search" id="setq" placeholder="Find a setting" aria-label="Find a setting" autocomplete="off"><div id="setres" class="list" hidden></div></div>`;
 
 export function wireSearch() {
@@ -64,13 +67,13 @@ export function wireSearch() {
   index = null;
   q.oninput = () => {
     const t = q.value.trim(); main.classList.toggle("finding", !!t); res.hidden = !t; if (!t) return;
-    const group = (p: string) => SET_GROUPS.find(g => g[2].includes(p))?.[1] ?? "";
+    const group = (p: string) => groups().find(g => g[2].includes(p))?.[1] ?? "";
     res.innerHTML = find(t).map(h => `<a class="it" href="#/settings/${h.part}${h.field ? `?f=${encodeURIComponent(h.field)}` : ""}"><div class="grow"><div class="name">${esc(h.label)}</div><div class="path">${esc([...new Set([group(h.part), STEP_LABEL[h.part]])].join(" › "))}</div></div></a>`).join("")
       || `<div class="empty small">No setting matches that. Page options, like how Photos groups, are under Personalize › Pages.</div>`;
   };
   q.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $maybe("#setres a")?.click(); } if (e.key === "Escape" && q.value) { e.stopPropagation(); q.value = ""; q.dispatchEvent(new Event("input")); } };
   // the same address twice changes nothing, so close the results and go there ourselves
-  res.onclick = e => { const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a"); if (a && a.getAttribute("href") === location.hash) { q.value = ""; q.dispatchEvent(new Event("input")); const u = new URLSearchParams(location.hash.split("?")[1] ?? ""); showField(location.hash.split("/")[2]?.split("?")[0] ?? "", u.get("f") ?? ""); } };
+  res.onclick = e => { const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a"); if (a && a.getAttribute("href") === location.hash) { closeFound(); const u = new URLSearchParams(location.hash.split("?")[1] ?? ""); showField(location.hash.split("/")[2]?.split("?")[0] ?? "", u.get("f") ?? ""); } };
 }
 
 /** Bring one setting into view, unfolding what it's in */
@@ -78,7 +81,11 @@ export function showField(part: string, label: string) {
   const sec = $maybe(`#ws-${part}`); if (!sec) return;
   const own = (e: Element) => { const c = e.cloneNode(true) as Element; c.querySelectorAll(".chip").forEach(x => x.remove()); return (c.textContent ?? "").replace(/\s+/g, " ").trim(); };
   const el = [...sec.querySelectorAll<HTMLElement>(".field > label, h3, h4, summary")].find(e => own(e) === label);
-  const box = el?.closest<HTMLElement>(".field") ?? el ?? sec;
+  bringUp(el?.closest<HTMLElement>(".field") ?? el ?? sec, !!el);
+}
+
+/** Bring a part of the page into sight, out of "More options" when it's in there, and point it out for a moment */
+export function bringUp(box: HTMLElement, one = true) {
   for (let p: HTMLElement | null = box; p; p = p.parentElement) if (p instanceof HTMLDetailsElement) p.open = true;
-  setTimeout(() => { box.scrollIntoView({ block: el ? "center" : "start" }); if (el) { box.classList.add("found"); setTimeout(() => box.classList.remove("found"), 2600); } }, 40);
+  setTimeout(() => { box.scrollIntoView({ block: one ? "center" : "start" }); if (one) { box.classList.add("found"); setTimeout(() => box.classList.remove("found"), 2600); } }, 40);
 }

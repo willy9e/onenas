@@ -22,18 +22,21 @@ export function openRename(ids: number[]) {
   bg.onclick = e => { if (e.target === bg) bg.remove(); };
   document.body.appendChild(bg);
   const pat = $<HTMLInputElement>("#rnpat");
-  let t: ReturnType<typeof setTimeout> | undefined, last = "";
-  const refresh = () => { clearTimeout(t); t = setTimeout(async () => {
-    const p = pat.value; last = p;
+  let t: ReturnType<typeof setTimeout> | undefined;
+  // The names come a moment after the typing. By then more may be typed, or this window may be closed and another one open for
+  // other files: what came for these isn't shown there, as if it were what its button does
+  // Until they have come its button waits: pressed at once it gave names other than the ones that stood there
+  const refresh = () => { clearTimeout(t); $<HTMLInputElement>("#rngo", bg).disabled = true; t = setTimeout(async () => {
+    const p = pat.value, late = () => p !== pat.value || !bg.isConnected; if (late()) return;
     try {
       const r = await api<RenamePreview>("/api/rename/preview", { method: "POST", body: { ids, pattern: p } });
-      if (p !== last) return;
+      if (late()) return;
       $("#rntok").innerHTML = Object.entries(r.tokens).map(([k, d]) => `<button class="chip" data-tok="${k}" title="${esc(d)}">{${k}}</button>`).join("");
       $("#rnprev").innerHTML = `<div class="small" style="margin-bottom:6px"><b>${r.changes.toLocaleString()}</b> of ${r.rows.length.toLocaleString()} will change${r.rows.some(x => x.error) ? `, ${r.rows.filter(x => x.error).length} skipped` : ""}. You can undo the whole rename in History.</div>
         <div class="tablewrap"><table class="small"><tr><th>Now</th><th>Becomes</th></tr>${r.rows.slice(0, 200).map(x => `<tr><td>${esc(x.from.split("/").pop())}</td><td>${x.error ? `<span class="muted">skipped: ${esc(x.error)}</span>` : x.same ? '<span class="muted">no change</span>' : `<b>${esc((x.to ?? "").split("/").pop())}</b>`}</td></tr>`).join("")}</table></div>
         ${r.rows.length > 200 ? `<div class="muted small">…and ${r.rows.length - 200} more</div>` : ""}`;
       $<HTMLInputElement>("#rngo").disabled = !r.changes; $("#rngo").textContent = r.changes ? `Rename ${r.changes.toLocaleString()}` : "Rename";
-    } catch (e) { $("#rnprev").innerHTML = `<div class="err small">${esc(errText(e))}</div>`; $<HTMLInputElement>("#rngo").disabled = true; }
+    } catch (e) { if (late()) return; $("#rnprev").innerHTML = `<div class="err small">${esc(errText(e))}</div>`; $<HTMLInputElement>("#rngo").disabled = true; }
   }, 200); };
   pat.oninput = refresh;
   bg.addEventListener("click", e => {

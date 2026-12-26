@@ -45,7 +45,7 @@ def _new_code():
 
 
 def _check(rec, code):
-    code = re.sub(r"\D", "", str(code or ""))
+    code = twofa.digits(code)
     if not rec or rec["exp"] < time.time() or rec["tries"] >= MAX_TRIES or len(code) != 8:
         return False
     return hmac.compare_digest(rec["hash"], _hash(rec["salt"], code))
@@ -99,7 +99,8 @@ def set_email(request: Request, body: dict = Body(...)):
     if not EMAIL.match(addr):
         raise HTTPException(400, "That doesn't look like an email address")
     if not mailer.ready():
-        raise HTTPException(400, "Set up sending email first (the server, user name and password above)")
+        # The iPhone app knows this refusal by its first five words
+        raise HTTPException(400, "Set up sending email first: OneNAS has no email account to send the code with (Settings → Security → Password reset by email)")
     code, rec = _new_code()
     rec["email"] = addr
     try:
@@ -241,6 +242,6 @@ def _tell(to, ip, ag):
     try:
         from . import notify
         if notify.enabled():
-            notify.send("OneNAS password reset", msg[:300], "#/settings/security", "signin", "high")
+            notify.tell("OneNAS password reset", msg[:300], "#/settings/security", "signin", "high")
     except Exception:
         pass

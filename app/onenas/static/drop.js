@@ -16,7 +16,10 @@
       x.upload.onprogress = e => { if (e.lengthComputable) bar.value = e.loaded / e.total; };
       const end = (ok, text) => { st.textContent = text; st.className = ok ? "ok" : "bad"; done(); };
       x.onload = () => { let d = ""; try { d = JSON.parse(x.responseText).detail || ""; } catch { /* plain */ } end(x.status < 300, x.status < 300 ? "Sent" : d || "Didn't go through"); };
-      x.onerror = () => end(false, "Didn't go through; check your connection"); x.send(f);
+      // the browser says no more than that it failed, also when it's the file that couldn't be read: a folder was dropped, or it was moved away
+      x.onerror = () => (f.size ? f.slice(0, 1) : f).arrayBuffer().then(() => end(false, "Didn't go through; check your connection"),
+        () => end(false, "Couldn't be read here. If it's a folder, open it and choose the files in it"));
+      x.send(f);
     });
   }
   async function run() { if (busy) return; busy = true; while (queue.length) { const [f, st] = queue.shift(); await send(f, st); } busy = false; }

@@ -175,6 +175,50 @@ class BrowseResult(TypedDict):
     path: str
     folders: list[BrowseFolder]
     files: list[Item]
+    more: NotRequired[bool]         # sent when the folder has more files than the 3,000 listed
+    missing: NotRequired[bool]      # sent when there's no such folder on the NAS (the reply is still a 200)
+    locked: NotRequired[bool]       # sent to the owner for a locked folder: what's in it is in /api/locked/list, once it's open
+
+
+class Uploaded(TypedDict):
+    """A file added in Browse (POST /api/fs/upload)."""
+    path: str                       # where it is now: a taken name got (2)
+    bytes: int
+    id: int | None                  # None: a file OneNAS doesn't index (.DS_Store, a folder that's left out)
+
+
+TrashEntry = TypedDict("TrashEntry", {
+    "path": str,                    # where it is in the Trash: "_to_delete/Docs/a.txt"
+    "from": str,                    # where it was
+    "folder": bool,                 # a folder that went in whole: one entry
+    "files": NotRequired[int],      # how many are in such a folder
+    "bytes": int,
+    "at": ISOTime,                  # when it came in
+    "empties": NotRequired[ISOTime],    # when it's deleted for good; absent when nothing is (Trash days 0), or not this by itself (some links)
+})
+
+
+class TrashList(TypedDict):
+    """The Trash page (GET /api/trash)."""
+    items: list[TrashEntry]         # the newest 5,000 at most, newest first
+    bytes: int                      # of everything in the Trash, listed or not
+    days: int                       # Trash days: 0 keeps everything
+    total: int                      # how many things are in the Trash
+    more: int                       # of those, how many `items` leaves out
+
+
+class PutBack(TypedDict):
+    """What was put back from the Trash (POST /api/trash/restore)."""
+    restored: int
+    paths: list[str]                # where each is now: a taken name got (2)
+    errors: list[str]               # "path: why" for those that couldn't be put back, the first 20
+
+
+class DeletedForGood(TypedDict):
+    """What was deleted from the Trash for good (POST /api/trash/delete)."""
+    deleted: int
+    bytes: int                      # the room it took
+    errors: list[str]               # "path: why" for what couldn't be deleted, the first 20
 
 
 class SavedSearch(TypedDict):
@@ -229,6 +273,7 @@ class MapPhoto(TypedDict):
     lat: float
     lon: float
     place: str
+    sensitive: NotRequired[bool]    # only on the ones marked sensitive (sensitive.py), and then true
 
 
 class MapFile(TypedDict):
@@ -239,6 +284,7 @@ class MapFile(TypedDict):
     kind: str | None
     folder: str
     track: NotRequired[list[tuple[float, float]]]
+    sensitive: NotRequired[bool]    # only on the ones marked sensitive, and then true
 
 
 class MapPoints(TypedDict):
@@ -252,13 +298,26 @@ class MapPoints(TypedDict):
 class SuggestionGroup(TypedDict):
     key: str | None
     n: int
+    folders: int        # how many of them are whole folders
     avg_conf: float
+    examples: list[str]
+
+
+class FoundFilms(TypedDict):
+    """Folders with movies or shows in them that lie outside the Library's folders (films.py), by where they would go."""
+    kind: str           # movie or show
+    to: str
+    n: int
+    newest: int
     examples: list[str]
 
 
 class SuggestionGroups(TypedDict):
     total: int
+    matching: int       # how many fit the filters, also in groups past the 200 sent
+    newest: int | None  # the last of those to come in: sent back as `upto`, a press takes only what was counted
     groups: list[SuggestionGroup]
+    found: list[FoundFilms]
 
 
 class QueueRow(TypedDict):
@@ -281,6 +340,9 @@ class QueueRow(TypedDict):
     kind: str | None
     correspondent: str | None
     doc_type: str | None
+    sensitive: bool     # marked sensitive: its picture is blurred for an account that blurs those
+    folder: bool        # from_path and to_path are a whole folder's; item_id is the biggest video in it
+    found: str | None   # movie or show: found by its name (films.py)
 
 
 class HistoryRow(TypedDict):
@@ -295,6 +357,8 @@ class HistoryRow(TypedDict):
     confidence: float | None
     ext: str | None
     kind: str | None
+    sensitive: bool     # as in QueueRow
+    folder: bool        # as in QueueRow
     move_id: int | None
     undone_at: ISOTime | None
     has_pending: bool
@@ -337,6 +401,7 @@ class Move(TypedDict):
     to_path: str
     moved_at: ISOTime
     undone_at: ISOTime | None
+    folder: bool        # a whole folder, filed by Review
     batch: str | None
 
 
@@ -360,6 +425,7 @@ class Duplicates(TypedDict):
     groups: list[DupeGroup]
     total_groups: int
     total_wasted: int
+    trash_days: int     # the Trash deletes a copy set aside this many days after it went in; 0: never by itself
 
 
 class Rule(TypedDict):
@@ -558,6 +624,8 @@ class BackupFile(TypedDict):
 class BackupStatus(TypedDict, total=False):
     state: str
     message: str
+    file: str
+    bytes: int
     at: str
 
 
@@ -715,6 +783,7 @@ class StorageVolume(TypedDict):
     how: str
     name: str
     rel: str | None
+    other: NotRequired[bool]            # it's on the list, and another disk than the one that was added is in its place
 
 
 class PoolDrive(TypedDict):
@@ -768,6 +837,7 @@ class Storage(TypedDict):
     unknown: list[str]                  # volumes OneNAS can't tell the drives of
     drives: list[DriveChoice]
     pending: bool
+    error: str | None                   # why the updater couldn't start OneNAS with the list that's pending
     offline: list[str]
     exclude_folders: list[str]
     app_files: AppFiles | None          # null before the first scan, or when it's turned off
@@ -826,7 +896,8 @@ class ImportStatus(TypedDict):
     duplicates: int
     dated: int
     bytes: int
-    errors: list[str]
+    errors: list[str]          # the first 50 files that couldn't be imported, and why
+    failed: NotRequired[int]   # how many there were (an import that an older OneNAS did doesn't say)
     folders: list[str]
     message: str
     at: str
@@ -846,6 +917,7 @@ class NasPhoto(TypedDict):
     size: int | None
     sensitive: bool | None
     taken: str | None
+    live_id: NotRequired[int]       # for a Live Photo: the id of its video half, which isn't listed itself
 
 
 class NasPhotos(TypedDict):
@@ -866,6 +938,52 @@ class SensitiveStatus(TypedDict):
 class SuggestFolder(TypedDict):
     path: str
     n: int
+
+
+Right = Literal["add", "organize", "delete", "share", "ask", "addons"]
+
+
+class Me(TypedDict):
+    """Who is signed in. `role` is one that an app from before there were switches knows; what counts is `rights`."""
+    name: str
+    login: str
+    email: str
+    role: Literal["owner", "editor", "viewer"]
+    level: Literal["owner", "admin", "editor", "contributor", "viewer"]
+    rights: list[Right]
+    owner: bool
+    admin: bool                 # runs OneNAS: the owner, or an Admin
+    folders: list[str]
+    home: str | None
+    needs_profile: bool
+    twofa: bool
+
+
+class SignIn(TypedDict):
+    id: str
+    created: ISOTime
+    last_seen: ISOTime
+    ip: str | None
+    agent: str | None
+    current: bool
+
+
+class Account(TypedDict):
+    id: int
+    name: str
+    display: str
+    role: Literal["editor", "viewer"]
+    level: Literal["admin", "editor", "contributor", "viewer"]
+    rights: list[Right]
+    folders: list[str]
+    ends_on: ISODate | None
+    disabled: bool
+    ended: bool
+    twofa: bool
+    created_at: ISOTime
+    last_login: ISOTime | None
+    signed_in: NotRequired[int]
+    same_folder: NotRequired[list[str]]
 
 
 class PersonRef(TypedDict):
@@ -904,7 +1022,9 @@ class PersonPhoto(TypedDict):
     path: str
     mtime: str | None
     kind: str | None
+    sensitive: bool | None              # as for any file (sensitive.py); None: not checked yet
     face: int
+    live_id: NotRequired[int]           # for a Live Photo: the id of its video half
 
 
 class PersonInfo(TypedDict):
@@ -933,6 +1053,7 @@ class AlbumCard(TypedDict):
     smart: bool
     owner: str
     cover: int | None
+    cover_sensitive: bool              # the cover is marked sensitive: blurred for an account that blurs those
     created_at: str
     others_add: bool
     files: int
@@ -1019,6 +1140,7 @@ class TestResult(TypedDict):
     ok: bool
     message: str
     models: NotRequired[list[str]]  # the AI test: the models on that computer
+    failed: NotRequired[list[str]]  # the test of the places for alerts: those that didn't get it, while another did
 
 
 # ---------------------------------------------------------------- analytics
@@ -1225,12 +1347,13 @@ class Artist(TypedDict):
 
 # ---------------------------------------------------------------- bit-rot check and versions
 class IntegrityIssue(TypedDict):
-    """A file whose contents changed while its size and date stayed the same."""
+    """A file whose contents changed while its size and date stayed the same, or that can't be read any more."""
     id: int
     item_id: int | None
     path: str
     size: int | None
     found_at: ISOTime
+    unreadable: bool                # it's there and the disk doesn't give it back (the others changed by themselves)
     has_good_copy: bool             # an earlier version has the contents it should have
 
 
@@ -1275,13 +1398,22 @@ class FilesOffsiteRestored(TypedDict):
     folder: str
     night: str
     ok: bool
-    to: NotRequired[str]
+    at: ISOTime                     # when it ended
+    to: NotRequired[str]            # none for one that failed on an older OneNAS
     error: NotRequired[str]
 
 
+class FilesOffsitePuttingBack(TypedDict):
+    folder: str
+    night: str
+    to: str
+    at: ISOTime                     # since when
+
+
 class FilesOffsiteStatus(TypedDict):
-    state: Literal["running", "done", "failed"]
-    message: str
+    # state and message: how the copy stands. None when a folder was put back before anything was copied
+    state: NotRequired[Literal["running", "done", "failed", "held"]]     # held: off-site copies are on hold (changes.py)
+    message: NotRequired[str]
     at: ISOTime
     folders: NotRequired[list[str]]
     versions_removed: NotRequired[int]
@@ -1297,6 +1429,10 @@ class FilesOffsite(TypedDict):
     missing: list[str]              # chosen folders that aren't on the NAS
     days: int
     status: FilesOffsiteStatus | None
+    putting_back: list[FilesOffsitePuttingBack]
+    put_back: list[FilesOffsiteRestored]     # how the folders put back lately went, the newest first: status.restored is the first of them
+    other_disk: list[str]           # added volumes, and top folders of the main folder, whose copies are only added to: what's in them may be another
+                                    # disk's now, as not all of what was copied of them was in them (what follow() takes)
 
 
 # ---------------------------------------------------------------- clean-up
@@ -1326,6 +1462,7 @@ class CleanupPlan(TypedDict):
     bytes: int
     trash: FilesBytes
     trash_days: int
+    by_options: bool        # always: it goes by the owner's own options for Duplicates. The iPhone app holds back without this
 
 
 # ---------------------------------------------------------------- what changed
@@ -1356,7 +1493,7 @@ class Hold(TypedDict):
     """Off-site copies and clean-ups are on hold, and why (changes.py)."""
     at: str
     text: str
-    by: str                        # changes | owner | move
+    by: str                        # changes | owner | move | main (the main folder came up empty: scanner.main_empty)
 
 
 class Changes(TypedDict):
@@ -1380,6 +1517,8 @@ class AskAction(TypedDict):
     kind: Literal["move", "tag", "category"]
     what: str
     target: str
+    folder: str | None             # the folder it's kept to ("Only in ..." on the Ask page); None: the whole NAS
+    day: ISODate                   # the day it was asked on: goes back with the yes, so that "last month" is still the same one
     count: int
     too_many: bool
     ids: list[int]
@@ -1393,10 +1532,22 @@ class AskPlan(TypedDict):
 
 class AskApplied(TypedDict):
     done: int
-    errors: list[str]
+    errors: list[str]              # the first 20 files that couldn't be changed, and why
+    failed: int                    # how many couldn't, all of them
     action_id: int | None
     batch: str | None
     message: str
+
+
+class AskSkipped(TypedDict):
+    id: int                        # the move's number in History
+    reason: str
+
+
+class AskUndone(TypedDict):
+    """What came of taking a change made by asking back."""
+    undone: int                    # files put back as they were
+    skipped: list[AskSkipped]      # moved files that couldn't go back (their old place is taken, or they're gone); Undo can be tried again
 
 
 # ---------------------------------------------------------------- add-ons
@@ -1420,7 +1571,7 @@ class Addons(TypedDict):
 
 # ---------------------------------------------------------------- 0.20
 class PictureState(TypedDict):
-    """Searching photos by what's in them (pictures.py)."""
+    """Searching photos by what's in them (pictures.py). Search by meaning says the same of itself (meaning.py)."""
     on: bool
     ready: bool
     downloading: bool
@@ -1428,6 +1579,29 @@ class PictureState(TypedDict):
     error: str | None
     left: int | None
     bytes: int
+
+
+class ChipTest(TypedDict):
+    """The graphics chip measured against the processor on 8 photos' worth (pictures.chip_test, as the worker kept
+    it), or, while the model the chip uses is still being downloaded, only that it's waited for."""
+    use: bool
+    cpu_ms: float | None
+    chip_ms: float | None
+    why: str                            # why it isn't used ("" when it is), or what it's waiting for
+    waiting: NotRequired[bool]          # the chip's model is on its way (false: it couldn't be downloaded)
+    at: NotRequired[float]              # when it was measured
+    same: NotRequired[float | None]     # how close the chip's answers were to the processor's
+    sig: NotRequired[str]               # the build it was measured for
+    error: NotRequired[bool]            # it couldn't be tried at all: it's tried again at the next start
+
+
+class ChipState(TypedDict):
+    """Photo search on an Intel graphics chip (pictures.chip_state), for the owner."""
+    there: bool
+    on: bool
+    building: bool                      # the worker is being rebuilt with it, or without
+    failed: bool
+    test: ChipTest | None               # nothing while it's off, or not measured yet
 
 
 class PictureHit(TypedDict):
@@ -1439,6 +1613,7 @@ class PictureHit(TypedDict):
     ext: str | None
     sensitive: bool | None
     score: float
+    live_id: NotRequired[int]       # for a Live Photo: the id of its video half
 
 
 class PictureHits(TypedDict):
@@ -1456,11 +1631,13 @@ class UploadLink(TypedDict):
     created_at: str
     created_by: str
     expires_at: str
+    revoked_at: str | None          # when it was turned off
     files: int
     bytes: int
     last_used: str | None
     live: bool
     url: str | None
+    stopped: NotRequired[str]       # it hasn't ended, but nobody can use it, and why
 
 
 class PhoneKey(TypedDict):
@@ -1530,9 +1707,11 @@ class PdfInfo(TypedDict):
     name: str
     path: str
     pdf: bool
-    pages: list[list[float]]       # each page's [width, height] as it shows
+    pages: list[list[float]]       # each page's [width, height] as it shows; the first 3,000 of a longer PDF
+    total: int                     # the pages the file really has
     signed: bool
     form: int                      # fields to fill in
+    state: str                     # the file as it was read; /api/pdf/save takes it back as seen: {id: state}
 
 
 class FormBox(TypedDict):
@@ -1561,6 +1740,8 @@ class PdfForm(TypedDict):
     name: str
     path: str
     sums: bool                     # it adds things up by itself in Adobe
+    state: str                     # the file as it was read; /api/pdf/fill takes it back as state
+    more: bool                     # it has more fields than are listed (pdf_forms.MAX_FIELDS)
     pages: list[list[float]]
     fields: list[FormField]
 
@@ -1588,6 +1769,7 @@ class RestoreStatus(TypedDict):
     message: str
     items: int
     at: NotRequired[str]
+    stuck: NotRequired[bool]       # failed only now: the backup is in place, and what was here before it is kept
 
 
 class MoveFolder(TypedDict):
@@ -1604,6 +1786,8 @@ class MoveState(TypedDict):
     folders: list[MoveFolder]
     found: int
     here: list[str]
+    kept: bool                     # what was here before a restore is still there to go back to
+    went_back: bool                # somebody has: what's kept is the backup that was restored
     uploaded: bool
     data_root: str
 
@@ -1622,6 +1806,7 @@ class LibCard(TypedDict):
     seen: int
     duration: float | None
     cover: int                     # /api/library/cover/<cover>
+    sensitive: bool                # the cover is marked sensitive: blurred for an account that blurs those
 
 
 class LibGoing(TypedDict):
@@ -1639,6 +1824,7 @@ class LibGoing(TypedDict):
     duration: float | None
     place: str
     updated_at: str
+    sensitive: bool                # its picture is, as in LibCard
 
 
 class LibCounts(TypedDict):
@@ -1654,9 +1840,11 @@ LibRecent = TypedDict("LibRecent", {"movies": NotRequired[list[LibCard]], "shows
 
 class Library(TypedDict):
     counts: LibCounts
+    found: int                          # movies and shows found outside the Library's folders, waiting in Review
     recent: LibRecent
     waiting: int
     tmdb: bool
+    tmdb_said: NotRequired[str]         # for the owner: why themoviedb.org gave nothing at the last try
     going: list[LibGoing]
 
 
@@ -1682,6 +1870,7 @@ class LibFile(TypedDict):
     done: bool
     place: str
     updated_at: str | None
+    sensitive: bool                # the file is marked sensitive
 
 
 class LibOne(LibCard):
@@ -1761,6 +1950,8 @@ class ComicBook(TypedDict):
 
 ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/pictures"): PictureState,
+    ("GET", "/api/pictures/chip"): ChipState,
+    ("GET", "/api/meaning"): PictureState,
     ("GET", "/api/pictures/search"): PictureHits,
     ("GET", "/api/upload-links"): list[UploadLink],
     ("GET", "/api/phone"): Phones,
@@ -1791,6 +1982,10 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/search"): SearchResult,
     ("GET", "/api/facets"): Facets,
     ("GET", "/api/browse"): BrowseResult,
+    ("POST", "/api/fs/upload"): Uploaded,
+    ("GET", "/api/trash"): TrashList,
+    ("POST", "/api/trash/restore"): PutBack,
+    ("POST", "/api/trash/delete"): DeletedForGood,
     ("GET", "/api/saved"): list[SavedSearch],
     ("GET", "/api/items/{item_id}"): Item,
     ("PATCH", "/api/items/{item_id}"): Item,
@@ -1823,9 +2018,17 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("PUT", "/api/prefs"): Prefs,
     ("DELETE", "/api/prefs"): Prefs,
     ("GET", "/api/accounts/{uid}/prefs"): Prefs,
+    ("GET", "/api/me"): Me,
+    ("PUT", "/api/me"): Me,
+    ("GET", "/api/me/sessions"): list[SignIn],
+    ("GET", "/api/accounts/{uid}/sessions"): list[SignIn],
+    ("GET", "/api/accounts"): list[Account],
+    ("POST", "/api/accounts"): Account,
+    ("PUT", "/api/accounts/{uid}"): Account,
     ("PUT", "/api/accounts/{uid}/prefs"): Prefs,
     ("GET", "/api/drives/{key}"): DriveDetail,
     ("POST", "/api/setup/test"): TestResult,
+    ("POST", "/api/notify/test"): TestResult,
     ("GET", "/api/analytics"): Analytics,
     ("GET", "/api/analytics/recycle"): RecyclePage,
     ("GET", "/api/recycle/list"): BinListing,
@@ -1846,6 +2049,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/changes"): Changes,
     ("POST", "/api/ask/plan"): AskPlan,
     ("POST", "/api/ask/apply"): AskApplied,
+    ("POST", "/api/ask/actions/{aid}/undo"): AskUndone,
     ("POST", "/api/addons/{xid}"): Addons,
     ("DELETE", "/api/addons/{xid}"): Addons,
 }

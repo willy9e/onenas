@@ -1,8 +1,9 @@
-// Settings → People & sharing: upload links (uploads.py) and sending from a phone (phone.py). And the
+// Settings → Sharing: upload links (uploads.py) and sending from a phone (phone.py). And the
 // dialog for a folder's upload link, in Browse.
 import type { Actions, Phones, UploadLink } from "./types";
 import { $, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, toast } from "./dom";
 import { pickFolder } from "./browse";
+import { runsIt } from "./router";
 
 let ups: UploadLink[] = [], ph: Phones | null = null;
 export const loadUploads = async () => { ups = await api<UploadLink[]>("/api/upload-links").catch(() => []); };
@@ -10,8 +11,8 @@ export const loadPhones = async () => { ph = await api<Phones>("/api/phone").cat
 
 export function uploadsHTML(): string {
   const live = ups.filter(x => x.live), old = ups.filter(x => !x.live);
-  const row = (x: UploadLink) => `<div class="it"><div class="tn">${icon("upload")}</div><div class="grow"><div class="name">${esc(x.title)}</div><div class="path">into <code>${esc(x.folder)}</code> · ${x.files ? `${x.files} file${x.files === 1 ? "" : "s"}, ${fmtBytes(x.bytes)}, last ${fmtDateTime(x.last_used)}` : "nothing sent yet"} · ${x.live ? "until" : "ended"} ${fmtDate(x.expires_at)}</div></div>
-    ${x.url ? `<button class="sm" data-act="copyText" data-v="${esc(x.url)}">Copy link</button><button class="sm" data-act="ulEnd" data-id="${x.id}">Turn off</button>` : ""}</div>`;
+  const row = (x: UploadLink) => `<div class="it"><div class="tn">${icon("upload")}</div><div class="grow"><div class="name">${esc(x.title)}</div><div class="path">into <code>${esc(x.folder)}</code> · ${x.files ? `${x.files} file${x.files === 1 ? "" : "s"}, ${fmtBytes(x.bytes)}, last ${fmtDateTime(x.last_used)}` : "nothing sent yet"} · ${x.live ? `until ${fmtDate(x.expires_at)}` : x.revoked_at ? `turned off ${fmtDate(x.revoked_at)}` : `ended ${fmtDate(x.expires_at)}`}</div>${x.stopped ? `<div class="err small">${esc(x.stopped)}</div>` : ""}</div>
+    ${x.url ? `<button class="sm" data-act="copyText" data-v="${esc(x.url)}">Copy link</button>` : ""}${x.live ? `<button class="sm" data-act="ulEnd" data-id="${x.id}">Turn off</button>` : ""}</div>`;
   return `<div id="ulbox"><p class="small muted">A link someone without an account can use to put files into one folder: a tenant's move-in photos, a contractor's invoices, papers for a lender. They can add files and nothing else, and can't see what's already there.</p>
     ${live.length ? `<div class="list">${live.map(row).join("")}</div>` : ""}<button class="primary sm" data-act="ulNew" style="margin-top:10px">New upload link</button>
     ${old.length ? `<details style="margin-top:10px"><summary class="small muted">${old.length} ended</summary><div class="list">${old.slice(0, 50).map(row).join("")}</div></details>` : ""}</div>`;
@@ -53,7 +54,7 @@ export function uploadDialog(folder: string) {
   document.body.appendChild(bg);
   $<HTMLFormElement>("form", bg).onsubmit = e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target as HTMLFormElement)) as Record<string, string>;
     guard(async () => { const r = await api<{ url: string }>("/api/upload-links", { method: "POST", body: { folder, title: d.title, note: d.note, days: Number(d.days), max_mb: Number(d.max_mb), ask_name: d.ask === "on" } });
-      $("#ulout", bg).innerHTML = `<div class="note small"><b>Send them this:</b><div class="row"><code class="grow ellip">${esc(r.url)}</code><button type="button" class="sm" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>${/\/\/(192\.168|10\.|172\.|localhost|127\.)|\.local[:/]|\.ts\.net/.test(r.url) ? `<div class="muted" style="margin-top:6px">This address only works on your home network or Tailscale. For someone outside, OneNAS needs a public address: set it in Settings → Connections → Alerts, “Address you open OneNAS at”.</div>` : ""}</div>`;
+      $("#ulout", bg).innerHTML = `<div class="note small"><b>Send them this:</b><div class="row"><code class="grow ellip">${esc(r.url)}</code><button type="button" class="sm" data-act="copyText" data-v="${esc(r.url)}">Copy</button></div>${/\/\/(192\.168|10\.|172\.|localhost|127\.)|\.local[:/]|\.ts\.net/.test(r.url) ? `<div class="muted" style="margin-top:6px">This address only works on your home network or Tailscale. For someone outside, OneNAS needs a public address: ${runsIt() ? "set it in Settings → Connections → Alerts, “Address you open OneNAS at”" : "the owner can set one"}.</div>` : ""}</div>`;
       $("#ulgo", bg).hidden = true; reUp(); }); };
 }
 
@@ -66,6 +67,8 @@ export const actions = {
       <div class="row" style="justify-content:flex-end"><button type="button" data-act="closeModal">Cancel</button><button class="primary">Next</button></div></form></div>`;
     document.body.appendChild(bg);
     $<HTMLFormElement>("form", bg).onsubmit = e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target as HTMLFormElement));
-      guard(async () => { const r = await api<{ key: string; url: string }>("/api/phone", { method: "POST", body: d }); $(".modal", bg).innerHTML = stepsHTML(r.url, r.key); rePh(); }); }; },
+      guard(async () => { const r = await api<{ key: string; url: string }>("/api/phone", { method: "POST", body: d });
+        // The key is shown only now. Back doesn't take it away (main.ts), and when it took the question away while the key was being made, it's brought back
+        bg.dataset.once = ""; $(".modal", bg).innerHTML = stepsHTML(r.url, r.key); document.body.appendChild(bg); rePh(); }); }; },
   phDel: el => guard(async () => { if (!confirm(`Turn off sending from ${el.dataset.n}? Its shortcut stops working.`)) return; await api(`/api/phone/${el.dataset.id}`, { method: "DELETE" }); rePh(); }),
 } satisfies Actions;

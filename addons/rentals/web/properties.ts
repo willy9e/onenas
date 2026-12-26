@@ -7,24 +7,28 @@ import { dlRow } from "@core/deadlines";
 import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
 import { homeCard } from "@core/home";
 import { money, thumbHTML } from "@core/items";
-import { go } from "@core/router";
+import { go, meRole } from "@core/router";
 import { ensureFolderList } from "@core/search";
-import { S, view } from "@core/state";
+import { onPage, S, sameAddress, view } from "@core/state";
+
+/** A property is the owner's to add and change; an editor keeps its units and leases */
+const owner = () => meRole() === "owner";
 
 /** This page's own state */
 const R: { prop?: Property; propId?: number; units?: UnitsState; unitYear?: number; unitSug: Unit[] } = { unitSug: [] };
 
 export async function viewProperties(params: Params, rest?: string) {
   if (rest) return viewProperty(Number(rest), params);
-  const list = await api<Property[]>("/api/properties");
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Properties</h2><button class="sm primary right" data-act="propNew">Add a property</button></div>
+  const here = onPage("properties"), list = await api<Property[]>("/api/properties");
+  if (!here()) return;
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Properties</h2>${owner() ? `<button class="sm primary right" data-act="propNew">Add a property</button>` : ""}</div>
     <p class="muted small">A rental, your home or a vacation place: its leases, rent, repairs, insurance and taxes in one page, totals by year, and a zip of a year's documents for your accountant. Files stay where they are.</p>
     <div id="propform"></div>
     ${list.length ? `<div class="propgrid">${list.map(p => `<a class="card propcard" href="#/properties/${p.id}"><div class="row">${icon("house")}<b class="grow">${esc(p.name)}</b></div>
         ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ""}
         <div class="propstats"><span><b>${(p.n ?? 0).toLocaleString()}</b> documents</span><span><b>${money(p.year_total)}</b> in ${p.year}</span>${p.next_date ? `<span>next date <b>${fmtDate(p.next_date + "T00:00:00")}</b></span>` : ""}</div></a>`).join("")}</div>`
-      : `<div class="empty">No properties yet. Add one and point it at the folder its documents are in, or a word they all mention, like the street address.</div>`}`;
-  if (params.add) actions.propNew();
+      : `<div class="empty">No properties yet.${owner() ? " Add one and point it at the folder its documents are in, or a word they all mention, like the street address." : ""}</div>`}`;
+  if (params.add && owner()) actions.propNew();
 }
 
 export function propFormHTML(p: Partial<Property> = {}) {
@@ -43,31 +47,32 @@ document.addEventListener("submit", e => {
   e.preventDefault();
   const body = Object.fromEntries(new FormData(f)), id = f.dataset.id;
   guard(async () => {
-    const p = await api<Property>(id ? `/api/properties/${id}` : "/api/properties", { method: id ? "PUT" : "POST", body });
-    toast(id ? "Saved" : "Property added"); go("properties", {}, String(p.id));
+    const here = sameAddress(), p = await api<Property>(id ? `/api/properties/${id}` : "/api/properties", { method: id ? "PUT" : "POST", body });
+    toast(id ? "Saved" : "Property added"); if (here()) go("properties", {}, String(p.id));
   });
 });
 
 export async function viewProperty(id: number, params: Params) {
-  const year = params.year ? Number(params.year) : null;
+  const here = onPage("properties"), year = params.year ? Number(params.year) : null;
   const d = await api<PropertyDetail>(`/api/properties/${id}${year ? `?year=${year}` : ""}`), p = d.property;
   d.buckets.forEach(b => b.items.forEach(r => S.byId.set(r.id, r)));
   const yrs = d.years, cur = d.year || (yrs[0] && yrs[0].year);
   const keys = [...new Set(yrs.flatMap(y => Object.keys(y.by)))];
   const rep = cur ? await api<PropertyReport>(`/api/properties/${id}/report?year=${cur}`).catch(() => null) : null;
   const bankCard = await bankCardHTML(id, cur || new Date().getFullYear());
+  if (!here()) return;
   R.propId = id; R.unitYear = cur || new Date().getFullYear();
   setTimeout(() => unitsLoad(), 0);
   view().innerHTML = `<div class="toolbar"><a href="#/properties" class="small">‹ Properties</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(p.name)}</h2>${p.address ? `<span class="muted">${esc(p.address)}</span>` : ""}
-      <span class="right row"><button class="sm" data-act="propEdit">Edit</button>
+      <span class="right row">${owner() ? `<button class="sm" data-act="propEdit">Edit</button>` : ""}
       ${cur ? `<a class="btn sm primary" href="/api/properties/${id}/export?year=${cur}" download>Export ${cur} for taxes</a>` : ""}</span></div>
     <div id="propform"></div>
     <p class="muted small">${d.total.toLocaleString()} documents, from ${[...(p.folders || []).map(f => `<code>${esc(f)}</code>`), ...(p.keywords || []).map(k => `"${esc(k)}"`)].join(", ")}. The export is a zip with a folder for each kind and a summary.csv of dates and amounts.</p>
     ${yrs.length ? `<div class="card proptot"><h3 style="margin-top:0">Amounts found on documents, by year</h3><div class="tablewrap"><table class="small"><tr><th>Year</th>${keys.map(k => `<th class="num">${esc(d.labels[k])}</th>`).join("")}<th class="num">All</th><th></th></tr>
       ${yrs.map(y => `<tr class="${y.year === d.year ? "on" : ""}"><td><a href="#/properties/${id}?year=${y.year}">${y.year}</a></td>${keys.map(k => `<td class="num">${y.by[k] ? money(y.by[k]) : ""}</td>`).join("")}<td class="num"><b>${money(y.total)}</b></td><td class="muted">${y.n} doc${y.n === 1 ? "" : "s"}</td></tr>`).join("")}</table></div>
       <div class="small muted" style="margin-top:6px">These add up every amount the AI read off a document, income and spending alike, so check them before you rely on them.</div></div>` : ""}
-    <div id="unitbox"></div>
+    <div id="unitbox"></div><div id="unitfound"></div>
     ${rep ? repHTML(rep, id) : ""}
     ${bankCard}
     ${d.upcoming.length ? `<h3>Coming up</h3><div class="list">${d.upcoming.map(dlRow).join("")}</div>` : ""}
@@ -77,13 +82,15 @@ export async function viewProperty(id: number, params: Params) {
         <div class="list">${b.items.map(r => `<div class="it" data-act="open" data-id="${r.id}"><div class="tn">${thumbHTML(r)}</div><div class="grow"><div class="name">${esc(r.title || r.name)}</div>
           <div class="path">${[r.doc_date && fmtDate(r.doc_date + "T00:00:00"), r.correspondent, r.doc_type, r.amount != null && money(r.amount)].filter(Boolean).map(esc).join(" · ")}</div></div></div>`).join("")}
         ${b.n > b.items.length ? `<div class="muted small">…and ${b.n - b.items.length} more</div>` : ""}</div></details>`).join("")
-      : `<div class="empty">No documents found yet. Check the folders and words in Edit.</div>`}`;
+      : `<div class="empty">No documents found yet.${owner() ? " Check the folders and words in Edit." : ""}</div>`}`;
   R.prop = p;
 }
 
 export async function unitsLoad() {
   const box = $("#unitbox"); if (!box) return;
-  const d = await api<UnitsState>(`/api/properties/${R.propId}/units?year=${R.unitYear}`); R.units = d;
+  const d = await api<UnitsState>(`/api/properties/${R.propId}/units?year=${R.unitYear}`);
+  if (!box.isConnected) return;               // another page by now: R.units stays those of the page on the screen
+  R.units = d;
   const M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], roll = d.rent_roll;
   const row = (label: string, arr: number[]) => `<tr><td>${esc(label)}</td>${arr.map(v => `<td class="num ${v ? "" : "muted"}">${v ? money(v).replace(".00", "") : "–"}</td>`).join("")}<td class="num"><b>${money(arr.reduce((a: number, b) => a + b, 0)).replace(".00", "")}</b></td></tr>`;
   box.innerHTML = `<div class="card proprep"><div class="row"><h3 style="margin:0" class="grow">Units and leases</h3>
@@ -135,13 +142,22 @@ export const actions = {
   unitSave: el => guard(async () => {
     const body = { name: $<HTMLInputElement>("#unName").value, tenant: $<HTMLInputElement>("#unTenant").value, rent: $<HTMLInputElement>("#unRent").value, deposit: $<HTMLInputElement>("#unDep").value,
       lease_start: $<HTMLInputElement>("#unStart").value || null, lease_end: $<HTMLInputElement>("#unEnd").value || null, notes: $<HTMLInputElement>("#unNotes").value, ...(el.dataset.lease ? { lease_item_id: Number(el.dataset.lease) } : {}) };
+    const here = sameAddress();
     if (el.dataset.id) await api(`/api/units/${el.dataset.id}`, { method: "PUT", body }); else await api(`/api/properties/${R.propId}/units`, { method: "POST", body });
-    toast("Saved"); unitsLoad(); }),
-  unitDelete: el => guard(async () => { if (!confirm("Delete this unit? The lease and rent documents stay where they are.")) return; await api(`/api/units/${el.dataset.id}`, { method: "DELETE" }); unitsLoad(); }),
-  unitFind: el => guard(async () => { el.disabled = true; el.textContent = "Reading leases…";
-    try { const r = await api<{ suggestions: Unit[]; used_ai: boolean; leases_found: number }>(`/api/properties/${R.propId}/units/find`, { method: "POST" }); R.unitSug = r.suggestions;
-      $("#unitform").innerHTML = r.suggestions.length ? `<div class="card" style="padding:12px;margin-top:10px"><b class="small">Found ${r.suggestions.length} lease${r.suggestions.length === 1 ? "" : "s"}${r.used_ai ? "" : " (set up the AI to read tenants and rent off them too)"}</b>
-        <div class="list">${r.suggestions.map((x, i) => `<div class="it"><div class="grow"><div class="name">${esc(x.name)}${x.tenant ? ` · ${esc(x.tenant)}` : ""}</div><div class="path">${esc(x.document)}${x.lease_end ? ` · ends ${x.lease_end}` : ""}${x.rent ? ` · ${money(x.rent)}` : ""}</div></div>
+    toast("Saved");
+    if (el.dataset.lease) {                    // that one's in now, and with the last of them the card they were listed on goes
+      $maybe(`#unitfound [data-lease="${el.dataset.lease}"]`)?.remove(); if (!$maybe("#unitfound .it")) $maybe("#unitfound")?.replaceChildren();
+    }
+    if (here()) unitsLoad(); }),
+  unitDelete: el => guard(async () => { if (!confirm("Delete this unit? The lease and rent documents stay where they are.")) return; const here = sameAddress(); await api(`/api/units/${el.dataset.id}`, { method: "DELETE" }); if (here()) unitsLoad(); }),
+  unitFind: el => guard(async () => { const pid = R.propId; el.disabled = true; el.textContent = "Reading leases…";
+    try { const r = await api<{ suggestions: Unit[]; used_ai: boolean; leases_found: number }>(`/api/properties/${pid}/units/find`, { method: "POST" });
+      // listed only on the page of the property they were found for: a unit made from one goes to the property that's open. And in a
+      // place of its own: in the form's, the answer (with the AI it can take minutes) took away what was being typed there
+      const box = R.propId === pid ? $maybe("#unitfound") : null; if (!box) return;
+      R.unitSug = r.suggestions;
+      box.innerHTML = r.suggestions.length ? `<div class="card" style="padding:12px;margin-top:10px"><b class="small">Found ${r.suggestions.length} lease${r.suggestions.length === 1 ? "" : "s"}${r.used_ai ? "" : " (set up the AI to read tenants and rent off them too)"}</b>
+        <div class="list">${r.suggestions.map((x, i) => `<div class="it" data-lease="${x.lease_item_id ?? ""}"><div class="grow"><div class="name">${esc(x.name)}${x.tenant ? ` · ${esc(x.tenant)}` : ""}</div><div class="path">${esc(x.document)}${x.lease_end ? ` · ends ${x.lease_end}` : ""}${x.rent ? ` · ${money(x.rent)}` : ""}</div></div>
         <button class="sm" data-act="unitUse" data-i="${i}">Check and add</button></div>`).join("")}</div></div>` : `<div class="small muted" style="margin-top:8px">No new leases found in this property's folders.</div>`;
     } finally { el.disabled = false; el.textContent = "Find leases"; } }),
   unitUse: el => unitForm({ ...R.unitSug[Number(el.dataset.i)], id: undefined }, true),
@@ -150,7 +166,9 @@ export const actions = {
   propCancel: () => { $("#propform").innerHTML = ""; },
   propDel: el => guard(async () => {
     if (!confirm("Delete this property? Its documents stay exactly where they are.")) return;
-    await api(`/api/properties/${el.dataset.id}`, { method: "DELETE" }); toast("Deleted"); go("properties");
+    const here = sameAddress(); await api(`/api/properties/${el.dataset.id}`, { method: "DELETE" }); toast("Deleted");
+    // back at the list before the NAS has answered: only its card goes there, and what's being typed stays
+    if (here()) go("properties"); else $maybe(`.propgrid [href="#/properties/${el.dataset.id}"]`)?.remove();
   }),
 } satisfies Actions;
 

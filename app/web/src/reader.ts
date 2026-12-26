@@ -2,6 +2,7 @@
 // (a page at a time). Where you are is saved to your account (library.py).
 import type { ComicBook, EpubBook, PdfInfo } from "./types";
 import { $, api, esc, icon, ls } from "./dom";
+import { sameAddress } from "./state";
 
 export const readable = (ext: string | null | undefined) => [".epub", ".cbz", ".pdf"].includes(ext ?? "");
 
@@ -11,6 +12,7 @@ let R: { id: number; close: () => void; poll: number } | null = null;
 const save = (id: number, position: number, place: string) => fetch(`/api/library/progress/${id}`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position, place }) }).catch(() => {});
 
 function shell(title: string, tools: string, body: string) {
+  closeReader();          // Read pressed twice: both waited for the book, and a second one over the first had no page and dead buttons
   const b = document.createElement("div"); b.id = "rd"; b.className = "rd"; b.setAttribute("role", "dialog"); b.setAttribute("aria-label", title);
   b.innerHTML = `<header><button class="iconbtn" id="rdx" aria-label="Close">${icon("back")}</button><b class="grow ellip">${esc(title)}</b>${tools}</header>${body}
     <footer><button class="iconbtn" id="rdp" aria-label="Back">${icon("prev")}</button><span id="rdw" class="small muted grow"></span><button class="iconbtn" id="rdn" aria-label="Next">${icon("next")}</button></footer>`;
@@ -25,11 +27,13 @@ function keys(e: KeyboardEvent) {
 export async function openReader(id: number, ext: string, title: string, place: string, done: () => void) {
   if (R) closeReader();
   if (ext === ".epub") await epub(id, title, place, done); else await pages(id, ext, title, place, done);
+  if (!R) return;                                                 // the page was left while the book was being read in
   $("#rdx").onclick = closeReader; document.addEventListener("keydown", keys, true);
 }
 
 async function epub(id: number, title: string, place: string, done: () => void) {
-  const b = await api<EpubBook>(`/api/library/epub/${id}`);
+  const here = sameAddress("over"), b = await api<EpubBook>(`/api/library/epub/${id}`);
+  if (!here()) return;
   if (!b.chapters.length) throw new Error("There's nothing to read in that book");
   const all = b.sizes.reduce((a, x) => a + x, 0) || 1;
   let ch = Math.min(b.chapters.length - 1, Number(place.split(":")[0]) || 0), at = Number(place.split(":")[1]) || 0, last = "";
@@ -66,7 +70,9 @@ async function epub(id: number, title: string, place: string, done: () => void) 
 }
 
 async function pages(id: number, ext: string, title: string, place: string, done: () => void) {
-  const pdf = ext === ".pdf", n = pdf ? (await api<PdfInfo>(`/api/pdf/${id}`)).pages.length : (await api<ComicBook>(`/api/library/comic/${id}`)).pages;
+  // a PDF's `total`, not its `pages`: those are the first 3,000 only, and every page can be read
+  const here = sameAddress("over"), pdf = ext === ".pdf", n = pdf ? (await api<PdfInfo>(`/api/pdf/${id}`)).total : (await api<ComicBook>(`/api/library/comic/${id}`)).pages;
+  if (!here()) return;
   if (!n) throw new Error("There are no pages in that book");
   let i = Math.min(n - 1, Number(place) || 0), rtl = !pdf && ls("rdrtl") === "1", wide = ls("rdwide") === "1";
   const src = (k: number) => pdf ? `/api/pdf/${id}/page/${k}?w=${Math.min(2000, Math.round(Math.min(innerWidth, 1200) * Math.max(1, devicePixelRatio)))}` : `/api/library/comic/${id}/${k}`;

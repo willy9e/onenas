@@ -153,7 +153,7 @@ def test_accounts_have_their_own_limits(cl):
     assert s.post("/api/login", json={"name": "Sam", "password": "Another-Strong-Pass-88"}).status_code == 200
     for u in ("/api/automations", "/api/move", "/api/tasks"):
         assert s.get(u).status_code == 403, u
-    assert s.post("/api/upload-links", json={"folder": "R20"}).status_code == 403 and s.post("/api/pdf/save", json={}).status_code == 403
+    assert s.post("/api/upload-links", json={"folder": "R20"}).status_code == 403 and s.post("/api/fs/folder", json={"path": "R20", "name": "x"}).status_code == 403
     assert s.post("/api/changes/hold", json={"on": False}).status_code == 403 and s.post("/api/pictures/setup").status_code == 403
     assert s.get("/api/library").status_code == 200 and s.get("/api/phone").json()["folder"] == "Users/Sam"
     assert s.post("/api/phone", json={"name": "p", "folder": "R20"}).status_code == 403
@@ -382,7 +382,7 @@ def test_pdf_with_a_password_says_so(cl):
 
 
 # ---------------------------------------------------------------- moving to a new NAS
-PG = next((p for p in ("/usr/lib/postgresql/17/bin", "/usr/lib/postgresql/16/bin", "/usr/bin") if os.path.exists(p + "/pg_dump")), None)
+PG = next((p for p in ("/usr/lib/postgresql/17/bin", "/usr/lib/postgresql/16/bin", "/usr/bin", os.path.dirname(shutil.which("pg_dump") or "")) if p and os.path.exists(p + "/pg_dump")), None)
 
 
 def _pg_env(tmp_path, db):

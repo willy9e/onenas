@@ -1,6 +1,6 @@
 // The Rentals add-on in the browser: Properties and Bank pages, the Home card, and the Coming up links
 import { register } from "@core/addons";
-import { go } from "@core/router";
+import { go, meRole } from "@core/router";
 import { actions as bankActions, viewBank } from "./bank";
 import { actions as propActions, propertiesHome, viewProperties } from "./properties";
 
@@ -12,5 +12,5 @@ register({
   actions: { ...propActions, ...bankActions },
   change: { propYear: el => go("properties", el.value ? { year: el.value } : {}, el.dataset.id ?? "") },
   home: propertiesHome,
-  palette: [["Add a property", "house", () => go("properties", { add: 1 })]],
+  palette: [["Add a property", "house", () => go("properties", { add: 1 }), () => meRole() === "owner"]],
 });

@@ -24,7 +24,7 @@ VOLUME = os.environ.get("VOLUME_MOUNT", "/volume")          # the whole volume, 
 VOLUME_HOST = os.environ.get("VOLUME_ROOT", "/volume1")      # the same path on the NAS itself
 SKIP = {"proc", "sys", "dev"}                                # never walk these
 SNAPSHOT_DIRS = {".snapshots", "@snapshots", "#snapshot", "@sharesnap", ".snapshot", "@snapshot"}
-RECYCLE = {"#recycle", "@recycle", ".recycle", "$RECYCLE.BIN", ".Trash", ".Trashes"}
+RECYCLE = {"#recycle", "@recycle", "@Recycle", ".recycle", ".Recycle.Bin", "$RECYCLE.BIN", ".Trash", ".Trashes"}
 THUMB_CACHE = {"@eaDir", ".@__thumb", "@Recently-Snapshot"}
 MAX_SECONDS = 45 * 60
 BIN_FILES = 15                                               # largest and oldest files kept for each recycle folder
@@ -154,6 +154,7 @@ class Walk:
         self.seen = set()
         self.started = time.time()
         self.truncated = False
+        self.home = None            # where OneNAS's own folder is, relative to root, once the walk has come to it
 
     def _size(self, st):
         if st.st_nlink > 1:
@@ -241,6 +242,8 @@ class Walk:
             if e.name in SKIP and depth == 0 or e.name in SNAPSHOT_DIRS:
                 continue
             here_home = in_home or (self.home_id and (st.st_dev, st.st_ino) == self.home_id)
+            if here_home and not in_home:
+                self.home = r
             if e.name in RECYCLE:
                 kept = BinFiles(e.path)
                 size, n, _ = self.tree(e.path, kept.add)
@@ -316,6 +319,8 @@ def scan_volume(conn):
     appdata = os.environ.get("APPDATA", "")
     appdata_rel = appdata[len(VOLUME_HOST):].strip("/") if appdata.startswith(VOLUME_HOST) else ""
     w = Walk(root, home_id, appdata_rel)
+    if root == config.DATA_ROOT:
+        w.home = ""
     db.set_state(conn, "analytics_running", "1")
     t0 = time.time()
     try:
@@ -324,6 +329,10 @@ def scan_volume(conn):
         db.set_state(conn, "analytics_running", "0")
     disk = disk_usage(root)
     folders = sorted(([k, v[0], v[1]] for k, v in w.folders.items()), key=lambda x: -x[1])[:60]
+    tops: dict[str, list[int]] = {}
+    for k, v in w.folders.items():
+        top = tops.setdefault(k.split("/")[0], [0, 0])
+        top[0] += v[0]; top[1] += v[1]
     result = {
         "at": datetime.now(timezone.utc).isoformat(), "seconds": round(time.time() - t0),
         "whole_volume": root == VOLUME, "truncated": w.truncated, "disk": disk,
@@ -331,6 +340,10 @@ def scan_volume(conn):
         "folders": [{"path": p, "bytes": b, "files": n} for p, b, n in folders],
         "backups": sorted(w.backups, key=lambda b: -b["bytes"]),
         "recycle": w.recycle, "thumb_cache": w.thumbs, "files": w.files,
+        # For may_name, and not part of what's answered: where on the volume OneNAS's own folder was found (None when
+        # the walk didn't come to it), and what the paths of the backups begin with. For leave_locked, what each folder
+        # at the top holds: one that's locked is a single line, also for what was too small for the list
+        "home": w.home, "host": VOLUME_HOST.rstrip("/"), "tops": tops,
     }
     db.set_state(conn, "analytics_volume", json.dumps(result))
     # Apart from the rest: file names, for the owner only
@@ -356,6 +369,93 @@ def index_stats(conn):
     return memo.get(conn, ("index-stats", only, tuple(map(str, sp))) if only else "index-stats", lambda: _index_stats(conn, only, sp), stale=120)
 
 
+def largest(conn):
+    """The 25 biggest files the account asking may see. Not part of index_stats, which is kept: this list
+    names files, so it leaves out sensitive photos too, for an account that hides them, from the moment it
+    does. A short walk down items_size_desc_idx."""
+    from . import sensitive
+    sc, sp = accounts.scope_sql()
+    return conn.execute(f"SELECT id, path, name, kind, size FROM items WHERE true{sc}{sensitive.sql()} "
+                        "ORDER BY size DESC NULLS LAST LIMIT 25", sp).fetchall()
+
+
+def duplicates(conn):
+    """How many extra copies of identical files there are and what they take, as Duplicates counts them for the
+    account asking. Not part of index_stats either: which copies count is each account's own. Not the ones in the
+    folders it said never count, in another account's home folder, or of the pictures it hides."""
+    from .routes.duplicates import counted
+    return counted(conn)
+
+
+def may_name(path: str, vol: dict[str, Any]) -> bool:
+    """Whether the account asking may be told of a folder the volume walk `vol` came across: not of one in
+    another account's home folder. The walk names folders from the volume's top, and OneNAS's own folder
+    lies somewhere else under it on every NAS. Where the walk says where (`home`), what's in there is whose
+    it is in OneNAS, and a folder that's merely called Users somewhere else on the volume is nobody's home:
+    a share of that name, a disk that was copied there. Unless the very same lies in OneNAS's own: on pooled
+    drives each drive is on the volume beside the pool, and a home folder shows a second time. Where the walk
+    doesn't say (one from before it did, one that stopped early), the home folders are looked for all along
+    the path, as if every Users were OneNAS's."""
+    from . import scanner
+    at, home, host, known = path.strip("/"), vol.get("home"), vol.get("host"), False
+    if isinstance(home, str) and isinstance(host, str):
+        known, rel = True, (path[len(host):] if path.startswith(host + "/") else path).strip("/")       # a backup's path begins with the NAS's
+        if not home or rel == home or rel.startswith(home + "/"):
+            at = rel[len(home):].strip("/")
+            aside, _, was = at.partition("/")
+            if aside in scanner.ALWAYS_SKIP:        # the Trash, the originals of scans: things lie there by the path they had, and are still whose they were
+                at = was
+            if not accounts.in_scope(at):
+                return False
+    # Looked for however it's written: some disks take users for Users, and accounts.in_scope asks the disk
+    homes, parts = accounts._alike(config.HOMES_FOLDER).split("/"), at.split("/")
+    ours = ["/".join(parts[i:]) for i in range(len(parts)) if accounts._alike("/".join(parts[i:i + len(homes)])).split("/") == homes]
+    if known:
+        ours = [p for p in ours if any(os.path.lexists(os.path.join(config.DATA_ROOT, a, p)) for a in ("", *scanner.ALWAYS_SKIP))]
+    return all(accounts.in_scope(p) for p in ours)
+
+
+def _locked_at(path: str, vol: dict[str, Any], shut: list[str]) -> tuple[str, bool] | None:
+    """The one of these locked folders that something the volume walk `vol` came across is in: by the walk's path, and whether
+    it's that folder itself. None when it's in none. Looked for as may_name looks for the home folders: where OneNAS's own
+    folder is, and where the very same lies a second time. All along the path when the walk doesn't say where that is."""
+    from . import scanner
+    home, host = vol.get("home"), vol.get("host")
+    parts = (path[len(host):] if isinstance(host, str) and path.startswith(host + "/") else path).strip("/").split("/")
+    own = home.split("/") if home else []
+    for i in range(len(parts)):
+        here = "/".join(parts[i:])
+        f = next((f for f in shut if accounts._in(here, [f])), None)
+        if f and (not isinstance(home, str) or parts[:i] == own
+                  or any(os.path.lexists(os.path.join(config.DATA_ROOT, a, here)) for a in ("", *scanner.ALWAYS_SKIP))):
+            at = parts[:i + f.count("/") + 1]
+            return "/".join(at), at == parts
+    return None
+
+
+def leave_locked(vol: dict[str, Any], shut: list[str]) -> None:
+    """What's in a locked folder isn't named in the lists of the volume walk, as long as that folder is closed to the one who
+    asks (`shut`). The owner sees in Browse that it's there, and has it as one line with all that it holds. To the others
+    a locked folder isn't there."""
+    owner, tops, rows = accounts.is_owner(), vol.get("tops") or {}, {}
+    for r in vol["folders"]:
+        if not (at := _locked_at(r["path"], vol, shut)):
+            rows[r["path"]] = r
+        elif owner:
+            size, n = tops.get(at[0]) or [r[k] + rows.get(at[0], {}).get(k, 0) for k in ("bytes", "files")]
+            rows[at[0]] = {"path": at[0], "bytes": size, "files": n}
+    vol["folders"] = sorted(rows.values(), key=lambda r: -r["bytes"])
+    vol["backups"] = [b for b in vol["backups"] if not (at := _locked_at(b["path"], vol, shut)) or owner and at[1]]
+
+
+def told_backups(conn, vol: dict[str, Any]) -> list[dict[str, Any]]:
+    """The backups that the volume walk `vol` found, for an alert or Home Assistant: nobody gives a password there. One in a
+    locked folder still counts, but goes without its name."""
+    from . import locked
+    shut = locked.folders(conn)
+    return [{**b, "name": "one in a locked folder"} if shut and _locked_at(b["path"], vol, shut) else b for b in vol.get("backups", [])]
+
+
 def _index_stats(conn, only="", sp=()):
     q = lambda sql: conn.execute(only + sql, tuple(sp)).fetchall()
     one = lambda sql: conn.execute(only + sql, tuple(sp)).fetchone()
@@ -373,7 +473,6 @@ def _index_stats(conn, only="", sp=()):
                         "GROUP BY 1 ORDER BY 3 DESC LIMIT 15"),
         "years": q(f"SELECT extract(year FROM mtime)::int AS year, count(*) AS files, coalesce(sum(size),0) AS bytes "
                    f"FROM items WHERE {nas} AND mtime IS NOT NULL GROUP BY 1 ORDER BY 1"),
-        "largest": q(f"SELECT id, path, name, kind, size FROM items WHERE {nas} ORDER BY size DESC NULLS LAST LIMIT 25"),
         "categories": q(f"SELECT coalesce(category,'(untagged)') AS category, count(*) AS files, coalesce(sum(size),0) AS bytes "
                         f"FROM items WHERE {nas} GROUP BY 1 ORDER BY 3 DESC LIMIT 12"),
         "cameras": q(f"SELECT trim(both from coalesce(meta->>'Make','') || ' ' || (meta->>'Model')) AS camera, "
@@ -381,10 +480,7 @@ def _index_stats(conn, only="", sp=()):
                      f"count(*) FILTER (WHERE ext IN ({','.join(repr(e) for e in sorted(config.RAW_EXT))})) AS raw "
                      f"FROM items WHERE {nas} AND kind='image' AND meta->>'Model' IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 10"),
     }
-    from .routes.duplicates import dupe_hashes
-    dh = dupe_hashes(conn, only, list(sp)) if only else memo.get(conn, "dupe-hashes", lambda: dupe_hashes(conn))
-    dup = {"bytes": sum(sz * (n - 1) for _, n, sz in dh), "files": sum(n - 1 for _, n, _ in dh)}
-    # three totals in one pass over the table
+    # three totals in one pass over the table (the fourth, the duplicates, is each account's own: duplicates, above)
     inst_in = ",".join(repr(e) for e in INSTALLER_EXT)
     t = one(f"""SELECT count(*) FILTER (WHERE mtime < now() - interval '5 years') AS old_f,
                        coalesce(sum(size) FILTER (WHERE mtime < now() - interval '5 years'), 0) AS old_b,
@@ -396,7 +492,7 @@ def _index_stats(conn, only="", sp=()):
     old = {"files": t["old_f"], "bytes": t["old_b"]}
     inst = {"files": t["inst_f"], "bytes": t["inst_b"]}
     vids = {"files": t["vid_f"], "bytes": t["vid_b"]}
-    out["cleanup"] = {"duplicates": dup, "old": old, "installers": inst, "big_videos": vids}
+    out["cleanup"] = {"old": old, "installers": inst, "big_videos": vids}
     out["history"] = q("SELECT day, used, total FROM storage_history ORDER BY day DESC LIMIT 365")[::-1]
     return out
 

@@ -3,17 +3,21 @@ corners if it guessed wrong, add more pages, and it saves one PDF into the inbox
 inbox makes it searchable and suggests where it belongs, like anything else dropped in.
 
 Pages wait in the cache folder (not on the NAS) until saved, and are cleared after a day."""
+import contextlib
 import io
 import os
+import posixpath
 import re
 import secrets
+import tempfile
 import time
+import unicodedata
 from datetime import datetime
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from . import accounts, activity, config, db, organize
+from . import accounts, activity, config, db, files, organize, prefs
 
 router = APIRouter()
 MAX_UPLOAD = 30 * 1024 * 1024
@@ -112,14 +116,19 @@ def clean(img):
 @router.post("/api/capture/page")
 async def add_page(request: Request):
     """The photo as the request body (image/jpeg, png or heic). Returns where the paper is."""
-    import cv2
-    import numpy as np
-    from PIL import Image, ImageOps
+    from starlette.concurrency import run_in_threadpool as pool
     body = await request.body()
     if not body:
         raise HTTPException(400, "No photo came through")
     if len(body) > MAX_UPLOAD:
         raise HTTPException(413, "That photo is too big (30 MB at most)")
+    return await pool(_keep_page, body)     # on a thread: it takes a NAS a second or two, and everybody else would wait along
+
+
+def _keep_page(body):
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageOps
     try:
         try:
             import pillow_heif
@@ -135,8 +144,8 @@ async def add_page(request: Request):
         raise HTTPException(400, "That isn't a photo OneNAS can read")
     im.thumbnail((MAX_SIDE, MAX_SIDE))
     pid = secrets.token_urlsafe(16)
-    out = os.path.join(_dir(), pid + ".jpg")
-    im.save(out, "JPEG", quality=90)
+    with files._disk():
+        im.save(os.path.join(_dir(), pid + ".jpg"), "JPEG", quality=90)
     img = cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
     corners, found = find_page(img)
     return {"id": pid, "width": im.width, "height": im.height, "corners": corners, "found": found}
@@ -147,9 +156,36 @@ def page_image(pid: str):
     return FileResponse(_path(pid), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
+# A file's name can have 255 bytes, and a scan's gets " (999)" and ".pdf" after it
+NAME_BYTES = 240
+FLAG_LETTERS = "".join(map(chr, range(0x1F1E6, 0x1F200)))     # a flag is two of these
+
+
+def _joined(ch):
+    """Whether a character belongs to the one before it: an accent or another mark, the selector after
+    an emoji, a skin tone, the joiner between the people of a family, a tag (the flag of Wales ends in those)."""
+    return (unicodedata.category(ch) in ("Mn", "Mc", "Me") or ch == "\u200d"
+            or "\U0001f3fb" <= ch <= "\U0001f3ff" or "\U000e0020" <= ch <= "\U000e007f")
+
+
 def _name(raw):
-    n = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(raw or "")).strip(" .")[:120]
-    return n or "Scan " + datetime.now().strftime("%Y-%m-%d %H.%M")
+    """What a scan is called: at most 120 letters, as ever, and no more bytes than the disk takes for a
+    name (in most scripts a letter is two or three bytes, so 120 of them are too many). It's never cut
+    inside a letter with its accents, or inside an emoji made of several."""
+    whole = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(raw or "")).strip(" .")
+    whole = whole.encode("utf-8", "ignore").decode("utf-8")        # half of a pair of surrogates can't be written, in a name either
+    n = whole[:120].encode("utf-8")[:NAME_BYTES].decode("utf-8", "ignore")
+    cut = whole[len(n):len(n) + 1]                                  # the first character that didn't fit, if one didn't
+    if cut and (_joined(cut) or n.endswith("\u200d")):
+        while n:                                                    # the last letter or emoji goes whole: with its marks,
+            while n and _joined(n[-1]):                             # and with what it's joined to
+                n = n[:-1]
+            n = n[:-1]
+            if not n.endswith("\u200d"):
+                break
+    elif cut and cut in FLAG_LETTERS and (len(n) - len(n.rstrip(FLAG_LETTERS))) % 2:
+        n = n[:-1]                                                  # half a flag
+    return n.strip(" .") or "Scan " + datetime.now().strftime("%Y-%m-%d %H.%M")
 
 
 @router.post("/api/capture/save")
@@ -182,27 +218,43 @@ def save(request: Request, body: dict = Body(...)):
         else:
             done.append(Image.fromarray(clean(flat)).convert("L"))
     # Scan's options: a folder of its own, or the inbox (where scans get filed like anything else)
-    asked = organize.safe_rel(str(body.get("folder") or "").strip("/"))
+    said = str(body.get("folder") or "")
+    asked = organize.picked(said)
+    if (why := organize.missing(said)) and said == prefs.mine("scan.folder"):         # tidied already, when it was saved
+        raise HTTPException(409, why)
     if asked:
-        accounts.check_path(asked + "/x")
-        folder = asked
+        folder, _ = files._abs(asked)               # not the Trash, nor where a link leads out of the NAS
+        accounts.check_path(posixpath.join(folder, "x"))
     elif body.get("review") is False and config.INBOX_FOLDER:
         folder = "Scans"
     else:
         folder = organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else "Scans"
     if not folder:
         folder = "Scans"
-    dest_dir = os.path.join(config.DATA_ROOT, folder)
-    os.makedirs(dest_dir, exist_ok=True)
+    if not asked and not accounts.may("add", posixpath.join(folder, "x")):
+        folder = accounts.home_of() or folder           # an account that adds no files elsewhere keeps its scans in its own folder
+    accounts.need("add", posixpath.join(folder, "x"))
     name = _name(body.get("name"))
-    dest, n = os.path.join(dest_dir, name + ".pdf"), 2
-    while os.path.exists(dest):
-        dest, n = os.path.join(dest_dir, f"{name} ({n}).pdf"), n + 1
+    # A scan goes only where an upload could: not into a locked folder or an app's library. That holds
+    # for the inbox and Scans as much as for a folder the request names
+    with db.connect() as c:
+        files._comes_into(c, folder)
+    dest_dir = os.path.join(config.DATA_ROOT, folder)
     # Letter-ish resolution: a page about 8.5 inches wide
     dpi = max(150, min(400, int(done[0].width / 8.5)))
-    tmp = dest + ".part"
-    done[0].save(tmp, "PDF", save_all=True, append_images=done[1:], resolution=dpi)
-    os.replace(tmp, dest)
+    with files._disk():
+        organize.make_dirs(dest_dir)                # a folder that isn't there yet is made, at the top too
+        # Made under a name of its own: two scans saved at once are often called the same, after the minute it is
+        fd, tmp = tempfile.mkstemp(dir=dest_dir, prefix=".onenas-upload-")
+        try:
+            with os.fdopen(fd, "w+b") as out:
+                done[0].save(out, "PDF", save_all=True, append_images=done[1:], resolution=dpi)
+            organize.match_owner(tmp, dest_dir)
+            dest = organize.place(tmp, os.path.join(dest_dir, name + ".pdf"))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
     for p in pages:
         try:
             os.unlink(_path(p.get("id")))

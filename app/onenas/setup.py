@@ -1,6 +1,7 @@
 """Settings, setup wizard helpers and the optional login."""
 import json
 import logging
+import os
 import time
 
 import requests
@@ -66,8 +67,9 @@ def auth_state(request: Request):
     with db.connect() as c:
         many = accounts.has_accounts(c)
         pk = passkeys.any_for(c)
+        named = bool(accounts.owner_profile(c)["login"])
     return {"needs_password": not auth.has_password(), "signed_in": is_authed(request),
-            "min_length": auth.MIN_LEN, "accounts": many, "passkeys": pk and passkeys.usable(request)}
+            "min_length": auth.MIN_LEN, "accounts": many, "named": named, "passkeys": pk and passkeys.usable(request)}
 
 
 @router.post("/api/setup/password")
@@ -80,12 +82,18 @@ def create_password(request: Request, response: Response, body: dict = Body(...)
         auth.check_strength(pw)
     except auth.PasswordError as e:
         raise HTTPException(400, str(e))
+    from . import accounts
+    # An app from before the owner had a name sends the password alone: it's asked for at the next sign-in (needs_profile)
+    who = accounts.clean_profile(body, {"email": ""} | {k: "" for k in accounts.PROFILE}) if any(k in body for k in accounts.PROFILE) else None
     if not local_host(request.headers.get("host")):
         raise HTTPException(403, "Open OneNAS at its IP address (for example http://192.168.1.10:8484) to create the password")
     with db.connect() as c:
-        # Only the first one wins, even if two browsers try at the same moment
-        made = c.execute("INSERT INTO settings (key, value, updated_at) VALUES ('password_hash', %s, now()) "
-                         "ON CONFLICT (key) DO NOTHING", (Jsonb(auth.hash_password(pw)),)).rowcount
+        with c.transaction():
+            # Only the first one wins, even if two browsers try at the same moment
+            made = c.execute("INSERT INTO settings (key, value, updated_at) VALUES ('password_hash', %s, now()) "
+                             "ON CONFLICT (key) DO NOTHING", (Jsonb(auth.hash_password(pw)),)).rowcount
+            if made and who:
+                accounts.save_profile(c, who)
         _reload(c)
         if not made:
             raise HTTPException(409, "A password is already set. Sign in instead.")
@@ -106,12 +114,18 @@ def login(request: Request, response: Response, body: dict = Body(...)):
     time.sleep(0.3)   # slow down guessing
     pw = body.get("password")
     name = str(body.get("name") or "").strip()
-    if name and name.lower() != "owner":
-        return _login_user(request, response, addr, name, pw)
+    owners = not name or name.lower() == "owner"
+    if not owners:
+        from . import accounts
+        with db.connect() as c:
+            owners = accounts.is_owners(c, name)
+    if not owners:
+        return _login_user(request, response, addr, name, pw, str(body.get("code") or "").strip())
     if not auth.has_password() or not auth.check_password(pw, config.AUTH["hash"]):
         auth.failed(addr)
         activity.log("signin_failed", "wrong password", request)
-        raise HTTPException(401, "Wrong password")
+        # (with a name, in the words an account gets, or they'd tell which name is the owner's)
+        raise HTTPException(401, "Wrong name or password" if name and name.lower() != "owner" else "Wrong password")
     how = "password"
     with db.connect() as c:
         if twofa.enabled():
@@ -137,17 +151,22 @@ def login(request: Request, response: Response, body: dict = Body(...)):
     return {"ok": True}
 
 
-def _login_user(request, response, addr, name, pw):
+def _login_user(request, response, addr, name, pw, code):
     from . import accounts
     with db.connect() as c:
         u = accounts.find_user(c, name)
-        ok = bool(u) and not u["disabled"] and auth.check_password(pw, u["pw_hash"])
+        ok = bool(u) and u["live"] and auth.check_password(pw, u["pw_hash"])
         if not u:
             auth.check_password(pw, config.AUTH["hash"] or "")       # same time whether or not the name exists
         if not ok:
             auth.failed(addr)
             activity.log("signin_failed", "wrong name or password", request, conn=c, who=name[:40])
             raise HTTPException(401, "Wrong name or password")
+        if wrong := accounts.second_step(c, u["id"], code):
+            if code:
+                auth.failed(addr)
+                activity.log("signin_failed", "wrong two-step code", request, conn=c, who=u["name"])
+            return JSONResponse({"detail": wrong, "needs_code": True}, status_code=401)
         auth.succeeded(addr)
         ip, ag = activity.client(request)
         token = auth.new_session(c, ip, ag, u["id"])
@@ -178,6 +197,10 @@ def _reload(conn):
     config.refresh(conn, max_age=0)
 
 
+# Through these accounts go the owner's password reset codes, and what is sent there is everybody's: they're the owner's to set
+OWNER_KEYS = frozenset(k for k in config.SETTINGS if k.startswith(("mail_", "smtp_", "offsite_")))
+
+
 def effective():
     out = {}
     for key, (attr, _, secret) in config.SETTINGS.items():
@@ -188,33 +211,143 @@ def effective():
 
 @router.get("/api/settings")
 def get_settings():
+    from . import locked
     with db.connect() as c:
         _reload(c)
+        values, tops = locked.unsaid(c, [effective(), {"list": scanner.list_folders(depth=1, limit=200)}])
     return {
-        "values": effective(), "setup_done": config.SETUP_DONE, "has_password": bool(config.AUTH["hash"]),
+        "values": values, "setup_done": config.SETUP_DONE, "has_password": bool(config.AUTH["hash"]),
         "version": __version__, "data_root": config.DATA_ROOT, "embed_dim": config.EMBED_DIM,
-        "doc_types": config.DOC_TYPES, "top_folders": scanner.list_folders(depth=1, limit=200),
+        "doc_types": config.DOC_TYPES, "top_folders": tops["list"],
     }
+
+
+# The settings that are another computer's address: what the pages call each, and how one looks
+ADDRESSES = {
+    "ollama_url": ("The AI's address", "http://192.168.1.20:11434"),
+    "immich_url": ("Immich's address", "http://192.168.1.20:2283"),
+    "immich_public_url": ("The address you open Immich at", "http://192.168.1.20:2283"),
+    "transcribe_url": ("The speech-to-text server's address", "http://192.168.1.20:8000/v1"),
+    "onenas_url": ("The address you open OneNAS at", "http://192.168.1.10:8484"),
+    "notify_url": ("The topic or webhook address for alerts", "https://ntfy.sh/my-nas-8f3k2"),
+    "ntfy_url": ("The ntfy topic's address", "https://ntfy.sh/my-nas-8f3k2"),
+}
+
+
+def cant_be(key, new):
+    """Whether what a setting is to be now is an address that can't be one on any network (http://192.168.1..20:11434, a slip
+    of the finger). It was saved without a word, and what was asked there only failed later, or stood still. One that is
+    saved already is let be: a page sends all of its fields, and that one isn't in the way of saving the rest."""
+    return bool(key in ADDRESSES and new and new != config.current(key) and not targets.can_be(new))
+
+
+# The lists of folders that the web's form has one line for, with commas between the folders
+FOLDER_LINES = ("photo_folders", "movie_folders", "tv_folders", "book_folders", "audiobook_folders")
+
+
+def _there(conn, key, name, anywhere):
+    """Whether a folder is called that. The Library's are paths from the top of the main folder. A photo folder is a
+    name, which counts wherever the folder is: with `anywhere` it's also looked for among the folders of the files
+    that are known."""
+    from . import organize
+    rel = organize.safe_rel(name, exact=True)
+    if rel and os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
+        return True
+    if key != "photo_folders" or not anywhere:
+        return False
+    like = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return conn.execute("SELECT 1 FROM items WHERE path ILIKE %s OR path ILIKE %s LIMIT 1", (like + "/%", "%/" + like + "/%")).fetchone() is not None
+
+
+def _on_line(conn, key, line):
+    """The folders on the web's one line. A comma can be in a folder's own name, too: "Smith, John" was saved as "Smith"
+    and "John", neither of which is the folder that was meant, and the page sends its line again with every Save. So
+    what stands between commas stays together where that is one of the folders saved already (the iPhone app sends
+    a list, which is kept as it is; the folder may be away just now), or a folder that's there under that very name."""
+    conv = config.SETTINGS[key][1]
+    parts, saved = line.split(","), set(config.current(key))
+
+    def name(i, j):                                   # what parts i to j are called when they're one folder
+        return (conv([",".join(parts[i:j + 1])]) or [""])[0]
+
+    def apart(one):
+        out, i = [], 0
+        while i < len(parts):
+            j = next((j for j in range(len(parts) - 1, i, -1) if one(i, j)), i)       # the longest first
+            out.append(",".join(parts[i:j + 1]).strip())
+            i = j + 1
+        return [x for x in out if x]
+
+    as_saved = apart(lambda i, j: name(i, j) in saved)
+    row = conn.execute("SELECT value FROM settings WHERE key = %s", (key,)).fetchone()
+    # Nothing on the line but what is saved: nothing to look for, Save after Save. Unless it was saved as a line, by an
+    # older OneNAS, which split it there: that is put right by looking once
+    if (conv(as_saved) == config.current(key) and not (row and isinstance(row["value"], str))) or len(parts) > 20:
+        return as_saved
+    typed = [name(n, n) not in saved for n in range(len(parts))]          # not a folder that's saved: typed just now
+
+    def one(i, j):                    # the files that are known are asked only about what was typed just now: there can be many
+        n = name(i, j)
+        return n in saved or bool(n) and _there(conn, key, n, anywhere=any(typed[i:j + 1]))
+    return apart(one)
+
+
+def _with_unsaid(conn, key, value):
+    """A list as an Admin saves it, with what of it they weren't shown (locked.unsaid): it goes on being there."""
+    from . import locked
+    now = config.current(key)
+    if not isinstance(now, list) or not (kept := [x for x in now if x not in locked.unsaid(conn, now)]):
+        return value
+    new = config.SETTINGS[key][1](value)
+    return [*(x for x in kept if x not in new), *new]
 
 
 @router.put("/api/settings")
 def put_settings(request: Request, body: dict = Body(...)):
+    from . import accounts
+    # Every field is checked before any is saved, and then they're saved together. A page sends its
+    # fields in one request, and when one of them was refused the ones before it were saved already
+    # (and in force) while the page showed an error, and the ones after it weren't.
+    changes = []
+    for key, value in body.items():
+        if key not in config.SETTINGS:
+            raise HTTPException(400, f"unknown setting {key}")
+        attr, conv, secret = config.SETTINGS[key]
+        if secret and value in (None, ""):
+            continue                      # blank secret = keep the current one
+        if secret and value == "__clear__":
+            value = ""
+        try:
+            new = conv(value)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"bad value for {key}")
+        if cant_be(key, new):
+            raise HTTPException(400, "%s isn't one OneNAS can use. It should look like %s" % ADDRESSES[key])
+        if key == "homes_folder":
+            if (there := accounts.spelled(new)) != new:
+                value = there                   # the disk takes USERS for Users, and that's what the folder is called
+            if name := accounts.left_open(there):
+                raise HTTPException(409, f"{name} has files in {config.HOMES_FOLDER}, and the other accounts could open them there. "
+                                         f"Give {config.HOMES_FOLDER} its new name or place in Browse instead: everything in it goes along and stays private.")
+        if key in OWNER_KEYS and not accounts.is_owner():
+            if secret or new != config.current(key):
+                raise HTTPException(403, "Only the owner can change the email accounts OneNAS uses, and where off-site copies go")
+            continue                      # a page sends all of its fields
+        changes.append((key, value))
     with db.connect() as c:
-        for key, value in body.items():
-            if key not in config.SETTINGS:
-                raise HTTPException(400, f"unknown setting {key}")
-            attr, conv, secret = config.SETTINGS[key]
-            if secret and value in (None, ""):
-                continue                      # blank secret = keep the current one
-            if secret and value == "__clear__":
-                value = ""
-            try:
-                conv(value)
-            except (TypeError, ValueError):
-                raise HTTPException(400, f"bad value for {key}")
-            _save(c, key, value)
+        changes = [(key, _with_unsaid(c, key, value)) for key, value in changes]
+        lines = [n for n, (key, value) in enumerate(changes) if key in FOLDER_LINES and isinstance(value, str) and "," in value]
+        if lines:
+            _reload(c)                    # by what is saved now
+            for n in lines:
+                changes[n] = (changes[n][0], _on_line(c, *changes[n]))
+        with c.transaction():
+            for key, value in changes:
+                _save(c, key, value)
         _reload(c)
         activity.log("settings", "Changed " + ", ".join(sorted(body))[:300], request, conn=c)
+    if "homes_folder" in body:
+        accounts.ensure_homes()           # everybody's is there right away, and what accounts share of that folder ends
     return get_settings()
 
 
@@ -263,11 +396,25 @@ def security(request: Request):
     me = auth._digest(request.cookies.get(COOKIE, ""))
     with db.connect() as c:
         _reload(c)
-        rows = c.execute("SELECT token_hash, created_at, last_seen, ip, agent FROM sessions WHERE expires_at > now() "
-                         "ORDER BY last_seen DESC").fetchall()
+        # Every account's sign-ins are in this list, so each says whose it is ("" is the owner's own, as in
+        # the activity log): a family member's phone has to be told from a stranger's.
+        rows = c.execute("SELECT s.token_hash, s.created_at, s.last_seen, s.ip, s.agent, u.name AS who FROM sessions s "
+                         "LEFT JOIN users u ON u.id = s.user_id WHERE s.expires_at > now() ORDER BY s.last_seen DESC").fetchall()
     return {"twofa": twofa.enabled(), "recovery_left": len(config.AUTH.get("recovery") or []),
             "sessions": [{"id": r["token_hash"][:16], "created": r["created_at"], "last_seen": r["last_seen"], "ip": r["ip"],
-                          "agent": r["agent"], "current": r["token_hash"] == me} for r in rows]}
+                          "agent": r["agent"], "current": r["token_hash"] == me, "who": r["who"] or ""} for r in rows]}
+
+
+# Before the route for one session: the first route that fits a path takes it, and below that one
+# "others" was read as a session's id and refused as a bad one, so nobody was ever signed out.
+@router.post("/api/security/sessions/others/end")
+def end_others(request: Request):
+    with db.connect() as c:
+        gone = c.execute("DELETE FROM sessions WHERE token_hash <> %s RETURNING expires_at > now() AS live",
+                         (auth._digest(request.cookies.get(COOKIE, "")),)).fetchall()
+        n = sum(r["live"] for r in gone)       # one that had run out wasn't signed in any more, nor on the list
+        activity.log("security", f"Signed out {n} other browser{'s' if n != 1 else ''}", request, conn=c)
+    return {"ended": n}
 
 
 @router.post("/api/security/sessions/{sid}/end")
@@ -279,14 +426,6 @@ def end_one(sid: str, request: Request):
                       (sid, auth._digest(request.cookies.get(COOKIE, "")))).rowcount
         if n:
             activity.log("security", "Signed out another browser", request, conn=c)
-    return {"ended": n}
-
-
-@router.post("/api/security/sessions/others/end")
-def end_others(request: Request):
-    with db.connect() as c:
-        n = c.execute("DELETE FROM sessions WHERE token_hash <> %s", (auth._digest(request.cookies.get(COOKIE, "")),)).rowcount
-        activity.log("security", f"Signed out {n} other browser{'s' if n != 1 else ''}", request, conn=c)
     return {"ended": n}
 
 
@@ -378,7 +517,10 @@ def _get(url, **kw):
 
 @router.post("/api/setup/test")
 def test(body: dict = Body(...)):
+    from . import accounts
     svc = body.get("service")
+    if svc == "mail" and not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can change the email accounts OneNAS uses")
     url = config._url(body.get("url"))
     try:
         targets.check(body.get("host") if svc == "mail" else url)
@@ -390,8 +532,11 @@ def test(body: dict = Body(...)):
             key = body.get("token") or (config.IMMICH_API_KEY if targets.same(url, config.IMMICH_URL) else None)
             if not key:
                 return {"ok": False, "message": "Enter the API key to test this address"}
-            r = requests.post(f"{url}/api/search/metadata", json={"page": 1, "size": 1},
-                              headers={"x-api-key": key}, timeout=6, allow_redirects=False)
+            try:
+                r = requests.post(f"{url}/api/search/metadata", json={"page": 1, "size": 1},
+                                  headers={"x-api-key": key}, timeout=6, allow_redirects=False)
+            except (UnicodeError, requests.exceptions.InvalidHeader):       # a header takes plain letters only
+                return {"ok": False, "message": "The API key has a character in it that can't be in a key. Copy it again, all of it"}
             if r.status_code in (401, 403):
                 return {"ok": False, "message": "Immich answered, but the API key was refused"}
             r.raise_for_status()
@@ -407,7 +552,7 @@ def test(body: dict = Body(...)):
                 n = mail.test(body.get("host"), body.get("port") or 993, body.get("user"), pw, body.get("folder"))
             except mail.MailError as e:
                 return {"ok": False, "message": str(e)}
-            return {"ok": True, "message": f"Connected: {n:,} messages in {body.get('folder') or 'INBOX'}"}
+            return {"ok": True, "message": f"Connected: {n:,} message{'' if n == 1 else 's'} in {body.get('folder') or 'INBOX'}"}
     except requests.RequestException as e:
         return {"ok": False, "message": f"Couldn't reach {url or 'that address'}: {type(e).__name__}"}
     raise HTTPException(400, "unknown service")

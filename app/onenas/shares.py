@@ -14,7 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
-from . import accounts, activity, config, db, delivery, organize, thumbs
+from . import accounts, activity, config, db, delivery, files, locked, organize, scanner, sensitive, thumbs
 
 router = APIRouter()
 MAX_DAYS = 365
@@ -35,6 +35,22 @@ def _live(conn, token):
     return s if s and accounts.link_stands(conn, s["created_by"], s["path"], "/api/shares") else None
 
 
+def say_stopped(conn, rows, at, making):
+    """In a list of links, why nobody can use one that hasn't ended: its maker couldn't make it today (accounts.link_stands).
+    One from before links went along with an account's new name has the old one still. Which account that was is kept
+    nowhere, so it goes on being refused."""
+    makers = {n: accounts.link_maker(conn, n, making) for n in {r["created_by"] for r in rows if r["live"]}}
+    off = {u["name"]: not u["live"] for u in conn.execute(f"SELECT name, {accounts.live_sql()} AS live FROM users")}
+    for r in rows:
+        name = r["created_by"]
+        maker = makers[name] if r["live"] else None
+        if not r["live"] or (maker and accounts.link_reaches(maker, r[at], making)):
+            continue
+        r["stopped"] = (f"Nobody can use it while {name}'s account can't {'add files to' if making == '/api/upload-links' and accounts.in_scope(r[at], maker) else 'open'} what it points to." if maker else
+                        f"Nobody can use it: no account is called “{name}” any more. Turn it off and make a new one." if name not in off else
+                        f"Nobody can use it while {name}'s account {'is turned off' if off[name] else 'may not make links'}.")
+
+
 # ---------------------------------------------------------------- making and listing links
 @router.post("/api/shares")
 def make(request: Request, body: dict = Body(...)):
@@ -46,17 +62,21 @@ def make(request: Request, body: dict = Body(...)):
                 row = None
             if not row:
                 raise HTTPException(404, "no such file")
+            sensitive.check_details(c, int(body["item_id"]))        # the link would show it, also to who made it
             path, is_dir = row["path"], False
         else:
-            path = organize.safe_rel(str(body.get("path") or "").strip("/"))
-            if not path or not os.path.isdir(os.path.join(config.DATA_ROOT, path)):
+            path = organize.safe_rel(str(body.get("path") or "").strip("/"), exact=True)
+            if not path:
                 raise HTTPException(400, "Pick a folder inside OneNAS")
             is_dir = True
-        (accounts.check_folder if is_dir else accounts.check_path)(path)
+        (accounts.check_whole if is_dir else accounts.check_path)(path)
         accounts.check_own(path)
-        from . import locked
         if locked.is_locked(c, path):
             raise HTTPException(400, "Locked folders can't be shared")
+        if is_dir:
+            files.check_shared(c, path)
+            if not os.path.isdir(os.path.join(config.DATA_ROOT, path)):       # last: it would tell of folders this account may not see
+                raise HTTPException(400, "Pick a folder inside OneNAS")
         days = body.get("days", 7)
         if days is not None:
             try:
@@ -83,10 +103,13 @@ def list_shares(request: Request, path: str = Query("", max_length=4000)):
                                    (revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())) AS live
                             FROM shares WHERE (%s OR created_by = %s) AND (%s = '' OR path = %s)
                             ORDER BY live DESC, created_at DESC LIMIT 500""",
-                         (u["role"] == "owner", u["name"], path, path)).fetchall()
+                         (accounts.runs_it(u), u["name"], path, path)).fetchall()
+        rows = locked.named(c, request, rows)
+        say_stopped(c, rows, "path", "/api/shares")
     base = _base(request)
     for r in rows:
-        r["url"] = f"{base}/s/{r.pop('token')}" if r["live"] else None
+        token = r.pop("token")
+        r["url"] = f"{base}/s/{token}" if r["live"] and "stopped" not in r else None
     return rows
 
 
@@ -95,7 +118,7 @@ def end(sid: int, request: Request):
     u = accounts.current()
     with db.connect() as c:
         r = c.execute("UPDATE shares SET revoked_at = now() WHERE id = %s AND revoked_at IS NULL AND (%s OR created_by = %s) RETURNING path",
-                      (sid, u["role"] == "owner", u["name"])).fetchone()
+                      (sid, accounts.runs_it(u), u["name"])).fetchone()
     if r:
         activity.log("security", f"Turned off a share link to {r['path']}", request)
     return {"ok": True}
@@ -137,14 +160,21 @@ def _sub(share, p):
     """The folder (inside a shared folder) asked for, or the shared folder itself."""
     if not p:
         return share["path"]
-    rel = organize.safe_rel(posixpath.join(share["path"], p.strip("/")))
+    rel = organize.safe_rel(posixpath.join(share["path"], p.strip("/")), exact=True)
     if not rel or not (rel == share["path"] or rel.startswith(share["path"] + "/")):
         raise HTTPException(404)
     return rel
 
 
+def _hide(conn, share) -> str:
+    """SQL that leaves out sensitive files when the owner made the account whose link this is hide them: it can open
+    its own link, and would see them there. And what's on a locked drive, whosever link it is: nothing locked is shared."""
+    who = accounts.by_name(conn, share["created_by"]) if share["created_by"] else None
+    return scanner.unlocked_sql("path") + (" AND NOT coalesce(sensitive, false)" if who and sensitive.made_to_hide(conn, who) else "")
+
+
 def _item(conn, share, item_id):
-    row = conn.execute("SELECT id, path, name, ext, kind, size, mtime, title FROM items WHERE id = %s", (item_id,)).fetchone()
+    row = conn.execute(f"SELECT id, path, name, ext, kind, size, mtime, title FROM items WHERE id = %s{_hide(conn, share)}", (item_id,)).fetchone()
     if not row:
         raise HTTPException(404)
     ok = row["path"] == share["path"] if not share["is_dir"] else row["path"].startswith(share["path"] + "/")
@@ -176,12 +206,12 @@ def view(token: str, request: Request, p: str = Query("", max_length=4000), i: i
         if not s:
             return _page("Link ended", GONE, 404)
         c.execute("UPDATE shares SET views = views + 1, last_used = now() WHERE id = %s", (s["id"],))
-        t = quote(token)
+        t, hide = quote(token), _hide(c, s)
         if not s["is_dir"] or i is not None:
             if s["is_dir"]:
                 row = _item(c, s, i)
             else:
-                row = c.execute("SELECT id, path, name, ext, kind, size, mtime, title FROM items WHERE path = %s", (s["path"],)).fetchone()
+                row = c.execute(f"SELECT id, path, name, ext, kind, size, mtime, title FROM items WHERE path = %s{hide}", (s["path"],)).fetchone()
                 if not row:
                     return _page("Not found", "<h1>That file isn't there any more</h1>", 404)
             back = f'<a class="btn ghost" href="/s/{t}?p={quote(posixpath.dirname(row["path"])[len(s["path"]) + 1:])}">‹ Back</a>' if s["is_dir"] else ""
@@ -194,11 +224,11 @@ def view(token: str, request: Request, p: str = Query("", max_length=4000), i: i
         pre = folder + "/"
         start = len(pre) + 1
         like = pre.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        subs = c.execute("""SELECT * FROM (SELECT split_part(substr(path, %s), '/', 1) AS name, count(*) AS n FROM items
-                            WHERE path LIKE %s AND strpos(substr(path, %s), '/') > 0 GROUP BY 1) f ORDER BY lower(name)""",
+        subs = c.execute(f"""SELECT * FROM (SELECT split_part(substr(path, %s), '/', 1) AS name, count(*) AS n FROM items
+                             WHERE path LIKE %s AND strpos(substr(path, %s), '/') > 0{hide} GROUP BY 1) f ORDER BY lower(name)""",
                          (start, like, start)).fetchall()
-        files = c.execute("""SELECT id, name, kind, ext, size, path, mtime, title FROM items
-                             WHERE path LIKE %s AND strpos(substr(path, %s), '/') = 0 ORDER BY lower(name) LIMIT %s""",
+        files = c.execute(f"""SELECT id, name, kind, ext, size, path, mtime, title FROM items
+                              WHERE path LIKE %s AND strpos(substr(path, %s), '/') = 0{hide} ORDER BY lower(name) LIMIT %s""",
                           (like, start, LIST_MAX)).fetchall()
     rel = folder[len(s["path"]):].strip("/")
     crumbs = [f'<a href="/s/{t}">{html.escape(posixpath.basename(s["path"]))}</a>']

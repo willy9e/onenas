@@ -87,6 +87,10 @@ def check(conn):
     except requests.RequestException as e:
         db.set_state(conn, "update_error", f"Couldn't reach GitHub ({type(e).__name__})")
         return {"ok": False, "message": "Couldn't reach GitHub."}
+    except UnicodeError:                                      # the token goes in a header, which takes plain letters only
+        msg = "The GitHub token has a character in it that can't be in a token. Copy it again, all of it."
+        db.set_state(conn, "update_error", msg)
+        return {"ok": False, "message": msg}
     m = re.search(r'__version__\s*=\s*"([^"]+)"', v.text)
     latest = "v" + m.group(1) if m and ver(m.group(1)) else ""
     if latest and ver(latest) > ver(__version__):
@@ -133,7 +137,7 @@ def info(conn):
         "available": bool(ver(latest) and ver(latest) > ver(__version__)),
         "notes": db.get_state(conn, "update_notes") or "", "checked": db.get_state(conn, "update_checked"),
         "error": db.get_state(conn, "update_error") or "",
-        # busy with the system tools, it doesn't say it's alive
+        # an older updater doesn't say it's alive while it's busy with the system tools
         "updater_online": bool(alive and alive.strip().isdigit() and time.time() - int(alive.strip()) < 120) or system_info()["state"] == "running",
         "status": status, "log": log,
         "repo": config.UPDATE_REPO, "branch": config.UPDATE_BRANCH, "auto_check": config.UPDATE_CHECK,
@@ -163,6 +167,22 @@ def system_info():
     waiting = os.path.exists(os.path.join(STATE_DIR, "system-refresh-now"))
     return {"auto": not os.path.exists(os.path.join(STATE_DIR, "system-refresh-off")), "done": _stamp("system-refreshed"),
             "state": "queued" if waiting else st.get("state"), "message": str(st.get("message") or ""), "at": st.get("at")}
+
+
+def busy() -> str:
+    """The long job of its own that the updater is at, or about to start ('' when there's none). Whatever else it's asked
+    for waits until that's through."""
+    try:
+        status = json.loads(_read("update-status.json") or "null")
+    except ValueError:
+        status = None
+    if isinstance(status, dict) and status.get("state") in ("queued", "running"):
+        return "an update of OneNAS"
+    if system_info()["state"] in ("queued", "running"):
+        return "the refresh of the system tools"
+    if (_read("chip-status") or "").strip() == "building":
+        return "building the worker for the graphics chip"
+    return "downloading an add-on's server" if (_read("addons-pulling") or "").strip() else ""
 
 
 @router.post("/api/updates/system")
@@ -198,6 +218,8 @@ def restart():
             raise HTTPException(409, "The updater isn't running, so OneNAS can't restart itself from here. On the NAS, in OneNAS's folder: docker compose restart web worker intake")
         if (st["status"] or {}).get("state") in ("queued", "running") or st["system"]["state"] in ("queued", "running"):
             raise HTTPException(409, "An update or a refresh is running: it restarts OneNAS itself when it's done.")
+        if job := busy():
+            raise HTTPException(409, f"The updater is busy with {job}. Try again when it's done.")
         activity.log("system", "Restarted OneNAS from Settings", conn=c)
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, "restart-request"), "w") as f:

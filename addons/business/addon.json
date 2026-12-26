@@ -1,14 +1,14 @@
 {
   "id": "business",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "name": "Small business",
   "icon": "briefcase",
   "summary": "Clients, invoices and whether they're paid, expenses, mileage, and a Schedule C year.",
   "description": "Keep your clients and the invoices you send (with the PDF you sent), see what's unpaid and overdue (in Coming up), log business miles, and gather expenses from the folders or tag you use for the business. The year adds up by Schedule C line, with a spreadsheet for your accountant.",
   "files": {
     "addon_business/__init__.py": "83bbef221a3cd50d5fa190547a48228004a7e66a3db3bbea660bcbb5f33212da",
-    "addon_business/business.py": "aaca04c26e138dfb65bbdd25190fe56d431c843723d36461ce38ea426dcd8655",
+    "addon_business/business.py": "4c713e8db2c8a4a7cf9233bd6c78bda0cb391fea9bbf0fffacac537c0e32a76d",
     "addon_business/schema.sql": "7909dc846947ce73b16839f40ab69fcc1c7dbc3b8b01a7d4f7af17246dcfa024",
-    "web.js": "c27d041ad1c9cc5b1cd4de7d61e376b726464020638fde4d197e7878a72b66c5"
+    "web.js": "01d49bda87ce7973825a35795f20111c3316b77de0b40d7899e14636d23d0220"
   }
 }

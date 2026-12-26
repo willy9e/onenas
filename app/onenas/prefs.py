@@ -6,12 +6,14 @@ Each account keeps its own (the owner's too). The owner can also set another acc
 menu items off and the sensitive-photo setting for it: locked ones are enforced here, not just in
 the page. SPEC is the one list of options; app/web/src/prefs.ts mirrors its keys (a test checks).
 """
+import contextlib
 import json
+from collections.abc import Iterator
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
-from . import accounts, db
+from . import accounts, db, organize
 
 router = APIRouter()
 
@@ -151,6 +153,8 @@ SPEC: dict[str, tuple[str, Any, Any]] = {
     "me.zip": ("str", "", 20),
     "me.addresses": ("list", [], 30),
 }
+# Those that name a folder. The iPhone app has it picked from a list
+FOLDERS = ("ask.scope", "browse.start", "scan.folder")
 # What the owner can lock for another account
 LOCKABLE = ("menu.hidden", "photos.sensitive")
 
@@ -177,6 +181,8 @@ def _one(key: str, v: Any) -> Any:
         return v
     if kind == "str":
         s = str(v or "").strip()
+        if key in FOLDERS:
+            s = organize.picked(str(v or "")) or s
         if key == "ui.currency":
             s = s.upper()
             if s and not (len(s) == 3 and s.isalpha()):
@@ -229,12 +235,30 @@ def _who(u: dict[str, Any]) -> str:
 
 def _load(c, who: str) -> dict[str, Any]:
     r = c.execute("SELECT prefs FROM ui_prefs WHERE who = %s", (who,)).fetchone()
-    return dict(r["prefs"]) if r else {}
+    prefs = dict(r["prefs"]) if r else {}
+    if prefs.get("dupes.keep") == "largest":
+        # Copies are one size, so this always kept the oldest. The web app no longer offers it, but it's in what people
+        # chose before, and the iPhone app still sends it.
+        prefs["dupes.keep"] = "oldest"
+    return prefs
 
 
 def _save(c, who: str, prefs: dict[str, Any]) -> None:
     c.execute("""INSERT INTO ui_prefs (who, prefs) VALUES (%s, %s) ON CONFLICT (who) DO UPDATE SET prefs = EXCLUDED.prefs, updated_at = now()""",
               (who, json.dumps(prefs)))
+
+
+@contextlib.contextmanager
+def _changing(c, who: str) -> Iterator[dict[str, Any]]:
+    """What an account has chosen, to make a change in: as it is now, and nobody else's to change until it's saved.
+    Two devices can save in the same moment. The second waits here for the first: it would write back what it had
+    read before that, and the first one's change would be gone."""
+    with c.transaction():
+        c.execute("INSERT INTO ui_prefs (who) VALUES (%s) ON CONFLICT (who) DO NOTHING", (who,))      # a row to wait for, the first time too
+        c.execute("SELECT 1 FROM ui_prefs WHERE who = %s FOR UPDATE", (who,))
+        prefs = _load(c, who)
+        yield prefs
+        _save(c, who, prefs)
 
 
 def effective(c, u: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -296,9 +320,14 @@ def put_prefs(body: dict = Body(...)):
         locks = locks_for(c, u)
         if "photos.sensitive" in v and locks.get("photos.sensitive"):
             raise HTTPException(403, "The owner set this for your account")
-        cur = _load(c, _who(u))
-        cur.update(v)
-        _save(c, _who(u), cur)
+        with _changing(c, _who(u)) as cur:
+            if "menu.hidden" in v and locks.get("menu.hidden"):
+                # The list an account sends is made from the one it was shown, which has the pages the owner locked off
+                # in it. Those aren't its own choice and aren't kept as one, or they'd stay hidden after the lock is
+                # lifted. What it hid itself before the lock stays as it was: it can't change those while they're locked.
+                off = set(locks["menu.hidden"])
+                v["menu.hidden"] = [r for r in v["menu.hidden"] if r not in off] + [r for r in cur.get("menu.hidden") or [] if r in off]
+            cur.update(v)
         return {"prefs": effective(c, u), "defaults": defaults(), "locked": locks}
 
 
@@ -307,19 +336,19 @@ def reset_prefs(section: str = ""):
     """Back to the defaults: everything, or one section ("search", "menu"...)."""
     u = accounts.current()
     with db.connect() as c:
-        cur = _load(c, _who(u))
-        cur = {k: v for k, v in cur.items() if section and not k.startswith(section + ".")}
-        _save(c, _who(u), cur)
+        with _changing(c, _who(u)) as cur:
+            for k in [k for k in cur if not section or k.startswith(section + ".")]:
+                del cur[k]
         return {"prefs": effective(c, u), "defaults": defaults(), "locked": locks_for(c, u)}
 
 
 def _account(c, uid: int) -> dict[str, Any]:
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
-    r = c.execute("SELECT id, name, role, folders FROM users WHERE id = %s", (uid,)).fetchone()
+    r = c.execute(f"SELECT {accounts.WHAT} FROM users WHERE id = %s", (uid,)).fetchone()
     if not r:
         raise HTTPException(404, "No such account")
-    return {"id": r["id"], "name": r["name"], "role": r["role"], "folders": r["folders"]}
+    return accounts.as_account(r)
 
 
 @router.get("/api/accounts/{uid}/prefs")
@@ -333,21 +362,55 @@ def get_account_prefs(uid: int):
 
 @router.put("/api/accounts/{uid}/prefs")
 def put_account_prefs(uid: int, body: dict = Body(...)):
-    """body: {prefs: {...}, locked: {"menu.hidden": [...], "photos.sensitive": "hide" | null}}"""
+    """body: {prefs: {...}, locked: {"menu.hidden": [...], "photos.sensitive": "hide" | null},
+              lock_pages: [...], unlock_pages: [...]}
+    Only the locks named in `locked` change: null, "" or [] lets one go, and one left out stays as
+    it is. A page opened a while ago doesn't know the locks set since, and must not undo them.
+    `lock_pages` and `unlock_pages` name pages to add to the ones locked off (menu.hidden), or to
+    take off them, whatever that list is by then. The whole list in `locked` is what the device
+    had read: from two devices in the same moment, the later one took the other's page off again."""
     with db.connect() as c:
         u = _account(c, uid)
-        if "prefs" in body:
-            cur = _load(c, _who(u))
-            cur.update(clean(body.get("prefs") or {}))
-            _save(c, _who(u), cur)
-        if "locked" in body:
-            lk = body.get("locked") or {}
-            out: dict[str, Any] = {}
-            for k in LOCKABLE:
-                if lk.get(k):
-                    try:
-                        out[k] = _one(k, lk[k])
-                    except ValueError as e:
-                        raise HTTPException(400, f"{k}: {e}")
-            _save(c, "lock:" + _who(u), out)
+        accounts.not_an_admin(u["level"])
+        for part in ("prefs", "locked"):
+            if body.get(part) is not None and not isinstance(body[part], dict):
+                raise HTTPException(400, f"“{part}” is a list of options and values")
+        own = clean(body.get("prefs") or {})
+        lk = body.get("locked") or {}
+        locks: dict[str, Any] = {}
+        for k in LOCKABLE:
+            if lk.get(k):
+                try:
+                    locks[k] = _one(k, lk[k])
+                except ValueError as e:
+                    raise HTTPException(400, f"{k}: {e}")
+        turn: dict[str, list[str]] = {}
+        for part in ("lock_pages", "unlock_pages"):
+            if body.get(part) is not None:
+                try:
+                    turn[part] = _one("menu.hidden", body[part])
+                except ValueError:
+                    raise HTTPException(400, f"“{part}” is a list of pages")
+        with c.transaction():          # only now, and both or neither: a lock that was refused left the options sent with it saved
+            if "prefs" in body:
+                with _changing(c, _who(u)) as cur:
+                    cur.update(own)
+            if "locked" in body or turn:
+                with _changing(c, "lock:" + _who(u)) as out:
+                    for k in [k for k in out if k not in LOCKABLE]:
+                        del out[k]
+                    for k in LOCKABLE:
+                        if k not in lk:
+                            continue
+                        if lk[k]:
+                            out[k] = locks[k]
+                        else:
+                            out.pop(k, None)
+                    if turn:
+                        off = [r for r in out.get("menu.hidden") or [] if r not in turn.get("unlock_pages", ())]
+                        off += [r for r in turn.get("lock_pages", ()) if r not in off]
+                        if off:
+                            out["menu.hidden"] = off[:SPEC["menu.hidden"][2]]
+                        else:
+                            out.pop("menu.hidden", None)
     return get_account_prefs(uid)

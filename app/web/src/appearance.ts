@@ -1,5 +1,6 @@
 import type { Actions } from "./types";
 import { $, $$, ls, tgt } from "./dom";
+import { runsIt } from "./router";
 
 // The ready-made colors: tameAccent keeps the hue, fixes the lightness for the mode and caps the
 // chroma (OKLCH), so each reads as calm and passes contrast in light and dark. A color someone picks
@@ -20,18 +21,30 @@ const lum = (c: number[]) => 0.2126 * lin(c[0]!) + 0.7152 * lin(c[1]!) + 0.0722 
 const contrast = (a: number[], b: number[]) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
 const CARD = { light: [255, 255, 255], dark: [25, 24, 29] };          // --card, app.css
 
-/** The colors a pick gives: what's filled with it, what's written on that, and words in it */
+const hexOf = (c: number[]) => "#" + c.map(v => v.toString(16).padStart(2, "0")).join("");
+
+/** What a switch that's on has under its knob, which is white: the color itself, or where the knob would be lost on so
+ *  light a color, the first darker shade of it that the knob stands out on. The iPhone app does the same. */
+export function trackOf(fill: string) {
+  const own = rgbOf(fill); let c = own;
+  // 1.9: a little less than the ready-made colors have, which stay as they are
+  for (let i = 0.02; contrast(c, [255, 255, 255]) < 1.9; i += 0.02) c = own.map(v => Math.round(v * (1 - i)));
+  return c === own ? fill : hexOf(c);
+}
+
+/** The colors a pick gives: what's filled with it, what's written on that, words in it, and a switch that's on */
 export function accentColors(pick: string, dark: boolean) {
-  if (ACCENTS.some(([, h]) => h === pick)) { const c = tameAccent(pick, dark); return { fill: c, ink: dark ? "#0d0d0f" : "#ffffff", text: c }; }
+  if (ACCENTS.some(([, h]) => h === pick)) { const c = tameAccent(pick, dark); return { fill: c, ink: dark ? "#0d0d0f" : "#ffffff", text: c, track: c }; }
   const card = dark ? CARD.dark : CARD.light, own = rgbOf(pick);
   const inkOn = (c: number[]) => contrast(c, [255, 255, 255]) >= contrast(c, [13, 13, 15]) ? "#ffffff" : "#0d0d0f";
   // toward white (dark) or black (light) only as far as it takes to be read, on a card and on its own tint (--soft)
   for (let i = 0; ; i += 0.02) {
     const c = own.map(v => Math.round(v + ((dark ? 255 : 0) - v) * Math.min(1, i))), soft = card.map((v, k) => v + (c[k]! - v) * 0.12);
     if (i < 1 && contrast(c, soft) < 4.5) continue;
-    const text = "#" + c.map(v => v.toString(16).padStart(2, "0")).join("");
+    const text = hexOf(c);
     // white on a white page (or black on a black one): a switch that's on couldn't be seen
-    return contrast(own, card) < 1.2 ? { fill: text, ink: inkOn(c), text } : { fill: pick, ink: inkOn(own), text };
+    const fill = contrast(own, card) < 1.2 ? text : pick;
+    return { fill, ink: inkOn(rgbOf(fill)), text, track: trackOf(fill) };
   }
 }
 
@@ -61,6 +74,7 @@ export function applyTheme() {
   d.dataset.mode = m;
   d.style.setProperty("--accent", use.text);
   d.style.setProperty("--fill", use.fill);
+  d.style.setProperty("--track", use.track);
   d.style.setProperty("--accent-ink", use.ink);
   // the logo's arms are light on a color that takes white, deep on one that takes black (app.css)
   d.dataset.ink = use.ink === "#ffffff" ? "light" : "dark"; d.dataset.sideInk = dark.ink === "#ffffff" ? "light" : "dark";
@@ -125,7 +139,7 @@ export function appearanceHTML(full?: boolean) {
     <h5>Accent color</h5>
     <div class="swatches">${ACCENTS.map(([n, h]) => `<button class="sw ${h === pick ? "on" : ""}" data-act="setAccent" data-hex="${h}" title="${n}" aria-label="${n}" style="background:${tameAccent(h, dark)}"></button>`).join("")}
       <label class="swcustom ${preset ? "" : "on"}" title="Any color"><input type="color" data-act="accentPick" value="${pick}" aria-label="Custom accent color">Custom</label></div>
-    <p class="appear-note">Custom uses the exact color you pick. <a href="#/settings/appearance">More in Settings</a></p>
+    <p class="appear-note">Custom uses the exact color you pick. ${runsIt() ? '<a href="#/settings/appearance">More in Settings</a>' : '<a href="#/me">More in your account</a>'}</p>
   </div>`;
 }
 

@@ -55,6 +55,10 @@ def init():
             conn.execute("INSERT INTO settings (key, value, updated_at) SELECT %s, value, updated_at FROM settings "
                          "WHERE key = %s ON CONFLICT (key) DO NOTHING", (new, old))
             conn.execute("DELETE FROM settings WHERE key = %s", (old,))
+        from . import accounts
+        rows: Any = dict_row                # (the type of a connection says which rows it was made for)
+        conn.row_factory = rows
+        accounts.reconcile(conn)            # what an older OneNAS made or changed of the accounts
 
 
 def delete_many(conn, table: str, where: str, params: tuple | list = (), size: int = 5000) -> int:
@@ -151,6 +155,26 @@ def connect() -> Any:          # a psycopg connection (dict rows), or one borrow
         except Exception:                # pool busy or the database restarted: a connection of its own
             pass
     return _open()
+
+
+def reconnect(conn=None) -> Any:
+    """For the loops in the background: a connection in place of the one that failed (or a first one), as soon as there's a
+    database to connect to. It's away for a moment when it's started again, or when a backup is put in its place. A loop
+    that ended over that left its work undone until OneNAS was restarted: nothing else starts its thread again."""
+    try:
+        if conn is not None:
+            conn.close()
+    except Exception:
+        pass
+    said = False
+    while True:
+        try:
+            return connect()
+        except Exception as e:
+            if not said:
+                log.warning("the database can't be reached (%s); trying until it can", e)
+                said = True
+            time.sleep(5)
 
 
 def get_state(conn, key, default=None):

@@ -160,7 +160,7 @@ def test_a_model_that_never_stops_costs_one_file_not_the_queue(monkeypatch):
             reading.process_batch(c, [], 5)
         assert c.execute("SELECT status FROM items WHERE name = 'stuck.pdf'").fetchone()["status"] == "extracted"
         db.set_state(c, "ai_ok", "0")
-    monkeypatch.setattr(ollama, "alive", lambda: True)
+    monkeypatch.setattr(ollama, "there", lambda: True)
     r = cl.post("/api/ai/check").json()
     assert r["ok"] is False and "didn't answer a question" in r["message"]
     well[0] = True

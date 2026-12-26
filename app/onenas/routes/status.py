@@ -16,7 +16,11 @@ from .. import (
     db,
     doctypes,
     addons,
+    locked,
+    memo,
     notify,
+    scanner,
+    sensitive,
     thumbs,
     updates,
     changes,
@@ -24,6 +28,7 @@ from .. import (
     recycle,
 )
 from ..connectors import immich
+from . import review
 from .common import conn
 
 router = APIRouter()
@@ -51,19 +56,26 @@ def _measuring(c):
 
 
 @router.get("/api/analytics")
-def get_analytics():
+def get_analytics(request: Request):
     with conn() as c:
+        # The kept answer is never written into. It's made of the files this account may see, and the duplicates are
+        # counted as its Duplicates page counts them. Another account's home folder still isn't named in it, for the
+        # one folder in there that was shared with this account.
         idx = analytics.index_stats(c)
+        idx = {**idx, "largest": analytics.largest(c), "subfolders": accounts.visible(idx["subfolders"]),
+               "cleanup": {**idx["cleanup"], "duplicates": analytics.duplicates(c)}}
         raw = db.get_state(c, "analytics_volume")
         running = _measuring(c)
         fc = analytics.forecast(c)
+        shut = locked.closed(c, request)
     vol = json.loads(raw) if raw else None
     if vol:
-        if not accounts.is_owner():                         # not what's in someone else's home folder
-            homes, mine = f"/{config.HOMES_FOLDER}/", f"/{accounts.home_of()}/"
-            vol["folders"] = accounts.visible(vol.get("folders") or [])
-            vol["backups"] = [b for b in vol.get("backups") or [] if homes not in f"{b.get('path')}/" or mine in f"{b.get('path')}/"]
-        for b in vol.get("backups", []):
+        for k in ("folders", "backups"):        # the daily walk of the volume names folders as well
+            vol[k] = [r for r in vol.get(k, []) if analytics.may_name(r["path"], vol)]
+        analytics.leave_locked(vol, shut)
+        for k in ("home", "host", "tops"):      # what the walk noted for that, and no part of the answer
+            vol.pop(k, None)
+        for b in vol["backups"]:
             b["status"] = analytics.backup_status(b)
     return {"index": idx, "volume": vol, "running": running, "backup_warn_days": config.BACKUP_WARN_DAYS,
             "groups": analytics.GROUPS, "forecast": fc}
@@ -72,7 +84,7 @@ def get_analytics():
 @router.get("/api/analytics/recycle")
 def get_recycle():
     """What's in the NAS's own recycle folders, as last measured. Owner only: they hold what anyone deleted."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can see the recycle bin")
     with conn() as c:
         return {"bin": recycle.page(c), "running": _measuring(c)}
@@ -129,7 +141,7 @@ def get_config():
     try:
         with conn() as c:
             latest = db.get_state(c, "update_latest") or ""
-            waiting, held = (movein.waiting(c), changes.held(c)) if accounts.is_owner() else (False, None)
+            waiting, held = (movein.waiting(c), changes.held(c)) if accounts.runs_it() else (False, None)
             from .. import setup
             setup.settled(c)
     except Exception:
@@ -156,17 +168,22 @@ def _ui():
         return {"ui": prefs.defaults(), "ui_locked": {}, "drives": []}
 
 
-_COUNTS: tuple[float, tuple] = (0.0, ())
+_COUNTS: tuple[int, float, tuple] = (-1, 0.0, ())      # the files' change counter, when, and the counts
 
 
 def _counts(c) -> tuple:
     """Files by status, category and kind, and the totals: one pass over a small index
-    (items_counts_idx) instead of four over the table, kept for 20 seconds (every open page
-    asks each minute)."""
+    (items_counts_idx) instead of four over the table. Every open page asks each minute, so they're
+    kept: until a file is added, changed or removed (memo.py's counter), and for 20 seconds at most.
+    That counter moves a moment before the change it counts can be seen, so a count taken in between
+    would be kept as if it were right; the 20 seconds are how long that could last.
+    Only the owner's are kept: another account's are of the files it may see."""
     global _COUNTS
     only, sp = accounts.scope_items()
-    if not only and _COUNTS[1] and time.monotonic() - _COUNTS[0] < 20 and not os.environ.get("ONENAS_TESTS"):
-        return _COUNTS[1]
+    ver = memo.items_version(c)     # read before counting: what changes meanwhile is counted next time
+    kept_ver, when, kept = _COUNTS
+    if not only and kept and ver >= 0 and ver == kept_ver and time.monotonic() - when < 20 and not os.environ.get("ONENAS_TESTS"):
+        return kept
     st: dict[str, int] = {}
     cat: dict[str, int] = {}
     kind: dict[str | None, list[int]] = {}
@@ -186,19 +203,21 @@ def _counts(c) -> tuple:
            [{"kind": k, "n": v[0], "bytes": v[1]} for k, v in sorted(kind.items(), key=lambda kv: -kv[1][1])],
            {"n": total[0], "bytes": total[1]})
     if not only:
-        _COUNTS = (time.monotonic(), out)
+        _COUNTS = (ver, time.monotonic(), out)
     return out
 
 
 @router.get("/api/stats")
 def stats():
+    only, sp = accounts.scope_items()       # all of it is of what this account may see: nothing in another's home folder
     with conn() as c:
         status, cats, kinds, totals = _counts(c)
-        only, sp = accounts.scope_items()
-        sc, scp = accounts.scope_sql("from_path")
-        pending = c.execute(f"SELECT count(*) AS n FROM suggestions WHERE status='pending'{sc}", scp).fetchone()["n"]
-        errors = c.execute(only + "SELECT path, error FROM items WHERE status='error' "
+        pending = review.waiting(c)
+        # These are named, so a sensitive photo that the account is kept from isn't among them either
+        errors = c.execute(f"{only}SELECT path, error FROM items WHERE status='error'{sensitive.sql()} "
                            "ORDER BY updated_at DESC LIMIT 20", sp).fetchall()
+        if accounts.runs_it():          # and the folders the last scan couldn't list: their names aren't for everybody
+            errors = locked.unsaid(c, scanner.not_read(c)) + errors
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}
         dues = c.execute(only + """SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
                                    count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,

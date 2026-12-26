@@ -9,6 +9,7 @@ versions of each file are kept.
 Runs in the web container, the one that may write to your files.
 """
 import logging
+import mimetypes
 import os
 import shutil
 import tempfile
@@ -18,9 +19,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
 
-from . import accounts, activity, config, db, delivery, extract
+from . import accounts, activity, config, db, delivery, extract, sensitive
 
 log = logging.getLogger("onenas.versions")
 router = APIRouter()
@@ -35,6 +35,20 @@ def _store():
 
 def obj_path(h: str, ext: str | None) -> str:
     return os.path.join(_store(), h[:2], h + (ext or ""))
+
+
+def _kept(h: str, ext: str | None) -> str:
+    """Where the kept copy with this checksum is. Copies are named with the ending the file had when they
+    were kept, and it can have been renamed to another since (notes.txt to notes.md): then it's the copy
+    with this checksum under whichever ending."""
+    src = obj_path(h, ext)
+    if os.path.isfile(src):
+        return src
+    d = os.path.dirname(src)
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+        if os.path.splitext(f)[0] == h and os.path.isfile(os.path.join(d, f)):
+            return os.path.join(d, f)
+    return src
 
 
 def _save_object(full: str, h: str, ext: str | None) -> bool:
@@ -89,12 +103,15 @@ def prune(conn) -> int:
 
 
 def collect(conn) -> int:
-    """Delete stored copies no version points to any more (their file was deleted, or pruned)."""
+    """Delete stored copies no version points to any more (their file was deleted, or pruned). A file that's in
+    the Trash still has its versions (organize.keep)."""
     root = _store()
     from . import changes
     if not os.path.isdir(root) or changes.held(conn):
         return 0
-    keep = {r["hash"] for r in conn.execute("SELECT DISTINCT hash FROM file_versions")}
+    # asked in one go: a file on its way into or out of the Trash is in one of the two at any moment
+    keep = {r["hash"] for r in conn.execute("""SELECT hash FROM file_versions UNION
+                                               SELECT v->>'hash' FROM trash_kept, jsonb_array_elements(linked->'file_versions') v""")}
     n = 0
     for sub in os.listdir(root):
         d = os.path.join(root, sub)
@@ -147,38 +164,111 @@ def start(every=120):
 
 
 def restore_version(conn, item_id: int, vid: int) -> str:
-    """Write version vid over the file. The file as it is now is kept as a version first, if it's
-    still intact (a damaged one isn't worth keeping), so putting a version back can be undone."""
+    """Write version vid over the file. The file as it is now is kept as a version first, so putting
+    a version back can be undone: whatever it holds, also what was written since OneNAS last read it
+    (the index's checksum is an hour old at times). Only what the bit-rot check found damaged isn't
+    kept (it isn't worth keeping): one that can't be read is looked at by that check then and there.
+    A file that can't be kept isn't written over."""
     it = conn.execute("SELECT id, path, ext, hash, size, mtime FROM items WHERE id = %s", (item_id,)).fetchone()
     v = conn.execute("SELECT * FROM file_versions WHERE id = %s AND item_id = %s", (vid, item_id)).fetchone()
     if not it or not v:
         raise HTTPException(404, "no such version")
-    src = obj_path(v["hash"], it["ext"])
+    src = _kept(v["hash"], it["ext"])
     if not os.path.isfile(src):
         raise HTTPException(410, "That version's copy is missing from .onenas-versions")
     full = os.path.join(config.DATA_ROOT, it["path"])
-    if it["hash"]:
-        try:
-            _keep_now(conn, it)
-        except OSError:
-            pass
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-restore-")
-    with os.fdopen(fd, "wb") as out, open(src, "rb") as s:
-        shutil.copyfileobj(s, out, 1024 * 1024)
-    os.replace(tmp, full)
+    why = ""
+    try:
+        kept = _keep_now(conn, it)
+    except OSError as e:
+        log.info("couldn't keep %s as it is now: %s", it["path"], e)
+        why = f" ({e.strerror or e})"
+        kept = _unreadable(conn, it)
+    if not kept:
+        # In words that say what can be done: the version itself opens whatever became of the file.
+        raise HTTPException(409, f"The file as it is now couldn't be kept as a version first{why}, so it wasn't changed. "
+                                 "You can still open the earlier version and save it under another name")
+    from . import intake
+    tmp = ""
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-restore-")
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as s:
+            shutil.copyfileobj(s, out, 1024 * 1024)
+        # A temporary file is made for OneNAS alone to read. What's put back belongs to who the file belonged to,
+        # with the rights it had (its folder's, when it's gone), so it still opens over the share and in other apps.
+        intake.match_owner(tmp, full if os.path.exists(full) else os.path.dirname(full))
+        os.replace(tmp, full)
+    except OSError as e:
+        # No room on the disk, no rights in the folder, a drive that went away. The file itself is as it was: the
+        # copy is written beside it and takes its place in one step. Said in words, which both apps show.
+        left = _set_aside(tmp, os.path.dirname(src))
+        log.warning("couldn't put a version of %s back: %s%s", it["path"], e, f" (what was written of it is still beside it: {left})" if left else "")
+        raise HTTPException(500, f"Couldn't put that version back: {e.strerror or e}. The file is as it was.") from e
     st = os.stat(full)
+    # It's a version OneNAS kept now: whatever the bit-rot check had found in the file is over. (Before the file's own
+    # row: the lists it was left out of, Duplicates', are kept until that changes.)
+    conn.execute("UPDATE integrity_issues SET resolved = 'restored', resolved_at = now() WHERE item_id = %s AND resolved IS NULL", (item_id,))
     conn.execute("UPDATE items SET hash = %s, size = %s, mtime = %s, status = 'new' WHERE id = %s",
                  (v["hash"], st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc), item_id))
     conn.execute("UPDATE file_versions SET saved_at = now() WHERE id = %s", (vid,))     # it's the newest again
     return it["path"]
 
 
-def _keep_now(conn, it):
+def _set_aside(tmp: str, store: str) -> str:
+    """The copy that restore_version couldn't finish doesn't stay in the person's folder, where its hidden
+    name would keep it out of sight for good: it goes to the store, as one of the unfinished copies that
+    collect() clears there. When it can't go there (the store is on another drive, or in another of the
+    NAS's shares) it's removed: it's OneNAS's own, made a moment ago, and nobody's file. "" when nothing is
+    left in the folder, or its name when it can't be removed either."""
+    if not tmp or not os.path.exists(tmp):
+        return ""
+    name = os.path.basename(tmp)
+    try:
+        os.rename(tmp, os.path.join(store, name.replace(".onenas-", ".tmp-", 1)))
+        return ""
+    except OSError:
+        pass
+    try:
+        os.unlink(tmp)
+    except OSError:
+        return name
+    return ""
+
+
+def _unreadable(conn, it) -> bool:
+    """The file couldn't be kept as it is now. Is that because the disk doesn't give it back? Then there's nothing in it
+    to keep, and no reason to wait until the bit-rot check comes by in its turn, weeks from now perhaps: it looks at
+    this one file now, and what it finds is on Status like anything it finds. Not so a file that was saved since
+    OneNAS last read it, one OneNAS may not read, or one whose drive is away: those may be somebody's work."""
+    from . import integrity
+    if not it["hash"]:
+        return False                # never read as it is now: there's nothing to check it against
+    try:
+        return integrity.check_one(conn, it) == "unreadable"
+    except OSError:
+        return False
+
+
+def _keep_now(conn, it) -> bool:
+    """Keep what the file holds now as a version, also what was written since OneNAS last read it. True
+    when it's kept, or holds nothing worth keeping: it's gone, or it's what the bit-rot check found
+    damaged. The document editor's save uses this too (addons/docedit)."""
+    from .integrity import _same_stat
     full = os.path.join(config.DATA_ROOT, it["path"])
-    if os.path.isfile(full) and extract.file_hash(full, os.path.getsize(full)) == it["hash"]:
-        if _save_object(full, it["hash"], it["ext"]):
-            conn.execute("""INSERT INTO file_versions (item_id, hash, size, mtime) VALUES (%s, %s, %s, %s)
-                            ON CONFLICT (item_id, hash) DO NOTHING""", (it["id"], it["hash"], it["size"], it["mtime"]))
+    try:
+        st = os.stat(full)
+    except FileNotFoundError:
+        return True
+    bad = conn.execute("SELECT expected, found FROM integrity_issues WHERE item_id = %s AND resolved IS NULL", (it["id"],)).fetchone()
+    try:
+        now = extract.file_hash(full, st.st_size)
+    except OSError:
+        if bad and bad["expected"] == it["hash"] and _same_stat(it, st):
+            return True             # not saved again since it was found damaged, and the disk doesn't even give that back now
+        raise
+    if bad and bad["found"] == now:
+        return True
+    return save_current(conn, {**it, "hash": now, "size": st.st_size, "mtime": datetime.fromtimestamp(st.st_mtime, timezone.utc)})
 
 
 def space(conn) -> dict[str, Any]:
@@ -193,6 +283,7 @@ def _item(c, item_id):
     it = c.execute(f"SELECT id, path, name, ext, hash FROM items WHERE id = %s {sc}", (item_id, *sp)).fetchone()
     if not it:
         raise HTTPException(404, "no such file")
+    sensitive.check_details(c, item_id)
     return it
 
 
@@ -217,19 +308,27 @@ def open_version(item_id: int, vid: int, request: Request):
         v = c.execute("SELECT hash, saved_at FROM file_versions WHERE id = %s AND item_id = %s", (vid, item_id)).fetchone()
     if not v:
         raise HTTPException(404, "no such version")
-    src = obj_path(v["hash"], it["ext"])
+    src = _kept(v["hash"], it["ext"])
+    it["ext"] = os.path.splitext(src)[1] or None      # what kind of file this version is: as it was kept, not as the file is called now
     if not os.path.isfile(src):
         raise HTTPException(410, "That version's copy is missing")
     stem, ext = os.path.splitext(it["name"])
+    # Sent as the kind of file it was kept as, not the kind its name says now: notes.txt can be renamed to
+    # notes.html, and its versions would then open as pages of OneNAS's own site and run their scripts.
+    # And like any file (open_file), never shown in the browser under a name that says it's a page.
+    kept = os.path.splitext(src)[1].lower()
+    shown = "inline" if delivery.shown(it["name"]) == delivery.shown("x" + kept) == "inline" else "attachment"
     activity.log("download", f"Opened an earlier version of {it['path']}", request, dedupe=600)
-    return FileResponse(src, filename=f"{stem} (version from {v['saved_at']:%Y-%m-%d}){ext}", content_disposition_type=delivery.shown(it["name"]))
+    return delivery.file_reply(request, src, filename=f"{stem} (version from {v['saved_at']:%Y-%m-%d}){ext}",
+                               media_type=mimetypes.guess_type("x" + kept)[0] or "application/octet-stream",
+                               content_disposition_type=shown, headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/api/items/{item_id}/versions/{vid}/restore")
 def restore(item_id: int, vid: int, request: Request):
     """Put this version back. The file as it is now is kept as a version too, so this can be undone."""
     with db.connect() as c:
-        _item(c, item_id)
+        accounts.need("organize", _item(c, item_id)["path"])
         path = restore_version(c, item_id, vid)
     activity.log("move", f"Put back an earlier version of {path}", request)
     return {"ok": True, "path": path}

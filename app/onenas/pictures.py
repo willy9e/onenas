@@ -42,6 +42,7 @@ BEST_MIN = 0.23          # a best match under this isn't about the words at all
 NEAR_BEST = 0.05         # others count while they're this close to the best
 
 _lock = threading.Lock()
+_starting = threading.Lock()         # looking whether a download runs and noting that one does, in one go
 _sessions: dict[str, Any] = {}
 _get: dict[str, Any] = {"running": False, "done": 0, "error": None}
 
@@ -61,19 +62,23 @@ def _fetch(name: str, size: int, want: str, progress: dict[str, Any], before: in
     dest = d / name
     if not (dest.is_file() and dest.stat().st_size == size):
         h, tmp = hashlib.sha256(), dest.with_suffix(".part")
-        with requests.get(BASE + name, stream=True, timeout=(15, 120)) as r:
-            r.raise_for_status()
-            with open(tmp, "wb") as f:
-                for chunk in r.iter_content(1 << 18):
-                    f.write(chunk)
-                    h.update(chunk)
-                    progress["done"] = before + f.tell()
-                    if f.tell() > size:
-                        break
-        if h.hexdigest() != want:
-            tmp.unlink(missing_ok=True)
-            raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
-        os.replace(tmp, dest)
+        try:
+            with requests.get(BASE + name, stream=True, timeout=(15, 120)) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(1 << 18):
+                        if progress.get("stop"):
+                            raise RuntimeError("it was turned off meanwhile")
+                        f.write(chunk)
+                        h.update(chunk)
+                        progress["done"] = before + f.tell()
+                        if f.tell() > size:
+                            break
+            if h.hexdigest() != want:
+                raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)         # cut off or not right: the next try begins anew, and this can be 350 MB
     progress["done"] = before + size
 
 
@@ -347,15 +352,18 @@ def next_batch(conn, n: int = BATCH) -> int:
     if not config.PICTURE_SEARCH or not ready():
         return 0
     chip_setup(conn)
-    rows = conn.execute(f"SELECT i.id, i.path, i.ext, i.mtime, i.kind {TODO} ORDER BY i.id DESC LIMIT %s", (n,)).fetchall()
+    from . import scanner
+    rows = conn.execute(f"SELECT i.id, i.path, i.ext, i.mtime, i.kind {TODO}{scanner.reachable_sql(conn, 'i.')} ORDER BY i.id DESC LIMIT %s", (n,)).fetchall()
     got = []
     for r in rows:
         tasks.note(r["path"])
         try:
-            got.append((r, _picture(r)))
+            im = _picture(r)
         except Exception as e:
             log.info("picture search: %s: %s", r["path"], e)
-            got.append((r, None))
+            im = None
+        if not scanner.moved_on(conn, r):
+            got.append((r, im))
     ims = [im for _, im in got if im is not None]
     vecs = iter(image_vectors(ims) if ims else [])
     for r, im in got:
@@ -368,8 +376,11 @@ def next_batch(conn, n: int = BATCH) -> int:
 # ---------------------------------------------------------------- the API
 def state(conn) -> dict[str, Any]:
     total = sum(s for _, s, _ in MODELS.values())
-    left = conn.execute(f"SELECT count(*) AS n {TODO}").fetchone()["n"] if config.PICTURE_SEARCH else None
-    return {"on": bool(config.PICTURE_SEARCH), "ready": ready(), "downloading": bool(_get["running"]),
+    here = ready()
+    # Only while they're being done: that takes both the setting and its model (next_batch)
+    own, op = accounts.scope_items()
+    left = conn.execute(f"{own}SELECT count(*) AS n {TODO}", op).fetchone()["n"] if config.PICTURE_SEARCH and here else None
+    return {"on": bool(config.PICTURE_SEARCH), "ready": here, "downloading": bool(_get["running"]),
             "percent": round(100 * _get["done"] / total) if _get["running"] else None, "error": _get["error"], "left": left, "bytes": total}
 
 
@@ -403,26 +414,49 @@ def _chip_there() -> bool:
 _chip_get: dict[str, Any] = {"running": False, "done": 0, "error": None, "at": 0.0}
 
 
+def _chip_file(name: str) -> str:
+    try:
+        with open(os.path.join(STATE_DIR, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def _chip_asked() -> bool:
     """Whether the chip is wanted, as the pages can tell (only the worker is built with PHOTO_CHIP)."""
-    def read(name: str) -> str:
-        try:
-            with open(os.path.join(STATE_DIR, name)) as f:
-                return f.read().strip()
-        except OSError:
-            return ""
-    asked, status = read("chip-request"), read("chip-status")
+    asked, status = _chip_file("chip-request"), _chip_file("chip-status")
     if asked:
         return asked == "openvino"
-    return status in ("openvino", "building") or (chip_wanted() and status != "off")
+    if status == "building":              # with the chip or without it: which of the two is known once it's done
+        return False
+    return status == "openvino" or (chip_wanted() and status != "off")
+
+
+def _drop_chip_model() -> None:
+    """The chip is off: its model goes, 350 MB that nothing else uses, and what's left of a download that a restart cut off."""
+    model = folder() / CHIP_MODEL[0]
+    for f in (model, model.with_suffix(".part")):
+        try:
+            f.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def chip_model() -> None:
     """Download the chip's model when the chip is wanted and it isn't here (asked for from Settings, and
-    looked at again every few minutes by the pages: an update can bring the need for it)."""
-    if _chip_get["running"] or time.time() - _chip_get["at"] < 300 or not _chip_asked() or not ready() or chip_ready():
-        return                            # (a download that failed is tried again after five minutes)
-    _chip_get.update(running=True, done=0, error=None, at=time.time())
+    looked at again every minute by the pages: an update can bring the need for it). Once the chip is off, one
+    that's here all the same goes: up to 0.23.14 it was downloaded again while the chip was being turned off.
+    So does the one for a worker that then couldn't be built for the chip: the chip is off as before, and the page
+    has nothing to turn off."""
+    with _starting:
+        if not _chip_asked():
+            if _chip_file("chip-status") in ("off", "failed"):
+                _chip_get["stop"] = True          # the build can fail while the model is still coming
+                _drop_chip_model()
+            return
+        if _chip_get["running"] or time.time() - _chip_get["at"] < 300 or not ready() or chip_ready():
+            return                        # (a download that failed is tried again after five minutes)
+        _chip_get.update(running=True, done=0, error=None, at=time.time(), stop=False)
 
     def go():
         try:
@@ -430,6 +464,9 @@ def chip_model() -> None:
             with db.connect() as c:
                 db.set_state(c, "chip_test", None)        # so the worker measures it now, whatever it found before
         except Exception as e:
+            if _chip_get["stop"]:                         # turned off: nothing went wrong, and turned on again it begins at once
+                _chip_get["at"] = 0.0
+                return
             log.warning("the graphics chip's model: %s", e)
             _chip_get["error"] = f"Couldn't download the chip's model: {e}"[:300]
         finally:
@@ -440,7 +477,7 @@ def chip_model() -> None:
 @router.get("/api/pictures/chip")
 def chip_state():
     """Photo search on the graphics chip: whether there's one, whether it was asked for, and what the test said."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can see this")
     try:
         with open(os.path.join(STATE_DIR, "chip-status")) as f:
@@ -465,7 +502,7 @@ def chip_state():
 @router.post("/api/pictures/chip")
 def chip_ask(body: dict = Body(...)):
     """Ask the updater to build the worker with (or without) support for the graphics chip."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can change this")
     from . import activity, updates
     on = bool(body.get("on"))
@@ -485,21 +522,21 @@ def chip_ask(body: dict = Body(...)):
     if on:
         chip_model()                      # downloaded while the worker is rebuilt
     else:
-        try:
-            (folder() / CHIP_MODEL[0]).unlink(missing_ok=True)      # 350 MB that nothing else uses
-        except OSError:
-            pass
+        with _starting:                   # not between chip_model's look at what's asked for and its start
+            _chip_get["stop"] = True      # a download that's under way ends, and leaves nothing
+        _drop_chip_model()
     return {"ok": True}
 
 
 @router.post("/api/pictures/setup")
 def setup():
     """Turn it on: download the model (once), then the worker starts on the photos."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can turn this on")
-    if _get["running"]:
-        return {"ok": True}
-    _get.update(running=True, done=0, error=None)
+    with _starting:
+        if _get["running"]:
+            return {"ok": True}
+        _get.update(running=True, done=0, error=None)
 
     def go():
         try:
@@ -519,11 +556,13 @@ def setup():
 
 def search(conn, q: str, limit: int = 60, kind: str = "", where: str = "", args: list[Any] | None = None) -> list[dict[str, Any]]:
     """The photos that look like the words, best first. where, args: more SQL about items i to keep to."""
+    from .routes.search import _reads_on
     vec = str(text_vector(q.strip()[:300]))
     sc, sp = accounts.scope_sql("i.path")
     k = "AND i.kind = 'video'" if kind == "videos" else "AND i.kind = 'image'" if kind == "photos" else ""
     with conn.transaction():
         conn.execute("SET LOCAL hnsw.ef_search = 400")
+        _reads_on(conn)
         rows = conn.execute(f"""SELECT i.id, i.name, i.path, i.mtime, i.kind, i.ext, i.sensitive, 1 - (v.embedding <=> %s::vector) AS score
                                 FROM image_vectors v JOIN items i ON i.id = v.item_id
                                 WHERE v.embedding IS NOT NULL {k} {where} {sc}{sensitive.sql("i.")}
@@ -538,5 +577,9 @@ def search(conn, q: str, limit: int = 60, kind: str = "", where: str = "", args:
 def find(q: str = Query(..., min_length=1, max_length=300), limit: int = Query(60, ge=1, le=300), kind: str = Query("", pattern="^(|photos|videos)$")):
     if not config.PICTURE_SEARCH or not ready():
         return {"on": False, "items": []}
+    from .routes.common import _live_pairs
     with db.connect() as c:
-        return {"on": True, "items": search(c, q, limit, kind)}
+        # A Live Photo's short video looks like the photo, so both are found: one tile, as in the timeline
+        items = _live_pairs(c, search(c, q, limit, kind))
+        halves = {r.get("live_id") for r in items}
+        return {"on": True, "items": [r for r in items if r["id"] not in halves]}

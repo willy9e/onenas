@@ -19,3 +19,5 @@ CREATE TABLE IF NOT EXISTS meal_plan (
     PRIMARY KEY (day, slot)
 );
 ALTER TABLE items ADD COLUMN IF NOT EXISTS recipe_checked BOOLEAN NOT NULL DEFAULT false;
+-- A recipe that was read from a file is for those who may see that file, also when it's gone (app/onenas/schema.sql)
+SELECT keep_where_from('recipes');

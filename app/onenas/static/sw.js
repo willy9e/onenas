@@ -9,7 +9,10 @@ const PAGES = "onenas-pages-v1";      // last good copy of a few replies
 const KEEP = [/^\/api\/config$/, /^\/api\/prefs$/, /^\/api\/binder(\/.*)?$/, /^\/api\/offline-ok$/];
 
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(SHELL).then(c => c.addAll(["/"]).catch(() => {})).then(() => self.skipWaiting()));
+  // The page, for a first time without a connection. A new version of this file can be installed while nobody is signed
+  // in: the NAS then answers "go to the sign-in page", which is asked for by hand here too (see fetch below) and not kept.
+  e.waitUntil(fetch(new Request("/", { redirect: "manual" })).then(async r => { if (r.ok) await (await caches.open(SHELL)).put("/", r); })
+    .catch(() => {}).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", e => {
@@ -43,8 +46,10 @@ self.addEventListener("fetch", e => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
   const p = url.pathname;
-  // The page itself: the newest when online, the kept one when not
-  if (req.mode === "navigate" && (p === "/" || p === "/index.html")) { e.respondWith(networkFirst(new Request("/"), SHELL)); return; }
+  // The page itself: the newest when online, the kept one when not. When nobody is signed in the NAS answers
+  // "go to the sign-in page": that is passed on as it is (redirect: "manual") for the browser to follow. One
+  // followed here can't be handed to a page load, and would be kept as if the sign-in page were the app.
+  if (req.mode === "navigate" && (p === "/" || p === "/index.html")) { e.respondWith(networkFirst(new Request("/", { redirect: "manual" }), SHELL)); return; }
   // Scripts and styles named by their contents (?v=…) never change: keep them
   if ((p.startsWith("/static/") || (p.startsWith("/addons/") && p.endsWith("/web.js"))) && url.searchParams.has("v")) { e.respondWith(cacheFirst(req)); return; }
   if (p.startsWith("/static/fonts/") || p.startsWith("/static/brand/")) { e.respondWith(cacheFirst(req)); return; }

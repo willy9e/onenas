@@ -28,7 +28,8 @@ def _token(c, key):
 
 def _check(c, key, given):
     want = _token(c, key)
-    if not want or not given or not hmac.compare_digest(want, given):
+    # as bytes: a letter like ö in text is an error to compare_digest, not a difference
+    if not want or not given or not hmac.compare_digest(want.encode(), given.encode()):
         raise HTTPException(404)
 
 
@@ -84,13 +85,13 @@ def summary(c):
     vol = json.loads(vol) if vol else {}
     disk = vol.get("disk") or {}
     from . import analytics
-    overdue = [b["name"] for b in vol.get("backups", []) if analytics.backup_status(b) == "serious"]
+    overdue = [b["name"] for b in analytics.told_backups(c, vol) if analytics.backup_status(b) == "serious"]
     latest = db.get_state(c, "update_latest") or ""
     return {
         "files": one("SELECT count(*) AS n FROM items")["n"],
         "review": one("SELECT count(*) AS n FROM suggestions WHERE status='pending'")["n"],
         "inbox": one("SELECT count(*) AS n FROM items WHERE path LIKE %s",
-                     (inbox.replace("%", r"\%").replace("_", r"\_") + "/%",))["n"] if inbox else 0,
+                     inbox.replace("%", r"\%").replace("_", r"\_") + "/%")["n"] if inbox else 0,
         "due_7_days": one("SELECT count(*) AS n FROM items WHERE expires BETWEEN current_date AND current_date + 7")["n"],
         "due_30_days": one("SELECT count(*) AS n FROM items WHERE expires BETWEEN current_date AND current_date + 30")["n"],
         "next_due": nxt["t"] if nxt else None, "next_due_date": nxt["expires"].isoformat() if nxt else None,
@@ -136,6 +137,9 @@ def overview(request: Request):
         st = json.loads(db.get_state(c, "cloud_status") or "{}")
         drives = [cloud.public(r, st) for r in cloud.remotes(c)]
         notify_err = db.get_state(c, "notify_error") or ""
+        kept = notify.waiting(c) if notify_err else 0          # alerts that no place took: they aren't lost
+        if kept:
+            notify_err += f". {kept} alert{'s are' if kept != 1 else ' is'} kept, and will be sent when it works again."
         cloud_running = db.get_state(c, "cloud_running") == "1"
     ha_url = f"{base}/api/ha/{ha}"
     return {"calendar_url": f"{base}/calendar/{cal}.ics", "ha_url": ha_url, "ha_yaml": ha_yaml(ha_url),
@@ -162,9 +166,16 @@ def notify_test():
     if not notify.enabled():
         raise HTTPException(400, "Pick a service and fill in its details, then Save, first.")
     try:
-        notify.send("OneNAS test", "Notifications are working. You'll get alerts and a daily summary here.", "", "test")
+        went = notify.send("OneNAS test", "Notifications are working. You'll get alerts and a daily summary here.", "", "test")
     except notify.NotifyError as e:
         return {"ok": False, "message": str(e)}
+    got, failed = [n for n, why in went if not why], [n for n, why in went if why]
+    with db.connect() as c:          # "Last error" is how the last alert went. Without this it stood there until the next one, also when all is well again
+        db.set_state(c, "notify_error", notify.missed(went)[:300])
+    if failed:
+        # One of several places didn't get it. That was only in the log, and the answer was "Sent": somebody who has just
+        # added a second place presses this to see whether it works
+        return {"ok": True, "message": f"Sent to {', '.join(got[:-1])}{' and ' if got[1:] else ''}{got[-1]}. {notify.missed(went)}", "failed": failed}
     return {"ok": True, "message": "Sent. Check your phone."}
 
 
@@ -183,12 +194,16 @@ def transcribe_test(body: dict = Body(default={})):
     key = body.get("key") or (config.TRANSCRIBE_KEY if targets.same(url, config.TRANSCRIBE_URL) else "")
     with tempfile.TemporaryDirectory() as td:
         clip = os.path.join(td, "t.wav")
-        subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-y", clip], timeout=30)
-        t0 = time.time()
         try:
-            media_text.transcribe_file(clip, url=url, model=body.get("model") or None, key=key)
+            subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-y", clip], timeout=30)
+            t0 = time.time()
+            media_text.transcribe_file(clip, url=url, model=body.get("model") or None, key=key, wait_min=1)
         except media_text.TranscribeError as e:
             return {"ok": False, "message": str(e)}
+        except OSError:
+            return {"ok": False, "message": "ffmpeg, which makes the sound for the test, can't be started. Update OneNAS, then test again."}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "message": "The NAS took more than half a minute to make the sound for the test. Try again when it's less busy."}
     return {"ok": True, "message": f"Connected: the server answered in {time.time() - t0:.1f}s"}
 
 

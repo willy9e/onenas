@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+import psycopg
 from fastapi import APIRouter, HTTPException, Request
 
 from . import accounts, activity, db, tasks
@@ -18,6 +19,7 @@ router = APIRouter()
 TABLES = ("items", "file_events")
 WORTH = 500 * 1024 * 1024         # say so on System check from half a gigabyte of empty room that's also half the table
 SOME = 100 * 1024 * 1024          # from here the button is there, without a warning
+_half: dict[str, Any] = {}        # a run that a table being read held up: the tables still to do, and the size it began with
 
 
 # What a table's rows and its long texts take on disk. The widths in pg_stats don't count long texts: those are
@@ -77,25 +79,55 @@ def look(conn) -> dict[str, Any]:
             "worth": free >= WORTH and free >= 0.5 * sum(x["size"] for x in tables), "running": db.get_state(conn, "compact_requested") == "1", "last": last}
 
 
+def _size(conn) -> int:
+    return int(conn.execute("SELECT pg_database_size(current_database()) AS b").fetchone()["b"])
+
+
+def _rewrite(conn, table: str) -> bool:
+    """Write the table anew, or say that something is reading it for long: a backup keeps every table open until it's
+    done. That isn't waited for, since every page that needs the table would wait behind this until then."""
+    for _ in range(20):
+        try:
+            with conn.transaction():
+                conn.execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE NOWAIT")
+            conn.execute("SET lock_timeout = '2s'")             # somebody may have come in between
+            conn.execute(f"VACUUM (FULL) {table}")
+            break
+        except psycopg.errors.LockNotAvailable:
+            time.sleep(0.1)                                     # a page has it for a moment
+        finally:
+            conn.execute("RESET lock_timeout")
+    else:
+        return False
+    conn.execute(f"ANALYZE {table}")
+    return True
+
+
 def run(conn) -> None:
-    """In the worker, when asked."""
-    before = int(conn.execute("SELECT pg_database_size(current_database()) AS b").fetchone()["b"])
-    at = time.time()
+    """In the worker, when asked. What a backup holds up stays asked for, and the worker's next round goes on with it."""
+    at, held_up = time.time(), False
+    todo = _half.pop("todo", None) or list(TABLES)
+    before = _half.pop("before", None) or _size(conn)
     try:
-        for t in TABLES:
+        while todo:
             tasks.beat()
-            conn.execute(f"VACUUM (FULL, ANALYZE) {t}")
-        after = int(conn.execute("SELECT pg_database_size(current_database()) AS b").fetchone()["b"])
+            if not _rewrite(conn, todo[0]):
+                _half.update(todo=todo, before=before)
+                held_up = True
+                return
+            todo = todo[1:]
+        after = _size(conn)
         db.set_state(conn, "compacted", json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "before": before, "after": after,
                                                     "seconds": round(time.time() - at)}))
         log.info("compacted the database: %.0f MB to %.0f MB in %.0f s", before / 1e6, after / 1e6, time.time() - at)
         activity.log("system", f"Compacted the database: {before / 1e6:,.0f} MB to {after / 1e6:,.0f} MB", conn=conn, who="")
     finally:
-        db.set_state(conn, "compact_requested", "0")
+        if not held_up:
+            db.set_state(conn, "compact_requested", "0")
 
 
 def _owner() -> None:
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
 
 

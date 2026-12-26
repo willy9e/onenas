@@ -85,16 +85,19 @@ export const actions: Actions = {
   }),
   aiCheck: el => guard(async () => {
     el.disabled = true; el.textContent = "Checking…";
-    const r = await api<{ ok: boolean; message: string }>("/api/ai/check", { method: "POST" });
-    toast(r.message, 5000);
-    if (r.ok) { await new Promise(done => setTimeout(done, 12000)); if ($maybe("#aipage")) await viewAI(); } else { el.disabled = false; el.textContent = "Check now"; }
+    try {
+      const r = await api<{ ok: boolean; message: string }>("/api/ai/check", { method: "POST" });
+      toast(r.message, 5000);
+      if (r.ok) { await new Promise(done => setTimeout(done, 12000)); if ($maybe("#aipage")) await viewAI(); }
+    } finally { el.disabled = false; el.textContent = "Check now"; }
   }),
   aiRetry: () => guard(async () => { await api("/api/ai/local", { method: "POST", body: { on: false } }); await api("/api/ai/local", { method: "POST", body: { on: true } }); await viewAI(); }),
   aiTest: () => guard(async () => {
     const url = val("aiUrl"); if (!url) return;
     $("#aiMsg").innerHTML = '<span class="muted">Testing…</span>';
     const t = await api<{ ok: boolean; message: string; models?: string[] }>("/api/ai/test", { method: "POST", body: { url } });
-    $("#aiMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span> Is that computer awake, and is Ollama set to listen on the network?`;
+    const msg = $maybe("#aiMsg"); if (!msg) return;          // the test can take a while: another page may be open by now
+    msg.innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
     if (!t.ok) return;
     const models = t.models ?? [], has = (m: string) => models.some(x => x === m || x === `${m}:latest`);
     $("#aiList").innerHTML = models.map(m => `<option value="${esc(m)}">`).join("");

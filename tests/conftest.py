@@ -1,5 +1,5 @@
 """Shared test setup: environment, fake Tika/Ollama/Immich servers, clean database."""
-import json, os, sys, threading
+import json, os, sys, threading, zlib
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -17,6 +17,18 @@ os.environ.update(
     ADDONS_DIR="/tmp/onenas-addons", ONENAS_ADDONS_SRC=os.path.join(ROOT, "addons"),   # add-ons from this checkout
 )
 sys.path.insert(0, os.path.join(ROOT, "app"))
+
+
+def pytest_addoption(parser):
+    parser.addoption("--part", metavar="N/ALL", help="only the test files of one part: 2/4 is the second of four. CI runs them side by side")
+
+
+def pytest_ignore_collect(collection_path, config):
+    """--part: a file's name alone says which part it's in. So none is left out, and a new one doesn't move the others."""
+    part, name = config.getoption("--part"), collection_path.stem
+    if part and name.startswith("test_") and collection_path.suffix == ".py":
+        n, of = map(int, part.split("/"))
+        return zlib.crc32(name.removeprefix("test_").encode()) % of != n - 1 or None
 
 
 def pytest_configure(config):
@@ -111,6 +123,8 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(b"# Changelog\n\n## Unreleased\n\n## 9.9.9 - 2027-01-01\n- **Big** new thing\n\n## 0.1.0 - 2026-12-20\n- old\n", "text/plain")
         if self.path == f"/api/assets/{PIC}":
             return self._send({"id": PIC, "originalFileName": "x.jpg", "type": "IMAGE", "livePhotoVideoId": LIVE})
+        if self.path == "/api/version":
+            return self._send({"version": "0.12.3"})
         if self.path == "/api/tags":
             return self._send({"models": [{"name": "gemma4:26b"}, {"name": "nomic-embed-text:latest"}]})
         if "/thumbnail" in self.path and "dead-" in self.path:
@@ -244,6 +258,25 @@ def client(addons=ALL_ADDONS):
     return cl
 
 
+def look_at_trash(monkeypatch, day=0):
+    """The hourly look at the Trash, that many days from now. How many things it deleted for good."""
+    import time
+    from types import SimpleNamespace
+    from onenas import files
+    with monkeypatch.context() as m:
+        m.setattr(files, "time", SimpleNamespace(time=lambda: time.time() + day * 86400, monotonic=time.monotonic, sleep=time.sleep))
+        return files.empty_old()
+
+
+@pytest.fixture(autouse=True)
+def _os_rename_can_be_stood_in_for(monkeypatch):
+    """Tests put something of their own in the place of os.rename, to play a disk that's full or another drive. On Linux a
+    move asks the system for a rename that never replaces anything first (organize._noreplace): not while they do."""
+    from onenas import organize
+    real, rename = organize._noreplace, os.rename
+    monkeypatch.setattr(organize, "_noreplace", lambda src, dst: os.rename is rename and real(src, dst))
+
+
 @pytest.fixture(autouse=True)
 def _replies_match_schemas():
     """Fails the test that got a reply whose shape differs from app/onenas/schemas.py."""
@@ -252,6 +285,13 @@ def _replies_match_schemas():
     yield
     new = responses.MISMATCHES[before:]
     assert not new, "API replies that don't match schemas.py:\n" + "\n".join(new)
+
+
+def pytest_sessionfinish(session):
+    """Close the web app's pool of connections: its helpers would still be waiting for work when Python ends, which 3.14 reports as an error."""
+    used = sys.modules.get("onenas.db")
+    if used is not None and used._pool is not None:
+        used._pool.close()
 
 
 def pytest_terminal_summary(terminalreporter):

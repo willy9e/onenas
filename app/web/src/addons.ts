@@ -21,8 +21,8 @@ export interface AddonWeb {
   home?: () => Promise<string>;
   /** Buttons in a file's details */
   drawer?: (it: Item) => string;
-  /** Command palette entries [label, icon, run] */
-  palette?: [string, string, () => void][];
+  /** Command palette entries [label, icon, run], and when one shows if that isn't for everyone who may change things */
+  palette?: [string, string, () => void, (() => boolean)?][];
   /** Icons it uses that the core doesn't have (SVG path data) */
   icons?: Record<string, string>;
 }
@@ -45,10 +45,19 @@ export const addonChange = (act: string, el: ActEl) => { const fn = XCHANGE[act]
 export const addonPages = (): Record<string, Page> => Object.assign({}, ...ADDONS.map(x => x.pages ?? {}));
 export const addonNav = (): [string, string, string][] => ADDONS.flatMap(x => x.nav ?? []);
 export const addonRoles = (role: "viewer" | "editor"): string[] => ADDONS.flatMap(x => x.roles?.[role] ?? []);
-export const addonDrawer = (it: Item) => ADDONS.map(x => { try { return x.drawer?.(it) ?? ""; } catch { return ""; } }).join("");
-export const addonPalette = (): [string, string, () => void][] => ADDONS.flatMap(x => x.palette ?? []);
-export async function addonHome(hidden: string[] = []): Promise<string> {
-  const parts = await Promise.all(ADDONS.filter(x => !hidden.includes(x.id)).map(x => x.home ? x.home().catch(() => "") : Promise.resolve("")));
+/** What an add-on's `roles` call an account (router.ts's addonRole): "editor" for one that may organize files; null for one that opens no add-on pages */
+export type AddonRole = "owner" | "editor" | "viewer" | null;
+/** The add-ons' buttons in a file's details, for whoever can open the add-on's pages (router.ts's mayOpen): the owner, and
+ *  the kinds of account its `roles` name. For anyone else the button would only lead to a page, or a no, that turns them away. */
+export const addonDrawer = (it: Item, role: AddonRole) => ADDONS
+  .filter(x => role === "owner" || (role && x.roles?.[role]?.length))
+  .map(x => { try { return x.drawer?.(it) ?? ""; } catch { return ""; } }).join("");
+export const addonPalette = () => ADDONS.flatMap(x => x.palette ?? []).filter(([, , , when]) => !when || when());
+/** The add-ons' cards on Home, for whoever can open the add-on's pages, as with their buttons above: anyone else's card was asked for each
+ *  time Home opened, and the NAS refused it. */
+export async function addonHome(hidden: string[] = [], role: AddonRole = "owner"): Promise<string> {
+  const parts = await Promise.all(ADDONS.filter(x => !hidden.includes(x.id) && (role === "owner" || (role && x.roles?.[role]?.length)))
+    .map(x => x.home ? x.home().catch(() => "") : Promise.resolve("")));
   return parts.join("");
 }
 

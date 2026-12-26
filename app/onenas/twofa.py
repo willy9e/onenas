@@ -5,8 +5,10 @@ import base64
 import hashlib
 import hmac
 import secrets
+import string
 import struct
 import time
+import unicodedata
 
 from . import config, db
 
@@ -25,21 +27,27 @@ def code_at(secret, counter):
     return str((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10 ** DIGITS).zfill(DIGITS)
 
 
-def check_code(secret, code, conn=None, now=None):
-    """True for a current code that hasn't been used yet (it's then marked used)."""
-    code = "".join(ch for ch in str(code or "") if ch.isdigit())
+def digits(typed):
+    """The digits of a code somebody typed, as 0-9. A keyboard set to Japanese or Chinese writes wide ones (１２３),
+    an Arabic, Persian or Hindi one its own, and they mean the code that was given out. The rest (spaces, dashes) goes."""
+    return "".join(str(int(ch)) for ch in str(typed or "") if ch.isdecimal())
+
+
+def step_of(secret, code, last, now=None):
+    """Which 30 seconds a code is of, when it's a current one from after `last`, the one used last. Else None."""
+    code = digits(code)
     if not secret or len(code) != DIGITS:
-        return False
+        return None
     t = int((now or time.time()) // STEP)
-    last = 0
-    if conn is not None:
-        last = int(db.get_state(conn, "totp_last_step") or 0)
-    for c in range(t - WINDOW, t + WINDOW + 1):
-        if c > last and hmac.compare_digest(code_at(secret, c), code):
-            if conn is not None:
-                db.set_state(conn, "totp_last_step", str(c))
-            return True
-    return False
+    return next((c for c in range(t - WINDOW, t + WINDOW + 1) if c > last and hmac.compare_digest(code_at(secret, c), code)), None)
+
+
+def check_code(secret, code, conn=None, now=None):
+    """True for a current code of the owner's that hasn't been used yet (it's then marked used)."""
+    step = step_of(secret, code, int(db.get_state(conn, "totp_last_step") or 0) if conn is not None else 0, now)
+    if step is not None and conn is not None:
+        db.set_state(conn, "totp_last_step", str(step))
+    return step is not None
 
 
 def uri(secret, label="OneNAS"):
@@ -68,16 +76,21 @@ def new_recovery_codes(n=10):
     return codes, [_hash(c) for c in codes]
 
 
+def without(hashes, code):
+    """The recovery codes that are left once `code` is used, or None when it's none of them."""
+    # What it was typed on doesn't matter here either: a wide ａ is an a, and an Arabic 3 is a 3. The rest goes: a dash can
+    # be any of a dozen, and what was copied may have marks in it that nobody sees.
+    plain = "".join(digits(ch) or ch for ch in unicodedata.normalize("NFKC", str(code or "")))
+    h = _hash("".join(ch for ch in plain if ch in string.hexdigits))
+    return next(([*hashes[:i], *hashes[i + 1:]] for i, x in enumerate(hashes) if hmac.compare_digest(x, h)), None)
+
+
 def use_recovery(conn, code, save):
-    """True if `code` is an unused recovery code (it's then used up)."""
-    h = _hash(str(code or ""))
-    left = list(config.AUTH.get("recovery") or [])
-    for i, x in enumerate(left):
-        if hmac.compare_digest(x, h):
-            del left[i]
-            save(conn, "totp_recovery", left)
-            return True
-    return False
+    """True if `code` is an unused recovery code of the owner's (it's then used up)."""
+    left = without(list(config.AUTH.get("recovery") or []), code)
+    if left is not None:
+        save(conn, "totp_recovery", left)
+    return left is not None
 
 
 def enabled():

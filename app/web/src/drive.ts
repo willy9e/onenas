@@ -1,8 +1,9 @@
 // One drive in full: what its health means, its numbers and how they've changed, its self-tests,
 // and every reading it reports (Status → click a drive)
 import type { Actions, DriveDay, DriveDetail } from "./types";
-import { api, esc, fmtBytes, fmtDate, fmtDateTime, guard, toast } from "./dom";
-import { view } from "./state";
+import { api, esc, fmtBytes, fmtDate, fmtDateTime, guard, localDay, toast } from "./dom";
+import { go } from "./router";
+import { onPage, view } from "./state";
 
 const ST: Record<string, [string, string]> = { ok: ["Healthy", ""], warn: ["Needs attention", "due soon"], fail: ["Failing", "due over"], unknown: ["No health data", "lock"] };
 let cur: DriveDetail | null = null;
@@ -21,7 +22,7 @@ function spark(rows: DriveDay[], k: keyof DriveDay, label: string, unit = "") {
 
 /** How a reading changed over the last 30 days of history */
 function trend(rows: DriveDay[], k: "reallocated" | "pending" | "uncorrectable") {
-  const back = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  const back = localDay(new Date(Date.now() - 30 * 864e5));
   const old = rows.find(r => r.day >= back && r[k] != null), now = rows[rows.length - 1];
   if (!old || !now || now[k] == null || old.day === now.day) return "";
   const dlt = Number(now[k]) - Number(old[k]);
@@ -29,7 +30,11 @@ function trend(rows: DriveDay[], k: "reallocated" | "pending" | "uncorrectable")
 }
 
 export async function viewDrive(_p: unknown, key?: string) {
-  const d = cur = await api<DriveDetail>(`/api/drives/${encodeURIComponent(key ?? "")}`), r = d.readings, h = d.history;
+  if (!key) return go("status");             // no drive in the address: they're all listed there
+  const here = onPage("drives");
+  const d = await api<DriveDetail>(`/api/drives/${encodeURIComponent(key ?? "")}`), r = d.readings, h = d.history;
+  if (!here()) return;
+  cur = d;
   const field = { "Reallocated sectors": "reallocated", "Sectors waiting to be reallocated": "pending", "Unreadable sectors": "uncorrectable", "Uncorrectable errors": "uncorrectable" } as const;
   const nums: [string, string][] = [
     ["Temperature", r.temp != null ? `${r.temp}°C${d.temp_min != null && d.temp_max != null ? ` <span class="muted small">(${d.temp_min}–${d.temp_max}°C over its life)</span>` : ""}` : "–"],

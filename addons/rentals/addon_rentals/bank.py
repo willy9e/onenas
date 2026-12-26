@@ -12,6 +12,7 @@ import io
 import logging
 import os
 import re
+import unicodedata
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -20,6 +21,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from onenas import accounts, activity, config, db, formats
+from onenas.addon_kit import typed_number
 from . import properties
 
 log = logging.getLogger("onenas.bank")
@@ -37,14 +39,11 @@ KIND = {k: kind for k, _, kind, _ in properties.SCHED_E}
 
 # ---------------------------------------------------------------- reading exports
 def _amount(v) -> Decimal | None:
-    s = str(v or "").strip().replace("$", "").replace(",", "").replace(" ", "")
-    neg = s.startswith("(") and s.endswith(")")
-    s = s.strip("()")
-    if not s:
-        return None
+    s = "".join(ch for ch in str(v or "") if not (ch.isspace() or unicodedata.category(ch) == "Sc"))
+    neg = s.startswith("(") and s.endswith(")")         # money out, as some write it: "(45.00)", or a spreadsheet "$(45.00)"
     try:
-        d = Decimal(s)
-    except InvalidOperation:
+        d = Decimal(typed_number(s.strip("()")))
+    except (ValueError, InvalidOperation):
         return None
     return -d if neg else d
 
@@ -383,7 +382,7 @@ def update_txn(tid: int, body: dict = Body(...)):
                                      (prop, line, others)).rowcount
         if "receipt_id" in body:
             rid = body.get("receipt_id")
-            if rid is not None and not (c.execute("SELECT 1 FROM items WHERE id = %s", (int(rid),)).fetchone() and accounts.own_ids(c, [int(rid)])):
+            if rid is not None and not accounts.seen(c, [int(rid)]):
                 raise HTTPException(400, "no such file")
             c.execute("UPDATE bank_txns SET receipt_id = %s, receipt_by = 'you', no_receipt = false WHERE id = %s",
                       (int(rid) if rid is not None else None, tid))

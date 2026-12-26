@@ -232,7 +232,7 @@ def off_site() -> Result:
             offsite._rclone(["copy", d, "safe:", "--include", name], timeout=120)
             got = offsite._rclone(["cat", f"safe:{name}"], timeout=120)
             offsite._rclone(["deletefile", f"safe:{name}"], timeout=120)
-    except RuntimeError as e:
+    except (RuntimeError, offsite.Slow) as e:
         return fail(f"Couldn't use it: {str(e)[:200]}", "Check the address, keys and passphrase.", "#/settings/offsite")
     if "OneNAS off-site test" not in got:
         return fail("Wrote a test file there but couldn't read it back.", "Check the passphrase hasn't changed.", "#/settings/offsite")
@@ -249,6 +249,8 @@ def immich() -> Result:
         if r.status_code in (401, 403):
             return fail("Immich answered, but refused the API key.", "Make a new one in Immich: Account Settings → API Keys.", "#/settings/immich")
         r.raise_for_status()
+    except (UnicodeError, requests.exceptions.InvalidHeader):
+        return fail("The API key has a character in it that can't be in a key.", "Copy it again, all of it.", "#/settings/immich")
     except (targets.BadTarget, requests.RequestException):
         return fail(f"No answer from Immich at {_host(config.IMMICH_URL)}.", "Check that Immich is running, and its address.", "#/settings/immich")
     return ok("Connected, and the key works.")
@@ -303,7 +305,7 @@ def email_in() -> Result:
         n = mail.test(config.MAIL_HOST, config.MAIL_PORT or 993, config.MAIL_USER, config.MAIL_PASSWORD, config.MAIL_FOLDER)
     except mail.MailError as e:
         return fail(str(e)[:200], "Gmail and iCloud need an app password, not your normal one.", "#/settings/inbox")
-    return ok(f"Signed in to your email: {n:,} messages in {config.MAIL_FOLDER or 'INBOX'}.")
+    return ok(f"Signed in to your email: {n:,} message{'' if n == 1 else 's'} in {config.MAIL_FOLDER or 'INBOX'}.")
 
 
 def email_out() -> Result:
@@ -340,14 +342,18 @@ def cloud_drives() -> Result:
         rs = cloud.remotes(c)
         if not rs:
             return off("No cloud drives connected.", "", "#/settings/cloud")
-        bad = []
+        bad, fix = [], []
         for r in rs:
             try:
                 cloud.test(c, r["name"])
+            except cloud.NoRclone as e:
+                return fail(str(e), "Install the newest version in Settings → Updates.", "#/settings/updates")
             except Exception as e:
                 bad.append(f"{r['name']}: {str(e)[:120]}")
+                fix.append("Check that the NAS reaches the internet, then try again." if isinstance(e, cloud.Unreachable) else
+                           "Its sign-in may have expired. Remove it and connect it again; files already copied stay.")
     if bad:
-        return fail("; ".join(bad), "Its sign-in may have expired. Remove it and connect it again; files already copied stay.", "#/settings/cloud")
+        return fail("; ".join(bad), " ".join(dict.fromkeys(fix)), "#/settings/cloud")
     return ok(f"{len(rs)} cloud drive{'s' if len(rs) != 1 else ''} connected.")
 
 
@@ -413,7 +419,7 @@ def _row(k: str, last: dict[str, Any]) -> dict[str, Any]:
 
 
 def _owner() -> None:
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
 
 

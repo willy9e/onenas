@@ -43,7 +43,7 @@ def test_notifications_alerts_and_digest(nas):
 
     # something due + an overdue backup + a nearly full disk + an update
     open("/tmp/nas2/Conn/lease.pdf", "w").write("x"); scanner.scan(nas)
-    nas.execute("UPDATE items SET title='Lease ends: 41 Main St', expires=current_date + 3 WHERE name='lease.pdf'")
+    nas.execute("UPDATE items SET title='Lease ends: 41 Main St', expires=current_date + 3 WHERE path='Conn/lease.pdf'")
     old = (datetime.now() - timedelta(days=20)).timestamp()
     db.set_state(nas, "analytics_volume", json.dumps({"disk": {"total": 100, "used": 95, "free": 5},
         "backups": [{"kind": "Time Machine", "name": "MacBook", "path": "/volume1/TM/MacBook.sparsebundle", "last": old, "bytes": 1}]}))

@@ -13,9 +13,10 @@ import posixpath
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
-from . import accounts, addons, automations, config, db, facts, meaning, organize, rules, scanner, shipping, tasks, tidy
+from . import accounts, addon_kit, addons, automations, config, db, facts, locked, meaning, organize, rules, scanner, shipping, tasks, tidy
 
 log = logging.getLogger("onenas.reading")
 DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
@@ -63,7 +64,7 @@ def as_amount(v):
     if v in (None, ""):
         return None
     try:
-        a = float(str(v).replace("$", "").replace(",", "").strip())
+        a = float(addon_kit.typed_number(v))
         return round(a, 2) if abs(a) < 1e11 else None
     except ValueError:
         return None
@@ -129,8 +130,9 @@ def near(conn, item: dict[str, Any], vec: list[float], who: str | None, typ: str
     votes: dict[str, float] = {}
     n: dict[str, int] = {}
     total = 0.0
+    mine, private = accounts.home_in(item["path"]), accounts.has_homes(conn)
     for r in rows:
-        if _unfiled(r["path"]) or r["s"] < 0.72:
+        if _unfiled(r["path"]) or r["s"] < 0.72 or (private and accounts.home_in(r["path"]) != mine):     # it couldn't go there (organize.allowed)
             continue
         w = (r["s"] - 0.6) * (2.0 if who and r["correspondent"] and r["correspondent"].lower() == who.lower() else 1.0) * (1.5 if r["doc_type"] == typ else 0.7)
         d = posixpath.dirname(r["path"])
@@ -212,7 +214,8 @@ def process_batch(conn, folders, limit: int = 5) -> int:
     if hasattr(a, "before_reading"):
         a.before_reading(conn)
     rows = conn.execute(
-        f"SELECT {cols} FROM items WHERE (status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}) "
+        f"SELECT {cols} FROM items WHERE ((status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}))"
+        f"{scanner.reachable_sql(conn)} "
         "ORDER BY (status = 'extracted') DESC, vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
         [*args, list(tidy.KINDS), *args, limit]).fetchall()
     return n + _batch(conn, rows, folders, a)
@@ -258,6 +261,8 @@ def waiting_sql() -> tuple[str, list[Any]]:
 
 def _failed(conn, item, e) -> None:
     log.warning("couldn't read %s: %s", item["path"], e)
+    if _needs_vision(item) and scanner.moved_on(conn, item):
+        return
     conn.execute("UPDATE items SET status='error', error=%s, vision_requested=false, updated_at=now() WHERE id=%s",
                  (f"ai: {e}"[:1000], item["id"]))
 
@@ -278,13 +283,31 @@ def _nothing(item: dict[str, Any], locked: bool) -> bool:
     return (locked or item.get("kind") == "image") and len(re.findall(r"\w{2,}", item.get("text_content") or "")) < 3
 
 
-def _folders_for(item: dict[str, Any], folders) -> list[str]:
-    """The folders the AI may choose from: a private file's own home folder, and nobody's home for the rest."""
+def _folders_for(item: dict[str, Any], folders, shut=()) -> list[str]:
+    """The folders the AI may choose from, where there are accounts: a private file's own home folder and those in it but the
+    locked ones (`shut`), and nobody's home for the rest. Nothing is filed anywhere else (organize.allowed)."""
     home = accounts.home_in(item["path"])
     if not home:
-        homes = config.HOMES_FOLDER + "/"
-        return [f for f in folders if not (f + "/").startswith(homes)]
-    return [home, *(f"{home}/{f}" for f in scanner.list_folders(os.path.join(config.DATA_ROOT, home), limit=100))]
+        return [f for f in folders if not (f + "/").startswith(config.HOMES_FOLDER + "/")]
+    skip = {f[len(home) + 1:] for f in shut if f.startswith(home + "/")}
+    return [home, *(f"{home}/{f}" for f in scanner.list_folders(os.path.join(config.DATA_ROOT, home), limit=100, skip=skip))]
+
+
+def _places(conn, folders) -> Callable[[dict[str, Any]], list[str]]:
+    """The folders the AI is told of for each file of a batch. The list is from the last scan: a folder that was locked since
+    isn't named any more. The folders of a home are looked up once."""
+    shut = locked.folders(conn)
+    folders = [f for f in folders if not locked.is_locked(conn, f, shut)]
+    if not accounts.has_homes(conn):
+        return lambda item: folders             # Users is a folder like the others
+    known: dict[str | None, list[str]] = {}
+
+    def told(item):
+        home = accounts.home_in(item["path"])
+        if home not in known:
+            known[home] = _folders_for(item, folders, shut)
+        return known[home]
+    return told
 
 
 def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
@@ -298,22 +321,23 @@ def _ask(item: dict[str, Any], folders, a) -> dict[str, Any]:
             return out
     if shipping.is_label(item):
         return out                                      # the rules know these for certain (shipping.py)
-    out["result"] = a.classify(item, _folders_for(item, folders))
+    out["result"] = a.classify(item, folders)
     return out
 
 
 def _batch(conn, rows, folders, a) -> int:
     many = min(config.AI_PARALLEL, len(rows)) if a else 1
+    told = _places(conn, folders) if a else lambda item: []
     if many > 1:
         # Asked together (AI_PARALLEL at a time), written one by one: the database connection is this thread's
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(many, thread_name_prefix="ask") as pool:
-            answers = [pool.submit(_ask, dict(item), folders, a) for item in rows]
+            answers = [pool.submit(_ask, dict(item), told(item), a) for item in rows]
         down = None
         for item, ans in zip(rows, answers):
             tasks.note(item["path"])
             try:
-                _read(conn, item, folders, a, ans.result())
+                _read(conn, item, told(item), a, ans.result())
             except AIDown as e:
                 down = e
             except Exception as e:
@@ -324,7 +348,7 @@ def _batch(conn, rows, folders, a) -> int:
     for item in rows:
         tasks.note(item["path"])
         try:
-            _read(conn, item, folders, a)
+            _read(conn, item, told(item), a)
         except AIDown:
             raise
         except Exception as e:
@@ -337,6 +361,8 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
     locked, had_ai = False, a is not None
     if a and _needs_vision(item):
         looked = asked if asked is not None else _look(item, a)
+        if scanner.moved_on(conn, item):
+            return
         text, locked = looked["vision"], looked["locked"]
         if text and len(text) > len(item.get("text_content") or ""):
             item["text_content"] = text
@@ -357,7 +383,7 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
     plain = shipping.details(ship) if ship and label else facts.read(item, _senders(conn))
     if item.get("pdf_lock") in ("ask", "skip") and not a:
         plain["summary"] = "This PDF needs a password to open, so it's filed by its name."
-    result = _filled(asked["result"] if asked is not None else a.classify(item, _folders_for(item, folders)), plain) if a else plain
+    result = _filled(asked["result"] if asked is not None else a.classify(item, folders), plain) if a else plain
     if not a and not result["category"]:
         result["category"] = item["category"]           # what its reader said (a RAW photo is Media)
     if not a:
@@ -384,7 +410,7 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
                  (result["summary"], result["category"], result["tags"], str(vec) if vec else None,
                   *[result.get(f) for f in DETAIL_FIELDS], "ai" if a or (label and had_ai) else "rules", item["id"]))
     seen = {**item, **{f: result.get(f) for f in ("doc_date", "correspondent", "doc_type", "title")}}
-    if tidy.wanted(seen) and tidy.is_junk(result.get("suggested_name") or item["name"]):
+    if tidy.wanted(seen) and tidy.is_junk(organize.with_ending(result.get("suggested_name") or item["name"], item["name"])):
         result["suggested_name"] = tidy.tidy_name(seen) or ""     # a move keeps a tidy name too
     if not organize.propose(conn, item, result):
         tidy.propose(conn, seen)
@@ -395,9 +421,8 @@ def embed_older(conn, n: int = 20) -> int:
     """Files read before search by meaning was turned on."""
     if not (meaning.ready() and config.MEANING_SEARCH):
         return 0
-    rows = conn.execute("""SELECT id, name, title, summary, correspondent, tags, left(text_content, 2000) AS t FROM items
-                           WHERE status = 'done' AND embedding IS NULL AND kind = ANY(%s) AND length(coalesce(text_content, '')) > 40
-                           ORDER BY mtime DESC NULLS LAST LIMIT %s""", (list(tidy.KINDS), n)).fetchall()
+    rows = conn.execute(f"""SELECT id, name, title, summary, correspondent, tags, left(text_content, 2000) AS t {meaning.TODO}
+                            ORDER BY mtime DESC NULLS LAST LIMIT %s""", (list(tidy.KINDS), n)).fetchall()
     for r in rows:
         v = meaning.vector(" ".join(filter(None, [r["title"], r["name"], r["summary"], r["correspondent"], " ".join(r["tags"] or []), r["t"]])))
         conn.execute("UPDATE items SET embedding = %s::vector WHERE id = %s", (str(v), r["id"]))

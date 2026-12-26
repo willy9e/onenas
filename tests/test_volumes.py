@@ -138,3 +138,48 @@ def test_labels_come_from_whichever_list_has_them(tmp_path, monkeypatch):
     v = {x["path"]: x for x in client(addons=()).get("/api/storage").json()["volumes"]}
     assert v["/mnt/@usb/sdd1"]["label"] == "4TB" and v["/mnt/@usb/sdd1"]["name"] == "4TB" and v["/volume1"]["disks"] == ["sdb"] and v["/ugreen"]["system"]
     assert v["/volume1"]["name"] == "Volume1"                                # a volume by its place, not "Pool1"
+
+
+def test_a_volume_twice_or_inside_another_is_refused(ugreen, monkeypatch):
+    """Both would show the same files under two names, each of them a "copy" of the other."""
+    cl, _ = ugreen
+    from onenas import config, storage
+    asked = []
+    monkeypatch.setattr(storage, "request_apply", asked.append)
+
+    def add(*drives):
+        return cl.post("/api/storage/drives", json={"drives": [{"path": p, "name": n} for p, n in drives]})
+    r = add(("/volume1", "Films"), ("/volume3", "More"), ("/volume1", "Films too"))
+    assert r.status_code == 400 and "/volume1 is in the list twice" in r.json()["detail"]
+    for pair in ([("/rootfs", "Root"), ("/rootfs/base", "Base")], [("/rootfs/base", "Base"), ("/rootfs", "Root")]):
+        r = add(*pair)
+        assert r.status_code == 400 and "/rootfs/base is inside /rootfs" in r.json()["detail"], r.text
+    assert asked == [] and cl.get("/api/storage").json()["drives"] == [] and not {"Films", "Root", "Base"} & set(os.listdir(config.DATA_ROOT))
+    # each by itself, and two that are beside each other
+    assert add(("/rootfs/base", "Base")).status_code == 200 and add(("/volume1", "Films"), ("/volume3", "More")).status_code == 200
+    for n in ("Base", "Films", "More"):
+        os.rmdir(os.path.join(config.DATA_ROOT, n))
+
+
+def test_a_volume_and_one_inside_it_that_are_on_the_list_already_can_stay(ugreen, monkeypatch):
+    """Such a pair could be added once. The pages send the whole list for every change: refusing the pair would refuse
+    each of those, until one of the two is unticked, and that forgets its files."""
+    cl, _ = ugreen
+    from onenas import config, db, storage
+    asked = []
+    monkeypatch.setattr(storage, "request_apply", asked.append)
+    root, base, films = ({"path": p, "name": n} for p, n in (("/rootfs", "Root"), ("/rootfs/base", "Base"), ("/volume1", "Films")))
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([root, base]))
+        c.execute("INSERT INTO items (path, name, size, status) VALUES ('Base/notes.txt', 'notes.txt', 5, 'done')")
+        r = cl.post("/api/storage/drives", json={"drives": [root, base, films]})
+        assert r.status_code == 200 and asked == [[root, base, films]], r.text
+        assert c.execute("SELECT 1 FROM items WHERE path = 'Base/notes.txt'").fetchone()
+        # one of them a second time is refused as ever, and so is the pair once one of the two was taken off
+        r = cl.post("/api/storage/drives", json={"drives": [root, base, {"path": "/rootfs", "name": "Root too"}]})
+        assert r.status_code == 400 and "/rootfs is in the list twice" in r.json()["detail"]
+        assert cl.post("/api/storage/drives", json={"drives": [root, films]}).status_code == 200
+        r = cl.post("/api/storage/drives", json={"drives": [root, base, films]})
+        assert r.status_code == 400 and "/rootfs/base is inside /rootfs" in r.json()["detail"] and len(asked) == 2
+    for n in ("Root", "Base", "Films"):
+        os.rmdir(os.path.join(config.DATA_ROOT, n))

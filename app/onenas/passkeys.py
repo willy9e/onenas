@@ -103,20 +103,6 @@ def _user_handle(user):
     return b"owner" if user["id"] is None else f"u{user['id']}".encode()
 
 
-def _check_password(request, user, pw):
-    addr = request.client.host if request.client else "?"
-    if auth.locked_for(addr):
-        raise HTTPException(429, "Too many wrong passwords. Try again later.")
-    if user["id"] is None:
-        stored = config.AUTH["hash"]
-    else:
-        with db.connect() as c:
-            stored = (c.execute("SELECT pw_hash FROM users WHERE id = %s", (user["id"],)).fetchone() or {}).get("pw_hash")
-    if not auth.check_password(pw, stored):
-        auth.failed(addr)
-        raise HTTPException(403, "Your password isn't right")
-
-
 # ---------------------------------------------------------------- your passkeys
 @router.get("/api/passkeys")
 def mine(request: Request):
@@ -131,7 +117,7 @@ def mine(request: Request):
 def register_start(request: Request, body: dict = Body(...)):
     _need(request)
     u = accounts.current()
-    _check_password(request, u, body.get("password"))
+    accounts.confirm_password(request, body.get("password"))
     with db.connect() as c:
         have = c.execute("SELECT cred_id FROM passkeys WHERE user_id IS NOT DISTINCT FROM %s AND rp_id = %s",
                          (u["id"], rp_id(request))).fetchall()
@@ -197,9 +183,9 @@ def login_finish(request: Request, response: Response, body: dict = Body(...)):
     cid = cred.get("id") if isinstance(cred, dict) else None
     with db.connect() as c:
         d = _take(c, body.get("handle"), "auth")
-        row = c.execute("SELECT p.*, u.name AS uname, u.disabled FROM passkeys p LEFT JOIN users u ON u.id = p.user_id "
+        row = c.execute(f"SELECT p.*, u.name AS uname, u.id IS NOT NULL AND NOT {accounts.live_sql('u')} AS shut FROM passkeys p LEFT JOIN users u ON u.id = p.user_id "
                         "WHERE p.cred_id = %s AND p.rp_id = %s", (str(cid or "")[:400], d["rp"])).fetchone()
-        if not row or row["disabled"] or (row["user_id"] is None and not auth.has_password()):
+        if not row or row["shut"] or (row["user_id"] is None and not auth.has_password()):
             auth.failed(addr)
             activity.log("signin_failed", "unknown passkey", request, conn=c, who="")
             raise HTTPException(401, "OneNAS doesn't know that passkey")
