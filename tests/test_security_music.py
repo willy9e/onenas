@@ -65,10 +65,11 @@ def test_two_step_sign_in(fresh):
     assert r.status_code == 401 and r.json()["needs_code"] is True
     assert new.post("/api/login", json={"password": GOOD, "code": "12345"}).status_code == 401
     assert new.post("/api/login", json={"password": "nope", "code": _now_code(st["secret"], 1)}).status_code == 401
-    assert new.post("/api/login", json={"password": GOOD, "code": _now_code(st["secret"], 1)}).status_code == 200
-    # a code can't be used twice
+    code = _now_code(st["secret"], 1)
+    assert new.post("/api/login", json={"password": GOOD, "code": code}).status_code == 200
+    # a code can't be used twice (that same one: worked out again, it's a new and good one when the 30 seconds are just over)
     auth.reset_limits()
-    assert _tc().post("/api/login", json={"password": GOOD, "code": _now_code(st["secret"], 1)}).status_code == 401
+    assert _tc().post("/api/login", json={"password": GOOD, "code": code}).status_code == 401
     # a recovery code works once
     auth.reset_limits()
     assert _tc().post("/api/login", json={"password": GOOD, "code": codes[0].upper()}).status_code == 200
