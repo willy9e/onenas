@@ -257,6 +257,18 @@ def _others_home(path: str, u) -> bool:
     return first != home_name(u["name"])
 
 
+def left_open(to: str) -> str | None:
+    """An account whose files the others could open if the setting said from now on that the private folders are in `to`: it
+    moves none, and one that stays behind is a folder like any other. (With another name or place in Browse, the folder
+    they're all in takes everything along, and the setting follows it: folder_moved.)"""
+    if to == config.HOMES_FOLDER:
+        return None
+    with db.connect() as c:
+        names = [r["name"] for r in c.execute("SELECT name FROM users ORDER BY id").fetchall()]
+        return next((n for n in names if c.execute("SELECT 1 FROM items WHERE path LIKE %s LIMIT 1",
+                                                   (_esc(f"{config.HOMES_FOLDER}/{home_name(n)}") + "/%",)).fetchone()), None)
+
+
 def home_in(path: str) -> str | None:
     """The private folder a path lies in, whosever it is and whoever asks: "Users/Dad". None when it's in nobody's."""
     homes = config.HOMES_FOLDER + "/"

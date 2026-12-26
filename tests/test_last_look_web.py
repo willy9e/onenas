@@ -3,7 +3,11 @@ browser runs is pinned here by reading its source (as test_fixes_w2.py does), an
 import os
 import re
 
-from conftest import ROOT, client, reset_db
+import pytest
+
+from conftest import ROOT, TEST_PASSWORD, client, reset_db
+
+OTHER = "Another-Strong-Pass-88"
 
 
 def _src(name):
@@ -83,3 +87,48 @@ def test_the_weekly_email_is_sent_to_whoever_ticked_it():
     with client(addons=()) as c:
         for on in (True, False):
             assert c.put("/api/settings", json={"weekly_email": on}).json()["values"]["weekly_email"] is on
+
+
+@pytest.fixture()
+def nas(tmp_path, monkeypatch):
+    """Signed in as the owner of a NAS with a main folder of its own."""
+    reset_db()
+    from onenas import config
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    return client(addons=())
+
+
+def _signin(name):
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"name": name, "password": OTHER}).status_code == 200
+    return t
+
+
+def test_nobodys_private_files_are_left_behind_for_the_others(nas):
+    """Settings → People & sharing has a box for where everybody's private folders are, and it moves none: with another folder typed
+    there, all accounts found and opened what each had in the one before. The owner was told “Saved”."""
+    from onenas import config
+    for name in ("Ann", "Bob"):
+        assert nas.post("/api/accounts", json={"name": name, "role": "editor", "folders": "", "password": OTHER}).status_code == 200
+    finds = lambda who: sorted(f["path"] for f in who.get("/api/search", params={"q": "diary"}).json()["results"])
+    empty = nas.put("/api/settings", json={"homes_folder": "Private"})                   # nobody has anything there yet
+    assert empty.status_code == 200 and config.HOMES_FOLDER == "Private"
+    assert nas.post("/api/fs/upload", params={"path": "Private/Ann", "name": "diary.txt"}, content=b"mine").status_code == 200
+    ann, bob = _signin("Ann"), _signin("Bob")
+    assert (finds(ann), finds(bob)) == (["Private/Ann/diary.txt"], [])
+    file = nas.post("/api/config-backup/export", json={}).json()
+    r = nas.put("/api/settings", json={"homes_folder": "People", "trash_days": 12})
+    assert finds(bob) == [] and config.HOMES_FOLDER == "Private"
+    assert r.status_code == 409 and r.json()["detail"].startswith("Ann has files in Private, and the other accounts could open them there")
+    assert nas.get("/api/settings").json()["values"]["trash_days"] != 12                 # as with any value that's refused, nothing was saved
+    assert nas.put("/api/settings", json={"homes_folder": "Private"}).status_code == 200                 # what the page sends with every Save
+    # done the way it says, everything goes along
+    assert nas.post("/api/fs/rename", json={"path": "Private", "name": "People"}).status_code == 200 and config.HOMES_FOLDER == "People"
+    assert (finds(ann), finds(bob)) == (["People/Ann/diary.txt"], [])
+    # and the settings file from before that doesn't take it back
+    assert nas.post("/api/config-backup/preview", json={"file": file}).json()["settings"]["skipped"] == ["homes_folder"]
+    assert nas.post("/api/config-backup/restore", json={"file": file, "password": TEST_PASSWORD}).status_code == 200
+    assert config.HOMES_FOLDER == "People" and finds(bob) == []

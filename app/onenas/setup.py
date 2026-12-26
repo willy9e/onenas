@@ -292,6 +292,9 @@ def put_settings(request: Request, body: dict = Body(...)):
             from . import accounts
             if (there := accounts.spelled(new)) != new:
                 value = there                   # the disk takes USERS for Users, and that's what the folder is called
+            if name := accounts.left_open(there):
+                raise HTTPException(409, f"{name} has files in {config.HOMES_FOLDER}, and the other accounts could open them there. "
+                                         f"Give {config.HOMES_FOLDER} its new name or place in Browse instead: everything in it goes along and stays private.")
         changes.append((key, value))
     with db.connect() as c:
         lines = [n for n, (key, value) in enumerate(changes) if key in FOLDER_LINES and isinstance(value, str) and "," in value]
