@@ -2,19 +2,21 @@
 with a problem instead of running commands on the NAS. Versions, containers, settings that aren't secret,
 how much is indexed and what failed, the last scans, the database's size, the drives as OneNAS sees them,
 and the last warnings from each process. No file contents, no passwords, keys or tokens (and anything that
-looks like one in a warning is blanked). It does name files that couldn't be read: that's usually the clue."""
+looks like one in a warning is blanked). It does name files that couldn't be read: that's usually the clue. But
+nothing that's in somebody's private folder or in a locked one: whoever it's sent to has no business there."""
 import json
 import os
 import platform
 import re
 import time
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse
 
-from . import __version__, accounts, addons, changes, compact, config, db, keeplog, reading, scanner, storage
+from . import __version__, accounts, addons, changes, compact, config, db, keeplog, locked, reading, scanner, storage
 
 router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
@@ -34,6 +36,14 @@ def scrub(text: str) -> str:
     text = _SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}***", text)
     text = _MAIL.sub(lambda m: f"***@{m.group(1)}", text)
     return _LONG.sub("***", text)
+
+
+def _named(conn) -> Callable[[str], str]:
+    """Leaves out of a path, or of what was said of one, everything that's in a private or a locked folder: "Users/***". What comes
+    after it on the line goes along, as a file's name can have any sign in it."""
+    shut = [*locked.folders(conn), *scanner.locked_roads(conn), *([config.HOMES_FOLDER] if accounts.has_homes(conn) else [])]
+    inside = re.compile(rf"(?<!\w)({'|'.join(map(re.escape, sorted(shut, key=len, reverse=True)))})/.+", re.S) if shut else None
+    return lambda text: inside.sub(r"\1/***", text) if inside else text
 
 
 def _host(url: str) -> str:
@@ -78,8 +88,16 @@ def build() -> str:
             section(title, f"(couldn't be read: {type(e).__name__}: {e})")
 
     with db.connect() as c:
+        named = _named(c)
+
+        def by_folder(rows: Iterable[dict[str, Any]], most: int) -> str:
+            n: dict[str, int] = {}
+            for r in rows:
+                f = named(r["f"])
+                n[f] = n.get(f, 0) + r["n"]
+            return ", ".join(f"{f} {k:,}" for f, k in sorted(n.items(), key=lambda fk: -fk[1])[:most]) or "none"
         out.append(f"OneNAS {__version__} diagnostics, {datetime.now(timezone.utc).isoformat(timespec='seconds')}")
-        out.append("No file contents, passwords, keys or tokens. It names files that couldn't be read.")
+        out.append("No file contents, passwords, keys or tokens. It names files that couldn't be read, but nothing that's in a private or a locked folder.")
 
         part("this NAS", lambda: [f"processor: {os.cpu_count()} cores, {platform.machine()}", f"memory: {_mem_total()}", f"kernel: {platform.release()}",
                                   f"time zone: {os.environ.get('TZ') or time.strftime('%Z')}, {time.strftime('%Y-%m-%d %H:%M')} there", f"main folder as mounted: {config.DATA_ROOT}",
@@ -127,7 +145,7 @@ def build() -> str:
             return lines or ["(nothing yet: it's noted as jobs run)"]
         part("memory while each job ran (the whole container's, so other jobs are in it)", memory)
 
-        part("settings (not the private ones)", lambda: [f"{k}: {config.current(k)}" for k in SAFE if k in config.SETTINGS])
+        part("settings (not the private ones)", lambda: [f"{k}: {[named(x) for x in v] if isinstance(v := config.current(k), list) else v}" for k in SAFE if k in config.SETTINGS])
         def addon_list() -> list[str]:
             lines = []
             for k, v in sorted(addons.installed(c, max_age=0).items()):
@@ -146,7 +164,7 @@ def build() -> str:
                     f"answering right now (from the pages): {alive}", f"worker says: {'not answering' if db.get_state(c, 'ai_ok') == '0' else 'fine, or nothing to ask it'}"]
         part("AI", ai)
 
-        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold: {scrub(json.dumps(changes.held(c))) if changes.held(c) else 'no'}", f"folders met again inside a volume (left out there): {sorted(scanner.main_twice(c)) or 'no'}"])
+        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold: {scrub(json.dumps({k: named(str(v)) for k, v in on.items()})) if (on := changes.held(c)) else 'no'}", f"folders met again inside a volume (left out there): {sorted(map(named, scanner.main_twice(c))) or 'no'}"])
 
         def scans() -> list[str]:
             rows = json.loads(db.get_state(c, "scan_stats") or "[]")
@@ -164,22 +182,22 @@ def build() -> str:
             if c.execute(f"SELECT 1 {pics} LIMIT 1", args).fetchone():
                 lines.append("pictures waiting for the AI, by type: " + ", ".join(f"{r['e']} {r['n']:,}" for r in c.execute(
                     f"SELECT coalesce(nullif(lower(ext), ''), '(none)') AS e, count(*) AS n {pics} GROUP BY 1 ORDER BY 2 DESC LIMIT 8", args)))
-                lines.append("pictures waiting for the AI, by folder: " + ", ".join(f"{r['f']} {r['n']:,}" for r in c.execute(
-                    f"SELECT split_part(path, '/', 1) || '/' || split_part(path, '/', 2) AS f, count(*) AS n {pics} AND path LIKE '%%/%%/%%' GROUP BY 1 ORDER BY 2 DESC LIMIT 8", args)))
+                lines.append("pictures waiting for the AI, by folder: " + by_folder(c.execute(
+                    f"SELECT split_part(path, '/', 1) || '/' || split_part(path, '/', 2) AS f, count(*) AS n {pics} AND path LIKE '%%/%%/%%' GROUP BY 1", args), 8))
             lines.append("waiting for the rules (nothing in them for the AI): " + (", ".join(f"{r['kind']} {r['n']:,}" for r in c.execute(
                 "SELECT coalesce(kind, '?') AS kind, count(*) AS n FROM items WHERE status = 'extracted' AND NOT " + reading._worth()[0] + " GROUP BY 1 ORDER BY 2 DESC", reading._worth()[1])) or "nothing"))
             vols = sorted(d["name"] for d in storage.configured(c))
             for v in vols:
                 n = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s", (v.replace("%", r"\%").replace("_", r"\_") + "/%",)).fetchone()
                 lines.append(f"in {v}: {n['n']:,}")
-            lines.append("biggest folders, two levels down: " + ", ".join(f"{r['top']} {r['n']:,}" for r in c.execute(
+            lines.append("biggest folders, two levels down: " + by_folder(c.execute(
                 """SELECT CASE WHEN path LIKE '%%/%%/%%' THEN split_part(path, '/', 1) || '/' || split_part(path, '/', 2) WHEN path LIKE '%%/%%' THEN split_part(path, '/', 1)
-                          ELSE '(not in a folder)' END AS top, count(*) AS n FROM items GROUP BY 1 ORDER BY 2 DESC LIMIT 12""")))
+                          ELSE '(not in a folder)' END AS f, count(*) AS n FROM items GROUP BY 1"""), 12))
             lines.append("files of no known kind, by type: " + (", ".join(f"{r['e']} {r['n']:,}" for r in c.execute(
                 "SELECT coalesce(nullif(lower(ext), ''), '(none)') AS e, count(*) AS n FROM items WHERE kind = 'other' GROUP BY 1 ORDER BY 2 DESC LIMIT 25")) or "none"))
-            lines.append("files of no known kind, by folder: " + (", ".join(f"{r['f']} {r['n']:,}" for r in c.execute(
+            lines.append("files of no known kind, by folder: " + by_folder(c.execute(
                 """SELECT array_to_string((string_to_array(path, '/'))[1:least(4, array_length(string_to_array(path, '/'), 1) - 1)], '/') AS f, count(*) AS n
-                   FROM items WHERE kind = 'other' GROUP BY 1 ORDER BY 2 DESC LIMIT 25""")) or "none"))
+                   FROM items WHERE kind = 'other' GROUP BY 1"""), 25))
             left = json.loads(db.get_state(c, "app_files") or "null")
             if left:
                 why: dict[str, int] = {}
@@ -192,7 +210,7 @@ def build() -> str:
         def failures() -> list[str]:
             kinds: dict[str, list[Any]] = {}
             for r in c.execute("SELECT path, error, tries FROM items WHERE status = 'error' ORDER BY updated_at DESC LIMIT 20000"):
-                k = kinds.setdefault(_error_kind(r["error"]), [0, r["path"]])
+                k = kinds.setdefault(_error_kind(named(r["error"] or "")), [0, named(r["path"])])
                 k[0] += 1
             return [f"{n:,} x {scrub(k)}   e.g. {eg}" for k, (n, eg) in sorted(kinds.items(), key=lambda kv: -kv[1][0])[:20]] or ["(none)"]
         part("files that couldn't be read, by reason", failures)
@@ -212,7 +230,7 @@ def build() -> str:
         part("containers restarted by OneNAS", lambda: _tail("restarts.log", 20))
         logs = keeplog.recent(c)
         for p in ("worker", "intake", "web"):
-            section(f"last warnings: {p}", *([scrub(x) for x in logs.get(p, [])] or ["(none)"]))
+            section(f"last warnings: {p}", *([scrub(named(x)) for x in logs.get(p, [])] or ["(none)"]))
         lines = locked.unsaid(c, "\n".join(out).split("\n"))
     return "\n".join(lines)[:900000] + "\n"
 

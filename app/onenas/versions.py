@@ -15,7 +15,7 @@ import shutil
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -102,6 +102,18 @@ def prune(conn) -> int:
                            ) r WHERE r.id = v.id AND r.n > %s""", (config.VERSIONS_KEEP,)).rowcount
 
 
+def _not_its_own(conn) -> float:
+    """What was kept before this moment isn't this database's to clear (0: it has been here for a month, and all of it is). A new one
+    knows of no version. On a new NAS that's what OneNAS starts with, with the files there already, until the backup that knows them is
+    put back (movein). And one that was just put back doesn't know what the one before it kept, which can be gone back to."""
+    # Its first scan here, or while that's still to come, when a backup was put back (movein.ready)
+    if since := db.get_state(conn, "changes_since") or db.get_state(conn, "moved_in_at"):
+        at = datetime.fromisoformat(since)
+    else:
+        at = conn.execute("SELECT coalesce(min(added_at), now()) AS at FROM items").fetchone()["at"]
+    return at.timestamp() if at > datetime.now(timezone.utc) - timedelta(days=30) else 0
+
+
 def collect(conn) -> int:
     """Delete stored copies no version points to any more (their file was deleted, or pruned). A file that's in
     the Trash still has its versions (organize.keep)."""
@@ -112,7 +124,7 @@ def collect(conn) -> int:
     # asked in one go: a file on its way into or out of the Trash is in one of the two at any moment
     keep = {r["hash"] for r in conn.execute("""SELECT hash FROM file_versions UNION
                                                SELECT v->>'hash' FROM trash_kept, jsonb_array_elements(linked->'file_versions') v""")}
-    n = 0
+    n, older = 0, _not_its_own(conn)
     for sub in os.listdir(root):
         d = os.path.join(root, sub)
         for f in os.listdir(d) if os.path.isdir(d) else ():
@@ -120,6 +132,8 @@ def collect(conn) -> int:
                 continue
             if os.path.splitext(f)[0] not in keep:
                 try:
+                    if not f.startswith(".tmp-") and os.path.getmtime(os.path.join(d, f)) < older:
+                        continue
                     os.unlink(os.path.join(d, f)); n += 1
                 except OSError:
                     pass

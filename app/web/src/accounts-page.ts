@@ -1,11 +1,12 @@
 // Settings → Accounts: you, everybody else who can sign in, and one person's page. And "Your account", the page of
 // one's own for everybody who doesn't run OneNAS.
 import type { Account, Me, SignIn } from "./api-types";
-import type { PasskeyState, ResetSetup } from "./state";
+import type { PasskeyState, ResetSetup, SecurityState } from "./state";
 import type { Actions } from "./types";
 import { pickFolder } from "./browse";
 import { $, $$, $maybe, api, errText, esc, fmtDate, fmtDateTime, guard, icon, localDay, need, toast } from "./dom";
 import { wireDrag } from "./menu-settings";
+import { askAnyway } from "./prefs";
 import { go, isOwner, parseHash, runsIt } from "./router";
 import { askPassword, passkeysHTML, showCodes } from "./security";
 import { SET_SUB, STEP_LABEL, WZ } from "./settings";
@@ -32,22 +33,22 @@ const face = (name: string, big = false) => `<span class="av ${big ? "big" : ""}
 const row = (main: string, sub: string, side: string) => `<div class="acrow"><div class="grow">${main}${sub ? `<div class="small muted">${sub}</div>` : ""}</div>${side}</div>`;
 
 // ---------------------------------------------------------------- you
-interface Mine { me: Me; signins: SignIn[]; reset?: ResetSetup }
+interface Mine { me: Me; signins: SignIn[]; reset?: ResetSetup; codes?: number }
 let mine: Mine | null = null;
 
 export async function loadMine() {
-  const [me, signins, pk, reset] = await Promise.all([api<Me>("/api/me"), api<SignIn[]>("/api/me/sessions"), api<PasskeyState>("/api/passkeys").catch(() => undefined),
-    isOwner() ? api<ResetSetup>("/api/reset/setup").catch(() => undefined) : undefined]);
-  S.pk = pk; mine = { me, signins, reset };
+  const [me, signins, pk, reset, sec] = await Promise.all([api<Me>("/api/me"), api<SignIn[]>("/api/me/sessions"), api<PasskeyState>("/api/passkeys").catch(() => undefined),
+    isOwner() ? api<ResetSetup>("/api/reset/setup").catch(() => undefined) : undefined, isOwner() ? api<SecurityState>("/api/security").catch(() => undefined) : undefined]);
+  S.pk = pk; mine = { me, signins, reset, codes: sec?.recovery_left };
 }
 
 export function youHTML(): string {
   if (!mine) return "";
-  const { me, signins, reset } = mine, n = signins.length, keys = S.pk?.passkeys.length ?? 0;
+  const { me, signins, reset, codes } = mine, n = signins.length, keys = S.pk?.passkeys.length ?? 0;
   return `<section class="card youcard" id="youbox"><div class="row">${face(me.name, true)}<div class="grow"><h3 style="margin:0">${esc(me.name)} <span class="chip">${LEVEL[me.level]}</span></h3>
       <div class="small muted">Signs in as ${esc(me.login || "owner")}${me.email ? ` · ${esc(me.email)}` : ""}</div></div><button class="sm" data-act="meEdit">Edit</button></div>
     ${row("Password", "", `<button class="sm" data-act="mePw">Change</button>`)}
-    ${me.admin || me.twofa ? row(`Two-step sign-in <span class="chip ${me.twofa ? "" : "lock"}">${me.twofa ? "On" : "Off"}</span>`, me.twofa ? "" : me.owner ? "A code from your phone, besides the password" : "You help run this OneNAS, so turning it on is a good idea", me.twofa
+    ${me.admin || me.twofa ? row(`Two-step sign-in <span class="chip ${me.twofa ? "" : "lock"}">${me.twofa ? "On" : "Off"}</span>`, me.twofa ? codes === undefined ? "" : `${codes} recovery code${codes === 1 ? "" : "s"} left` : me.owner ? "A code from an authenticator app on your phone, besides the password" : "You help run this OneNAS, so turning it on is a good idea", me.twofa
       ? `<button class="sm" data-act="me2faCodes">New recovery codes</button><button class="sm" data-act="me2faOff">Turn off</button>` : `<button class="sm" data-act="me2fa">Turn on</button>`) : ""}
     ${row(`Passkeys <span class="chip lock">${keys || "None"}</span>`, "", `<button class="sm" data-act="meKeys">Manage</button>`)}
     ${row(`Where you're signed in <span class="chip lock">${n}</span>`, "", `<button class="sm" data-act="meSignins">See all</button>`)}
@@ -234,19 +235,20 @@ export const actions = {
       : `<p class="small muted">You sign in as <b>${esc(me.login)}</b>. Whoever runs OneNAS can change that.</p>`}`, "Save", async f => {
       await api("/api/me", { method: "PUT", body: me.owner ? { name: val(f, "name"), login: val(f, "login"), email: val(f, "email") } : { name: val(f, "name") } }); toast("Saved"); await mineAgain(); });
   },
-  mePw: () => { ask("Change your password", `<div class="field"><label>Current password</label><input name="p0" type="password" autocomplete="current-password"></div>${newPw}`, "Change password", async f => {
+  mePw: () => { ask("Change your password", `<div class="field"><label>Current password</label><input name="p0" type="password" autocomplete="current-password"></div>${newPw}<p class="small muted">${need(mine).me.owner ? "Every other browser is signed out, other people's too." : "Your other browsers are signed out."}</p>`, "Change password", async f => {
     const pw = twice(f), owner = need(mine).me.owner;
     await api(owner ? "/api/settings/password" : "/api/me/password", { method: "POST", body: { current_password: val(f, "p0"), password: pw, confirm: pw } });
     toast(owner ? "Password changed. Every other browser is signed out." : "Password changed. Your other browsers are signed out.", 4000); await mineAgain(); }); },
   me2fa: () => guard(async () => {
     const pw = await askPassword("Turn on two-step sign-in"); if (!pw) return;
-    const r = await api<{ qr: string; secret: string }>("/api/me/2fa/start", { method: "POST", body: { password: pw } });
+    const here = sameAddress("over"), r = await api<{ qr: string; secret: string }>("/api/me/2fa/start", { method: "POST", body: { password: pw } });
+    if (!here()) return;
     ask("Scan this with your authenticator app", `<div class="qr">${r.qr || ""}</div><p class="small muted">Can't scan? Add an account by hand with this key: <code class="selectable">${esc(r.secret.replace(/(.{4})/g, "$1 ").trim())}</code></p>
       <div class="field"><label>Then type the 6-digit code it shows</label><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" style="letter-spacing:.2em;font-size:18px"></div>`, "Turn on", async f => {
       const got = await api<{ recovery_codes: string[] }>("/api/me/2fa/confirm", { method: "POST", body: { code: val(f, "code") } }); showCodes(got.recovery_codes); toast("Two-step sign-in is on"); await mineAgain(); });
   }),
   me2faCodes: () => guard(async () => { const pw = await askPassword("Make new recovery codes? The old ones stop working."); if (!pw) return;
-    showCodes((await api<{ recovery_codes: string[] }>("/api/me/2fa/recovery", { method: "POST", body: { password: pw } })).recovery_codes); }),
+    showCodes((await api<{ recovery_codes: string[] }>("/api/me/2fa/recovery", { method: "POST", body: { password: pw } })).recovery_codes); await mineAgain(); }),
   me2faOff: () => guard(async () => { const pw = await askPassword("Turn off two-step sign-in? Signing in will need only your password."); if (!pw) return;
     await api("/api/me/2fa/disable", { method: "POST", body: { password: pw } }); toast("Two-step sign-in is off"); await mineAgain(); }),
   meKeys: () => { ask("Passkeys", passkeysHTML(), "", async () => {}); },
@@ -267,7 +269,8 @@ export const actions = {
     if (d.all === null) return say("Choose which folders they can see");
     if (!d.all && !d.folders.length) return say("Choose at least one folder, or Everything");
     if (!d.level) return say("Choose what they can do");
-    if (d.id && d.level === "admin" && person?.level !== "admin" && !confirm(`Make ${shown(need(person))} an Admin? They'll see everything, private folders included, and run OneNAS with you.`)) return;
+    // Asked also where only deleting is: it can be taken back, but not what they've seen by then
+    if (d.id && d.level === "admin" && person?.level !== "admin" && !askAnyway(`Make ${shown(need(person))} an Admin? They'll see everything, private folders included, and run OneNAS with you.`)) return;
     const body = { level: d.level, rights: d.rights, folders: d.all ? [] : d.folders, everything: d.all, ends_on: d.ends || null };
     el.disabled = true;
     const here = sameAddress();
@@ -282,7 +285,8 @@ export const actions = {
     const name = val(f, "name").trim(), display = val(f, "display").trim(); await change({ name, display: display === name ? "" : display }, "Saved"); }); },
   acPw: () => { const u = need(person); ask(`A new password for ${esc(shown(u))}`, `${newPw}<p class="small muted">They're signed out everywhere, and sign in with the new one.</p>`, "Set password", async f => { await change({ password: twice(f) }, "Password set"); }); },
   acOut: () => guard(async () => { const u = need(person); if (!confirm(`Sign ${shown(u)} out everywhere? They can sign in again.`)) return; await api(`/api/accounts/${u.id}/signout`, { method: "POST" }); toast("Signed out"); await again(); }),
-  ac2fa: () => guard(async () => { if (!confirm("Turn off their two-step sign-in? Do this when they lost their phone and their recovery codes. They then sign in with just the password.")) return; await change({ twofa: false }, "Two-step sign-in is off for them"); }),
+  // Asked also where only deleting is: nobody but they can turn it on again
+  ac2fa: () => guard(async () => { if (!askAnyway("Turn off their two-step sign-in? Do this when they lost their phone and their recovery codes. They then sign in with just the password.")) return; await change({ twofa: false }, "Two-step sign-in is off for them"); }),
   acOff: () => guard(async () => { const u = need(person); if (!u.disabled && !confirm(`Turn off ${shown(u)}'s account? They're signed out, and links they made stop working until you turn it on again. Nothing is deleted.`)) return;
     await change({ disabled: !u.disabled }, u.disabled ? "Turned on" : "Turned off"); }),
   acDelete: () => guard(async () => { const u = need(person); if (!confirm(`Delete ${shown(u)}'s account? They're signed out everywhere, and the links they made stop working. Their files stay on the NAS.`)) return;

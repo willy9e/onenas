@@ -70,7 +70,7 @@ const find = () => guard(async () => {
 
 const reload = () => viewShipping({ year: String(D?.year ?? "") });
 // Drawn again only when its page is still the open one once the NAS has answered
-const put = (el: HTMLElement, body: Record<string, unknown>) => guard(async () => { const here = sameAddress(); await api("/api/shipping/" + encodeURIComponent(el.dataset.key ?? ""), { method: "PUT", body }); if (here()) reload(); });
+const put = (el: HTMLElement, body: Record<string, unknown>) => guard(async () => { const here = sameAddress(); await api("/api/shipping/" + encodeURIComponent(el.dataset.key ?? ""), { method: "PUT", body }); if (here()) await reload(); });
 
 export const change = {
   shipYear: (el: HTMLInputElement) => go("shipping", { year: el.value }),
@@ -82,9 +82,9 @@ export const actions = {
   shipWay: el => put(el, { way: el.dataset.v }),
   shipNote: el => { const n = prompt("Note:", D?.packages.find(p => p.key === el.dataset.key)?.note ?? ""); return n === null ? undefined : put(el, { note: n }); },
   shipHide: el => confirm("Remove this from the list? The document stays where it is.") ? put(el, { hidden: true }) : undefined,
-  shipAdd: el => guard(async () => { const here = sameAddress(); await api("/api/shipping", { method: "POST", body: { number: el.dataset.n, carrier: el.dataset.c } }); toast("Kept"); if (here()) reload(); }),
+  shipAdd: el => guard(async () => { const here = sameAddress(); await api("/api/shipping", { method: "POST", body: { number: el.dataset.n, carrier: el.dataset.c } }); toast("Kept"); if (here()) await reload(); }),
   shipCopy: el => guard(async () => { await navigator.clipboard.writeText(el.dataset.v ?? ""); toast("Address copied"); }),
-  shipMine: el => guard(async () => { const here = sameAddress(); await setPrefs({ "me.addresses": [...new Set([...pref("me.addresses"), el.dataset.v ?? ""])] }); toast("Added to your addresses"); if (here()) reload(); }),
+  shipMine: el => guard(async () => { const here = sameAddress(); await setPrefs({ "me.addresses": [...new Set([...pref("me.addresses"), el.dataset.v ?? ""])] }); toast("Added to your addresses"); if (here()) await reload(); }),
 } satisfies Actions;
 
 export async function shippingHome(): Promise<string> {

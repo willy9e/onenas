@@ -39,7 +39,7 @@ def test_the_password_is_asked_for_in_a_password_box():
     assert "esc(why)" in ask                       # Stop locking puts a folder's name in the question
     assert '"Escape"' in ask                       # or the page's own Escape would take the box away unanswered
     # the answer comes later now: a caller that doesn't wait for it would send no password at all
-    calls = [m[1] for f in ("security.ts", "browse.ts") for m in re.finditer(r"(.{6})\baskPassword\(", _src(f))]
+    calls = [m[1] for f in ("security.ts", "browse.ts", "accounts-page.ts") for m in re.finditer(r"(.{6})\baskPassword\(", _src(f))]
     assert len(calls) == 10 and sorted(set(calls)) == ["await ", "ction "], calls
 
 

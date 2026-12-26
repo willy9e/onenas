@@ -26,9 +26,12 @@ since() { tail -c "+$(($2 + 1))" "$1"; }
 # the one that was running: OneNAS would stay down, with no page left to say why. So the volumes that Docker names are
 # left out, and it's tried again. With "last", when there's no other way left, that's all of them if it names none and
 # OneNAS is down. They count as unplugged then: they stay on the list, and the scanner keeps their files in the index.
-# If that doesn't help either, it wasn't about them (another app has the port), and what did start gets them back.
+# If that doesn't help either, it wasn't about them, and what did start gets them back. What Docker says of the port (another
+# app has it, or the NAS's firewall was set up anew and Docker's own rules went with the old one) is never about them: the
+# scanner and the inbox run then, and each try without the volumes would cut them off.
 # Settings → Drives & folders shows what Docker said, and its button asks for them again.
 down() { [ "$(cd "$APP" && docker compose ps -q --status running web worker intake 2>/dev/null | grep -c .)" -lt 3 ]; }
+taken() { printf '%s' "$1" | grep -qE 'port is already allocated|address already in use|cannot assign requested address|programming external connectivity'; }
 start_up() {
   last=$1; into=$2; shift 2
   vols=$(cat "$ST/drives.compose.yml" 2>/dev/null); why=""; listed=""
@@ -38,12 +41,12 @@ start_up() {
     said=$(since "$into" "$size" | tail -c 8000)
     gone=$(jq -c --arg said "$said" '[.services[]?.volumes[]?.source] | unique | map(select(. as $path | $said
         | test("(^|[^A-Za-z0-9/._@-])" + ($path | gsub("[.]"; "[.]")) + "([^A-Za-z0-9/ ._@-]|$)")))' "$ST/drives.compose.yml" 2>/dev/null)
-    if [ "$gone" = "[]" ] && [ -n "$last" ] && down; then
+    if [ "$gone" = "[]" ] && [ -n "$last" ] && ! taken "$said" && down; then
       gone=$(jq -c '[.services[]?.volumes[]?.source] | unique' "$ST/drives.compose.yml")
-      [ "$gone" = "[]" ] || listed=$(cat "$ST/drives.compose.yml")
+      [ "$gone" = "[]" ] || { listed=$(cat "$ST/drives.compose.yml"); named=$why; }
     fi
     case "$gone" in ''|'[]')                                         # it's about something else, so they stay as they were
-      [ -z "$listed" ] || { printf '%s\n' "$listed" > "$ST/drives.compose.yml"; (cd "$APP" && "$@") >> "$into" 2>&1; }
+      [ -z "$listed" ] || { printf '%s\n' "$listed" > "$ST/drives.compose.yml"; (cd "$APP" && "$@") >> "$into" 2>&1 && why=$named && break; }   # this time it works
       [ -z "$why" ] || printf '%s\n' "$vols" > "$ST/drives.compose.yml"
       return 1 ;;
     esac

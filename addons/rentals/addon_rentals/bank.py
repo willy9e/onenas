@@ -39,7 +39,8 @@ KIND = {k: kind for k, _, kind, _ in properties.SCHED_E}
 
 # ---------------------------------------------------------------- reading exports
 def _amount(v) -> Decimal | None:
-    s = "".join(ch for ch in str(v or "") if not (ch.isspace() or unicodedata.category(ch) == "Sc"))
+    s = str(v or "")
+    s = s.strip("".join(ch for ch in s if ch.isspace() or unicodedata.category(ch) == "Sc"))    # around it: inside, "12€50" isn't 1250
     neg = s.startswith("(") and s.endswith(")")         # money out, as some write it: "(45.00)", or a spreadsheet "$(45.00)"
     try:
         d = Decimal(typed_number(s.strip("()")))

@@ -272,7 +272,7 @@ def test_without_an_email_account_the_refusal_says_what_is_missing_and_where_it_
     said = r.json()["detail"]
     assert r.status_code == 400 and sent == [] and cl.get("/api/reset/setup").json()["pending"] is None
     assert said.startswith("Set up sending email first")        # iPhone apps that are out there know the refusal by these words
-    assert "above" not in said and "(Settings → Security → Password reset by email)" in said, said
+    assert "above" not in said and "(Settings → Accounts → Password reset by email)" in said, said
 
 
 # ---------------------------------------------------------------- what a phone's key sends

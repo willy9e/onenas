@@ -1,14 +1,14 @@
 {
   "id": "remote",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "name": "Remote access",
   "icon": "link",
   "summary": "Open OneNAS away from home without opening ports on your router: Tailscale, Cloudflare Tunnel or Pangolin.",
   "description": "Pick how to reach OneNAS from outside, and it sets that up in a small container of its own. Tailscale is private: OneNAS gets an https address that only your own devices can open, so you can also sign in with Face ID or Windows Hello, keep files offline and add it to your phone's home screen. Cloudflare Tunnel and Pangolin are public: an address on a domain of your own that anyone can open, so share links work for everyone; those need two-step sign-in on. You can use more than one at a time. Each needs an account with that service, and nothing is opened on your router.",
   "files": {
     "addon_remote/__init__.py": "6381a800beaccbd2958e61bd27ae71139003ecce3c9993e56add3eca0cdf8259",
-    "addon_remote/remote.py": "f1cd6683a297947c6e8a44a64d98d919e7071949e09d11107f2c7582a2513b1c",
+    "addon_remote/remote.py": "a6966e237e5d86c987ff15c09dc4c31a840ee7405e72df0e398b70c8f470d982",
     "addon_remote/tailscale.py": "4785b0cce1491a0811b541f82f009604182e174425472880d8450404422b5746",
-    "web.js": "3b150389cc793942f24a8b3b005eb840e5d9f087c8f37bfc607fe9288a3799fb"
+    "web.js": "d5866e1ff052bb250eb62cadfd74e9b69d2f5f30efffe1105fa5578829f868b1"
   }
 }

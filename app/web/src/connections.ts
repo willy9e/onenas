@@ -14,7 +14,7 @@ export const NOTIFY_HELP: Record<string, string> = {
   webhook: 'OneNAS POSTs JSON <code>{title, message, event, url}</code> to this address. A Home Assistant webhook automation works well here.',
 };
 
-export const EVENTS = [["due", "Things coming due"], ["review", "Files waiting in Review or the inbox"], ["backup", "A backup is overdue"], ["disk", "Trouble with the disks: almost full, a drive that's failing, damaged files, or many files changed at once"], ["update", "A OneNAS update is out"], ["signin", "Someone signs in from a new browser, or keeps typing a wrong password"]];
+export const EVENTS = [["due", "Things coming due"], ["review", "Files waiting in Review or the inbox"], ["backup", "Trouble with backups: one is overdue, didn't go off-site, or can't be restored"], ["disk", "Trouble with the disks: almost full, a drive that's failing, damaged files, or many files changed at once"], ["update", "A OneNAS update is out"], ["signin", "Someone signs in from a new browser, or keeps typing a wrong password"]];
 
 export function alertsHTML() {
   const p = V("notify_provider") || "off", tok = V("notify_token").set, ev = V("notify_events") || [];
@@ -34,7 +34,7 @@ export function alertsHTML() {
       <div class="field"><label>ntfy access token (if the topic has one)</label><input type="password" data-k="ntfy_token" autocomplete="off" placeholder="${V("ntfy_token")?.set ? "Saved. Leave blank to keep" : ""}"></div>
       <div class="field"><label>Pushover application token</label><input type="password" data-k="pushover_token" autocomplete="off" placeholder="${V("pushover_token")?.set ? "Saved. Leave blank to keep" : ""}"></div>
       <div class="field"><label>Pushover user key</label><input type="password" data-k="pushover_user" autocomplete="off" placeholder="${V("pushover_user")?.set ? "Saved. Leave blank to keep" : ""}"></div>
-      <div class="field span2"><label>Email address (sent with the email account in Settings → Security)</label><input type="email" data-k="notify_email" value="${esc(V("notify_email") || "")}" placeholder="you@example.com"></div>
+      <div class="field span2"><label>Email address (sent with the email account in Settings → Accounts → Password reset by email)</label><input type="email" data-k="notify_email" value="${esc(V("notify_email") || "")}" placeholder="you@example.com"></div>
     </div>
     <div class="field"><label>Tell me about</label><div class="checks" data-k="notify_events" data-list="checks">${EVENTS.map(([k, l]) => `<label class="chk"><input type="checkbox" value="${k}" ${ev.includes(k) ? "checked" : ""}> ${l}</label>`).join("")}</div></div>
     <div class="grid2"><div class="field"><label>Daily summary at (hour, 0–23, NAS time)</label><input type="number" min="0" max="23" data-k="notify_digest_hour" data-num="1" value="${V("notify_digest_hour") ?? 8}"></div>
@@ -42,7 +42,7 @@ export function alertsHTML() {
     <div class="field"><label>Address you open OneNAS at (for tap-to-open links)</label><input data-k="onenas_url" value="${esc(V("onenas_url") || "")}" placeholder="${esc(location.origin)}"></div>
     <div class="row wrap"><button data-act="notifyTest">Send a test</button><span id="ntMsg" class="small">${S.conn && S.conn.notify_error ? `<span class="err">Last error: ${esc(S.conn.notify_error)}</span>` : ""}</span></div>
     <h4 style="margin:22px 0 6px">Weekly email</h4>
-    <p class="small muted" style="margin-top:0">Monday morning: new files, what got filed, what's waiting in Review, what's coming up in the next two weeks, backups, drives and free space. It's sent with the email account in Settings → Security → Password reset by email.</p>
+    <p class="small muted" style="margin-top:0">Monday morning: new files, what got filed, what's waiting in Review, what's coming up in the next two weeks, backups, drives and free space. It's sent with the email account in Settings → Accounts → Password reset by email → Password reset by email.</p>
     <label class="row" style="gap:8px"><input type="checkbox" data-k="weekly_email" ${V("weekly_email") ? "checked" : ""}> Send me the weekly email</label>
     <div class="field" style="margin-top:8px"><label>Send it to</label><input data-k="weekly_email_to" type="email" value="${esc(V("weekly_email_to") || "")}" placeholder="Leave blank for the recovery address"></div>
     <div class="row wrap"><button class="sm" data-act="weeklyPreview">Preview</button><button class="sm" data-act="weeklySend">Send one now</button></div><pre id="wkPrev" class="small wkprev" hidden></pre>`;

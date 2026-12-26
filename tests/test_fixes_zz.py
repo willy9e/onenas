@@ -46,7 +46,7 @@ def test_analytics_calls_only_that_free_which_the_disk_does():
     with open(os.path.join(ROOT, "app", "web", "src", "analytics.ts")) as f:
         js = f.read()
     bar = js[js.index("export function segbar("):js.index("export function columns(")]
-    assert "const rest = disk.total - disk.free - " in bar
+    assert "const rest = disk.used - " in bar
     assert '{ name: "Not measured", bytes: rest, look: "rest" }' in bar
     assert '{ name: "Free", bytes: disk.free, look: "free" }' in bar
     assert "segbar(v.groups, disk)" in js
@@ -78,7 +78,7 @@ def test_a_file_dropped_on_another_page_doesnt_go_into_the_folder_seen_last():
     uploaded into the folder that was seen last."""
     js = _source("app", "web", "src", "browse.ts")
     drop = js[js.index("export function dropUpload("):js.index("/** Why sending a file got no answer")]
-    assert 'const browsing = () => onPage("browse")();' in drop
+    assert 'const browsing = () => onPage("browse")() && ' in drop
     assert "if (browsing()) uploadFiles(files, where());" in drop and drop.count("uploadFiles(") == 1
     # words dragged into a box on any page stay the box's own business
     assert drop.index("if (!files.length) return;") < drop.index("e.preventDefault();\n    if (browsing())")

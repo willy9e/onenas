@@ -411,7 +411,7 @@ def test_an_added_drive_that_isnt_there_keeps_its_copy(cl, monkeypatch):
         os.makedirs(f"{disk}/Film" if yes else disk)
 
     def rclone(args, timeout=0):
-        if args[0] == "sync":
+        if args[0] in ("sync", "copy"):
             sent.append(os.path.relpath(args[1], config.DATA_ROOT))
             if sent[-1] == goes_during:
                 plugged_in(False)
@@ -443,7 +443,7 @@ def test_an_added_drive_that_isnt_there_keeps_its_copy(cl, monkeypatch):
     goes_during = "V4/Docs"
     did, went, page = night("V4/Docs", "V4Disk")
     assert did == ["V4/Docs"] and went and page["missing"] == ["V4Disk"] and page["status"]["message"].startswith("Copied 1 of 2 folders in ")
-    # a folder of your own that's empty is one you emptied: what was in it goes with the night's deleted files, as it did
+    # a folder of your own that's empty is copied like any other (and nothing is cleared out of its copy: test_last_look_offsite.py)
     os.makedirs(f"{NAS}/V4/Empty")
     assert night("V4/Empty")[:2] == (["V4/Empty"], True)
 

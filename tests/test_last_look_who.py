@@ -1,11 +1,13 @@
 """The last look before 0.27: who may see and do what. Accounts, locked folders, links, what's shared, signing in, and
 every page that names files. Each test here failed before its fix."""
+import json
 import os
 import re
 
 import pytest
 
 from conftest import ROOT, TEST_PASSWORD, client, reset_db
+from test_fixes_y11 import _disks
 
 SECRET = "Another-Strong-Pass-88"
 
@@ -138,6 +140,117 @@ def test_what_the_owner_shared_stays_the_owners_when_somebody_shares_the_same(cl
     assert cl.delete(f"/api/accounts/{num['Ed']}").status_code == 200
     seen = [f["name"] for f in vera.get("/api/browse").json()["folders"]]
     assert "Letters" in seen and "Plans" in seen and len(mine(cl)) == 2
+
+
+# ---------------------------------------------------------------- private folders
+def test_private_files_dont_become_everybodys_when_another_folder_is_picked_for_them(cl, monkeypatch):
+    """The owner wrote Homes in Settings for the folder with everybody's private ones. The files stayed in Users, which was a
+    folder like the others from then on: Bob found Ann's diary, and could open it."""
+    from onenas import config
+    monkeypatch.setattr(config, "HOMES_FOLDER", config.HOMES_FOLDER)        # the next test finds it where it was
+    ann, bob = _account(cl, "Ann"), _account(cl, "Bob", "viewer")
+    diary, old = _file("Users/Ann/diary.txt"), _file("Users/Ann/old.txt")
+    finds = lambda who: [f["path"] for f in who.get("/api/search", params={"sort": "newest"}).json()["results"]]
+    past = lambda who: ("old.txt" in who.get("/api/trash").text, "old.txt" in who.get("/api/moves").text)
+    pick = lambda name: cl.put("/api/settings", json={"homes_folder": name})
+    r = pick("Homes")
+    assert finds(bob) == [] and bob.get(f"/api/file/{diary}").status_code == 404
+    assert r.status_code == 409 and r.json()["detail"].startswith("Ann has files in Users,") and "in Browse instead" in r.json()["detail"]
+    assert cl.get("/api/settings").json()["values"]["homes_folder"] == "Users" and not os.path.exists(_full("Homes"))
+    assert pick("Users").status_code == 200                                 # the page sends it with every Save
+    # also when they're on a drive that's away just now, or no scan has met them yet
+    os.rename(_full("Users/Ann"), _full("Away"))
+    assert pick("Homes").status_code == 409
+    os.rename(_full("Away"), _full("Users/Ann"))
+    _rows("DELETE FROM items WHERE id = %s RETURNING id", diary)
+    os.remove(_full("Users/Ann/old.txt")), _write("Users/Ann/old.txt")
+    assert pick("Homes").status_code == 409
+    diary, old = _file("Users/Ann/diary.txt"), _file("Users/Ann/old.txt")
+    # what it says to do takes everything along
+    assert cl.post("/api/fs/rename", json={"path": "Users", "name": "Homes"}).status_code == 200
+    assert finds(bob) == [] and sorted(finds(ann)) == ["Homes/Ann/diary.txt", "Homes/Ann/old.txt"]
+    # with nothing in anybody's it can be another one, and what was in there stays theirs
+    assert ann.post("/api/fs/trash", json={"item_ids": [diary, old]}).json()["trashed"] == 2 and past(ann) == (True, True)
+    assert pick("Family/Own").status_code == 200 and past(ann) == (True, True) and past(bob) == (False, False)
+    assert os.path.isdir(_full("Family/Own/Ann")) and ann.get("/api/me").json()["home"] == "Family/Own/Ann"
+
+
+def test_a_settings_file_doesnt_open_private_files_to_everybody(cl, monkeypatch):
+    """The same by loading a settings file from when the private folders were somewhere else."""
+    from onenas import config
+    monkeypatch.setattr(config, "HOMES_FOLDER", config.HOMES_FOLDER)
+    _account(cl, "Ann")
+    bob, diary = _account(cl, "Bob", "viewer"), _file("Users/Ann/diary.txt")
+    load = lambda **settings: cl.post("/api/config-backup/restore", json={"password": TEST_PASSWORD, "parts": ["settings"],
+                                      "file": {"format": "onenas-settings", "version": 1, "settings": settings}})
+    r = load(homes_folder="Homes", about="Our NAS")
+    assert bob.get(f"/api/file/{diary}").status_code == 404 and config.HOMES_FOLDER == "Users"
+    assert r.status_code == 200 and cl.get("/api/settings").json()["values"]["about"] == "Our NAS"      # and the rest of it is loaded
+
+
+@pytest.mark.parametrize("first", ["the pages start first", "a scan is first"])
+@pytest.mark.parametrize("way", ["another name", "names traded", "taken off for a while"])
+def test_private_folders_on_a_volume_stay_private_when_its_folder_gets_another_name(cl, tmp_path_factory, monkeypatch, way, first):
+    """The owner had put the folder with everybody's private ones on a second volume. When that volume's folder had got another
+    name in Drives & folders, they were folders like any other: Bob found Ann's diary, and could open it."""
+    from onenas import accounts, config, db, storage
+    state, disks = tmp_path_factory.mktemp("state"), tmp_path_factory.mktemp("disks")
+    monkeypatch.setattr(config, "HOMES_FOLDER", "Users"), monkeypatch.setenv("NAS_ROOT", "/volume1/data")
+    monkeypatch.setattr(storage, "STATE_DIR", str(state))
+    on: dict[str, str] = {}                                 # the volumes, each under its folder's name, as OneNAS was started last
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: full in map(_full, on.values()))
+    _disks(state, {"/volume2": "AAAA", "/mnt/sdb": "BBBB"})
+    for rel in ("volume2/two.txt", "sdb/stick.txt", "sdb/Users/Old/list.txt"):         # (a folder called Users on the other one, too)
+        (disks / rel).parent.mkdir(parents=True, exist_ok=True), (disks / rel).write_bytes(b"x")
+    ann, bob = _account(cl, "Ann"), _account(cl, "Bob", "viewer")
+    finds = lambda who: [f["path"] for f in who.get("/api/search", params={"sort": "newest"}).json()["results"]]
+
+    def choose(**names):
+        """A choice in Drives & folders, and OneNAS started again with it."""
+        place = {"volume2": "/volume2", "sdb": "/mnt/sdb"}
+        r = cl.post("/api/storage/drives", json={"drives": [{"path": place[d], "name": n} for d, n in names.items()]})
+        assert r.status_code == 200, r.text
+        _scan(), its_anns()                                 # until then all is where it was
+        for d, name in on.items():
+            os.rename(_full(name), disks / d), os.makedirs(_full(name))
+        on.clear(), on.update(names)
+        for d, name in on.items():
+            os.rmdir(_full(name)), os.rename(disks / d, _full(name))
+        (state / "drives.compose.yml").write_text(json.dumps({"services": {"worker": {"volumes": [{"source": place[d], "target": f"/data/{n}"} for d, n in names.items()]}}}))
+        for step in sorted((accounts.ensure_homes, _scan), key=lambda f: (f is _scan) == (first == "the pages start first")):
+            step(), its_anns()
+        with db.connect() as c:
+            storage.tidy_removed(c)
+        _scan(), its_anns()
+
+    def its_anns():
+        assert not [p for p in finds(bob) if "diary" in p]
+        for path in (f"{name}/Users{below}" for name in {"Media", *on.values()} for below in ("", "/Ann")):
+            assert "diary" not in bob.get("/api/browse", params={"path": path}).text, path
+        assert '"Ann"' not in bob.get("/api/browse", params={"path": config.HOMES_FOLDER}).text
+    choose(volume2="Media", sdb="Work")
+    _file("Users/Ann/diary.txt"), _file("Users/Ann/Party/plan.txt")
+    assert cl.post("/api/fs/move", json={"folders": ["Users"], "to": "Media"}).json() == {"moved": 1, "errors": []}
+    uid = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Bob")
+    assert ann.post("/api/shared/folders", json={"path": "Media/Users/Ann/Party", "users": [uid]}).status_code == 200
+    assert sorted(finds(bob)) == ["Media/Users/Ann/Party/plan.txt", "Media/two.txt", "Work/Users/Old/list.txt", "Work/stick.txt"]
+    its_anns()
+
+    if way == "taken off for a while":
+        choose(sdb="Work")
+        assert sorted(finds(ann)) == ["Work/Users/Old/list.txt", "Work/stick.txt"]
+        _file("Media/Users/Ann/diary 2.txt")                # in the private folder that she has now
+        r = cl.post("/api/storage/drives", json={"drives": [{"path": "/volume2", "name": "Films"}, {"path": "/mnt/sdb", "name": "Work"}]})
+        assert r.status_code == 409 and "Move what's in Media/Users somewhere else first" in r.json()["detail"]
+        its_anns()
+        os.rename(_full("Media/Users/Ann/diary 2.txt"), _full("Work/two.txt")), _scan()
+    now = "Work" if way == "names traded" else "Films"
+    choose(volume2=now, sdb="Media" if way == "names traded" else "Work")
+    assert ann.get("/api/me").json()["home"] == f"{now}/Users/Ann" and cl.get("/api/settings").json()["values"]["homes_folder"] == f"{now}/Users"
+    assert {f"{now}/Users/Ann/diary.txt", f"{now}/Users/Ann/Party/plan.txt"} < set(finds(ann)) and f"{now}/Users/Ann/Party/plan.txt" in finds(bob)
+    # and the same once more, as from the start
+    choose(volume2="Drive 2", sdb="Work")
+    assert "Drive 2/Users/Ann/diary.txt" in finds(ann) and config.HOMES_FOLDER == "Drive 2/Users"
 
 
 # What changes something on an add-on's page: for an editor too (`can`, `canManage()`), or for the owner alone

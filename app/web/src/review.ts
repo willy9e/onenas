@@ -2,7 +2,7 @@ import { hasAddon } from "./addons";
 import type { ActEl, Actions, BulkResult, DupeGroup, Duplicates, FolderPairs, FoundFilms, QueueRow, ReviewView, Rule, SuggestionGroup, SuggestionGroups, HistoryRow } from "./types";
 import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, tgtEl, toast, typeName } from "./dom";
 import { thumbHTML } from "./items";
-import { mayOpen, renderNav, runsIt } from "./router";
+import { mayOpen, parseHash, renderNav, runsIt } from "./router";
 import { ensureFolderList } from "./search";
 import { askAnyway, inTurn, pref } from "./prefs";
 import { S, onPage, view } from "./state";
@@ -83,7 +83,7 @@ export function rvhBulk(body: { ids: number[] } | { filter: { status: string; q:
     toast("Undoing…");
     const r = await api<{ done: number; moved_back: number; skipped: number; why: { id: number; reason: string }[] }>("/api/suggestions/undo", { method: "POST", body: JSON.stringify(body) });
     toast(`${r.done.toLocaleString()} back in Review${r.moved_back ? `, ${r.moved_back.toLocaleString()} moved back` : ""}${r.skipped ? `. ${r.skipped.toLocaleString()} skipped (${r.why[0]?.reason ?? ""})` : ""}.`);
-    S.pending = (S.pending || 0) + r.done; renderNav("review");
+    S.pending = (S.pending || 0) + r.done; renderNav(parseHash().route);
     if (S.rvh) S.rvh.sel = new Set();
     viewReview();                       // the tab that's open by now: many files take a while
   });
@@ -520,7 +520,7 @@ export const actions = {
     if (moved && !confirm("Move this file back where it was and put the suggestion back in Review?")) return;
     const r = await api<{ result: string }>(`/api/suggestions/${el.dataset.id}/undo`, { method: "POST" });
     toast(r.result === "moved back and back in Review" ? "Moved back. It's waiting in Review again." : "It's waiting in Review again.");
-    S.pending = (S.pending || 0) + 1; renderNav("review");
+    S.pending = (S.pending || 0) + 1; renderNav(parseHash().route);
     viewReview();
   }),
   rvShow: el => { const k = el.dataset.k ?? ""; S.rv.key = k === "__all__" || S.rv.key === k ? null : k; return guard(viewReview); },
@@ -564,7 +564,7 @@ export const actions = {
       if (v === "approve") went = (await api<{ to_path: string }>(`/api/suggestions/${id}/approve`, { method: "POST", body: { to_path: to.value } })).to_path;
       else await api(`/api/suggestions/${id}/reject`, { method: "POST" });
       rvForget([Number(id)]);
-      S.pending = Math.max(0, (S.pending || 0) - 1); renderNav("review");
+      S.pending = Math.max(0, (S.pending || 0) - 1); renderNav(parseHash().route);       // another page may be open by now
       toast(v === "approve" ? "Moved" : "Rejected");
       const row = $maybe(`[data-sid="${id}"]`);
       if (row) { rvLess(row.dataset.g ?? "", row.dataset.stays === "1", row.dataset.found); $maybe(`[data-peek="${id}"]`)?.remove(); }

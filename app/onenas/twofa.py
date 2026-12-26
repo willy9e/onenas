@@ -1,5 +1,5 @@
 """Two-step sign-in: a 6-digit code from an authenticator app (TOTP, RFC 6238), with one-time
-recovery codes for when the phone is lost. Turned on and off in Settings → Security; both need
+recovery codes for when the phone is lost. Turned on and off in Settings → Accounts; both need
 the password. Codes are checked in constant time and each one works only once."""
 import base64
 import hashlib

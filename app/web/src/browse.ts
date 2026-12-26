@@ -1,5 +1,5 @@
-import type { Actions, BrowseResult, FsResult, LockedFile, LockedList, Params } from "./types";
-import { $, SORT_LABEL, api, esc, fmtBytes, fmtDate, guard, icon, ls, refusal, toast } from "./dom";
+import type { Actions, BrowseResult, FsResult, LockedFile, LockedList, Params, Uploaded } from "./types";
+import { $, $maybe, SORT_LABEL, api, esc, fmtBytes, fmtDate, guard, icon, ls, refusal, toast } from "./dom";
 import { rerenderItems } from "./events";
 import { itemsHTML, layoutButtons, updateBulk } from "./items";
 import { closePreview, stillOpen } from "./preview";
@@ -45,7 +45,8 @@ export async function viewBrowse(params: Params, rest?: string) {
 // Upload: the Upload button, or files dropped anywhere on the Browse page. The place that pages are drawn in stays when another one is
 // opened, and this with it: a file dropped on Photos went into the folder that was seen last
 export function dropUpload(el: HTMLElement, where: () => string) {
-  const browsing = () => onPage("browse")();
+  // Its address is Browse's as soon as it's pressed: the page before is on the screen until the folder has come, or for good when it couldn't be read
+  const browsing = () => onPage("browse")() && !!$maybe(".crumbs, .lockgate", el);
   el.ondragover = e => { if ([...(e.dataTransfer?.types ?? [])].includes("Files")) { e.preventDefault(); if (browsing()) el.classList.add("dropping"); } };
   el.ondragleave = e => { if (e.target === el) el.classList.remove("dropping"); };
   el.ondrop = e => {
@@ -64,7 +65,7 @@ const unsent = (f: File) => (f.size ? f.slice(0, 1) : f).arrayBuffer().then(() =
   () => "The browser couldn't read it. If it's a folder, make one here with New folder and drop its files in there.");
 
 export async function uploadFiles(fs: File[], path: string) {
-  let done = 0; const failed: string[] = [], here = sameAddress();
+  let done = 0; const failed: string[] = [], unlisted: string[] = [], here = sameAddress();
   const t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t);
   try {
     for (const [i, f] of fs.entries()) {
@@ -74,9 +75,12 @@ export async function uploadFiles(fs: File[], path: string) {
       const r = await fetch(`/api/fs/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(f.name)}`, { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } }).catch(() => Response.error());
       if (r.status === 401) { await toSignIn(r); return; }           // the next one would be turned away too
       if (r.ok) done++; else { let m = r.status ? r.statusText : await unsent(f); try { m = refusal(((await r.json()) as { detail?: unknown }).detail, m); } catch { } failed.push(`${f.name}: ${m}`); }
+      if (r.ok && ((await r.json().catch(() => null)) as Uploaded | null)?.id === null) unlisted.push(f.name);
     }
   } finally { t.remove(); }            // however it ends: the line doesn't stay as if the upload were still going
-  toast(failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})` : `Uploaded ${done} file${done === 1 ? "" : "s"}.`, 5000);
+  // One that scans leave out isn't in the folder's list, which is drawn next: it would look lost
+  const aside = unlisted.length ? ` ${unlisted.length === 1 ? `${unlisted[0]} is` : `${unlisted.length} of them are`} on the NAS, but not in the list here: OneNAS leaves out programs' own files, and what's left out in Settings.` : "";
+  toast((failed.length ? `Uploaded ${done}; couldn't upload ${failed.length} (${failed[0]})${aside && "."}` : `Uploaded ${done} file${done === 1 ? "" : "s"}.`) + aside, 5000);
   if (here()) render();        // not another page, opened during a long upload: drawn again, it would lose what's half done there
 }
 

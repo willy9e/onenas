@@ -107,22 +107,24 @@ def totals(c, q, folder=None):
         return None
     fw, fp = _in(folder)
     if words:
-        sql = f"""SELECT {COLS}, coalesce(doc_date, mtime::date) AS d FROM items, to_tsquery('english', %s) query
+        sql = f"""SELECT {COLS}, mtime, coalesce(doc_date, mtime::date) AS d FROM items, to_tsquery('english', %s) query
                   WHERE amount IS NOT NULL AND (tsv @@ query OR meta_tsv @@ query){fw}"""
         params = [" & ".join(words), *fp]
     else:                                     # "how much did I spend?" about a folder: all of it
-        sql = f"SELECT {COLS}, coalesce(doc_date, mtime::date) AS d FROM items WHERE amount IS NOT NULL{fw}"
+        sql = f"SELECT {COLS}, mtime, coalesce(doc_date, mtime::date) AS d FROM items WHERE amount IS NOT NULL{fw}"
         params = list(fp)
-    # of the years it names or of the days it means, by the day on the document (else the day its file last changed)
-    day = "coalesce(doc_date, mtime::date)"
-    when = [f"extract(year FROM {day}) = ANY(%s)"] * bool(year_list) + [f"{day} BETWEEN %s::date AND %s::date"] * len(days)
-    if when:
-        sql += f" AND ({' OR '.join(when)})"
-        params += [year_list] * bool(year_list) + [d.isoformat() for one in days for d in one]
+    if year_list or days:                     # of the years it names or of the days it means
+        when, more = times.sql(year_list, days)
+        sql += f" AND {when}"
+        params += more
     try:
         rows = c.execute(sql + " ORDER BY d DESC NULLS LAST LIMIT 500", params).fetchall()
     except Exception:
         return None
+    if days:                                  # the day it was where the NAS is, as times.sql has it
+        for r in rows:
+            r["d"] = r["doc_date"] or r["mtime"].astimezone().date()
+        rows.sort(key=lambda r: r["d"], reverse=True)
     by_year: dict[Any, Any] = {}
     for r in rows:
         y = r["d"].year if r["d"] else None

@@ -315,8 +315,19 @@ def left_open(to: str) -> str | None:
         return None
     with db.connect() as c:
         names = [r["name"] for r in c.execute("SELECT name FROM users ORDER BY id").fetchall()]
-        return next((n for n in names if c.execute("SELECT 1 FROM items WHERE path LIKE %s LIMIT 1",
-                                                   (_esc(f"{config.HOMES_FOLDER}/{home_name(n)}") + "/%",)).fetchone()), None)
+        return next((n for n in names if _has_files(c, f"{config.HOMES_FOLDER}/{home_name(n)}")), None)
+
+
+def _has_files(conn, folder: str) -> bool:
+    """By the index, for a drive that's away just now, and by the disk, for what no scan has met yet."""
+    from . import scanner
+    if conn.execute("SELECT 1 FROM items WHERE path LIKE %s LIMIT 1", (_esc(folder) + "/%",)).fetchone():
+        return True
+    for _, dirs, files in os.walk(os.path.join(config.DATA_ROOT, folder)):
+        dirs[:] = [d for d in dirs if not scanner.excluded(d)]              # what the NAS or a computer puts there by itself
+        if any(not scanner.excluded(f) for f in files):
+            return True
+    return False
 
 
 def home_in(path: str) -> str | None:
@@ -428,20 +439,38 @@ def in_scope(path, u=None):
 WORDS = {"add": "add files", "organize": "change or move files", "delete": "delete files", "share": "share files", "ask": "use Ask", "addons": "open add-on pages"}
 
 
+def _really(path: str, right: str, u: dict[str, Any]) -> str:
+    """Where something is that an account would do this to: with a link on the way that's another place than the path says
+    (files._leads). A link itself is where it lies, as only the link is renamed, moved or deleted; what's shared by one is what
+    it leads to. An account's own folder is its own as well when a link in its place leads to all of it, on another drive."""
+    from . import files
+    folder, name = (path, "") if right == "share" else posixpath.split(path)
+    full = os.path.join(files._root(), folder)
+    if os.path.realpath(full) == os.path.normpath(full):            # nearly always: no link
+        return path
+    at, home = posixpath.normpath(posixpath.join(files._leads(folder, who=u), name)), home_of(u) or ""
+    own = files._leads(home, who=u)
+    return home + at[len(own):] if home and f"{at}/".startswith(own + "/") else at
+
+
 def why_not(right: str, *paths: str, u: dict[str, Any] | None = None) -> str:
     """What stands in the way of an account doing this to these files or folders, in words; "" when nothing does. For
     something that's to be put into a folder: the folder's path with a name after it. In its own private folder an account
-    needs no switch. What somebody shared with it from theirs is for looking at, whatever its switches."""
+    needs no switch, but a link in there may lead out of it (_really). What somebody shared with it from theirs is for looking
+    at, whatever its switches."""
     u = u or CURRENT.get()
     if runs_it(u):
         return ""
+    home = home_of(u) or ""
     for path in paths:
         was = before_moved(path)
-        if in_scope(was, u) and _in(was, [home_of(u) or ""]):
-            continue
         if not in_scope(was, u):
             return "Your account can't open that folder"
-        if _in(was, [config.HOMES_FOLDER]):
+        places = (was, _really(was, right, u))
+        if all(_in(p, [home]) for p in places):
+            continue
+        # (Of one that wasn't, it isn't said that a link leads there: to this account it's not found, files._in_reach)
+        if any(_in(p, [config.HOMES_FOLDER]) and not _in(p, [home]) and in_scope(p, u) for p in places):
             return "That's in somebody's private folder. It was shared with you to look at"
         if right not in u["rights"]:
             return f"Your account can't {WORDS[right]} there. Ask the owner"
@@ -690,10 +719,12 @@ def folder_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = 
             _past_follows(conn, old, new)
         setup._save(conn, "homes_folder", saved(homes))
         whole = True
-    if r := conn.execute("SELECT value FROM settings WHERE key = 'exclude_folders' FOR UPDATE").fetchone():
-        left_out = config.SETTINGS["exclude_folders"][1](r["value"])        # what's in those is in nobody's index, and stays out
-        if (now_out := [_at(went, f) or f for f in left_out]) != left_out:
-            setup._save(conn, "exclude_folders", [saved(f) for f in now_out])
+    # What's in a folder that's left out is in nobody's index, and stays out. An app's folder that's wanted in there all the same stays in
+    for key in ("exclude_folders", "app_files_keep"):
+        if r := conn.execute("SELECT value FROM settings WHERE key = %s FOR UPDATE", (key,)).fetchone():
+            listed = config.SETTINGS[key][1](r["value"])
+            if (now_listed := [_at(went, f) or f for f in listed]) != listed:
+                setup._save(conn, key, [saved(f) for f in now_listed])
     shares_moved(conn, went, whole, fresh)      # after the accounts, as it goes by what each may see
     if homes:
         _unshare_homes(conn, homes)             # they can be in a folder now that somebody shares
@@ -744,8 +775,8 @@ def folder_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = 
             conn.execute("UPDATE ui_prefs SET prefs = prefs || %s::jsonb WHERE who = %s", (json.dumps(opts), r["who"]))
     # Lists in one piece. Written back only when there's something new in them: somebody may be changing them right now
     shut = locked.folders(conn)
-    if (moved := sorted({_at(went, f) or f for f in shut})) != sorted(shut):
-        db.set_state(conn, "locked_folders", json.dumps(moved))
+    if {_at(went, f) or f for f in shut} != set(shut):
+        locked._change(conn, lambda held: {_at(went, f) or f for f in held})
         # What add-ons made of the files in there stays the owner's alone: it goes by where those were (addon_kit.seen_sql)
         for r in conn.execute("SELECT item_id, path FROM gone_files").fetchall():
             if locked.is_locked(conn, r["path"], shut) and (is_now := _at(went, r["path"])):
@@ -1150,7 +1181,7 @@ def sign_out(uid: int, request: Request):
 def my_password(request: Request, body: dict = Body(...)):
     u = CURRENT.get()
     if u["role"] == "owner":
-        raise HTTPException(400, "Change the owner's password in Settings → Security")
+        raise HTTPException(400, "Change the owner's password in Settings → Accounts")
     addr = request.client.host if request.client else "?"
     if auth.locked_for(addr):
         raise HTTPException(429, "Too many wrong passwords. Try again later.")
@@ -1283,12 +1314,54 @@ def _unshare_homes(conn, homes: str = "") -> None:
         activity.log("security", f"Ended {n} share{'s' if n != 1 else ''} of the folder everybody's private folders are in", conn=conn, who="")
 
 
+def homes_elsewhere(conn, to: str) -> None:
+    """The setting says from now on that the private folders are in `to`. There are no files in them then (left_open). What's left
+    of those that were in one, in the Trash and in History, stays its account's."""
+    was = config.HOMES_FOLDER
+    if organize._same_file(was, to):            # the page sends it with every Save
+        return
+    for r in conn.execute("SELECT name FROM users ORDER BY id").fetchall():
+        _home_renamed(conn, f"{was}/{home_name(r['name'])}", f"{to}/{home_name(r['name'])}")
+
+
+def volumes_chosen(conn, was: list[dict[str, str]], now: list[dict[str, str]]) -> None:
+    """There's another list of volumes in Drives & folders. When the one that all private folders are on has another name on it,
+    or is taken off it, it's remembered by the name it had (homes_volume): once OneNAS has started again those folders are there
+    under the new one, and everybody could open them (follow_homes)."""
+    from . import storage
+    homes = config.HOMES_FOLDER
+    top = homes.split("/")[0]
+    on = next((v for v in [*was, *storage.configured(conn, "homes_volume")] if v["name"] == top), None)
+    name = next((d["name"] for d in now if on and storage.same_volume(on, d)), None)
+    # It comes back, and everybody has had a new private folder at its old place meanwhile
+    if on and name and name != top and not any(storage.same_volume(on, v) for v in was) \
+            and not storage._is_mounted(os.path.join(config.DATA_ROOT, top)) and has_homes(conn) and _has_files(conn, homes):
+        raise HTTPException(409, f"Everybody's private folders were on {on['path']} when it was taken off the list, and since then there are files in {homes} again. "
+                                 f"Only one of the two can be private. Move what's in {homes} somewhere else first, a locked folder for example.")
+    db.set_state(conn, "homes_volume", json.dumps([on] if on and name != top else []))
+
+
+def _on_its_volume(conn, folder: str) -> str:
+    """Where a folder is that was on a volume which has another name now (volumes_chosen), as soon as it's there by that."""
+    from . import storage
+    v = next(iter(json.loads(db.get_state(conn, "homes_volume") or "[]")), None)
+    if not v or not f"{folder}/".startswith(v["name"] + "/"):
+        return folder
+    waits = set(storage.swapped(conn)) - set(storage.swapped_in(conn))      # another volume has that name until OneNAS starts again
+    for name in [d["name"] for d in storage.configured(conn) if storage.same_volume(v, d) and d["name"] not in waits]:
+        now = name + folder[len(v["name"]):]
+        if storage._is_mounted(os.path.join(config.DATA_ROOT, name)) and os.path.isdir(os.path.join(config.DATA_ROOT, now)):
+            return now
+    return folder
+
+
 def follow_homes(conn) -> None:
     """Goes by the name that the folder with all private ones in it has on the disk. That can be users for Users, where the
     disk takes the two for one: it was there as that, or somebody calls it so by now. Scans list by that name what's in it,
-    and only what's in the folder by the name that's in Settings is kept from the other accounts' lists."""
+    and only what's in the folder by the name that's in Settings is kept from the other accounts' lists. Or the volume it's
+    on has another name since OneNAS was started."""
     was = config.HOMES_FOLDER
-    if (now := spelled(was)) == was:
+    if (now := spelled(_on_its_volume(conn, was))) == was:
         return
     with conn.transaction():
         # A file can be listed by both names: a scan found it, and it came in by the page. The one that was listed first stays,

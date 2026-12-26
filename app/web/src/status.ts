@@ -136,7 +136,7 @@ export function drivesCard(h: DriveHealth) {
   return `<div class="card"><div class="row"><b class="grow">Drives</b>${h.online ? '<button class="sm" data-act="healthNow">Check now</button>' : ""}</div>
     ${h.drives.length ? (usb.length ? part(rest.every(d => d.usb === false) ? "Inside the NAS" : "Other drives", rest) + part("Connected by USB", usb) : list(h.drives))
       : `<div class="small muted" style="margin-top:4px">${esc(h.note || "No drive reports yet.")}</div>`}
-    <div class="muted small" style="margin-top:6px">${h.checked ? `Checked ${fmtDateTime(h.checked)}. ` : ""}Click a drive for its full report. Read once an hour. A drive that needs attention or is failing sends an alert if "Disk" alerts are on.</div></div>`;
+    <div class="muted small" style="margin-top:6px">${h.checked ? `Checked ${fmtDateTime(h.checked)}. ` : ""}Click a drive for its full report. Read once an hour. A drive that needs attention or is failing sends an alert if alerts for “Trouble with the disks” are on.</div></div>`;
 }
 
 export function intakeCard(ib: Intake) {

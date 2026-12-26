@@ -6,8 +6,9 @@ There it keeps the current copy (files/current/<folder>) and, for FILES_OFFSITE_
 night's earlier versions and deleted files (files/versions/<date>/<folder>): a file you changed or
 deleted by mistake, or one ransomware encrypted, can be got back as it was. After each copy a few
 files are read back and compared with the ones here (the restore test). The copy of a folder that
-isn't on the NAS right now (renamed, or on a drive that's unplugged) stays there as it is, and that
-of a drive that was taken off the list is never cleared out: see _how(). Nor is that of a drive whose
+isn't on the NAS right now (renamed, or on a drive that's unplugged) stays there as it is, and so does
+that of a folder with nothing in it, as an encrypted one has until it's unlocked. That of a drive that
+was taken off the list is never cleared out: see _how(). Nor is that of a drive whose
 folder name another disk may have got, or of a folder on a NAS that was set up anew or had a backup
 restored, until the owner says that the old files may go: see _others().
 
@@ -622,8 +623,20 @@ def _kept_says(names: list[str]) -> str:
             "“The old files may go” in the web app (Settings → Backups)")
 
 
+def _bare(place: str) -> bool:
+    """Whether there's nothing in a chosen folder but what a NAS or a Mac leaves in one: a shared folder that's encrypted and not
+    unlocked, or a disk mounted in the main folder that isn't there, looks just like one that somebody emptied."""
+    from . import scanner
+    for _, dirs, names in os.walk(os.path.join(config.DATA_ROOT, place)):
+        if any(n not in (".DS_Store", "Icon\r") and not n.startswith(("._", ".onenas-")) for n in names):
+            return False
+        dirs[:] = [d for d in dirs if d not in scanner.SYSTEM_DIRS and not d.startswith(".onenas-")]
+    return True
+
+
 def _how(conn, f: str, place: str) -> list[str]:
-    """What rclone is to do: "sync", so that the copy is as the folder is now, without what's gone from it. Not where a volume was that's
+    """What rclone is to do: "sync", so that the copy is as the folder is now, without what's gone from it. Not when there's nothing in
+    the folder (_bare): what's there stays until there is something here again. Not where a volume was that's
     off the list now (storage.former): all of the volume's would go for the little that's in a folder of its name, and it may have
     broken, with its files nowhere else any more. That little is added to them. Nor on a volume that another disk may have taken
     the place of, or for a folder whose copy may be from another NAS (_others): what's there may be all that's left of the old one, and
@@ -636,7 +649,7 @@ def _how(conn, f: str, place: str) -> list[str]:
     tops = {p.split(os.sep)[0] for p in (_name(f), place)}
     if _name(f) not in other["known"] or tops & {*former, *other["asked"], *other["first"]}:
         return ["copy", "--update"]
-    return ["copy"] if tops & {*other["kept"]} else ["sync"]
+    return ["copy"] if tops & {*other["kept"]} or _bare(place) else ["sync"]
 
 
 def _hold_came() -> bool:
@@ -772,6 +785,9 @@ def run(conn, force=False) -> bool | None:
             more = sum(x not in shown for x in links)
             msg += (f". {len(links)} link{'s' if len(links) != 1 else ''} in {'it' if n == 1 else 'them'} lead{'s' if len(links) == 1 else ''} to what isn't in a "
                     f"chosen folder, and that isn't copied: {', '.join(shown)}{f' and {more} more' if more else ''}")
+        if bare := [f for f in done if _bare(f)]:
+            msg += (f". There's nothing in {', '.join(bare[:3])}{f' and {len(bare) - 3} more' if len(bare) > 3 else ''} right now, so "
+                    f"{'its copy stays as it is' if len(bare) == 1 else 'their copies stay as they are'}")
         _status(conn, state="done" if check["ok"] else "failed", message=msg, folders=done, versions_removed=gone, check=check)
         activity.log("system", f"Copied {n} folder{'s' if n != 1 else ''} off-site", who="")
         if not check["ok"]:

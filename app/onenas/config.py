@@ -218,7 +218,7 @@ SENSITIVE_CHECK = env("SENSITIVE_CHECK", "true").lower() != "false"
 FACES = env("FACES", "true").lower() != "false"
 # More places for the same alerts, besides NOTIFY_PROVIDER (notify.py): an ntfy topic URL
 # (https://ntfy.sh/<topic> or your own server) with its access token if it has one, a Pushover
-# application token and user key, and an email address (sent with Settings → Security's email)
+# application token and user key, and an email address (sent with the email account in Settings → Accounts → Password reset by email)
 NOTIFY_EMAIL = env("NOTIFY_EMAIL", "")
 NTFY_URL = env("NTFY_URL", "")
 NTFY_TOKEN = env("NTFY_TOKEN", "")

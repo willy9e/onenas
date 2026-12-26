@@ -111,32 +111,50 @@ class BinFiles:
 def from_locked(folder, path, locked_folders):
     """Did a file in a recycle folder come out of a locked folder? A recycle folder keeps the path a file
     had below its share, and the share can be the main folder, above it or below it, so this looks for the
-    locked folder's path (with or without its first part) anywhere in the file's. Better one hidden too many."""
+    locked folder's path (with or without its first part) anywhere in the file's. Better one hidden too many.
+    One that's given by its path on the NAS itself (locked_too) is looked for by all of that."""
     parts = [x for x in f"{folder}/{path}".split("/") if x and x not in RECYCLE]
     for f in locked_folders:
         want = [x for x in f.split("/") if x]
-        for w in (want, want[1:]):
+        for w in (want, [] if f.startswith("/") else want[1:]):
             if w and any(parts[i:i + len(w)] == w for i in range(len(parts) - len(w) + 1)):
                 return True
     return False
 
 
-def without_locked(bins, locked_folders):
-    """The recycle folders without the names of files that were in locked folders."""
-    if not locked_folders:
-        return bins
-    return [{**b, **{k: [f for f in b[k] if not from_locked(b["path"], f["path"], locked_folders)] for k in ("largest", "oldest")}}
-            for b in bins]
+def locked_too(conn):
+    """Says of a recycle folder which locked folders to look for in there: all of them, and those on an added drive by their
+    path on the NAS as well. Usb1/tax is /mnt/usb1/tax there, and of a drive that's locked as a whole nothing else says that
+    it's the one called Usb1. A drive that was taken off the list since counts too, as what's locked on it stays so
+    (locked.volumes_chosen). Not a drive that only has the main folder on it, or another drive, where this recycle folder is:
+    that one is as open or as shut as it is by itself, as it is to a scan."""
+    from . import locked, storage
+    shut, vol = locked.folders(conn), json.loads(db.get_state(conn, "analytics_volume") or "{}")
+    drives = [(d["path"].rstrip("/"), d["name"]) for d in storage.configured(conn) + storage.configured(conn, "locked_volumes")]
+    tops = [storage.host_root(), *(at for at, _ in drives)]
+    if vol.get("home") and vol.get("main") == tops[0]:          # the walk can have come to it by another path: /home/me is /volume2/@home/me
+        tops.append(f"{vol['host']}/{vol['home']}")
+    there = [at + f[len(name):] for at, name in drives for f in shut if f"{f}/".startswith(name + "/")]
+
+    def among(folder):
+        on = max((t for t in tops if folder.startswith(t + "/")), key=len, default="")
+        return shut + [f for f in there if not on.startswith(f + "/")]
+    return among
+
+
+def without_locked(bins, among):
+    """The recycle folders without the names of files that were in locked folders (`among`: locked_too)."""
+    return [{**b, **{k: [f for f in b[k] if not from_locked(b["path"], f["path"], shut)] for k in ("largest", "oldest")}}
+            for b in bins for shut in (among(b["path"]),)]
 
 
 def recycle_bins(conn):
     """What the last measurement found in the recycle folders, or None before the first one."""
-    from . import locked
     raw = db.get_state(conn, "analytics_recycle")
     if not raw:
         return None
     r = json.loads(raw)
-    r["folders"] = without_locked(r["folders"], locked.folders(conn))
+    r["folders"] = without_locked(r["folders"], locked_too(conn))
     return r
 
 
@@ -309,7 +327,7 @@ def disk_usage(path):
 
 def scan_volume(conn):
     """Measure the whole volume (falls back to the indexed folder if the volume isn't mounted)."""
-    from . import locked
+    from . import storage
     root = VOLUME if os.path.isdir(VOLUME) and os.listdir(VOLUME) else config.DATA_ROOT
     try:
         hs = os.stat(config.DATA_ROOT)
@@ -342,8 +360,9 @@ def scan_volume(conn):
         "recycle": w.recycle, "thumb_cache": w.thumbs, "files": w.files,
         # For may_name, and not part of what's answered: where on the volume OneNAS's own folder was found (None when
         # the walk didn't come to it), and what the paths of the backups begin with. For leave_locked, what each folder
-        # at the top holds: one that's locked is a single line, also for what was too small for the list
-        "home": w.home, "host": VOLUME_HOST.rstrip("/"), "tops": tops,
+        # at the top holds: one that's locked is a single line, also for what was too small for the list. For locked_too, which
+        # folder was the main one then: there can be another by now, and `home` is where that one was
+        "home": w.home, "host": VOLUME_HOST.rstrip("/"), "tops": tops, "main": storage.host_root(),
     }
     db.set_state(conn, "analytics_volume", json.dumps(result))
     # Apart from the rest: file names, for the owner only
@@ -351,7 +370,7 @@ def scan_volume(conn):
     db.set_state(conn, "analytics_recycle", json.dumps({
         "at": result["at"], "root": VOLUME_HOST if root == VOLUME else "", "truncated": w.truncated,
         "bytes": w.recycle, "files": sum(b["files"] for b in bins), "count": len(bins),
-        "folders": without_locked(bins[:BIN_FOLDERS], locked.folders(conn))}))
+        "folders": without_locked(bins[:BIN_FOLDERS], locked_too(conn))}))
     if disk:
         conn.execute(
             "INSERT INTO storage_history (day, used, total, files) VALUES (%s, %s, %s, %s) "

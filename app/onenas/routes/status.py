@@ -73,7 +73,7 @@ def get_analytics(request: Request):
         for k in ("folders", "backups"):        # the daily walk of the volume names folders as well
             vol[k] = [r for r in vol.get(k, []) if analytics.may_name(r["path"], vol)]
         analytics.leave_locked(vol, shut)
-        for k in ("home", "host", "tops"):      # what the walk noted for that, and no part of the answer
+        for k in ("home", "host", "tops", "main"):      # what the walk noted for that, and no part of the answer
             vol.pop(k, None)
         for b in vol["backups"]:
             b["status"] = analytics.backup_status(b)
@@ -208,7 +208,7 @@ def _counts(c) -> tuple:
 
 
 @router.get("/api/stats")
-def stats():
+def stats(request: Request):
     only, sp = accounts.scope_items()       # all of it is of what this account may see: nothing in another's home folder
     with conn() as c:
         status, cats, kinds, totals = _counts(c)
@@ -216,8 +216,8 @@ def stats():
         # These are named, so a sensitive photo that the account is kept from isn't among them either
         errors = c.execute(f"{only}SELECT path, error FROM items WHERE status='error'{sensitive.sql()} "
                            "ORDER BY updated_at DESC LIMIT 20", sp).fetchall()
-        if accounts.runs_it():          # and the folders the last scan couldn't list: their names aren't for everybody
-            errors = locked.unsaid(c, scanner.not_read(c)) + errors
+        if accounts.runs_it():          # and the folders the last scan couldn't list: their names aren't for everybody, nor what's locked since
+            errors = locked.unsaid(c, locked.named(c, request, scanner.not_read(c))) + errors
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}
         dues = c.execute(only + """SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
                                    count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,

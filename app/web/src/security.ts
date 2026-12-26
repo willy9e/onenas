@@ -51,9 +51,8 @@ export async function actLoad() {
   if (n === actAsked) { act.d = d; actShown = n; }          // else the filter was changed meanwhile, and that one's answer is on its way or here
 }
 
-export async function secReload() { S.sec = await api<SecurityState>("/api/security"); const a = $("#ws-twofa"), b = $("#ws-sessions");
-  if (a) a.innerHTML = a.querySelector(".wsech") ? a.innerHTML.replace(/<div id="twofa">[\s\S]*$/, need(WZ["twofa"])()) : need(WZ["twofa"])();
-  if (b) { const h = b.querySelector(".wsech")?.outerHTML || "", sub = b.querySelector(".wsecsub")?.outerHTML || ""; b.innerHTML = h + sub + need(WZ["sessions"])(); } }
+/** The browsers signed in, as they are now */
+export async function secReload() { S.sec = await api<SecurityState>("/api/security"); drawPart("sessions", need(WZ["sessions"])); }
 
 /** Asks for the password again before something that matters, in a box that hides the letters and that a password
  *  manager can fill in. Gives the password, or null when the person backs out (Cancel, Escape, a click beside the box). */
@@ -140,7 +139,7 @@ export function linksHTML(list: Share[], compact: boolean) {
 export function shareDialog(target: ShareTarget) {
   const bg = document.createElement("div"); bg.className = "modal-bg";
   bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Share ${esc(target.label)}</h3>
-    <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. ${runsIt() ? "You" : "The owner"} can turn it off any time in Settings → People &amp; sharing.</p>
+    <p class="small muted">Anyone with the link can ${target.path ? "see the files in this folder (and its folders)" : "see this file"} without signing in, until the link ends. ${runsIt() ? "You" : "The owner"} can turn it off any time in Settings → Sharing.</p>
     <div class="grid2"><div class="field"><label>Link works for</label><select id="shDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option>${runsIt() ? `<option value="">No end date</option>` : ""}</select></div>
       <div class="field"><label>They can</label><select id="shDl"><option value="1">View and download</option><option value="0">View only</option></select></div></div>
     <div class="field"><label>Note for them (optional)</label><input id="shNote" maxlength="200" placeholder="Receipts for the driveway job"></div>
@@ -171,7 +170,7 @@ export function offsiteHTML() {
       <p class="small muted">Make a bucket just for this, and a key that can only reach that bucket.</p></div>
     <div ${k === "sftp" ? "" : "hidden"} id="offSftp"><div class="grid2">${txt("offsite_host", "Computer or NAS", "parents-nas.tailnet.ts.net")}${txt("offsite_port", "Port", "22")}</div>
       <div class="grid2">${txt("offsite_user", "User name", "backup")}${k === "sftp" ? sec("offsite_secret", "Password", "its SFTP password") : ""}</div>
-      ${txt("offsite_path", "Folder there", "onenas-backups")}<p class="small muted">Another NAS at a friend's or family member's house works well, reached over Tailscale.</p></div>
+      ${k === "sftp" ? txt("offsite_path", "Folder there", "onenas-backups") : ""}<p class="small muted">Another NAS at a friend's or family member's house works well, reached over Tailscale.</p></div>
     <div ${k ? "" : "hidden"} id="offCommon"><div class="grid2">${sec("offsite_passphrase", "Encryption passphrase (10+ characters)", "Keep it in your password manager")}${txt("offsite_keep", "Copies to keep there", "14", 'type="number" min="1" max="365"')}</div>
       <div class="card note small">Without the passphrase, the copies can't be opened, by anyone, you included. Save it in your password manager now.</div></div>
     <div class="row wrap" style="margin-top:12px"><button class="primary sm" data-act="wzSave">Save</button>${o.configured ? `<button class="sm" data-act="offTest">Test it</button><button class="sm" data-act="offSend">Send the newest backup now</button>` : ""}</div></div>`;
@@ -213,14 +212,6 @@ export async function cfgPreview() {
     <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="sm" data-act="cfgCancel">Cancel</button><button class="primary sm" data-act="cfgLoad">Load it</button></div></div>`;
 }
 
-/** Checks the code from the authenticator app and turns two-step sign-in on */
-export async function tfConfirm() {
-  try {
-    const r = await api<{ recovery_codes: string[] }>("/api/security/2fa/confirm", { method: "POST", body: { code: $<HTMLInputElement>("#tfcode").value } });
-    $maybe(".modal-bg")?.remove(); showCodes(r.recovery_codes); toast("Two-step sign-in is on"); secReload(); actReload();
-  } catch (e) { $("#tferr").textContent = errText(e); }
-}
-
 /** Empties boxes the NAS has taken what was in, if they're still there: another page may be open by the time it answers */
 const emptied = (...boxes: string[]) => { for (const b of boxes) { const i = $maybe<HTMLInputElement>(b); if (i) i.value = ""; } };
 
@@ -230,12 +221,8 @@ export const actions = {
   wzSaveQuiet: () => saveSettings(wzCollect()),
   wzSave: el => guard(async () => {
     const here = sameAddress(), vals = wzCollect();
-    const p0 = $maybe<HTMLInputElement>("#pw0")?.value || "", p1 = $maybe<HTMLInputElement>("#pw1")?.value || "", p2 = $maybe<HTMLInputElement>("#pw2")?.value || "";
-    if (p1 && p1 !== p2) throw new Error("The new passwords don't match");
-    if (p1 && !p0) throw new Error("Enter your current password to change it");
     await saveSettings(vals);
     await saveDrivesIfChanged();
-    if (p1) { await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } }); emptied("#pw0", "#pw1", "#pw2"); toast("Password changed. Other browsers are signed out.", 4000); }
     S.cfg = await api("/api/config"); renderNav(parseHash().route);
     toast("Saved");
     // The setup goes on to its next step, but not from a page that was opened while this was being saved
@@ -249,14 +236,6 @@ export const actions = {
     // from now on, and would take its address along to the sign-in page (toSignIn).
     history.replaceState(null, "", "/");
     await signedOut(); location.href = "/login";
-  }),
-  pwChange: () => guard(async () => {
-    const p0 = $<HTMLInputElement>("#pw0").value, p1 = $<HTMLInputElement>("#pw1").value, p2 = $<HTMLInputElement>("#pw2").value;
-    if (!p0) throw new Error("Enter your current password");
-    if (!p1) throw new Error("Enter a new password");
-    if (p1 !== p2) throw new Error("The new passwords don't match");
-    await api("/api/settings/password", { method: "POST", body: { current_password: p0, password: p1, confirm: p2 } });
-    emptied("#pw0", "#pw1", "#pw2"); toast("Password changed. Other browsers are signed out.", 4000);
   }),
   rsSend: () => guard(async () => {
     const email = $<HTMLInputElement>("#rsEmail").value.trim(); if (!email) { $("#rsEmail").focus(); return; }
@@ -349,29 +328,6 @@ export const actions = {
     S.cfgFile = null;
     if (left.length) { alert(`Settings loaded.\n\n${left.join("\n")}`); location.reload(); return; }
     toast("Settings loaded"); setTimeout(() => location.reload(), 700);
-  }),
-  tfStart: () => guard(async () => {
-    const pw = await askPassword("Turn on two-step sign-in"); if (!pw) return;
-    const here = sameAddress("over"), r = await api<{ qr: string; secret: string }>("/api/security/2fa/start", { method: "POST", body: { password: pw } });
-    if (!here()) return;
-    const bg = document.createElement("div"); bg.className = "modal-bg";
-    bg.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin-top:0">Scan this with your authenticator app</h3>
-      <div class="qr">${r.qr || ""}</div>
-      <p class="small muted">Can't scan? Add an account by hand with this key: <code class="selectable">${esc(r.secret.replace(/(.{4})/g, "$1 ").trim())}</code></p>
-      <div class="field"><label>Then type the 6-digit code it shows</label><input id="tfcode" inputmode="numeric" autocomplete="one-time-code" maxlength="12" style="letter-spacing:.2em;font-size:18px"></div>
-      <div class="err small" id="tferr"></div>
-      <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Cancel</button><button class="primary" data-act="tfConfirm">Turn on</button></div></div>`;
-    document.body.appendChild(bg); $("#tfcode").focus();
-    $("#tfcode").onkeydown = e => { if (e.key === "Enter") tfConfirm(); };
-  }),
-  tfConfirm: () => tfConfirm(),
-  tfRecovery: () => guard(async () => {
-    const pw = await askPassword("Make new recovery codes? The old ones stop working."); if (!pw) return;
-    const r = await api<{ recovery_codes: string[] }>("/api/security/2fa/recovery", { method: "POST", body: { password: pw } }); showCodes(r.recovery_codes); secReload(); actReload();
-  }),
-  tfOff: () => guard(async () => {
-    const pw = await askPassword("Turn off two-step sign-in? Signing in will need only your password."); if (!pw) return;
-    await api("/api/security/2fa/disable", { method: "POST", body: { password: pw } }); toast("Two-step sign-in is off"); secReload(); actReload();
   }),
   sesEnd: el => guard(async () => { await api(`/api/security/sessions/${el.dataset.id}/end`, { method: "POST" }); toast("Signed out"); secReload(); actReload(); }),
   sesOthers: () => guard(async () => { if (!confirm(`Sign out every other browser and phone?${S.sec?.sessions.some(x => x.who) ? " That signs out the other accounts too." : ""} They'll need the password again, and the browsers forget their offline files.`)) return;

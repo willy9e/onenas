@@ -341,7 +341,7 @@ def name(body: dict = Body(...)):
 def turn_on(kind: str, body: dict = Body(default={})):
     _kind(kind)
     if kind in PUBLIC and not config.AUTH["totp"]:
-        raise HTTPException(409, "Anyone on the internet could try your password there. Turn on two-step sign-in first (Settings → Security).")
+        raise HTTPException(409, "Anyone on the internet could try your password there. Turn on two-step sign-in first (Settings → Accounts).")
     with db.connect() as c:
         st = _read(c)
         if kind in st["on"]:

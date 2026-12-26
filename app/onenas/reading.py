@@ -234,6 +234,9 @@ def process_plain(conn, folders, limit: int = 200) -> int:
         return 0
     try:
         worth, args = _worth()
+        if db.get_state(conn, "ai_ok") == "0" and can_embed() and not (meaning.ready() and config.MEANING_SEARCH):
+            # The numbers for their meaning are the AI's to give, and it's away: those that get some wait for it (_read), the rest don't
+            worth, args = f"({worth} OR kind <> ALL(%s))", [*args, list(NO_AI_KINDS)]
         rows = conn.execute(f"SELECT {COLS} FROM items WHERE status = 'extracted' AND NOT {worth} LIMIT %s", [*args, limit]).fetchall()
         return _batch(conn, rows, folders, None)
     finally:

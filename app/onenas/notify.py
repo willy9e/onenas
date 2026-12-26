@@ -248,13 +248,13 @@ def signin_alerts(conn):
         if not seen:
             who = f"{r['who']} signed in" if r["who"] else "New sign-in"
             out.append((f"{who} from {r['agent'] or 'an unknown browser'}",
-                        f"{r['detail']}, from {r['ip'] or 'an unknown address'}. If this wasn't you, sign it out in Settings → Security "
+                        f"{r['detail']}, from {r['ip'] or 'an unknown address'}. If this wasn't you, sign it out in Settings → Activity "
                         "and change the password.", "#/settings/security", "signin", "high"))
     fails = [r for r in rows if r["kind"] == "signin_failed"]
     if len(fails) >= 3 and _once(conn, "signin:fails", 6):
         ips = sorted({r["ip"] or "?" for r in fails})
         out.append((f"{len(fails)} wrong sign-in attempts", f"From {', '.join(ips[:5])}. OneNAS makes an address wait after 5 wrong "
-                    "passwords. See Settings → Security → Activity.", "#/settings/security", "signin", "high"))
+                    "passwords. See Settings → Activity.", "#/settings/security", "signin", "high"))
     return out
 
 
@@ -504,7 +504,7 @@ def weekly(conn, force=False, now=None):
     to = config.WEEKLY_EMAIL_TO or reset.recovery_email(conn)
     if not to or not mailer.ready():
         if force:
-            raise mailer.SendError("Set an address for the weekly email, and set up sending email (Settings → Security)")
+            raise mailer.SendError("Set an address for the weekly email, and set up sending email (Settings → Accounts → Password reset by email)")
         return False
     now = now or datetime.now()
     week = now.strftime("%G-W%V")

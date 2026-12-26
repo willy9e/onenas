@@ -73,7 +73,7 @@ def _takes(s, sender, *others):
     odd = next((a for a in (sender, *others) if not a.isascii()), None)
     if odd and not s.has_extn("smtputf8"):
         raise SendError(f"The email server doesn't take an address with a letter like ö in it, like {odd}. Use another one"
-                        + (" to send from (Settings → Security → Send as)." if odd == sender else "."))
+                        + (" to send from (Settings → Accounts → Password reset by email → Send as)." if odd == sender else "."))
 
 
 def sign_in():
@@ -87,7 +87,7 @@ def sign_in():
 def send(to, subject, body):
     host, _, user, pw, sender = account()
     if not (host and user and pw):
-        raise SendError("Sending email isn't set up (Settings → Security → Password reset by email)")
+        raise SendError("Sending email isn't set up (Settings → Accounts → Password reset by email)")
     msg = EmailMessage()
     msg["From"] = f"OneNAS <{sender}>"
     msg["To"] = to

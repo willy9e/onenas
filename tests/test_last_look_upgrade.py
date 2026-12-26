@@ -1,11 +1,12 @@
 """A NAS that ran 0.26.0, or something older, for a year and is updated to this version: what that one left behind, in the
 database and on the disk, is taken up as it was meant."""
+import json
 import os
 
 import pytest
 
 from conftest import client, reset_db
-from test_fixes_z10 import _account
+from test_fixes_z10 import ALL, _account, _made_of, _ok, _shown, ad  # noqa: F401  (ad is a fixture: a NAS with the add-ons)
 
 
 @pytest.fixture()
@@ -121,3 +122,46 @@ def test_private_folders_under_a_long_path_stay_private_after_the_update(cl, sai
         db.init()
         config.refresh(c, max_age=0)
     assert config.HOMES_FOLDER == said
+
+
+# ---------------------------------------------------------------- a backup that 0.26.0 made, put back into this version
+def test_what_was_made_of_a_private_paper_stays_private_after_a_backup_from_before_the_update(ad, tmp_path, monkeypatch):  # noqa: F811
+    """What this version keeps in the database for its add-ons is made when they're loaded, as OneNAS starts. A backup from before the
+    update takes the database's place while OneNAS runs: until its next start, everybody was shown the recipe of a private paper that
+    went into the Trash."""
+    from onenas import backups, movein
+    kid = _account(ad, "Kid")
+    doc, rec, trip = _made_of(ad, "Users/Dad")
+    for t in ("recipes", "travel_bookings"):                    # as 0.26.0 had them
+        _rows(f"DROP TRIGGER {t}_gone_trg ON items")
+    monkeypatch.setattr(backups, "STATE_DIR", str(tmp_path / "said"))
+    os.mkdir(tmp_path / "said")
+    with open(tmp_path / "said" / "restore-status.json", "w") as f:             # as backup.sh says it once the backup is in place
+        json.dump({"state": "swapped", "message": "Restored", "items": 2, "at": "2026-12-25T03:00:00Z"}, f)
+    movein._finish()
+    assert movein.status()["state"] == "done"
+    _ok(ad.post("/api/fs/trash", json={"item_ids": [doc, rec]}))
+    assert (_shown(kid, trip), _shown(ad, trip)) == ([], ALL)
+
+
+def test_a_volume_whose_files_are_in_a_plain_folder_on_the_new_nas_is_a_folder_there(cl):
+    """The old NAS had a second volume, added as Films. The new one is a single big one, and the files were copied into the same folders
+    as before, as the page says. Films counted as a volume that isn't connected all the same, for good: what was put in there from then
+    on was never found, and the way out of that, taking the volume off the list, forgot its files with their tags."""
+    from onenas import db, scanner, storage
+    for n in range(3):
+        _write(f"Films/{n}.mkv")
+    _write("Letters/a.txt")
+    with db.connect() as c:
+        scanner.scan(c)
+        c.execute("UPDATE items SET tags = ARRAY['mine'] WHERE path LIKE 'Films/%'")
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": "Films", "uuid": "AAAA-1111"}, {"path": "/volume3", "name": "Stick"}, {"path": "/volume4", "name": "Music"}]))
+        c.execute("INSERT INTO items (path, name, ext, size, status) VALUES ('Music/song.mp3', 'song.mp3', '.mp3', 9, 'done')")
+        db.set_state(c, "move_waiting", "1")                    # as backup.sh leaves a backup that it has put in place
+    _write("Films/made on the new NAS.mkv")
+    assert cl.post("/api/move/ready", json={"anyway": True}).status_code == 200
+    with db.connect() as c:                                     # one that nothing is known of, or whose files aren't here, is waited for as ever
+        assert [d["name"] for d in storage.configured(c)] == ["Stick", "Music"]
+        scanner.scan(c)
+    assert {r["path"]: r["tags"] for r in _rows("SELECT path, tags FROM items")} == {
+        **{f"Films/{n}.mkv": ["mine"] for n in range(3)}, "Films/made on the new NAS.mkv": [], "Letters/a.txt": [], "Music/song.mp3": []}

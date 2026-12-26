@@ -99,7 +99,9 @@ def make(request: Request, body: dict = Body(...)):
 def list_shares(request: Request, path: str = Query("", max_length=4000)):
     u = accounts.current()
     with db.connect() as c:
-        rows = c.execute("""SELECT id, token, path, is_dir, note, download, created_at, created_by, expires_at, revoked_at, views, last_used,
+        # Turned off is one that was before its end: with an account go all its links, also those that had ended by themselves
+        rows = c.execute("""SELECT id, token, path, is_dir, note, download, created_at, created_by, expires_at,
+                                   CASE WHEN expires_at IS NULL OR revoked_at < expires_at THEN revoked_at END AS revoked_at, views, last_used,
                                    (revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())) AS live
                             FROM shares WHERE (%s OR created_by = %s) AND (%s = '' OR path = %s)
                             ORDER BY live DESC, created_at DESC LIMIT 500""",

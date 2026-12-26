@@ -11,7 +11,7 @@ from typing import Any
 import requests
 import urllib3
 
-from onenas import config, doctypes, reading
+from onenas import config, doctypes, organize, reading
 
 log = logging.getLogger("onenas.ai")
 
@@ -77,7 +77,7 @@ def _post(path, payload, timeout=600):
         if path == "/api/chat" and answers():
             raise Stuck(f"the AI didn't finish in {timeout // 60} minutes") from e
         raise OllamaDown(str(e)) from e
-    except (requests.ConnectionError, requests.Timeout, ValueError) as e:       # ValueError: an address that can't be one, http://192.168.1..20 say
+    except (requests.RequestException, ValueError) as e:       # nobody there, or it sends in circles. ValueError: an address that can't be one, http://192.168.1..20 say
         raise OllamaDown(str(e)) from e
     data = _said(r)
     if r.ok:
@@ -250,7 +250,7 @@ def parse_result(raw):
         "expires": reading.as_date(out.get("expires")),
         "category": category,
         "tags": [str(t).lower().strip()[:40] for t in tags if str(t).strip()][:8],
-        "suggested_folder": (out.get("suggested_folder") or "").strip(),
+        "suggested_folder": (out.get("suggested_folder") or "").strip(organize.ENDS),        # "Taxes/2024 /" too: the space is no part of its name
         "suggested_name": (out.get("suggested_name") or "").strip(),
         "confidence": confidence,
         "reason": (out.get("reason") or "").strip()[:300],

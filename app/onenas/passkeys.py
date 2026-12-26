@@ -78,7 +78,7 @@ def any_for(conn):
 
 def _need(request):
     if not usable(request):
-        raise HTTPException(400, "Passkeys need OneNAS on an https address with a name (see Settings → Security)")
+        raise HTTPException(400, "Passkeys need OneNAS on an https address with a name (see Settings → Accounts)")
 
 
 def _remember(conn, data):

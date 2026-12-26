@@ -364,7 +364,7 @@ def _arr(v, n=200):
 
 
 def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
-    from . import setup
+    from . import accounts, setup
     done = {}
     if "settings" in parts:
         settings, _ = _clean_settings(f.get("settings"))
@@ -372,6 +372,8 @@ def apply(conn, f, secret=None, replace=False, parts=SECTIONS):
             s2, _ = _clean_settings(secret, allow_secret=True)
             settings.update(s2)
         for k, v in settings.items():
+            if k == "homes_folder":
+                accounts.homes_elsewhere(conn, config.SETTINGS[k][1](v))
             setup._save(conn, k, v)
         done["settings"] = len(settings)
     if "rules" in parts:
@@ -497,13 +499,16 @@ def restore(request: Request, body: dict = Body(...)):
     if asked is not None and not (isinstance(asked, list) and all(isinstance(p, str) for p in asked)):         # only a request made by hand
         raise HTTPException(400, f'"parts" should be a list of the parts to load, of these: {", ".join(SECTIONS)}, browser. Leave it out to load all of them.')
     parts = [p for p in (asked or SECTIONS) if p in SECTIONS]
-    from . import setup
+    from . import accounts, setup
+    homes = config.HOMES_FOLDER
     with db.connect() as c:
         with c.transaction():
             done = apply(c, f, secret, bool(body.get("replace")), parts)
         setup._reload(c)
         # what the file has for an add-on that isn't added here stayed out: said, so that "loaded" isn't taken for all of it
         left = {k: name for k, name in ADDON.items() if k in parts and _homeless(c, f, k)}
+    if config.HOMES_FOLDER != homes:
+        accounts.ensure_homes()               # as when it's changed in Settings (setup.put_settings)
     activity.log("settings", "Loaded a settings file (" + ", ".join(f"{v} {LABEL[k]}" for k, v in done.items()) + ")"
                  + (" with passwords and keys" if secret else "")
                  + "".join(f"; its {LABEL[k]} need the {name} add-on and weren't loaded" for k, name in left.items()), request)

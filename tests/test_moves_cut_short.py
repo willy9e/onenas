@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -44,6 +45,7 @@ def act(root, cookies, at, do):
     """In that other process: what `do` says, until it's at the step `at`."""
     from fastapi.testclient import TestClient
     from onenas import api, config, db, intake, organize
+    os.environ["PGAPPNAME"] = "elsewhere"
     db._pool_wanted, config.DATA_ROOT, config.TRASH_DAYS = False, root, 30
     two_drives(lambda k, v: setattr(organize, k, v))
     reader(lambda k, v: setattr(intake, k, v))
@@ -121,10 +123,14 @@ def nas(cl, monkeypatch):  # noqa: F811
 
 
 def elsewhere(other, cl, do, at=""):
-    """In the other process. What it ended with: 9 when it stopped dead."""
+    """In the other process. What it ended with: 9 when it stopped dead. Its locks are gone once Postgres has seen that too, which takes
+    a busy computer a moment. Until then a move of it counts as one that's still running."""
     from onenas import config
     print(json.dumps({"root": config.DATA_ROOT, "cookies": dict(cl.cookies), "at": at, "do": do}), file=other.stdin, flush=True)
-    return int(other.stdout.readline())
+    code, until = int(other.stdout.readline()), time.monotonic() + 30
+    while _rows("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'elsewhere'") and time.monotonic() < until:
+        time.sleep(0.02)
+    return code
 
 
 def stops(other, cl, at, do):

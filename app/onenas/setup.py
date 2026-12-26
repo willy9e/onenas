@@ -343,6 +343,8 @@ def put_settings(request: Request, body: dict = Body(...)):
                 changes[n] = (changes[n][0], _on_line(c, *changes[n]))
         with c.transaction():
             for key, value in changes:
+                if key == "homes_folder":
+                    accounts.homes_elsewhere(c, config.SETTINGS[key][1](value))
                 _save(c, key, value)
         _reload(c)
         activity.log("settings", "Changed " + ", ".join(sorted(body))[:300], request, conn=c)
@@ -379,7 +381,7 @@ def change_password(request: Request, response: Response, body: dict = Body(...)
     return {"ok": True, "has_password": True}
 
 
-# ---------------------------------------------------------------- Settings → Security
+# ---------------------------------------------------------------- Settings → Accounts and Activity
 def _need_password(request, pw):
     addr = _client(request)
     wait = auth.locked_for(addr)
@@ -387,7 +389,7 @@ def _need_password(request, pw):
         raise HTTPException(429, f"Too many wrong passwords. Try again in {max(1, wait // 60)} minute(s).")
     if not auth.check_password(pw, config.AUTH["hash"]):
         auth.failed(addr)
-        activity.log("signin_failed", "wrong password in Settings → Security", request)
+        activity.log("signin_failed", "wrong password when asked for it again", request)
         raise HTTPException(403, "Your password isn't right")
 
 

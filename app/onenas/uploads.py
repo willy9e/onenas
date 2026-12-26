@@ -71,8 +71,9 @@ def make(request: Request, body: dict = Body(...)):
 def list_links(request: Request):
     u = accounts.current()
     with db.connect() as c:
-        rows = c.execute("""SELECT id, token, folder, title, note, ask_name, max_bytes, created_at, created_by, expires_at, revoked_at,
-                                   files, bytes, last_used,
+        # Turned off is one that was before its end: with an account go all its links, also those that had ended by themselves
+        rows = c.execute("""SELECT id, token, folder, title, note, ask_name, max_bytes, created_at, created_by, expires_at,
+                                   CASE WHEN revoked_at < expires_at THEN revoked_at END AS revoked_at, files, bytes, last_used,
                                    (revoked_at IS NULL AND expires_at > now()) AS live
                             FROM upload_links WHERE %s OR created_by = %s ORDER BY live DESC, created_at DESC LIMIT 300""",
                          (accounts.runs_it(u), u["name"])).fetchall()

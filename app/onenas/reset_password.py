@@ -4,7 +4,7 @@
 
 Being able to run this means you already control the NAS, so it asks nothing else. It signs out
 every browser and turns off two-step sign-in (you may have lost that phone too); turn it on again
-in Settings → Security."""
+in Settings → Accounts."""
 import getpass
 import sys
 
@@ -37,7 +37,7 @@ def main():
         auth.end_all_sessions(c)
         c.execute("INSERT INTO activity (kind, detail) VALUES ('security', %s)",
                   ("Reset the password on the NAS" + ("; two-step sign-in turned off" if had_2fa else ""),))
-    print("Done. Every browser was signed out" + (", and two-step sign-in is off: turn it on again in Settings → Security." if had_2fa else "."))
+    print("Done. Every browser was signed out" + (", and two-step sign-in is off: turn it on again in Settings → Accounts." if had_2fa else "."))
 
 
 if __name__ == "__main__":

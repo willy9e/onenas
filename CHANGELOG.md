@@ -5,6 +5,62 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.29.0 - 2026-12-26
+
+### Changed
+- **Settings has a Security group**: Accounts, Sharing and Activity. Your password, two-step sign-in, passkeys and signed-in
+  browsers were on two pages, Accounts and Security. They're on your card in Accounts now, with password reset by email a
+  click away. Activity has everyone's signed-in browsers and what happened. Connections moved to System. Old links still work.
+- The headings in the Settings menu stand out more.
+
+### Fixed
+- **Private folders stay private when their place changes.** Another folder picked for them in Settings or brought by a
+  settings file, or another name for the volume they're on, no longer opens them to other accounts, and everybody has
+  their own there at once. A link to one doesn't let anybody rename or move it, and a link inside your own folder lets
+  you do what you may do in the place it leads to. A folder that's locked at the very moment when another gets its new
+  name stays locked.
+- **After a move to a new NAS, earlier versions of your documents are still there.** They had been cleared away half a
+  minute after its first start. The files of an added volume are found again when you copied them into the main folder.
+- **Your files off-site keeps its copy when a chosen folder comes up empty**, as an encrypted one does that isn't
+  unlocked, or one whose disk isn't there. The page says so. And the folder in the bucket is the one you typed: copies
+  always went to "onenas".
+- **Tags, albums and people stay with a file** that you put back from the Trash, or take back with Undo, after its
+  folder got other capitals on a drive that takes capitals and small letters for the same. So they do when it's renamed
+  or moved by way of a link to the top of the NAS.
+- Putting back a backup from an older OneNAS brings the add-ons up to date at once, and not only at the next start. The
+  diagnostics file names nothing that's in a private or locked folder.
+- **Ask understands more ways of saying when**: "from May 2025 to now", "between January and now", "in 2025 from May to
+  June", "in Nov/Dec 2025", "from the 1st to the 16th of May", "HVAC May 2025 to December", "May-2025". "Move my W-2
+  from 2025 to Taxes" means the W-2 and not every file of 2025, and USA Today, Now Foods, Dr. May and May Street are
+  names. "Today" is the NAS's own day, in the evening as well.
+- **Document editor: what you write in a document that has been open since yesterday is saved.** Saving it was refused.
+- Bank: "12€50" or "12 50" in a bank's file is no longer read as 1,250.
+- Small pictures, faces, photo search and the weekly email go on while the AI's computer is off.
+- Review's History opens at once, and a big folder goes into the Trash quickly, however much was filed before.
+- Home's cards say when they couldn't be loaded, instead of that there's nothing. Its search box takes the bar while you
+  type on a tablet too, and no longer lies over the greeting there. An answer from Review or History that comes late
+  leaves the page alone that you've gone on to.
+- A program's own file (a .tmp or a .dump) that you upload or put back isn't listed for an hour and then gone again.
+  Browse says that it's on the NAS. A document put back into an app's folder, or uploaded there, is in the list at once
+  when there's a folder for documents or photos beside it, and keeps its tags and reminders.
+- A link that had ended by itself isn't listed as turned off when its maker's account is deleted.
+- While another app has OneNAS's port, or Docker lost its firewall rules, the updater no longer cuts off the scanner and
+  the inbox every half hour.
+- What sends you to a place in Settings names it as it's called there now.
+- **OneNAS asks where a "yes" can't be taken back or puts it out of reach**, also when it's set to ask only before
+  deleting: before a way in from outside is turned off, before a person gets a name that somebody else has and the two
+  become one, before an account becomes an Admin or loses its two-step sign-in, and before a PDF is replaced whose
+  version before still has what you blacked out.
+- **A main folder that's away for a moment while OneNAS looks for new files isn't forgotten**, with its tags, reminders
+  and earlier versions. An app's folder that you have indexed anyway stays so when it gets another name or place.
+- The Recycle bin page and the lists of what a scan left out name nothing that's in a locked folder.
+- Settings → Connections: the option for alerts on backups says all that it turns off, and the names to leave out say
+  what leaves OneNAS's lists with them.
+- A file dropped on the page before Browse has come no longer goes into the folder that was open there last. A folder
+  that the AI ends with a space and a slash is found, and its suggestion isn't lost.
+- Analytics no longer calls the room that a disk keeps back for the system "Not measured". Shipping says so when a
+  change was saved and the page couldn't be read again.
+
 ## 0.28.0 - 2026-12-26
 
 ### Added

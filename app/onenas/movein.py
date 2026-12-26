@@ -24,13 +24,13 @@ import tempfile
 import threading
 import time
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from . import accounts, activity, backups, changes, config, db, files, locked, offsite_files, organize, scanner, storage
+from . import accounts, activity, addons, backups, changes, config, db, files, locked, offsite_files, organize, scanner, storage
 
 log = logging.getLogger("onenas.movein")
 router = APIRouter()
@@ -102,6 +102,7 @@ def _finish() -> None:
             with db.connect() as c:
                 config.invalidate()
                 config.refresh(c, max_age=0)
+                addons.tables_again(c)
         except Exception as e:
             # Written down, for shown(): it's tried again every few seconds, and left at a line in the log each time
             # the pages said "Restored…" for ever, with no way back
@@ -480,6 +481,8 @@ def ready(request: Request, body: dict = Body(default={})):
             c.execute("DELETE FROM trash_seen")
             # the first look around finds what differs between the two NASes; that isn't news
             db.set_state(c, "changes_since", None)
+            # nor does it know the versions that were kept here before it (versions._not_its_own)
+            db.set_state(c, "moved_in_at", datetime.now(timezone.utc).isoformat())
     activity.log("system", "Said the files are here after a restore; scanning again", request)
     return {"ok": True}
 
