@@ -1,11 +1,15 @@
 """Fixes to the times that Ask and changes made by asking understand, to the AI's address when something else answers there,
 to rules and automations, and to what a search says of itself."""
+import io
 import json
+import threading
+import time
 from datetime import date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from test_fixes_y5 import HVAC, MAY, _ask, _bills, _dirs, _file, _hear, _hvac, _ok, _plan, _rows, _total, ai  # noqa: F401
+from test_fixes_y5 import HVAC, MAY, _ask, _bills, _dirs, _file, _hear, _hvac, _ok, _plan, _rows, _Says, _tested, _total, ai  # noqa: F401
 
 FIRST = HVAC[0]                         # "before May" begins with the first bill there is
 
@@ -172,3 +176,219 @@ def test_the_files_of_a_time_go_where_the_rest_of_the_sentence_says(ai):  # noqa
         assert (a["target"], sorted(a["ids"])) == (target, _ids(*days, years=years)), text
     r = ai.post("/api/ask/plan", json={"text": "move the HVAC bills in Rentals to Taxes"})      # and one that isn't there is still said
     assert r.status_code == 400 and "Rentals to Taxes" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------- the AI's address, when something else answers there
+@pytest.fixture()
+def at():
+    """Makes an address on this computer where something answers every request with `answer(handler)`, after what was sent
+    has been read. at.asked lists what was asked of it."""
+    servers = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _any(self):
+            sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            address.asked.append(self.path)
+            self.server.answer(self, sent)
+        do_GET = do_POST = _any
+
+        def log_message(self, *a):
+            pass
+
+    def address(answer):
+        s = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        s.answer, s.daemon_threads = answer, True
+        servers.append(s)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{s.server_port}"
+    address.asked = []
+    yield address
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+def _sends(body, status=200, kind="text/html", **headers):
+    def answer(h, _sent):
+        b = body if isinstance(body, bytes) else json.dumps(body).encode()
+        h.send_response(status)
+        for k, v in {"Content-Type": kind, "Content-Length": str(len(b)), **headers}.items():
+            h.send_header(k, v)
+        h.end_headers()
+        h.wfile.write(b)
+    return answer
+
+
+PAGE = b"<!doctype html><title>Router</title><h1>Sign in</h1>"
+OTHERS = {"a router's page": _sends(PAGE), "a page that isn't there": _sends(PAGE, 404), "a password asked": _sends(PAGE, 401), "what stands before Ollama, which is off": _sends(PAGE, 502),
+          "another program's own": _sends({"status": "ok"}, kind="application/json"), "another program's no": _sends({"error": "no such address"}, 404, "application/json"),
+          "a list": _sends([1, 2], kind="application/json"), "nothing": _sends(b"")}
+LETTER = "Dear Ann, the roof was repaired by the company, and the bill is in the mail. " * 5
+
+
+def _batch(times=1):
+    """Has the worker read what waits, as it does: what became of each turn."""
+    from onenas import db, reading
+    said = []
+    with db.connect() as c:
+        for _ in range(times):
+            try:
+                said.append(reading.process_batch(c, [], 10))
+            except reading.AIDown as e:
+                said.append(str(e))
+    return said
+
+
+@pytest.mark.parametrize("many", [1, 3])
+@pytest.mark.parametrize("answer", OTHERS.values(), ids=OTHERS)
+def test_files_wait_while_another_program_answers_at_the_ais_address(ai, monkeypatch, at, answer, many):  # noqa: F811
+    """They failed one after another, "ai: Expecting value: line 1 column 1", and after their third try stayed like that until
+    somebody pressed Retry errors. Check now said "It's answering"."""
+    from onenas import config, db, meaning
+    url = at(answer)
+    monkeypatch.setattr(config, "OLLAMA_URL", url)
+    monkeypatch.setattr(config, "AI_PARALLEL", many)
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+    for n in range(3):
+        _file(f"Docs/letter {n}.pdf", b"%PDF", status="extracted", text_content=LETTER)
+    was = _rows("SELECT id, status, error, tries FROM items ORDER BY id")
+    assert _batch(2) == [f"something answers at {url}, but not as Ollama does"] * 2
+    assert _rows("SELECT id, status, error, tries FROM items ORDER BY id") == was and was[0]["status"] == "extracted"
+    with db.connect() as c:
+        db.set_state(c, "ai_ok", "0")
+    said = _ok(ai.post("/api/ai/check", json={}))
+    assert said == {"ok": False, "message": f"Something answers at {url}, but not as Ollama does. It may be another program's address, or another port: Ollama's is 11434 unless it was changed."}
+    with db.connect() as c:
+        assert db.get_state(c, "ai_check") != "1"
+    # a search by meaning says it isn't answering, and shows the matches by words
+    r = _ok(ai.get("/api/search", params={"q": "roof", "mode": "semantic"}))
+    assert len(r["results"]) == 3 and r["note"] == "Search by meaning isn't answering right now, so these are matches by words."
+    # with Ollama back at the address, they're read
+    from conftest import os as env
+    monkeypatch.setattr(config, "OLLAMA_URL", env.environ["OLLAMA_URL"])
+    assert _ok(ai.post("/api/ai/check", json={}))["ok"] is True and _batch() == [3]
+    assert {r["status"] for r in _rows("SELECT status FROM items")} == {"done"}
+
+
+@pytest.mark.parametrize("many", [1, 3])
+def test_a_file_the_ai_itself_fails_at_is_one_files_failure(ai, monkeypatch, at, many):  # noqa: F811
+    """Nonsense written by the model, and a no of Ollama's own: neither says that the AI is away."""
+    from onenas import config, meaning
+
+    def ollama(h, sent):
+        if h.path == "/api/version":
+            return _sends({"version": "0.12.3"}, kind="application/json")(h, sent)
+        text = json.loads(sent)["messages"][-1]["content"]
+        if "nonsense.pdf" in text:
+            return _sends({"message": {"role": "assistant", "content": '{"summary": "and then, and then'}}, kind="application/json")(h, sent)
+        if "too big.pdf" in text:
+            return _sends({"error": "model requires more system memory (9.1 GiB) than is available"}, 500, "application/json")(h, sent)
+        return _sends({"message": {"role": "assistant", "content": '{"summary": "A letter about the roof."}'}}, kind="application/json")(h, sent)
+    monkeypatch.setattr(config, "OLLAMA_URL", at(ollama))
+    monkeypatch.setattr(config, "AI_PARALLEL", many)
+    monkeypatch.setattr(meaning, "ready", lambda: False)
+    from addon_ai import ollama as o
+    monkeypatch.setattr(o, "can_embed", lambda: False)
+    for name in ("nonsense.pdf", "fine.pdf", "too big.pdf"):
+        _file(f"Docs/{name}", b"%PDF", status="extracted", text_content=LETTER)
+    assert _batch() == [3]
+    got = {r["name"]: (r["status"], r["summary"], (r["error"] or "")[:4]) for r in _rows("SELECT name, status, summary, error FROM items")}
+    assert got == {"nonsense.pdf": ("error", None, "ai: "), "fine.pdf": ("done", "A letter about the roof.", ""), "too big.pdf": ("error", None, "ai: ")}
+    assert _ok(ai.post("/api/ai/check", json={}))["ok"] is True
+
+
+def test_another_programs_answer_doesnt_pass_a_photo_as_harmless(ai, monkeypatch, at):  # noqa: F811
+    """What another program said had neither "nudity" nor "sexual" in it, so every photo was checked, and none sensitive."""
+    from PIL import Image
+
+    import requests
+    from addon_ai import ollama
+    from onenas import config, db, sensitive
+    pic = io.BytesIO()
+    Image.new("RGB", (64, 48), "navy").save(pic, "JPEG")
+    photo = _file("Photos/shore.jpg", pic.getvalue())
+    monkeypatch.setattr(config, "SENSITIVE_CHECK", True)
+    for name in ("another program's own", "a router's page", "a list"):
+        monkeypatch.setattr(config, "OLLAMA_URL", at(OTHERS[name]))
+        for look in (ollama.caption, ollama.sensitive):
+            with pytest.raises(requests.RequestException):       # as from a computer that's off
+                look(pic.getvalue())
+        with db.connect() as c:
+            assert sensitive.next_batch(c) == 0, name
+        assert _rows("SELECT sensitive, sensitive_by FROM items WHERE id = %s", photo) == [{"sensitive": None, "sensitive_by": None}], name
+
+
+def _camera(h, _sent):
+    """A camera's live picture: one frame after another, for as long as somebody looks."""
+    h.send_response(200)
+    h.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+    h.end_headers()
+    end = time.monotonic() + 15
+    try:
+        while time.monotonic() < end:
+            h.wfile.write(b"--frame\r\n" + b"x" * 1000)
+            h.wfile.flush()
+            time.sleep(0.02)
+    except OSError:
+        h.server.hung_up = True
+
+
+@pytest.mark.parametrize("stops_at", ["a time", "a size"])
+def test_an_address_that_never_stops_sending_isnt_waited_for(ai, monkeypatch, at, stops_at):  # noqa: F811
+    """Test, on the AI page, and System check waited as long as it went on, and the reading of files with them."""
+    from addon_ai import check, models, ollama
+    from onenas import config
+    real = ollama.within
+    if stops_at == "a size":
+        monkeypatch.setattr(ollama, "MOST_SENT", 20_000)
+    else:
+        for where in (ollama, models):
+            monkeypatch.setattr(where, "within", lambda seconds: real(0.5))
+    url = at(_camera)
+    monkeypatch.setattr(config, "OLLAMA_URL", url)
+    _file("Docs/letter.pdf", b"%PDF", status="extracted", text_content=LETTER)
+    for ask in (lambda: _ok(ai.post("/api/ai/test", json={"url": url}))["message"], lambda: check.check()["said"], lambda: _batch()[0], lambda: _ok(ai.post("/api/ai/check", json={}))["message"]):
+        began = time.monotonic()
+        assert "but not as Ollama does" in ask() and time.monotonic() - began < 5
+    assert _rows("SELECT status FROM items") == [{"status": "extracted"}]
+
+
+def test_a_slow_computer_with_many_models_is_still_heard_out(ai, at):  # noqa: F811
+    """Its list comes in pieces, for longer than the address may be silent."""
+    names = [f"model-{n:04}:latest" for n in range(1000)]
+
+    def slowly(h, _sent):
+        body = json.dumps({"models": [{"name": n, "details": {"family": "x" * 300}} for n in names]}).encode()
+        h.send_response(200)
+        h.send_header("Content-Length", str(len(body)))
+        h.end_headers()
+        for i in range(0, len(body), len(body) // 10 + 1):
+            h.wfile.write(body[i:i + len(body) // 10 + 1])
+            h.wfile.flush()
+            time.sleep(0.1)
+    assert _ok(ai.post("/api/ai/test", json={"url": at(slowly)})) == {"ok": True, "models": names, "message": "Connected: 1000 models installed"}
+
+    def in_chunks(h, _sent):                    # and one that doesn't say how long its answer is
+        h.protocol_version = "HTTP/1.1"
+        h.send_response(200)
+        h.send_header("Transfer-Encoding", "chunked")
+        h.end_headers()
+        for part in (b'{"models": [{"na', b'me": "gemma4:26b"}', b"]}"):
+            h.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            h.wfile.flush()
+            time.sleep(0.1)
+        h.wfile.write(b"0\r\n\r\n")
+    assert _ok(ai.post("/api/ai/test", json={"url": at(in_chunks)})) == {"ok": True, "models": ["gemma4:26b"], "message": "Connected: 1 model installed"}
+
+    def hangs_up(h, _sent):                     # and one that breaks off in the middle
+        h.send_response(200)
+        h.send_header("Content-Length", "1000")
+        h.end_headers()
+        h.wfile.write(b'{"models": [')
+    r = _ok(ai.post("/api/ai/test", json={"url": at(hangs_up)}))
+    assert r["ok"] is False and r["message"].startswith("Couldn't reach http://127.0.0.1:")
+
+
+def test_one_model_is_one_model(ai, monkeypatch):  # noqa: F811
+    for n, said in ((0, "0 models"), (1, "1 model"), (2, "2 models")):
+        assert _tested(ai, monkeypatch, _Says({"models": [{"name": f"m{i}"} for i in range(n)]}))["message"] == f"Connected: {said} installed"

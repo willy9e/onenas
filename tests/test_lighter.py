@@ -108,7 +108,7 @@ def test_the_ai_is_looked_for_every_minute_and_on_request(monkeypatch):
     assert r["ok"] is False and "awake" in r["message"]
     with db.connect() as c:
         assert db.get_state(c, "ai_check") != "1"
-    monkeypatch.setattr(ollama, "alive", lambda: True)
+    monkeypatch.setattr(ollama, "there", lambda: True)
     monkeypatch.setattr(ollama, "answers", lambda timeout=60: True)
     assert cl.post("/api/ai/check").json()["ok"] is True
     with db.connect() as c:

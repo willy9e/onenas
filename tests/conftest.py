@@ -111,6 +111,8 @@ class Fake(BaseHTTPRequestHandler):
             return self._send(b"# Changelog\n\n## Unreleased\n\n## 9.9.9 - 2027-01-01\n- **Big** new thing\n\n## 0.1.0 - 2026-12-20\n- old\n", "text/plain")
         if self.path == f"/api/assets/{PIC}":
             return self._send({"id": PIC, "originalFileName": "x.jpg", "type": "IMAGE", "livePhotoVideoId": LIVE})
+        if self.path == "/api/version":
+            return self._send({"version": "0.12.3"})
         if self.path == "/api/tags":
             return self._send({"models": [{"name": "gemma4:26b"}, {"name": "nomic-embed-text:latest"}]})
         if "/thumbnail" in self.path and "dead-" in self.path:

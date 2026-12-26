@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, HTTPException
 from onenas import accounts, config, db, meaning, setup, targets
 
 from . import local
+from .ollama import within
 
 log = logging.getLogger("onenas.ai")
 router = APIRouter()
@@ -95,7 +96,7 @@ def test(body: dict = Body(...)):
     url = config._url(body.get("url"))
     try:
         targets.check(url)
-        r = requests.get(f"{url}/api/tags", timeout=6, allow_redirects=False)
+        r = requests.get(f"{url}/api/tags", timeout=6, allow_redirects=False, hooks=within(20))
     except targets.BadTarget as e:
         return {"ok": False, "message": str(e)}
     except (requests.RequestException, ValueError) as e:
@@ -103,7 +104,7 @@ def test(body: dict = Body(...)):
     models = installed(r)
     if models is None:
         return {"ok": False, "message": f"Something answers at {url}, but not as Ollama does. {NOT_OLLAMA}"}
-    return {"ok": True, "models": models, "message": f"Connected: {len(models)} models installed"}
+    return {"ok": True, "models": models, "message": f"Connected: {len(models)} model{'' if len(models) == 1 else 's'} installed"}
 
 
 @router.post("/api/ai/speed")
@@ -161,8 +162,8 @@ def check_now():
     from onenas import tasks
 
     from . import ollama
-    there = ollama.alive()
-    ok = there and ollama.answers(45)          # a question, as reading asks: "it's answering" was said of one that only opened the door
+    there = ollama.there()
+    ok = bool(there) and ollama.answers(45)    # a question, as reading asks: "it's answering" was said of one that only opened the door
     with db.connect() as c:
         if ok and db.get_state(c, "ai_ok") == "0":
             db.set_state(c, "ai_check", "1")
@@ -170,6 +171,7 @@ def check_now():
         tasks.wake()
     return {"ok": ok, "message": "It's answering. Reading picks up in a moment." if ok else
             "That computer is there, but the AI on it didn't answer a question. It may be busy with a file, or loading its model: try again in a few minutes." if there else
+            f"Something answers at {config.OLLAMA_URL}, but not as Ollama does. {NOT_OLLAMA}" if there is False else
             f"Still no answer from {config.OLLAMA_URL or 'the AI'}. Is that computer awake, and is Ollama running?"}
 
 
@@ -228,7 +230,7 @@ def test_embed(body: dict = Body(...)):
     except targets.BadTarget as e:
         return {"ok": False, "message": str(e)}
     try:
-        r = requests.post(f"{url}/api/embed", json={"model": model, "input": "test"}, timeout=60)
+        r = requests.post(f"{url}/api/embed", json={"model": model, "input": "test"}, timeout=60, hooks=within(60))
         r.raise_for_status()
         dim = len(r.json()["embeddings"][0])
     except Exception as e:

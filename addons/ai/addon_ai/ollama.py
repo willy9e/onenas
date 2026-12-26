@@ -5,8 +5,11 @@ import base64
 import json
 import logging
 import re
+import time
+from typing import Any
 
 import requests
+import urllib3
 
 from onenas import config, doctypes, reading
 
@@ -18,6 +21,7 @@ OllamaDown = reading.AIDown
 # kept a Mac busy ten minutes at a time, over and over, with every file behind it waiting.
 MOST = 1200                    # a file's details are about 250
 MOST_PAGE = 2500               # a full page of small print is about 1,500
+MOST_SENT = 8 << 20            # and in bytes, whatever it's asked: the list of a thousand models is half a megabyte
 
 
 class Stuck(Exception):
@@ -30,38 +34,85 @@ def _keep() -> str:
     return "3m" if config.OLLAMA_URL == local.URL else config.OLLAMA_KEEP_ALIVE
 
 
+def within(seconds: float) -> dict[str, Any]:
+    """`hooks` for a request to the AI's address: its answer is read piece by piece, and no longer than this. The time that
+    requests itself goes by is only how long an address may be silent. One that never stops sending, a camera's live
+    picture say, held up whoever asked for as long as it went on. What it had sent by then is no answer of Ollama's."""
+    def read(r: requests.Response, *_args: Any, **_kw: Any) -> None:
+        body, until = b"", time.monotonic() + seconds
+        try:
+            while piece := r.raw.read1(1 << 16, decode_content=True):
+                body += piece
+                if len(body) > MOST_SENT or time.monotonic() > until:
+                    body = b""
+                    r.close()
+                    break
+        except urllib3.exceptions.ReadTimeoutError as e:
+            raise requests.ReadTimeout(e, request=r.request) from e
+        except urllib3.exceptions.HTTPError as e:           # it hung up in the middle
+            raise requests.ConnectionError(e, request=r.request) from e
+        r._content = body                                   # where requests puts what it has read, so that r.json() and the rest go on from there
+    return {"response": read}
+
+
+def _said(r: requests.Response) -> dict[str, Any]:
+    """What's in an answer of Ollama's, always an object. Nothing, for a page or anything else that another program sends."""
+    try:
+        said = r.json()
+    except ValueError:
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+def _another() -> str:
+    return f"something answers at {config.OLLAMA_URL}, but not as Ollama does"
+
+
 def _post(path, payload, timeout=600):
     if not (config.OLLAMA_URL or "").strip():
         raise OllamaDown("no AI address set")      # AI not set up: search falls back to keywords
     try:
-        r = requests.post(f"{config.OLLAMA_URL}{path}", json=payload, timeout=(10, timeout))      # ten seconds to connect: a sleeping computer is found out at once
+        r = requests.post(f"{config.OLLAMA_URL}{path}", json=payload, timeout=(10, timeout), hooks=within(timeout))      # ten seconds to connect: a sleeping computer is found out at once
     except requests.ReadTimeout as e:
         if path == "/api/chat" and answers():
             raise Stuck(f"the AI didn't finish in {timeout // 60} minutes") from e
         raise OllamaDown(str(e)) from e
     except (requests.ConnectionError, requests.Timeout, ValueError) as e:       # ValueError: an address that can't be one, http://192.168.1..20 say
         raise OllamaDown(str(e)) from e
+    data = _said(r)
+    if r.ok:
+        ollamas = isinstance(data.get("message"), dict) or isinstance(data.get("embeddings"), list)
+    else:
+        ollamas = alive()                          # its own no (the model isn't there, or no memory) is about what was asked
+    if not ollamas:                                # a router's page, say. The AI is away then, and the files wait for it: they failed one after another
+        raise OllamaDown(_another())
     r.raise_for_status()
-    return r.json()
+    return data
+
+
+def there() -> bool | None:
+    """Is Ollama there at all? None when nobody is, False when something else answers at its address: Ollama says its
+    version. A few seconds at most, and nothing is loaded: asked every minute while it's away."""
+    if not (config.OLLAMA_URL or "").strip():
+        return None
+    try:
+        r = requests.get(f"{config.OLLAMA_URL}/api/version", timeout=(3, 5), hooks=within(8))
+    except (requests.RequestException, ValueError):
+        return None
+    return r.ok and "version" in _said(r)
 
 
 def alive() -> bool:
-    """Is it there at all? A few seconds at most, and nothing is loaded: asked every minute while it's away."""
-    if not (config.OLLAMA_URL or "").strip():
-        return False
-    try:
-        return requests.get(f"{config.OLLAMA_URL}/api/version", timeout=(3, 5)).ok
-    except (requests.RequestException, ValueError):
-        return False
+    return there() is True
 
 
 def answers(timeout: int = 60) -> bool:
     """Does it answer a question, not only the door? One word, from the model that's used."""
     try:
-        r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(5, timeout), json={
+        r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(5, timeout), hooks=within(timeout), json={
             "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": _keep(), "messages": [{"role": "user", "content": "Reply with the word ready."}],
             "options": {"num_ctx": 8192, "num_predict": 4, **_threads()}})
-        return r.ok
+        return r.ok and isinstance(_said(r).get("message"), dict)
     except (requests.RequestException, ValueError):
         return False
 
@@ -249,13 +300,16 @@ Answer false when unsure."""
 def _look(prompt, jpeg, **more):
     more["options"] = {"num_predict": 400, **more.get("options", {}), **_threads()}
     try:
-        r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(10, 300), json={
+        r = requests.post(f"{config.OLLAMA_URL}/api/chat", timeout=(10, 300), hooks=within(300), json={
             "model": config.vision_model(), "stream": False, "think": False, "keep_alive": _keep(), **more,
             "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}]})
     except ValueError as e:             # an address that can't be one, http://192.168.1..20 say: nobody's there, to whoever asked
         raise requests.ConnectionError(str(e)) from e
     r.raise_for_status()
-    return (r.json().get("message") or {}).get("content") or ""
+    message = _said(r).get("message")
+    if not isinstance(message, dict):       # another program's answer says nothing of the photo: it would have passed as harmless
+        raise requests.ConnectionError(_another())
+    return message.get("content") or ""
 
 
 def caption(jpeg):

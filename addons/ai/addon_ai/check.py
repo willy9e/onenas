@@ -21,7 +21,7 @@ def check():
     where = sc._host(url)
     try:
         targets.check(url)
-        r = requests.get(f"{url}/api/tags", timeout=8, allow_redirects=False)
+        r = requests.get(f"{url}/api/tags", timeout=8, allow_redirects=False, hooks=ollama.within(20))
         r.raise_for_status()
         models = installed(r)
     except targets.BadTarget as e:
