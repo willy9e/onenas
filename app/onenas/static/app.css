@@ -605,6 +605,8 @@ pre.yaml{font:11.5px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);borde
 .rvgroups td{padding:8px 6px;border-top:1px solid var(--line);vertical-align:top}
 .rvgroups tr:first-child td{border-top:0}
 .rvgroups tr.on td{background:var(--soft)}
+.rvgroups tr.rvpeek td{border-top:0;padding:4px 6px 14px 18px;overflow-wrap:anywhere}
+.rvpk{padding:10px 0;border-bottom:1px solid var(--line)}.rvpk+button{margin-top:12px}.rvpk .rvwhy{margin-top:4px}
 .rvgroups td .row{gap:6px}
 .rvgroups td.rvact{width:1%;white-space:nowrap}
 /* a phone hasn't the width for Approve and Reject beside each other: they pushed the page wider than its screen */
