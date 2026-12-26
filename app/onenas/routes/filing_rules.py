@@ -66,15 +66,17 @@ def _rule_body(c, body, kept=()):        # kept: the folder it has already
     return r
 
 
-def check_folder(c, folder):
+def check_folder(c, folder, typed=True):
     """Refuses, in Browse's words, a folder that no rule may file into (organize.refused). One of OneNAS's own or the
     NAS's: what a rule put into the Trash or the NAS's recycle bin was emptied with it, and what it put among the
     originals of scans dropped out of every list at the next scan. A locked one, or an app's library: Review can't put
     anything there, so the rule found its files and suggested nothing, without a word why, and one made from Review
     sent the waiting cards where Approve refuses each of them.
     Not asked of the folder a rule has had since before this was refused, or since before the folder was locked: it
-    can still be switched off, or given another one, and files nothing there (organize.propose)."""
-    if why := organize.refused(c, posixpath.join(folder, "x")):            # a file in it
+    can still be switched off, or given another one, and files nothing there (organize.propose).
+    Nor a folder that isn't there yet and that New folder wouldn't make: the rule's first file would have it made. Asked
+    only of one that was typed: Approve makes the folder a card suggests (routes/review.py's _makeable), so a rule can too."""
+    if why := organize.refused(c, posixpath.join(folder, "x")) or typed and organize.cant_make(c, folder):            # a file in it
         raise HTTPException(400, why)
 
 

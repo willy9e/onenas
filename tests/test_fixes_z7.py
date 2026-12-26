@@ -2,6 +2,7 @@
 to rules and automations, and to what a search says of itself."""
 import io
 import json
+import os
 import threading
 import time
 from datetime import date
@@ -559,3 +560,70 @@ def test_a_move_that_can_be_made_still_comes_before_the_ais(cl):
     _rows("DELETE FROM automations RETURNING id")
     item = _robot(cl, "Filed/bill 3.pdf", "Paid/bill 3.pdf", folder="Filed")
     assert "nothing left to do" in _round() and "Filed/bill 3.pdf" not in _waiting() and _suggests(item, "Paid") is None
+
+
+# ---------------------------------------------------------------- folders that Windows can't open
+NO_SIGNS = 'There\'s no folder “Tax? <2025>” yet, and OneNAS makes none with : * ? " < > or | in its name: Windows couldn\'t open it'
+
+
+def _rule(folder, **more):
+    return {"name": "Duke", "field": "name", "match_type": "contains", "pattern": "duke", "target_folder": folder, **more}
+
+
+def _automation(folder, **more):
+    return {"name": "Duke", "match": {"field": "name", "pattern": "duke"}, "actions": {"folder": folder, **more}}
+
+
+@pytest.mark.parametrize("door, body", [("rules", _rule), ("automations", _automation)], ids=["a rule", "an automation"])
+def test_a_new_folder_in_a_rule_or_an_automation_is_one_windows_can_open(cl, door, body):
+    """New folder in Browse refused such a name, and the first file that a rule or an automation filed had it made."""
+    _dirs("Bills")
+    assert cl.post("/api/fs/folder", json={"path": "Bills", "name": "Tax? <2025>"}).status_code == 400
+    for typed in ("Bills/Tax? <2025>", "Bills/Tax? <2025>/Paid", "/Bills/Tax? <2025>/"):
+        r = cl.post(f"/api/{door}", json=body(typed))
+        assert (r.status_code, r.json()) == (400, {"detail": NO_SIGNS}), typed
+    r = cl.post(f"/api/{door}", json=body("Bills/" + "long " * 60))
+    assert (r.status_code, r.json()["detail"]) == (400, cl.post("/api/fs/folder", json={"path": "Bills", "name": "long " * 60}).json()["detail"])
+    assert _rows(f"SELECT id FROM {door}") == []
+    # one that somebody made over the network, from a Mac say, is a folder like any other, and so is what's made in it
+    _dirs("Bills/Tax? <2025>")
+    r = cl.post(f"/api/{door}", json=body("Bills/Tax? <2025>/Paid"))
+    assert r.status_code == 200, r.text
+    # and one that has such a folder from before it was refused goes on, also while the folder isn't there
+    made = r.json()["id"]
+    os.rmdir(_full("Bills/Tax? <2025>"))
+    assert cl.put(f"/api/{door}/{made}", json=body("Bills/Tax? <2025>/Paid", **({"priority": 5} if door == "rules" else {"notify": True}))).status_code == 200
+    assert cl.put(f"/api/{door}/{made}", json=body("Bills/Tax? <2025>/Other")).status_code == 400
+
+
+def test_what_an_old_rule_files_into_is_still_made(cl):
+    from onenas import rules
+    _dirs("Bills")
+    _file("In/duke.pdf")
+    rid = _rows("INSERT INTO rules (name, field, match_type, pattern, target_folder) VALUES ('Duke', 'name', 'contains', 'duke', 'Bills/Tax: 2024') RETURNING id")[0]["id"]
+    rules.invalidate()
+    assert _ok(cl.post(f"/api/rules/{rid}/apply"))["suggested"] == 1
+    sid = _rows("SELECT id, to_path FROM suggestions")
+    assert [s["to_path"] for s in sid] == ["Bills/Tax: 2024/duke.pdf"]
+    assert _ok(cl.post(f"/api/suggestions/{sid[0]['id']}/approve", json={}))["to_path"] == "Bills/Tax: 2024/duke.pdf"
+
+
+def test_the_ais_ideas_are_names_that_windows_can_open(cl):
+    """A folder or a file name of the AI's own was made as it had written it."""
+    from onenas import organize
+    _dirs("Bills/Tax: 2023")
+    to = lambda folder, name="", has="scan.pdf", **more: organize.build_target({"name": has}, {"suggested_folder": folder, "suggested_name": name, **more})
+    assert to("Bills/Tax: 2024") == "Bills/Tax 2024/scan.pdf"
+    assert to("Bills/Tax? <2025>/Q1 | Q2/Paid") == "Bills/Tax 2025/Q1 Q2/Paid/scan.pdf"
+    assert to("Bills/Tax: 2023") == "Bills/Tax: 2023/scan.pdf"                                 # it's there
+    assert to("Bills/Tax: 2023/Paid: all") == "Bills/Tax: 2023/Paid all/scan.pdf"
+    assert to("Bills/???") is None and to("Bills/???/Paid") is None                           # nothing is left of it
+    assert to("Bills/?../?../?..") is None and to("Bills/?../..?") is None                    # and that's no way up
+    assert to("Bills", 'Invoice: "ACME" 10:30?.pdf') == "Bills/Invoice ACME 10 30.pdf"
+    assert to("Bills", "???.pdf") == to("Bills", "???") == "Bills/scan.pdf"
+    assert to("Bills", "a/b\\c.pdf") == "Bills/a-b-c.pdf"                                      # as it was
+    # the name a file has already isn't an idea of the AI's: it stays, and no move is suggested for that alone
+    assert to("Bills", "Letter: June.pdf", "Letter: June.pdf") == to("Bills", "Letter: June", "Letter: June.pdf") == to("Bills", "", "Letter: June.pdf") == "Bills/Letter: June.pdf"
+    # nor is a rule's or an automation's folder: that's as the owner has it
+    assert to("Bills/Tax: 2024", by_rule=True) == "Bills/Tax: 2024/scan.pdf"
+    assert not os.path.exists(_full("Bills/Tax 2024"))

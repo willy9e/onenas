@@ -226,7 +226,7 @@ def _rule_from(c, sid, folder):
     folder = organize.picked(folder or suggested, (suggested,))
     if not folder or not os.path.isdir(os.path.join(config.DATA_ROOT, folder.split("/")[0])):
         raise HTTPException(400, "pick a folder inside an existing top-level folder")
-    check_folder(c, folder)
+    check_folder(c, folder, typed=folder != suggested)
     who = (s["correspondent"] or "").strip()
     src = posixpath.dirname(s["from_path"])
     if len(who) >= 3:

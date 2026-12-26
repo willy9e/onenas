@@ -50,7 +50,7 @@ def _clean(body: dict[str, Any], kept: tuple[str, ...] = ()) -> tuple[str, bool,
             raise HTTPException(400, "The folder must be inside OneNAS")
         if folder not in kept:              # nor the Trash or the NAS's recycle bin, as for a rule (routes/filing_rules.py)
             with db.connect() as c:
-                if why := organize.refused(c, posixpath.join(folder, "x"), itself=True):
+                if why := organize.refused(c, posixpath.join(folder, "x"), itself=True) or organize.cant_make(c, folder):
                     raise HTTPException(400, why)
         act.update(folder=folder, review=bool(a.get("review")))
     for cat in (match["category"], a.get("category")):

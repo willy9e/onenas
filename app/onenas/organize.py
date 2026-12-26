@@ -12,6 +12,7 @@ import hashlib
 import logging
 import os
 import posixpath
+import re
 import shutil
 import stat
 import sys
@@ -139,6 +140,37 @@ def with_ending(name, was):
     return (stem if other.lower() in ENDINGS else name) + own
 
 
+# Windows takes none of these in a name, and can't open a folder or a file that has one over the network. New folder and
+# Rename refuse them (files.BAD_NAME); the two slashes are in there as well
+SIGNS = re.compile(r'[:*?"<>|]')
+
+
+def _plain(name):
+    """A name that an AI thought of, without the SIGNS: "Tax: 2024" is "Tax 2024". "" when nothing is left of it, or only
+    dots: "?.." isn't the folder above."""
+    return " ".join(SIGNS.sub(" ", name).split()).strip(" .") if SIGNS.search(name) else name
+
+
+def cant_make(conn, folder):
+    """Why a folder that somebody wants files to go into can't be made, or "". What's there is taken under whatever name it
+    has (over the network share more can be written), so this asks only about the part of it that isn't there yet."""
+    from fastapi import HTTPException
+
+    from . import files, storage
+    at = config.DATA_ROOT
+    for name in folder.split("/"):
+        at = os.path.join(at, name)
+        if os.path.lexists(at):
+            continue
+        if SIGNS.search(name):
+            return "" if storage.away(conn, folder) else f"There's no folder “{name}” yet, and OneNAS makes none with : * ? \" < > or | in its name: Windows couldn't open it"
+        try:
+            files._name(name)
+        except HTTPException as e:
+            return str(e.detail)
+    return ""
+
+
 def build_target(item, result):
     folder = picked(result.get("suggested_folder"))
     if not folder or missing(result["suggested_folder"]):
@@ -147,8 +179,18 @@ def build_target(item, result):
     top = folder.split("/")[0]
     if not os.path.isdir(os.path.join(config.DATA_ROOT, top)):
         return None
+    if SIGNS.search(folder) and not result.get("by_rule"):          # the AI's own idea. A rule's folder is the owner's (cant_make)
+        at = ""
+        for part in folder.split("/"):
+            at = posixpath.join(at, part if os.path.lexists(os.path.join(config.DATA_ROOT, at, part)) else _plain(part))
+            if at.endswith("/"):                                    # nothing is left of that one
+                return None
+        folder = at
     name = ((result.get("suggested_name") or "").translate(UNSEEN).strip() or item["name"]).replace("/", "-").replace("\\", "-").strip()
     name = with_ending(name.strip(". ") or item["name"], item["name"])
+    if name != item["name"]:                                        # the name it has is no idea of the AI's
+        stem = len(name) - len(os.path.splitext(item["name"])[1])
+        name = _plain(name[:stem]) + name[stem:] if _plain(name[:stem]) else item["name"]
     stem, ext = os.path.splitext(name)
     room = NAME_BYTES - len(ext.encode("utf-8", "surrogatepass"))
     if len(stem.encode("utf-8", "surrogatepass")) > room:           # longer than a disk takes: the move would fail for good
