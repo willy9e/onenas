@@ -146,7 +146,7 @@ def call_all(name: str, *args: Any) -> list[Any]:
 def _gate(xid: str) -> Callable[[], None]:
     def check() -> None:
         if xid not in installed():
-            raise HTTPException(404, "This add-on isn't added. Add it in Add-ons, in the menu.")
+            raise HTTPException(404, "This add-on isn't added. Add it in Manage add-ons, in the menu.")
     return check
 
 

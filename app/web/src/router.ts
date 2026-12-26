@@ -40,15 +40,19 @@ import { viewTrash } from "./trash";
 import { refreshUpdatePill } from "./updates";
 
 export const NAV = [
-  ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["browse", "Browse", "folder"], ["scan", "Scan", "camera"], ["photos", "Photos", "photo"],
-  ["deadlines", "Coming up", "cal"], ["review", "Review", "review"],
-  ["dupes", "Duplicates", "dupes"], ["similar", "Similar photos", "similar"], ["rules", "Rules", "rules"], ["automations", "Automations", "wand"], ["history", "History", "history"], ["trash", "Trash", "trash"],
-  ["analytics", "Analytics", "chart"], ["status", "Status", "status"], ["tasks", "Tasks", "tasks"], ["apps", "Apps", "box"], ["addons", "Add-ons", "puzzle"],
+  ["home", "Home", "home"], ["search", "Search", "search"], ["ask", "Ask", "ask"], ["deadlines", "Coming up", "cal"], ["review", "Review", "review"], ["rules", "Rules", "rules"], ["automations", "Automations", "wand"],
+  ["browse", "Browse", "folder"], ["shared", "Shared", "link"], ["offline", "Offline", "offline"], ["scan", "Scan", "camera"],
+  ["dupes", "Duplicates", "dupes"], ["similar", "Similar photos", "similar"], ["cleanup", "Free up space", "drive"], ["trash", "Trash", "trash"], ["recycle", "Recycle bin", "trash"],
+  ["history", "History", "history"], ["changes", "What changed", "history"],
+  ["photos", "Photos", "photo"], ["videos", "Videos", "video"], ["map", "Map", "map"], ["people", "People", "users"], ["albums", "Albums", "album"], ["music", "Music", "music"], ["library", "Movies & books", "shelf"],
+  ["addons", "Manage add-ons", "puzzle"],
+  ["status", "Status", "status"], ["tasks", "Tasks", "tasks"], ["apps", "Apps", "box"], ["analytics", "Analytics", "chart"],
 ];
 
-const CORE_MORE = ["home", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines", "dupes", "similar", "rules", "automations", "history", "trash", "analytics", "status", "tasks", "apps", "import", "addons"];
-/** What the More menu (phones) lists: the core's, and every add-on's */
-export const more = () => [...CORE_MORE, ...addonNav().map(n => n[0])];
+/** Add-on pages that are for setting something up: they open from Settings (settings.ts) */
+export const SETUP_PAGES = ["ai", "remote"];
+/** Not listed in the menu: the search box is on every page (Search can still be one of the phone's tabs) */
+const NOT_LISTED = ["search", ...SETUP_PAGES];
 
 // Photos/Videos/Map depend on settings, so the menu is built from these.
 export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[]> = { owner: [], limited: ["search", "browse", "albums", "shared", "offline", "library"], viewer: ["home", "search", "ask", "browse", "photos", "videos", "map", "people", "albums", "shared", "offline", "music", "library", "deadlines"],
@@ -56,20 +60,23 @@ export const ROLE_NAV: Record<"owner" | "viewer" | "editor" | "limited", string[
 
 export const meRole = () => { const m = S.cfg && S.cfg.me; return !m || m.owner ? "owner" : m.folders.length ? "limited" : m.role; };
 
-/** Pages that can share one menu item, as tabs (Settings → Menu): [option, label, icon, pages] */
+/** Pages that can share one menu item, as tabs (Settings → Personalize → Menu): [option, label, icon, pages] */
 export const MERGES: [k: "menu.merge_files" | "menu.merge_photos" | "menu.merge_cleanup" | "menu.merge_history" | "menu.merge_system" | "menu.merge_review", label: string, icon: string, routes: string[]][] = [
   ["menu.merge_files", "Browse", "folder", ["browse", "shared", "offline"]],
-  ["menu.merge_photos", "Photos", "photo", ["photos", "videos", "map", "people", "albums"]], ["menu.merge_cleanup", "Clean up", "dupes", ["dupes", "similar", "cleanup"]],
-  ["menu.merge_history", "History", "history", ["history", "trash"]], ["menu.merge_system", "System", "status", ["status", "tasks", "apps", "analytics"]],
+  ["menu.merge_photos", "Photos", "photo", ["photos", "videos", "map", "people", "albums"]], ["menu.merge_cleanup", "Clean up", "dupes", ["dupes", "similar", "cleanup", "trash", "recycle"]],
+  ["menu.merge_history", "History", "history", ["history", "changes"]], ["menu.merge_system", "System", "status", ["status", "tasks", "apps", "analytics"]],
   ["menu.merge_review", "Review", "review", ["review", "rules", "automations"]]];
 export const MERGE_TAB: Record<string, string> = { browse: "Browse", shared: "Shared", offline: "Offline", photos: "Photos", videos: "Videos", map: "Map", people: "People", albums: "Albums", dupes: "Duplicates", similar: "Similar photos", cleanup: "Free up space",
-  history: "History", trash: "Trash", status: "Status", tasks: "Tasks", apps: "Apps", analytics: "Analytics", review: "Review", rules: "Rules", automations: "Automations" };
+  history: "History", changes: "What changed", trash: "Trash", recycle: "Recycle bin", status: "Status", tasks: "Tasks", apps: "Apps", analytics: "Analytics", review: "Review", rules: "Rules", automations: "Automations" };
 
-export const GROUPS = ["Main", "Library", "Organize", "System", "Add-ons"];
-const GROUP_OF: Record<string, string> = { home: "Main", search: "Main", ask: "Main", browse: "Main", scan: "Main", photos: "Library", videos: "Library", map: "Library",
-  people: "Library", albums: "Library", shared: "Library", offline: "Library",
-  music: "Library", library: "Library", deadlines: "Organize", review: "Organize", dupes: "Organize", similar: "Organize", rules: "Organize", automations: "Organize", history: "Organize", trash: "Organize",
-  analytics: "System", status: "System", tasks: "System", apps: "System", addons: "System" };
+// The menu's groups, in order, by the names accounts' options are saved under. What's shown is
+// GROUP_LABEL: these stay as they were, so nobody's own arrangement (or the iPhone app's) has to change.
+export const GROUPS = ["Main", "Organize", "Library", "Add-ons", "System"];
+export const GROUP_LABEL: Record<string, string> = { Main: "Top", Organize: "Files", Library: "Media", "Add-ons": "Add-ons", System: "System" };
+const GROUP_OF: Record<string, string> = { home: "Main", search: "Main", ask: "Main", browse: "Organize", scan: "Organize", photos: "Library", videos: "Library", map: "Library",
+  people: "Library", albums: "Library", shared: "Organize", offline: "Organize",
+  music: "Library", library: "Library", deadlines: "Main", review: "Main", cleanup: "Organize", recycle: "Organize", changes: "Organize", dupes: "Organize", similar: "Organize", rules: "Main", automations: "Main", history: "Organize", trash: "Organize",
+  analytics: "System", status: "System", tasks: "System", apps: "System", addons: "Add-ons" };
 /** The group a menu item is in (its own choice, or the usual one) */
 export const groupOf = (r: string) => { const g = pref("menu.group_of")[r]; return g && GROUPS.includes(g) ? g : GROUP_OF[r] ?? (pref("addons.group") ? "Add-ons" : "Organize"); };
 
@@ -80,7 +87,7 @@ export const mergeOf = (r: string) => MERGES.find(m => pref(m[0]) && m[3].includ
 function mergePages(route: string) {
   const m = mergeOf(route); if (!m) return [];
   const role = meRole(), hidden = new Set(pref("menu.hidden"));
-  const all = new Set(navAll().map(n => n[0]).filter(r => role === "owner" || ROLE_NAV[role].includes(r)).concat(role === "owner" ? ["cleanup"] : []));
+  const all = new Set(navAll().map(n => n[0]).filter(r => role === "owner" || ROLE_NAV[role].includes(r)));
   const pages = m[3].filter(r => all.has(r) && (!hidden.has(r) || r === route));
   return pages.length < 2 ? [] : pages;
 }
@@ -88,7 +95,7 @@ function mergePages(route: string) {
 /** Every item the menu could have for this account, in its order, before hiding */
 export function navOrdered() {
   const role = meRole();
-  let items = navAll().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r)));
+  let items = navListed().filter(([r]) => role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r)));
   const hidden = new Set(pref("menu.hidden"));
   for (const [k, label, ic, members] of MERGES) {
     if (!pref(k)) continue;
@@ -99,7 +106,7 @@ export function navOrdered() {
     items = items.map((i, n) => n === at ? [have[0], label, ic] : i).filter((i, n) => n === at || !have.includes(i[0]));
   }
   const order = pref("menu.order");
-  const addons = new Set(addonNav().map(n => n[0]));
+  const addons = new Set([...addonNav().map(n => n[0]), "addons"]);
   if (order.length) {
     const pos = (r: string) => { const i = order.indexOf(r); return i < 0 ? 1000 : i; };
     items = items.map((it, i) => [it, i] as const).sort((a, b) => pos(a[0][0]) - pos(b[0][0]) || a[1] - b[1]).map(x => x[0]);
@@ -108,27 +115,38 @@ export function navOrdered() {
   return items;
 }
 
+/** The items under their groups, in order. The first group never has a heading, and System has one only
+ *  when it's more than its one item; a group without a heading can't be folded away. */
+export function menuGroups(items: string[][]) {
+  const groups = pref("menu.groups"), addons = new Set([...addonNav().map(n => n[0]), "addons"]);
+  const own = pref("addons.group") && items.some(i => addons.has(i[0]));
+  if (!groups && !own) return [{ id: "", label: "", items }];
+  const by = new Map<string, string[][]>();
+  for (const it of items) { const g = groups ? groupOf(it[0]) : addons.has(it[0]) ? "Add-ons" : ""; by.set(g, [...(by.get(g) ?? []), it]); }
+  return (groups ? GROUPS : ["", "Add-ons"]).flatMap(id => { const have = by.get(id); return have ? [{ id, items: have,
+    label: !id || id === "Main" || (id === "System" && have.length === 1) ? "" : GROUP_LABEL[id] }] : []; });
+}
+
 export function navItems() {
   const hidden = new Set(pref("menu.hidden"));
   return navOrdered().filter(([r]) => !hidden.has(r));
 }
 
 export function navAll() {
-  const out = [];
+  const out: string[][] = [];
   for (const n of NAV) {
     if (n[0] === "ask" && !hasAddon("ai")) continue;          // Ask needs the AI add-on
+    if (n[0] === "videos" && S.cfg.media_tabs === "together") continue;
+    if (n[0] === "music" && S.cfg.music_menu === false) continue;
+    if (n[0] === "library" && S.cfg.library_menu === false) continue;
+    if (n[0] === "addons") out.push(...addonNav());
     out.push(n);
-    if (n[0] === "deadlines") out.push(...addonNav());
-    if (n[0] === "photos") {
-      if (S.cfg.media_tabs !== "together") out.push(["videos", "Videos", "video"]);
-      out.push(["map", "Map", "map"]);
-      out.push(["people", "People", "users"], ["albums", "Albums", "album"], ["shared", "Shared", "link"], ["offline", "Offline", "offline"]);
-      if (S.cfg.music_menu !== false) out.push(["music", "Music", "music"]);
-      if (S.cfg.library_menu !== false) out.push(["library", "Library", "shelf"]);
-    }
   }
   return out;
 }
+
+/** Every page the menu can list (Settings → Personalize → Menu) */
+export const navListed = () => navAll().filter(n => !NOT_LISTED.includes(n[0]));
 
 export function parseHash() {
   const h = location.hash.replace(/^#\/?/, "");
@@ -185,31 +203,33 @@ function badge(r: string) {
   return "";
 }
 
+/** The phone's tabs, before More */
+function barTabs() {
+  const all = new Map(navAll().map(n => [n[0], n] as const));
+  return pref("menu.tabs").flatMap(r => all.get(r) ? [all.get(r)!] : []).slice(0, 4);
+}
+
+/** What More lists on a phone: every page of the menu that isn't one of its tabs, and Search when that isn't */
+export function moreGroups() {
+  const tabs = new Set(barTabs().map(t => t[0])), find = navAll().filter(n => n[0] === "search");
+  return menuGroups([...find, ...navItems()].filter(i => !tabs.has(i[0]))).map(g => ({ ...g, items: g.items.map(([r, label, ic]) => ({ href: hrefOf(r), label, icon: ic, badge: badge(r) })) }));
+}
+
 export function renderNav(route: string) {
   const items = navItems(), set = mergeOf(route)?.[3];
   const cur = (set && !items.some(i => i[0] === route) && items.find(i => set.includes(i[0]))?.[0]) || route;
-  const addons = new Set(addonNav().map(n => n[0]));
   const sub = mergePages(route), here = (r: string) => r === route ? ' class="on" aria-current="page"' : "";
-  const link = ([r, label, ic]: string[]) => `<a href="${hrefOf(r)}" class="${r === cur || (r === "settings" && route === "setup") ? "on" : ""}" title="${esc(label)}"${r === cur && !sub.length ? ' aria-current="page"' : ""}>${icon(ic)}<span class="navl">${label}</span>${badge(r)}</a>${r === cur && sub.length
+  const link = ([r, label, ic]: string[]) => `<a href="${hrefOf(r)}" class="${r === cur || (r === "settings" && route === "setup") ? "on" : ""}" title="${esc(label)}"${r === cur && !sub.length ? ' aria-current="page"' : ""}>${icon(ic)}<span class="navl">${esc(label)}</span>${badge(r)}</a>${r === cur && sub.length
     ? `<div class="navsub">${sub.map(p => `<a href="${hrefOf(p)}"${here(p)}>${MERGE_TAB[p] ?? p}</a>`).join("")}</div>` : ""}`;
-  const groups = pref("menu.groups"), addonsOwn = pref("addons.group");
-  if (groups || (addonsOwn && items.some(i => addons.has(i[0])))) {
-    const collapsed = new Set(pref("menu.collapsed"));
-    const by = new Map<string, string[][]>();
-    for (const it of items) { const g = groups ? groupOf(it[0]) : addons.has(it[0]) ? "Add-ons" : ""; by.set(g, [...(by.get(g) ?? []), it]); }
-    const names = groups ? GROUPS.filter(g => by.has(g)) : ["", "Add-ons"].filter(g => by.has(g));
-    $("#nav").innerHTML = names.map(g => !g ? by.get(g)!.map(link).join("")
-      : `<button class="navgroup ${collapsed.has(g) ? "shut" : ""}" data-act="navGroup" data-g="${esc(g)}" aria-expanded="${collapsed.has(g) ? "false" : "true"}">${esc(g)}<span class="chev">▾</span></button>
-         <div class="navgrp" ${collapsed.has(g) && !by.get(g)!.some(i => i[0] === cur) ? "hidden" : ""}>${by.get(g)!.map(link).join("")}</div>`).join("");
-  } else {
-    $("#nav").innerHTML = items.map(link).join("");
-  }
+  const collapsed = new Set(pref("menu.collapsed"));
+  $("#nav").innerHTML = menuGroups(items).map(({ id, label, items: its }) => !label ? `<div class="navgrp${id === "System" ? " navlast" : ""}">${its.map(link).join("")}</div>`
+    : `<button class="navgroup ${collapsed.has(id) ? "shut" : ""}" data-act="navGroup" data-g="${esc(id)}" aria-expanded="${collapsed.has(id) ? "false" : "true"}">${esc(label)}<span class="chev">▾</span></button>
+       <div class="navgrp" ${collapsed.has(id) && !its.some(i => i[0] === cur) ? "hidden" : ""}>${its.map(link).join("")}</div>`).join("");
   renderMergeTabs(route);
-  const all = new Map(navAll().map(n => [n[0], n] as const));
-  const tabs = [...pref("menu.tabs").filter(r => all.has(r) || r === "home").slice(0, 4).map(r => all.get(r) ?? ["home", "Home", "home"]), ["more", "More", "more"]];
-  $("#tabbar").innerHTML = tabs.map(([r, label, ic]) => {
-    const on = r === route || (r === "more" && more().includes(route));
-    return `<a href="${r === "more" ? "javascript:void 0" : hrefOf(r)}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${on ? "on" : ""}">${icon(ic)}${label}${badge(r)}</a>`;
+  const tabs = barTabs(), here2 = tabs.some(t => t[0] === route) ? route : cur;
+  $("#tabbar").innerHTML = [...tabs, ["more", "More", "more"]].map(([r, label, ic]) => {
+    const on = r === "more" ? !["settings", "setup", "me"].includes(route) && !tabs.some(t => t[0] === here2) : r === here2;
+    return `<a href="${r === "more" ? "javascript:void 0" : hrefOf(r)}" ${r === "more" ? 'data-act="moreMenu"' : ""} class="${on ? "on" : ""}">${icon(ic)}${esc(label)}${badge(r)}</a>`;
   }).join("");
   $("#filterBtn").innerHTML = icon("filter");
   const small = pref("menu.compact"), fold = $("#navFold");
@@ -217,7 +237,7 @@ export function renderNav(route: string) {
   fold.setAttribute("aria-label", fold.title); fold.setAttribute("aria-expanded", String(!small));
   $("#themeBtn").innerHTML = icon("palette");
   $("#setBtn").innerHTML = icon("gear");
-  $("#setBtn").classList.toggle("on", route === "settings" || route === "setup" || route === "me");
+  $("#setBtn").classList.toggle("on", ["settings", "setup", "me", ...SETUP_PAGES].includes(route));
   $("#setBtn").setAttribute("href", meRole() === "owner" ? "#/settings" : "#/me");
   $("#setBtn").setAttribute("title", meRole() === "owner" ? "Settings" : "Your account");
   refreshUpdatePill();
@@ -232,22 +252,23 @@ export function addOptsButton(route: string) {
   else $("#view").insertAdjacentHTML("afterbegin", `<div class="toolbar"><span class="right">${optsButton(route)}</span></div>`);
 }
 
-/** Tabs above a page that shares a menu item with others (Settings → Menu → merge), where the menu can't list them: phones, and a folded menu */
+/** Tabs above a page that shares a menu item with others (Settings → Personalize → Menu), where the menu can't list them: phones, and a folded menu */
 export function renderMergeTabs(route: string) {
-  const el = $("#mergetabs"), tabs = mergePages(route);
+  const el = $("#mergetabs"), tabs = mergePages(route), setup = SETUP_PAGES.includes(route);
+  el.classList.toggle("back", setup);
+  if (setup) { el.classList.remove("hidden"); el.innerHTML = `<a href="#/settings/${route === "ai" ? "aipage" : "remotepage"}">‹ Settings</a>`; return; }
   if (!tabs.length) { el.classList.add("hidden"); el.innerHTML = ""; return; }
   el.classList.remove("hidden");
   el.innerHTML = `<div class="segl">${tabs.map(r => `<a href="${hrefOf(r)}" class="${r === route ? "on" : ""}">${MERGE_TAB[r] ?? r}</a>`).join("")}</div>`;
 }
 
 export function renderSaved() {
-  const where = pref("menu.saved"), side = $(".side"), h = $("#savedh"), box = $("#saved");
+  const where = S.saved.length ? pref("menu.saved") : "hide", side = $(".side"), h = $("#savedh"), box = $("#saved");
   h.classList.toggle("hidden", where === "hide"); box.classList.toggle("hidden", where === "hide");
   if (where === "top") { side.insertBefore(box, $("#nav")); side.insertBefore(h, box); }
   else { side.insertBefore(h, $("#sidefoot")); side.insertBefore(box, $("#sidefoot")); }
-  $("#saved").innerHTML = S.saved.length ? S.saved.map(s =>
-    `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}<span class="grow">${esc(s.name)}</span><button class="x bell ${s.watch ? "on" : ""}" data-act="watchSaved" data-id="${s.id}" aria-pressed="${s.watch ? "true" : "false"}" aria-label="${s.watch ? "Stop alerts for new matches" : "Alert me when something new matches"}" title="${s.watch ? "Alerts on for new matches" : "Alert me when something new matches"}">${icon("bell")}</button><button class="x" data-act="delSaved" data-id="${s.id}" aria-label="Delete">${icon("x")}</button></a>`).join("")
-    : `<div class="muted small" style="padding:0 10px">Save a search to pin it here.</div>`;
+  $("#saved").innerHTML = S.saved.map(s =>
+    `<a href="javascript:void 0" data-act="runSaved" data-id="${s.id}">${icon("star")}<span class="grow">${esc(s.name)}</span><button class="x bell ${s.watch ? "on" : ""}" data-act="watchSaved" data-id="${s.id}" aria-pressed="${s.watch ? "true" : "false"}" aria-label="${s.watch ? "Stop alerts for new matches" : "Alert me when something new matches"}" title="${s.watch ? "Alerts on for new matches" : "Alert me when something new matches"}">${icon("bell")}</button><button class="x" data-act="delSaved" data-id="${s.id}" aria-label="Delete">${icon("x")}</button></a>`).join("");
 }
 
 export async function render() {

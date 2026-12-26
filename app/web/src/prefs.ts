@@ -1,6 +1,5 @@
 // Interface options: how each account wants the menu and each page (app/onenas/prefs.py). They come
-// with /api/config (S.cfg.ui), are changed with PUT /api/prefs, and are edited in Settings → Menu,
-// Settings → Pages, Appearance, and each page's "⋯ Options" button.
+// with /api/config (S.cfg.ui), are changed with PUT /api/prefs, and are edited in Settings → Personalize, and each page's "⋯ Options" button.
 import type { PrefKey, PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS, PREF_RANGES } from "./prefs-types";
 import type { Actions } from "./types";
@@ -121,7 +120,7 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
   ]],
   ["photos", "Photos & videos", [
     { k: "photos.sensitive", label: "Photos with nudity or sexual content", opts: [["show", "Show them"], ["blur", "Blur them until tapped"], ["hide", "Hide them everywhere"]],
-      help: "Found by the AI (it can miss some or flag others); mark any photo yourself from its details. Turn the checking off in Settings → General → AI." },
+      help: "Found by the AI (it can miss some or flag others); mark any photo yourself from its details. Turn the checking off in Settings → AI." },
     { k: "photos.source", label: "Show photos from", opts: [["both", "Immich, or the NAS's folders without it"], ["immich", "Immich"], ["nas", "The NAS's own folders"]] },
     { k: "photos.group", label: "Group by", opts: [["day", "Day"], ["month", "Month"], ["year", "Year"]] },
     { k: "photos.tile", label: "Tile size", unit: "pixels" },
@@ -234,7 +233,7 @@ export function sectionHTML(id: string) {
     <div class="row"><button class="sm ghost" data-act="prefReset" data-sec="${id.split(".")[0]}">Back to the defaults</button></div></div>`;
 }
 
-/** Settings → Pages: every page's options */
+/** Settings → Personalize → Pages: every page's options */
 export function pagesHTML() {
   return SECTIONS.filter(s => s[0] !== "ui").map(([id, label]) => `<details class="prefgroup" ${id === "photos" ? "open" : ""}><summary><b>${esc(label)}</b></summary>${sectionHTML(id)}</details>`).join("");
 }
@@ -277,7 +276,7 @@ export const actions: Actions = {
     pop.className = "optpop card";
     const label = SECTIONS.find(s => s[0] === sec)?.[1] ?? "";
     pop.innerHTML = `<div class="row"><b class="grow">${esc(label)} options</b><button class="x" data-act="pageOptsClose" aria-label="Close">${icon("x")}</button></div>${sectionHTML(sec)}
-      <div class="small muted" style="margin-top:8px">Every page's options are also in <a href="#/settings/pages">Settings → Pages</a>.</div>`;
+      <div class="small muted" style="margin-top:8px">Every page's options are also in <a href="#/settings/pages">Settings → Personalize → Pages</a>.</div>`;
     document.body.appendChild(pop);
     const r = el.getBoundingClientRect();
     pop.style.top = `${Math.min(r.bottom + window.scrollY + 6, window.scrollY + innerHeight - 80)}px`;

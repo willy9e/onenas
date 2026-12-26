@@ -221,7 +221,7 @@ export const PREF_DEFAULTS: PrefValues = {
   "apps.group": true,
   "apps.pins": [],
   "apps.alerts": false,
-  "addons.group": false,
+  "addons.group": true,
   "addons.home_hidden": [],
   "ui.density": "comfortable",
   "ui.text": "normal",

@@ -286,7 +286,7 @@ def video() -> Result:
         text = f"The graphics chip converts 1080p {fast:g}× as fast as it plays (the processor alone: {cpu or 0:g}×)."
         return ok(text) if fast >= 1.5 else warn(text, "Slow for a graphics chip. Videos may stop to load.")
     said = f"The processor converts 1080p {cpu or 0:g}× as fast as it plays."
-    why = {"none": "No graphics chip was found.", "off": "Using the graphics chip is turned off in Settings → Rules → Library.",
+    why = {"none": "No graphics chip was found.", "off": "Using the graphics chip is turned off in Settings → Photos & media → Movies & books.",
            "denied": "There's a graphics chip, but OneNAS may not use it.", "failed": "There's a graphics chip, but it couldn't convert video.", "ok": "The graphics chip stopped partway."}[chip["state"]]
     fix = {"denied": f"Add RENDER_GID={chip['said'].split()[-1]} to .env on the NAS, then run install.sh." if chip["said"] else "",
            "failed": f"It said: {chip['said'][-160:]}" if chip["said"] else ""}.get(chip["state"], "")
