@@ -353,8 +353,10 @@ export const actions: Actions = {
         : `Your menu and the options for everywhere are in <a href="#/me" data-act="pageOptsClose">Your account</a>.`}</div>`;
     document.body.appendChild(pop);
     const r = el.getBoundingClientRect();
-    pop.style.top = `${Math.min(r.bottom + window.scrollY + 6, window.scrollY + innerHeight - 80)}px`;
-    pop.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+    // Under the button, or over it when that's far down the page (Home's is at its foot), and never past an edge of the window
+    const over = r.top > innerHeight / 2 && r.bottom + pop.offsetHeight > innerHeight;
+    pop.style.top = `${window.scrollY + (over ? Math.max(8, r.top - pop.offsetHeight - 6) : Math.min(r.bottom + 6, innerHeight - 80))}px`;
+    pop.style.right = `${Math.max(8, Math.min(innerWidth - r.right, innerWidth - pop.offsetWidth - 8))}px`;
   },
   pageOptsClose: () => { $maybe(".optpop")?.remove(); },
   prefReset: el => guard(async () => {

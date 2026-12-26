@@ -259,6 +259,16 @@ export function renderNav(route: string) {
   $("#setBtn").setAttribute("title", meRole() === "owner" ? "Settings" : "Your account");
   refreshUpdatePill();
   $("#filterBtn").classList.toggle("hidden", route !== "search");
+  renderHello(route);
+}
+
+/** Home's greeting: in the bar at the top, in the middle, between the search box and the buttons. A phone has no side menu, so the squid
+    stands beside it there (its arms' colors go by an id: a second drawing in the page needs its own). */
+function renderHello(route: string) {
+  const on = route === "home" && pref("home.greeting"), el = $("#hello"), now = new Date(), h = now.getHours();
+  $(".top").classList.toggle("greets", on); el.classList.toggle("hidden", !on);
+  el.innerHTML = on ? `${$(".brand .logo").outerHTML.replace(/\barm(?=\d[")])/g, "hello-arm")}<div><h2>${h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 18 ? "Good afternoon" : "Good evening"}</h2>
+    <span class="muted">${now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span></div>` : "";
 }
 
 /** Each page's "Options" button, in its toolbar (pages that draw their own don't get a second) */

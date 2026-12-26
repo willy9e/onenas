@@ -47,7 +47,7 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stro
 .side{--card:#25232b;--ink:#f1eff4;--muted:#a3a0ac;--line:#322f39;--field:#25232b;--warn:#f08a6c;--accent:var(--side-accent);--fill:var(--side-fill);--accent-ink:var(--side-ink);--soft:#2b2832;--chip:#2b2832;--ring:0 0 0 1px #2b2832;color-scheme:dark;color:var(--ink);
   position:sticky;top:12px;height:calc(100vh - 24px);overflow:auto;scrollbar-width:thin;scrollbar-color:#3a3742 transparent;padding:22px 14px 14px;background:var(--nav);border-radius:24px 0 0 24px;display:flex;flex-direction:column}
 .brand{font-weight:650;font-size:17px;letter-spacing:-.02em;padding:2px 10px 18px;display:flex;gap:10px;align-items:center}
-.brand .logo{width:26px;height:26px;flex:none}.brand .logo rect,.brand .logo .eye{fill:var(--fill)}.brand .logo .body{fill:var(--accent-ink)}.brand .logo .arm{fill:none;stroke-width:26;stroke-linecap:round}.brand .logo .s0{stop-color:var(--accent-ink)}.brand .logo .a1{fill:var(--arm1);stop-color:var(--arm1)}.brand .logo .a2{fill:var(--arm2);stop-color:var(--arm2)}.brand .logo .a3{fill:var(--arm3);stop-color:var(--arm3)}
+.brand .logo{width:26px;height:26px;flex:none}.logo rect,.logo .eye{fill:var(--fill)}.logo .body{fill:var(--accent-ink)}.logo .arm{fill:none;stroke-width:26;stroke-linecap:round}.logo .s0{stop-color:var(--accent-ink)}.logo .a1{fill:var(--arm1);stop-color:var(--arm1)}.logo .a2{fill:var(--arm2);stop-color:var(--arm2)}.logo .a3{fill:var(--arm3);stop-color:var(--arm3)}
 .brand span:first-of-type{letter-spacing:-.01em}
 .nav a{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:12px;color:var(--muted);font-weight:450;transition:color .12s,background .12s}
 .nav a svg.i{width:18px;height:18px}
@@ -71,6 +71,10 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stro
 .top .q input{width:100%;padding:10px 16px 10px 44px;font-size:14px;border-radius:99px;background:var(--field);border-color:transparent}
 .top .q input:focus{background:var(--card)}
 .top .q svg{position:absolute;left:17px;top:12px;color:var(--muted)}
+/* Home's greeting, in the middle of the bar: what's left of it and right of it get the same room */
+.top.greets{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);gap:16px}.top.greets .q{max-width:340px}
+.hello{display:flex;align-items:center;gap:9px;white-space:nowrap;text-align:center;line-height:1.2}.hello h2{margin:0;font-size:19px}.hello .muted{font-size:12.5px}
+.hello .logo{display:none;width:34px;height:34px;flex:none}
 .content{padding:18px 32px 90px;min-width:0}
 .mobile-only{display:none}
 
@@ -214,6 +218,18 @@ html[data-mode="dark"] .bulkbar button{border-color:rgba(0,0,0,.25)}
   .top{border-radius:0}
   .mobile-only{display:flex}
   .top{padding:8px 10px}
+  .top.greets{gap:8px}.hello{text-align:left}.hello .logo{display:block}.hello h2{font-size:17px}.hello .muted{font-size:12px}
+  /* The search box is a round button beside it, until it's tapped: then it takes the bar */
+  .top.greets .q:has(input:placeholder-shown):not(:focus-within){width:36px;height:36px;border-radius:50%;border:1px solid var(--line)}
+  .top.greets .q:has(input:placeholder-shown):not(:focus-within) input{padding:0;height:100%;background:transparent;border:0;cursor:pointer}
+  .top.greets .q:has(input:placeholder-shown):not(:focus-within) input::placeholder{color:transparent}
+  .top.greets .q:has(input:placeholder-shown):not(:focus-within) svg{left:7px;top:7px;width:20px;height:20px;pointer-events:none}
+  .top.greets:has(.q:focus-within,.q input:not(:placeholder-shown)){grid-template-columns:minmax(0,1fr) max-content}
+  .top.greets:has(.q:focus-within,.q input:not(:placeholder-shown)) .hello{display:none}
+  .top.greets .q{max-width:none}
+  /* and a new version is a mark on the gear: its name would push the greeting aside */
+  .top.greets .updpill:not(.hidden){position:absolute;right:-3px;top:-5px;z-index:1;display:grid;place-items:center;width:18px;height:18px;margin:0;padding:0;border-radius:50%;font-size:0}
+  .top.greets .updpill::after{content:"\2191";font-size:12px;line-height:1}
   .content{padding:12px 14px 96px}
   .card,.hcard,.hrecent{padding:16px 18px}
   .split{grid-template-columns:1fr}
@@ -263,7 +279,7 @@ a.btn.sm{padding:5px 12px;font-size:13px}
 .warn-note{padding:8px 10px;border-radius:8px;background:color-mix(in srgb,#d97706 12%,var(--card))}
 kbd{font:500 11.5px Inter,system-ui,sans-serif;padding:1px 6px;border-radius:5px;border:1px solid var(--line);background:var(--field);color:var(--muted)}
 /* Home */
-.home .hhello{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:0 0 18px}.home .hhello h2{margin:0;font-size:26px}
+.hfoot{display:flex;flex-direction:column;align-items:center;gap:12px;margin-top:20px;text-align:center}
 .hgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
 .hhero{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:28px;align-items:center;background:var(--fill);color:var(--accent-ink);border-radius:24px;padding:30px 32px;margin-bottom:14px}
 .hhero h3{margin:0 0 8px;font-size:28px;line-height:1.15;letter-spacing:-.025em;font-weight:640;color:inherit;text-wrap:balance}.hhero p{margin:0 0 20px;max-width:44ch}

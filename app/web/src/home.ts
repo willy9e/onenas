@@ -10,7 +10,7 @@ import { dueChip, thumbHTML } from "./items";
 import { rvKeyLabel } from "./review";
 import { mayOpen, meRole, renderNav, sidebarData } from "./router";
 import { S, onPage, view } from "./state";
-import { HOME_LEADS, optsButton, pref } from "./prefs";
+import { HOME_LEADS, pref } from "./prefs";
 
 /** A card on Home (add-ons use it for theirs) */
 export const homeCard = (title: string, href: string, body: string, cls = "") => `<section class="hcard ${cls}"><a class="hhead" href="${href}"><h3>${title}</h3>${icon("arrow")}</a>${body}</section>`;
@@ -60,7 +60,6 @@ export async function viewHome() {
   if (!here()) return;
   if (mine("review")) S.pending = g.total;
   renderNav("home");
-  const h = new Date().getHours(), hi = h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   const pct = side && side.disk ? side.disk.used / side.disk.total * 100 : 0;
   const drives = health && health.drives || [], badDrives = drives.filter(d => d.status !== "ok");
   const b = side && side.backup;
@@ -87,11 +86,11 @@ export async function viewHome() {
   // Review leads the page while something waits, unless it was moved down (Options)
   const hero = order[0] === "review" && g.total > 0;
   const grid = order.filter(c => c !== "recent" && !(hero && c === "review")).map(c => cards[c]).join(""), wide = order.includes("recent") ? cards.recent : "";
-  view().innerHTML = `<div class="home">${pref("home.greeting") ? `<div class="hhello"><h2>${hi}</h2><span class="muted">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span><span class="right">${optsButton("home")}</span></div>` : `<div class="toolbar"><span class="right">${optsButton("home")}</span></div>`}
+  view().innerHTML = `<div class="home">
     ${holdHTML(hold)}
     ${lockedHTML(lockedPdfs)}
     ${hero ? heroHTML(g) : ""}<div class="hgrid">${grid}</div>${wide}
-    ${pref("home.tip") && pref("ui.shortcuts") ? `<p class="muted small" style="margin-top:18px">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</p>` : ""}</div>`;
+    <div class="hfoot">${pref("home.tip") && pref("ui.shortcuts") ? `<span class="muted small">Tip: press <kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd> to jump anywhere or run an action.</span>` : ""}<button class="sm ghost optbtn" data-act="pageOpts" data-route="home">${icon("gear")}Customize Home</button></div></div>`;
   (recent.results || []).forEach(r => S.byId.set(r.id, r)); due.forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });
   spaceBars();
 }
