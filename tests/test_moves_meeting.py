@@ -621,6 +621,50 @@ def test_its_moved_as_a_job_gets_to_it(nas, monkeypatch, when):
     assert found["p.jpg"] == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1, "faces_checked": True}
 
 
+# ---------------------------------------------------------------- another way to the same place
+@pytest.mark.parametrize("act", ["a file moved in", "a folder moved in", "approved", "a folder in it renamed", "a folder in it moved", "a folder in it trashed"])
+@pytest.mark.parametrize("way", ["a link", "another spelling"])
+def test_what_goes_there_another_way_is_known_there(nas, act, way):
+    """Through a link to one of the NAS's folders, or with other capitals on a disk that doesn't tell them apart (a USB drive). A scan
+    finds what's in there by the folder's own name only: what was moved under another wasn't found, and all that was known about it was
+    gone."""
+    x, b, i = _known("C/x.jpg"), _known("C/Box/b.jpg"), _known("Real/In/Sub/s.jpg")
+    os.makedirs(_full("C/To"))
+    if way == "a link":
+        to = "C/Link"
+        os.symlink(_full("Real/In"), _full(to))
+    elif os.path.exists(_full(to := "real/in")):
+        pass
+    else:
+        pytest.skip("this disk tells them apart")
+    s = _rows("INSERT INTO suggestions (item_id, from_path, to_path) VALUES (%s, 'C/x.jpg', %s) RETURNING id", x, f"{to}/New/x.jpg")[0]["id"]
+    known = {n: _about(n) for n in (x, b, i)}
+    url, body, now = {
+        "a file moved in": ("fs/move", {"item_ids": [x], "to": to}, "Real/In/x.jpg"), "a folder moved in": ("fs/move", {"folders": ["C/Box"], "to": to}, "Real/In/Box/b.jpg"),
+        "approved": (f"suggestions/{s}/approve", {}, "Real/In/New/x.jpg"), "a folder in it renamed": ("fs/rename", {"path": f"{to}/Sub", "name": "Case"}, "Real/In/Case/s.jpg"),
+        "a folder in it moved": ("fs/move", {"folders": [f"{to}/Sub"], "to": "C/To"}, "C/To/Sub/s.jpg"),
+        "a folder in it trashed": ("fs/trash", {"folders": [f"{to}/Sub"]}, "Real/In/Sub/s.jpg")}[act]
+    r = nas.post(f"/api/{url}", json=body)
+    assert r.status_code == 200 and not r.json().get("errors"), r.text
+    _scan()
+    if act.endswith("trashed"):
+        assert _at(now) is None
+        r = nas.post("/api/trash/restore", json={"paths": [_rows("SELECT to_path FROM moves ORDER BY id DESC")[0]["to_path"]]})
+        assert r.json() == {"restored": 1, "paths": ["Real/In/Sub"], "errors": []}
+        _scan()
+    if act == "approved":
+        known[x][1]["suggestions"] = _about(x)[1]["suggestions"]
+        assert known[x][1]["suggestions"][-1]["to_path"] == now
+    assert _at(now) == (x if "x.jpg" in now else b if "b.jpg" in now else i) and {n: _about(n) for n in known} == known
+
+
+def test_what_is_in_a_folder_already_stays_when_its_moved_there_through_a_link(nas):
+    x, _ = _known("Real/In/x.jpg"), _known("Real/In/Sub/s.jpg")
+    os.symlink(_full("Real/In"), _full("Real/Link"))
+    assert nas.post("/api/fs/move", json={"item_ids": [x], "folders": ["Real/In/Sub"], "to": "Real/Link"}).json() == {"moved": 0, "errors": []}
+    assert sorted(os.listdir(_full("Real/In"))) == ["Sub", "x.jpg"]
+
+
 # ---------------------------------------------------------------- what isn't there right now
 @pytest.mark.parametrize("many", [True, False], ids=["a big library", "a small one"])
 @pytest.mark.parametrize("kind", ["filed", "folder_renamed", "folder_trashed", "folder_put_back"])

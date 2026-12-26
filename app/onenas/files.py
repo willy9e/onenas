@@ -326,7 +326,7 @@ def move(request: Request, body: dict = Body(...)):
             try:
                 rel, _ = _abs(it["path"])
                 _guard(c, rel)
-                if posixpath.dirname(rel) == to:
+                if organize._same_file(posixpath.dirname(rel), to):
                     continue
                 _not_ours(posixpath.join(to, posixpath.basename(rel)))
                 organize.move(c, rel, posixpath.join(to, posixpath.basename(rel)), item_id=i)
@@ -342,12 +342,11 @@ def move(request: Request, body: dict = Body(...)):
                 _whole(c, rel)
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
-                if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
+                if organize._same_file(posixpath.dirname(rel), to):         # it's there already: left as it is, like a file
                     continue
                 _not_ours(posixpath.join(to, posixpath.basename(rel)))
                 _not_drive(c, rel)
-                organize.move(c, rel, os.path.relpath(os.path.join(to_full, posixpath.basename(rel)), _root()), "folder",
-                              check=partial(_still, c, rel, full, to))
+                organize.move(c, rel, posixpath.join(to, posixpath.basename(rel)), "folder", check=partial(_still, c, rel, full, to))
                 done += 1
             except organize.Gone:                       # while this waited for its turn
                 continue

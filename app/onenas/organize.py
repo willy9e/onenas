@@ -21,6 +21,7 @@ import unicodedata
 from collections import deque
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Callable, Iterable, Iterator
 
 import psycopg
@@ -362,6 +363,33 @@ COPY_INSTEAD = (errno.EXDEV, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errn
 REFUSED = (errno.EROFS, errno.EACCES, errno.EPERM, errno.EBUSY, errno.ETXTBSY)
 # What a disk answers when it doesn't take the rights a file has somewhere else.
 NO_RIGHTS = (errno.EPERM, errno.EACCES, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS)
+
+
+def _as_found(folder: str) -> str:
+    """A folder's path as scans find it, which is the only one that the index knows its files by: without the links on the way (scans don't
+    follow them), and in its own spelling on a disk that takes another for the same (capitals, on a USB or a Windows drive). As it is when
+    it's in the Trash, or leads out of the main folder."""
+    root = os.path.realpath(config.DATA_ROOT)
+    at = os.path.realpath(os.path.join(root, folder))
+    if _trashed(folder + "/") or not at.startswith(root + os.sep):
+        return folder
+    alike = lambda p: unicodedata.normalize("NFC", p).casefold()
+    found = ""
+    for part in at[len(root) + 1:].split("/"):
+        here, other = posixpath.join(found, part), posixpath.join(found, part.swapcase())
+        if not part.isascii() or here != other and _same_file(here, other):
+            with suppress(OSError):             # it isn't there yet
+                names = os.listdir(_full(found))
+                if part not in names:
+                    part = next((n for n in names if alike(n) == alike(part) and _same_file(here, posixpath.join(found, n))), part)
+        found = posixpath.join(found, part)
+    return found
+
+
+def _in_found(to: str | Callable[[], str]) -> str:
+    """Where something goes, in a folder as scans find it."""
+    rel = to() if callable(to) else to
+    return posixpath.join(_as_found(posixpath.dirname(rel)), posixpath.basename(rel))
 
 
 def _full(rel: str) -> str:
@@ -816,6 +844,10 @@ def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, uni
     asked in its turn, right before: it raises when this mustn't be done any more. So does `look` right after, with the new
     place: then it goes straight back. `along`: see _begin. More that goes into the note: item_id, suggestion_id, batch, `ref` (the move this
     undoes), `target` (the file that is to stay when this one is set aside because of it). Returns where it is now."""
+    if what != "home":                          # that one is what the account's name says, also when it's a link
+        if os.path.isdir(_full(src)) and not os.path.islink(_full(src)):
+            src = _as_found(src)
+        to = partial(_in_found, to) if callable(to) else _in_found(to)
     with _noted(conn, what, src, to, unique, check, along, **more) as m:
         began, failed = time.monotonic(), None
         try:
@@ -1444,7 +1476,7 @@ def _approve(conn, suggestion_id, to_path):
     # by the file itself, and rename it to "name (2)"
     if _same_file(s["from_path"], target):
         raise MoveError("the file is already there")
-    _drives_there(conn, s["from_path"], target)
+    _drives_there(conn, s["from_path"], _in_found(target))
     try:
         return move(conn, s["from_path"], target, item_id=s["item_id"], suggestion_id=suggestion_id)
     except Exception as e:
