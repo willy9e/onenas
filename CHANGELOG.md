@@ -4,6 +4,8 @@ All notable changes. Versions follow [semver](https://semver.org): MAJOR for bre
 to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
+
+## 0.27.0 - 2026-12-26
 New menus, and about 600 repairs after a read through the whole of OneNAS, the web app and the server behind it.
 What matters most comes first, then the rest by page. The Updates page doesn't show all of it.
 
