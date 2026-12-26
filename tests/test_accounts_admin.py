@@ -198,10 +198,19 @@ def _code(secret, ahead=0):
     return twofa.code_at(secret, int(time.time() // twofa.STEP) + ahead)
 
 
+def _wrong_code(secret):
+    """A 6-digit code that is not valid in the current window (a fixed one like "000000" is the
+    real code about 3 times in a million, which flaked CI); the first number that isn't live."""
+    from onenas import twofa
+    t = int(time.time() // twofa.STEP)
+    live = {twofa.code_at(secret, t + d) for d in range(-twofa.WINDOW, twofa.WINDOW + 1)}
+    return next(f"{n:06d}" for n in range(len(live) + 1) if f"{n:06d}" not in live)
+
+
 def _on(nas):
     assert nas.admin.post("/api/me/2fa/start", json={"password": OWN}).status_code == 403
     secret = nas.admin.post("/api/me/2fa/start", json={"password": PW}).json()["secret"]
-    assert nas.admin.post("/api/me/2fa/confirm", json={"code": "000000"}).status_code == 400
+    assert nas.admin.post("/api/me/2fa/confirm", json={"code": _wrong_code(secret)}).status_code == 400
     assert nas.signin("Boss").get("/api/me").status_code == 200              # not before it's confirmed
     r = nas.admin.post("/api/me/2fa/confirm", json={"code": _code(secret, -1)})
     assert r.status_code == 200, r.text
