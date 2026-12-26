@@ -1736,6 +1736,8 @@ def _undoable(conn, m, whole: bool) -> None:
     if not (os.path.isdir if whole else os.path.isfile)(_full(src)):
         raise Gone(f"source no longer exists: {src}")
     if not whole:
+        if not _trashed(src) and _elsewhere(conn, m["item_id"], src):
+            raise Gone("that file has been moved or renamed since, and another one has its name there now")
         return
     if locked.is_locked(conn, dst, storage.offline(conn)):
         raise MoveError("The drive it was on isn't connected right now")
@@ -1746,6 +1748,14 @@ def _undoable(conn, m, whole: bool) -> None:
             files._whole(conn, src)
     except HTTPException as e:
         raise MoveError(e.detail) from None
+
+
+def _elsewhere(conn, item_id: int | None, rel: str) -> bool:
+    """Is this file in another place by now, as far as OneNAS knows, in the Trash maybe? Then what's at `rel` is the next one that got
+    the name: a scanner calls every scan the same."""
+    at = [r["path"] for r in conn.execute(f"""SELECT path FROM items WHERE id = %(id)s UNION ALL
+                                              SELECT path FROM trash_kept WHERE item_id = %(id)s AND starts_with(path, '{QUARANTINE}/')""", {"id": item_id})]
+    return not any(_same_file(p, rel) for p in at) and any(os.path.lexists(_full(p)) for p in at)
 
 
 def _trashed(rel):
