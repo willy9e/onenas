@@ -505,8 +505,8 @@ def test_a_rule_is_only_offered_to_the_owner(cl):
     for t in who.values():
         assert t.post("/api/suggestions/1/rule", json={}).status_code == 403
     review, tips = _src("review.ts"), _src("tips.ts")
-    assert '${runsIt() ? `<button class="sm ghost" data-act="rvRule"' in review and review.count('data-act="rvRule"') == 1
-    assert 'if (v === "approve" && runsIt() && dir(went) !== dir(to.dataset.orig ?? ""))' in review
+    assert '${runsIt() && !s.folder ? `<button class="sm ghost" data-act="rvRule"' in review and review.count('data-act="rvRule"') == 1
+    assert 'if (v === "approve" && runsIt() && !row?.dataset.found && dir(went) !== dir(to.dataset.orig ?? ""))' in review
     # and the line on top of the page, the first time, only tells the owner of it
     assert "make a rule" not in _part(tips, "const TIPS: ", "\n};") and "OneNAS offers to make a rule" in _part(tips, "const OWNER_TIPS: ", " };\n")
 

@@ -185,7 +185,7 @@ def test_review_counts_all_that_fit_not_only_the_groups_it_sends(cl):
     sure = {"min_conf": 0.9, "max_conf": 1, "kind": "document", "src": "W3/in", "q": "f1"}
     assert cl.get("/api/suggestions/groups", params={"by": "from", **sure}).json()["matching"] == 3
     assert cl.get("/api/suggestions/groups", params={"by": "to", "kind": "image"}).json()["matching"] == 1
-    assert cl.get("/api/suggestions/groups", params={"by": "to", "q": "nothing like it"}).json() == {"total": 205, "matching": 0, "newest": None, "groups": []}
+    assert cl.get("/api/suggestions/groups", params={"by": "to", "q": "nothing like it"}).json() == {"total": 205, "matching": 0, "newest": None, "groups": [], "found": []}
     assert _approve_all(cl, **sure) == 3
     assert cl.get("/api/suggestions/groups", params={"by": "to"}).json()["matching"] == 202
     assert _approve_all(cl) == 202

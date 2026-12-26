@@ -527,8 +527,12 @@ def front():
         going = _continue(c)
         new = {k: _cards(c, v, sort="added", limit=14) for k, v in KIND.items() if counts.get(v)}
         waiting_ = left(c) if accounts.runs_it() else 0
+        lying = 0
+        if accounts.runs_it():
+            from . import films
+            lying = sum(f["n"] for f in films.found(c, accounts.view_sql(c, "s.from_path", "s.to_path", "i.path")))
         why = said(c) if accounts.runs_it() else None      # the key is the owner's to put right
-    return {"counts": {k: int(counts.get(v, 0)) for k, v in KIND.items()}, "going": going, "recent": new, "waiting": waiting_, "tmdb": bool(config.TMDB_KEY),
+    return {"counts": {k: int(counts.get(v, 0)) for k, v in KIND.items()}, "going": going, "recent": new, "waiting": waiting_, "found": lying, "tmdb": bool(config.TMDB_KEY),
             **({"tmdb_said": why} if why else {})}
 
 

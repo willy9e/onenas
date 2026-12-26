@@ -320,7 +320,17 @@ export interface MapPoints {
 export interface SuggestionGroup {
   key: string | null;
   n: number;
+  folders: number;
   avg_conf: number;
+  examples: string[];
+}
+
+/** Folders with movies or shows in them that lie outside the Library's folders (films.py), by where they would go. */
+export interface FoundFilms {
+  kind: string;
+  to: string;
+  n: number;
+  newest: number;
   examples: string[];
 }
 
@@ -329,6 +339,7 @@ export interface SuggestionGroups {
   matching: number;
   newest: number | null;
   groups: SuggestionGroup[];
+  found: FoundFilms[];
 }
 
 /** One suggestion waiting in Review, with what's known about its file. */
@@ -352,6 +363,8 @@ export interface QueueRow {
   correspondent: string | null;
   doc_type: string | null;
   sensitive: boolean;
+  folder: boolean;
+  found: string | null;
 }
 
 /** A decision in Review's History, and whether it can still be undone. */
@@ -367,6 +380,7 @@ export interface HistoryRow {
   ext: string | null;
   kind: string | null;
   sensitive: boolean;
+  folder: boolean;
   move_id: number | null;
   undone_at: string | null;
   has_pending: boolean;
@@ -409,6 +423,7 @@ export interface Move {
   to_path: string;
   moved_at: string;
   undone_at: string | null;
+  folder: boolean;
   batch: string | null;
 }
 
@@ -1853,6 +1868,7 @@ export interface LibRecent {
 
 export interface Library {
   counts: LibCounts;
+  found: number;
   recent: LibRecent;
   waiting: number;
   tmdb: boolean;
