@@ -716,6 +716,9 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
                     if what == "restored":
                         raise Taken("there's already something with that name there")
                     return None
+                it = conn.execute("SELECT path FROM items WHERE id = %s", (more["item_id"],)).fetchone() if what in ("file", "trash") and "item_id" in more else None
+                if it and os.path.lexists(_full(it["path"])) and not _same_file(it["path"], src):
+                    raise Gone(f"source no longer exists: {src}")       # it has taken that one elsewhere, and this is the next one of its name
                 mine = conn.execute("""INSERT INTO moving (what, from_path, to_path, item_id, suggestion_id, ref, batch, target, size)
                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
                                     (what, src, dst, *(more.get(k) for k in ("item_id", "suggestion_id", "ref", "batch", "target", "size")))).fetchone()
@@ -775,7 +778,7 @@ def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool 
            along: Callable[[], Any] | None = None, **more: Any) -> Iterator[dict[str, Any]]:
     """Around a move: its turn, its place, and its note, which is gone by the end unless what it says isn't recorded."""
     passed: set[int] = set()
-    until = time.monotonic() + TURN
+    until, sized = time.monotonic() + TURN, "size" in more
     while True:
         folder = os.path.isdir(_full(src))
         with on_its_way(src, to, folder) if what in IN_TURN else nullcontext() as place:
@@ -792,8 +795,8 @@ def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool 
             _drives_there(conn, src, place)
             if check:
                 check()
-            if not folder:
-                more.setdefault("size", os.lstat(_full(src)).st_size)           # tells it from the next one of its name (_settle)
+            if not (folder or sized):
+                more["size"] = os.lstat(_full(src)).st_size                     # tells it from the next one of its name (_settle)
             m = _begin(conn, what, src, place, until, passed, more, along)
             if m:
                 try:

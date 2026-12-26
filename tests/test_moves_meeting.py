@@ -147,6 +147,43 @@ def test_two_do_the_same_at_the_same_moment(nas, other, monkeypatch, act):
     assert _places()[0][b"what C/Box/x.jpg holds"] == [now] and _at(now) == i and _about(i) == known and _kept() == []
 
 
+@pytest.mark.parametrize("act", ["trashed", "moved", "renamed", "approved"])
+def test_the_next_scan_comes_while_somebody_waits_for_the_one_before(nas, monkeypatch, act):
+    """scan.jpg is just being filed, and somebody who still sees it where it was wants something with it. By the time that has its turn the
+    scanner has made the next scan.jpg: that one went, and what's known about the first was said of it, or was gone."""
+    from onenas import db, organize
+    i = _known("C/In/scan.jpg")
+    os.makedirs(_full("C/To"))
+    os.makedirs(_full("C/Else"))
+    s = _rows("INSERT INTO suggestions (item_id, from_path, to_path) VALUES (%s, 'C/In/scan.jpg', 'C/Else/scan.jpg') RETURNING id", i)[0]["id"]
+    known = _about(i)
+    hold, begin = Hold(monkeypatch, organize, "_record", lambda *a, **k: True), organize._begin
+
+    def files_it():
+        with db.connect() as c:
+            organize.move(c, "C/In/scan.jpg", "C/To/scan.jpg", item_id=i)
+    one = threading.Thread(target=files_it)
+
+    def begins(*a, **k):
+        if threading.current_thread() is not one:
+            hold.on.set()
+        return begin(*a, **k)
+    monkeypatch.setattr(organize, "_begin", begins)
+    one.start()
+    assert hold.came.wait(20)
+    _write("C/In/scan.jpg", b"the next one, and longer")
+    url, body = {"trashed": ("fs/trash", {"item_ids": [i]}), "moved": ("fs/move", {"item_ids": [i], "to": "C/Else"}),
+                 "renamed": ("fs/rename", {"item_id": i, "name": "z.jpg"}), "approved": (f"suggestions/{s}/approve", {})}[act]
+    r = nas.post(f"/api/{url}", json=body)
+    one.join(20)
+    assert ("That file isn't there any more" if act == "renamed" else "source no longer exists") in r.text, r.text
+    _settle(monkeypatch)
+    now = _about(i)
+    known[1].pop("suggestions"), now[1].pop("suggestions")
+    assert _places()[0][b"what C/In/scan.jpg holds"] == ["C/To/scan.jpg"] and _at("C/To/scan.jpg") == i and now == known
+    assert _places()[0][b"the next one, and longer"] == ["C/In/scan.jpg"] and _at("C/In/scan.jpg") not in (None, i)
+
+
 @pytest.mark.parametrize("name", ["_record", "_home_done"])
 def test_a_private_folder_gets_its_name_once(nas, other, monkeypatch, name):
     """As above. Done twice, what others may see of it was taken for something about an earlier folder of that name."""
