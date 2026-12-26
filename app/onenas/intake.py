@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 
-from . import activity, automations, cloud, config, db, keeplog, mail, organize, scanner, tasks
+from . import activity, automations, cloud, config, db, keeplog, mail, movein, organize, scanner, tasks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("onenas.intake")
@@ -282,7 +282,7 @@ def process_inbox(conn, limit=5):
         _remember(conn, rel, result, was)
         done += 1
     if done:
-        scanner.scan(conn, sub=inbox)
+        scanner.scan(conn, sub=inbox, forget=not movein.waiting(conn))          # right after a restore, what was in it is still to come
         # link conversions to their index entries
         conn.execute("UPDATE conversions c SET item_id=i.id FROM items i WHERE c.item_id IS NULL "
                      "AND i.path=c.path")

@@ -306,8 +306,9 @@ def index_one(conn, rel: str) -> int | None:
     return row["id"] if row else None
 
 
-def scan(conn, sub=None):
-    """Pass over DATA_ROOT, or just the folder `sub` inside it. Returns number of files seen."""
+def scan(conn, sub=None, forget=True):
+    """Pass over DATA_ROOT, or just the folder `sub` inside it. Returns number of files seen. Without `forget`, what isn't there stays in
+    the index all the same."""
     start = datetime.now(timezone.utc)
     row = conn.execute("SELECT now() AS t").fetchone()        # the database's clock: the one seen_at is compared with below
     began = row["t"] if isinstance(row, dict) else row[0]
@@ -412,11 +413,9 @@ def scan(conn, sub=None):
             cur.execute(f"SELECT count(*) AS n FROM items i WHERE {which}", vals)
             row = cur.fetchone()
             return row["n"] if isinstance(row, dict) else row[0]
-        # Nothing is known to be gone when the top folder itself couldn't be listed, nor right after a restore, when the files are still
-        # to come (movein.py). Nor does a look at one folder say so while it's an open question whether the main folder is there at all
-        # (main_empty), or when it doesn't look like it.
-        if "" not in unread and db.get_state(conn, "move_waiting") != "1" and not (
-                sub and sub.split("/")[0] not in vols and (main_away(conn) or not main_there(conn))):
+        # Nothing is known to be gone when the top folder itself couldn't be listed. Nor does a look at one folder say so
+        # while it's an open question whether the main folder is there at all (main_empty), or when it doesn't look like it.
+        if forget and "" not in unread and not (sub and sub.split("/")[0] not in vols and (main_away(conn) or not main_there(conn))):
             if unread:
                 _spare(cur, where, args, unread)
             if not sub:             # a main folder with next to nothing in it, where OneNAS knows many files, may not be there: the volumes are read as ever
