@@ -165,7 +165,7 @@ def test_viewers_and_editors_can_open_the_add_on_pages_their_menu_shows():
     may = _part(web, "export const opens = ", "\n")
     assert "ROLE_NAV[role].includes(r)" in may and 'role !== "limited" && addonRoles(role).includes(r)' in may
     # the menu and the check before a page opens ask the same question, so they can't come apart again
-    assert "navAll().filter(([r]) => mayOpen(r))" in web
+    assert "navListed().filter(([r]) => mayOpen(r))" in web
     gate = next(line for line in web.splitlines() if 'location.hash = meRole() === "limited" ? "#/browse" : "#/home"' in line)
     assert "!mayOpen(route)" in gate and "ROLE_NAV" not in gate
 
@@ -202,7 +202,9 @@ def test_everyone_gets_to_their_own_menu_and_the_options_for_everywhere(cl):
     # The menu form lists what the account can open, and leaves out what means nothing to it
     form = _src("menu-settings.ts")
     assert "const pages = () => { const role = formRole(); return navAll().filter(n => opens(role, n[0])); };" in form
-    assert form.count("all = pages()") == 2 and "all = navAll()" not in form       # the list of items, and every choice made from it
+    assert "const listed = () => { const role = formRole(); return navListed().filter(n => opens(role, n[0])); };" in form
+    # the list of items is made from the one, and every choice from the other
+    assert form.count("all = listed()") == form.count("all = pages()") == 1 and "all = navAll()" not in form and "all = navListed()" not in form
     for k, gate in (('"menu.badge_review"', 'has("review")'), ('"menu.badge_due"', 'has("deadlines")'), ('"menu.foot"', "!less"), ('"menu.saved"', 'role !== "limited"')):
         line = next(x for x in form.splitlines() if f"F({{ k: {k}," in x)
         assert gate in line, (k, line)
@@ -385,12 +387,13 @@ def test_the_phones_tab_bar_shows_only_pages_the_account_can_open(cl):
     assert people["Vera"].get("/api/review/views").status_code == 200 and people["Vera"].post("/api/suggestions/1/approve").status_code == 403
     assert people["Lim"].get("/api/suggestions").status_code == 403
     web = _src("router.ts")
-    bar = web[web.index("  renderMergeTabs(route);\n"):web.index('  $("#filterBtn").innerHTML')]
-    # a saved tab stays when the account can open the page and hasn't hidden it (what the owner locked off counts as hidden)
-    assert 'off = new Set(pref("menu.hidden"))' in bar
-    assert 'pref("menu.tabs").filter(r => all.has(r) && mayOpen(r) && !off.has(r))' in bar
+    bar = _part(web, "function barTabs() {", "\n}\n")
+    # a saved tab stays when the account can open the page and hasn't hidden it (what the owner locked off counts as hidden).
+    # Search isn't in the menu, so it can't be hidden there: one that was before that stays a tab
+    assert 'off = new Set(pref("menu.hidden").filter(r => !NOT_LISTED.includes(r)))' in bar and "navAll().filter(n => mayOpen(n[0]))" in bar
+    assert 'pref("menu.tabs").flatMap(r => all.has(r) && !off.has(r) ? [all.get(r)!] : []).slice(0, 4)' in bar
     # and the free places go to the next pages of the account's own menu, up to four
-    assert "for (const [r] of items) { if (mine.length >= 4) break; if (!mine.includes(r)) mine.push(r); }" in bar
+    assert "for (const n of navItems()) { if (tabs.length >= 4) break; if (!tabs.some(t => t[0] === n[0])) tabs.push(n); }" in bar
 
 
 def test_a_phone_tab_this_nas_doesnt_have_is_kept_when_another_is_changed(cl):

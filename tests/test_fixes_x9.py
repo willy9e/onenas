@@ -68,14 +68,18 @@ def test_mores_menu_has_every_page_the_tab_bar_leaves_out(cl):
     assert cl.put("/api/prefs", json={"menu.tabs": ["home", "photos", "music", "deadlines"]}).status_code == 200
     web = _src("router.ts")
     assert "CORE_MORE" not in web
-    # More is what is left of the account's own menu (navItems: nothing hidden, locked off or not for this account)
-    assert "export const more = () => navItems().filter(([r]) => !inBar.includes(r));" in web
+    # More is what is left of the account's own menu (navItems: nothing hidden, locked off or not for this account), and
+    # Search, which the menu itself doesn't list
+    more = _part(web, "export function moreGroups() {", "\n}\n")
+    assert 'n[0] === "search" && mayOpen("search")' in more and "menuGroups([...find, ...navItems()].filter(i => !tabs.has(i[0])))" in more
+    assert "tabs = new Set(barTabs().map(t => t[0]))" in more                    # the bar as it is drawn, with its free places given out
+    assert "href: hrefOf(r)" in more                                            # Browse opens in its start folder from here too
     nav = _part(web, "export function renderNav(", "\n}\n")
-    assert nav.index("mine.push(r); }") < nav.index("inBar = mine;")           # the bar as it is drawn, with its free places given out
-    # one tab is lit: the page's own, or the item it shares, and More only for what is found there
-    assert '[route, cur].find(r => mine.includes(r)) ?? (all.has(cur) || route === "import" ? "more" : "")' in nav
+    # one tab is lit: the page's own, or the item it shares, and More for all else but what the gear opens
+    assert "const mine = barTabs()," in nav
+    assert '[route, cur].find(r => mine.some(t => t[0] === r)) ?? (["settings", "setup", "me", ...SETUP_PAGES].includes(route) ? "" : "more")' in nav
     menu = _part(_src("events.ts"), "  moreMenu: () => {", "\n  },")
-    assert "more().map(([r, l, ic]) => `<a href=\"${hrefOf(r)}\">" in menu       # Browse opens in its start folder from here too
+    assert "moreGroups().map(g =>" in menu and '<a href="${esc(i.href)}">' in menu
 
 
 # ---------------------------------------------------------------- the add-ons' buttons in a file's details
@@ -110,7 +114,7 @@ def test_a_save_from_the_menu_page_leaves_the_pages_page_alone():
     without its box for locking sensitive photos, and over whatever was being typed there."""
     form = _src("menu-settings.ts")
     redraw = _part(form, "async function redraw() {", "\n}")
-    assert "ws-pages" not in redraw and "menuHTML()" in redraw and "wireDrag();" in redraw
+    assert "ws-pages" not in redraw and 'drawPart("menu", menuHTML);' in redraw and "wireDrag();" in redraw
     # everything that draws it again is on the Menu page, so nothing on Pages waits for it
     assert 'el.dataset.pref && el.closest("#ws-menu")' in form
     assert "pages: () => pagesWrapHTML(pagesHTML() + lockSensitiveHTML())" in _src("settings.ts")
@@ -398,7 +402,7 @@ def test_a_change_to_the_menu_starts_from_the_list_as_it_is_now():
     # one may have been left by the time it's saved, and the owner's own menu was put back to the usual one in its stead
     usual = _part(form, "  menuDefaults: () => guard(async () => {", "\n  }),")
     assert usual.index("if (!confirm(") < usual.index("const t = S.prefTarget ?? null;") < usual.index('await inTurn(() => setPrefs({ "menu.order": [], ')
-    assert '"addons.group": false }, t));' in usual
+    assert '"addons.group": true }, t));' in usual
     assert "function lockSave(save: () => Promise<void>) { guard(() => inTurn(save)); }" in form           # the owner's locks wait in the same line
     turn = _part(_src("prefs.ts"), "export const inTurn = ", "\n")
     assert "saves.then(save)" in turn and "saves = p.catch(() => {})" in turn       # one that fails doesn't hold up the next
@@ -457,10 +461,10 @@ def test_saving_a_search_is_offered_only_to_whoever_the_nas_lets(cl):
     assert 'off = where === "hide" || meRole() === "limited"' in saved and saved.count('classList.toggle("hidden", off)') == 2
     row = next(x for x in saved.splitlines() if 'data-act="runSaved"' in x)
     assert row.index("${canManage() ? `<button") < row.index('data-act="watchSaved"') < row.index('data-act="delSaved"')
-    assert '${canManage() ? "Save a search to pin it here." : "None yet."}' in saved
+    assert 'where = S.saved.length ? pref("menu.saved") : "hide"' in saved       # with none there's no heading over nothing
     # and More on a phone, which isn't there for an account with nothing in it (all its pages have a tab, and it has no saved searches)
-    assert '${meRole() === "limited" ? "" : `<h3>Saved searches</h3>' in _part(_src("events.ts"), "  moreMenu: () => {", "\n  },")
-    assert 'more().length || meRole() !== "limited" ? [["more", "More", "more"]] : []' in _part(_src("router.ts"), "export function renderNav(", "\n}\n")
+    assert '${S.saved.length ? `<h3>Saved searches</h3>' in _part(_src("events.ts"), "  moreMenu: () => {", "\n  },")
+    assert 'moreGroups().length || S.saved.length ? [["more", "More", "more"]] : []' in _part(_src("router.ts"), "export function renderNav(", "\n}\n")
 
 
 def test_commands_and_buttons_are_only_offered_to_whom_the_nas_lets(cl):
