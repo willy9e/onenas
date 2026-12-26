@@ -224,11 +224,110 @@ def test_the_first_night_after_an_update_takes_an_ordinary_day_for_one(cl, there
     went, page = _night(cl)
     assert went and page["other_disk"] == [] and there.has("files:current/X15") == ["Docs/b.txt"]
     assert len(there.has("files:versions")) == 41 and "Photos/000.jpg" not in _of_the_disk(there)
-    # the main folder's own aren't looked at then, and the volume just once
+    # the volume is looked at just once, and so is the main folder
     asked = lambda: [a[-1] for a, _ in there.asked if a[0] == "lsf" and a[-1].startswith("files:current/")]
-    assert asked() == ["files:current/X15Disk", "files:current/X15Disk/Film", "files:current/X15Disk/Photos"]
+    assert asked() == ["files:current/X15Disk", "files:current/X15Disk/Film", "files:current/X15Disk/Photos", "files:current/X15/Docs"]
     there.asked.clear()
     assert _night(cl)[0] and asked() == []
+
+
+def _main_folder(cl, there, photos="X15Disk/Photos"):
+    """Two chosen folders of the main folder's (no volume is on the list here), copied by the version before."""
+    from onenas import db
+    for i in range(60):
+        _saved(f"{photos}/{i:03}.jpg", f"photo {i}", 100)
+    for i in range(20):
+        _saved(f"X15/Letters/{i:02}.odt", NEW, 3)
+    _choose(cl, "X15/Letters", photos)
+    assert _night(cl)[0]
+    with db.connect() as c:
+        _as_the_version_before(c)
+    return there.has("files:current")
+
+
+@pytest.mark.parametrize("what", ["a new disk, half filled", "an older backup on a new disk", "a new NAS whose copies never got through"])
+def test_the_main_folder_is_looked_at_on_that_first_night_too(cl, there, what):
+    """Its disk may have been swapped by then like any other: the copy followed the new one, and what only the old one had was in that
+    night's deleted files. Or the older OneNAS was set up anew on a new NAS, with a key that was never right: once that was put right,
+    the first copy that worked cleared out what the old NAS had sent."""
+    from onenas import db
+    old = _main_folder(cl, there)
+    if what == "an older backup on a new disk":
+        for i in range(20):
+            _saved(f"X15/Letters/{i:02}.odt", OLD, 40)
+    else:
+        for i in range(30):
+            os.unlink(f"{NAS}/X15Disk/Photos/{i:03}.jpg")
+    if what == "a new NAS whose copies never got through":
+        with db.connect() as c:
+            db.set_state(c, "files_offsite_day", None)
+            db.set_state(c, "files_offsite_status", json.dumps({"state": "failed", "message": "The key ID or secret isn't right", "at": "2026-12-24T03:00:00+00:00"}))
+    went, page = _night(cl)
+    assert went and page["other_disk"] == ["X15", "X15Disk"] and set(old) <= set(there.has("files:current")), "it's one disk: what's known of one folder holds for all"
+    assert "What's in X15, X15Disk may be other disks' now: " in page["status"]["message"]
+    assert _history(cl, "Off-site:")[0].startswith("Off-site: not all of what was copied of the main folder is in it now")
+    # what the older ones took the place of is kept until the owner says that it may go
+    assert len(there.has("files:versions")) == (20 if what == "an older backup on a new disk" else 0)
+    assert _night(cl)[1]["other_disk"] == ["X15", "X15Disk"] and set(old) <= set(there.has("files:current"))
+    assert cl.post("/api/offsite/files/follow", json={"volumes": ["X15", "X15Disk"]}).status_code == 200
+    there.asked.clear()
+    assert _night(cl)[1]["other_disk"] == [] and not _looked(there)
+
+
+@pytest.mark.parametrize("what", ["an inbox is emptied", "dumps are written anew", "a folder was renamed long ago", "one is as it had been"])
+def test_an_ordinary_day_in_the_main_folder_is_no_reason_to_ask(cl, there, what):
+    """It's one disk, so its folders tell together: what comes and goes in one of them is little of it all."""
+    from onenas import db
+    old = _main_folder(cl, there)
+    folders, gone = ["X15/Letters", "X15Disk/Photos"], []
+    if what == "an inbox is emptied":
+        gone = [f"X15/Letters/{i:02}.odt" for i in range(8)]
+    elif what == "dumps are written anew":
+        for i in range(20):
+            _saved(f"X15/Letters/{i:02}.odt", NEW * (i + 2))
+    elif what == "a folder was renamed long ago":                       # it's on the page as one that's missing, and its copy stays as it is
+        folders.append("X15/Old name")
+        for i in range(30):
+            p = there.path(f"files:current/X15/Old name/{i}.txt")
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").write("as it was")
+    else:
+        _saved("X15/Letters/00.odt", OLD, 300)
+    for p in gone:
+        os.unlink(f"{NAS}/{p}")
+    _choose(cl, *folders)
+    with db.connect() as c:
+        _as_the_version_before(c)
+    went, page = _night(cl)
+    assert went and page["other_disk"] == [] and page["status"]["state"] == "done"
+    assert [p for p in there.has("files:current") if "Old name" not in p] == sorted(set(old) - set(gone))
+    assert len([p for p in there.has("files:current") if "Old name" in p]) == (30 if "renamed" in what else 0)
+
+
+@pytest.mark.parametrize("photos", ["X15/Photos", "X15Disk/Photos"])
+@pytest.mark.parametrize("known", ["nothing yet", "the disk before", "another place there"])
+def test_a_folder_that_isnt_back_yet_is_looked_at_when_it_is(cl, there, monkeypatch, known, photos):
+    """The new disk is still being filled: one of the folders is all there, and the other one isn't yet. That one says nothing by itself, and
+    nothing is cleared out of its copy. But the night after, when a part of it had come, its copy followed it."""
+    from onenas import db, storage
+    real, now = storage.filesystem, ["the old disk's", None]
+    monkeypatch.setattr(storage, "filesystem", lambda name: now if name == "" else real(name))
+    old = _main_folder(cl, there, photos)
+    if known != "nothing yet":
+        assert _night(cl)[0]
+        if known == "the disk before":
+            now = ["the new disk's", None]
+        else:
+            with db.connect() as c:
+                db.set_state(c, "files_offsite_other", json.dumps({**json.loads(db.get_state(c, "files_offsite_other")), "there": "another place"}))
+    os.rename(f"{NAS}/{photos}", f"{NAS}/{photos} on their way")
+    went, page = _night(cl)
+    assert went and page["other_disk"] == [] and page["missing"] == [photos] and there.has("files:current") == old
+    os.rename(f"{NAS}/{photos} on their way", f"{NAS}/{photos}")
+    for i in range(30):
+        os.unlink(f"{NAS}/{photos}/{i:03}.jpg")
+    went, page = _night(cl)
+    assert went and page["other_disk"] == [photos.split("/")[0]] and there.has("files:current") == old and there.has("files:versions") == []
 
 
 def test_that_first_look_is_made_later_when_the_storage_doesnt_answer(cl, there, monkeypatch, tmp_path):
