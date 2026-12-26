@@ -22,7 +22,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import activity, config, db, intake
+from . import activity, config, db, intake, storage
 
 log = logging.getLogger("onenas.mail")
 
@@ -250,6 +250,7 @@ def _take(conn, raw):
     files = list(attachments(msg))
     if not files:
         return []
+    storage.must_be_there(conn, intake.inbox_rel() or "")
     paths = save(msg, files)
     conn.execute("INSERT INTO mail_imports (message_id, sender, subject, files) VALUES (%s, %s, %s, %s) "
                  "ON CONFLICT DO NOTHING",

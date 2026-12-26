@@ -126,6 +126,7 @@ REFUSED = {
     errno.EEXIST: TAKEN, errno.ENOTEMPTY: TAKEN, errno.EISDIR: TAKEN,
     errno.ENOSPC: FULL, errno.EDQUOT: FULL,
     errno.EFBIG: (413, "That file is bigger than this drive can take"),         # 4 GB, on many USB drives
+    errno.ENODEV: (409, "The drive it goes to isn't connected right now"),      # storage.must_be_there
 }
 
 
@@ -203,6 +204,15 @@ def _into(conn, folder: str) -> str:
         there = os.path.dirname(there)
     if not os.path.isdir(there):
         raise HTTPException(400, f"{os.path.relpath(there, _root())} is a file, and files can only go into a folder")
+    return full
+
+
+def _comes_into(conn, folder: str) -> str:
+    """_into, for a file that's here now. A folder on a drive that isn't connected can be chosen for later, but takes nothing."""
+    from . import storage
+    full = _into(conn, folder)
+    with _disk():
+        storage.must_be_there(conn, os.path.relpath(full, _root()))
     return full
 
 
@@ -406,12 +416,16 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
     # everybody: every page, every photo and the film somebody is watching would wait along.
     from starlette.concurrency import run_in_threadpool as pool
 
+    from . import storage
+
     def begin():
         rel, full = _abs(path)
         fname = _name(name)
         _not_ours(posixpath.join(rel, fname))
         with db.connect() as c:
             _guard(c, posixpath.join(rel, fname))
+            with _disk():
+                storage.must_be_there(c, os.path.relpath(full, _root()))
         if not os.path.isdir(full):
             raise HTTPException(400, "Upload into an existing folder")
         _fits(full, fname)          # said now, not after all of the file has been sent

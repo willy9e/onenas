@@ -12,6 +12,7 @@ one asks the updater to mount it into OneNAS's containers (state/drives.compose.
 Folders inside any of them can be left out (the exclude_folders setting).
 """
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -743,6 +744,13 @@ def away(conn, rel: str) -> bool:
     except OSError:
         return True
     return bool(conn.execute("SELECT 1 FROM items WHERE starts_with(path, %s) LIMIT 1", (d["name"] + "/",)).fetchone())
+
+
+def must_be_there(conn, rel: str) -> None:
+    """For what arrives: a photo from a phone, an email's attachment, a file somebody sends. On a volume that isn't there right now it would
+    go to the empty folder that the volume leaves on the NAS, and be out of sight as soon as that is back."""
+    if away(conn, rel):
+        raise OSError(errno.ENODEV, "the drive it goes to isn't connected right now")
 
 
 def cant_tell(conn) -> list[str]:

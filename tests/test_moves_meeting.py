@@ -6,12 +6,14 @@ import errno
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
 
 import pytest
 from test_fixes_t1 import _at, _full, _kept, _known, _knows, _renamed, _rows, _run, _scan, _trash, _write, cl  # noqa: F401 (cl is a fixture)
+from test_fixes_x4 import _anon, _link, _phone
 from test_fixes_y12 import EXPLICIT, _all_jobs, _file, _found, _not_mounted
 from test_moves_cut_short import DISK, KINDS, _box, _move_id, _places, _settle, _settled, carry_out, elsewhere, nas, other, stops  # noqa: F401 (two are fixtures)
 
@@ -1018,6 +1020,46 @@ def test_somebody_needs_whats_left_of_a_folder_while_the_drive_is_away(nas, othe
     _settle(monkeypatch)
     assert {i: _about(i) for i in known} == known and _at("C/Box/y.jpg") == y
     assert all(os.path.isfile(_full(r["path"])) for r in _rows("SELECT path FROM items"))
+
+
+def test_what_arrives_for_a_drive_that_isnt_there_waits_for_it(nas, monkeypatch):
+    """A photo from a phone, a file somebody sends or uploads, an email's attachment, a copy of a cloud drive: they went to the empty folder
+    that the drive leaves on the NAS, and were out of sight when it was back. The phone was told that OneNAS has the photo."""
+    from email.message import EmailMessage
+
+    from onenas import cloud, config, db, mail, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    _known(f"{DISK}/other.jpg")
+    os.makedirs(_full(f"{DISK}/In"))
+    key, link = _phone(nas, f"{DISK}/In"), _link(nas, f"{DISK}/In")
+    m = EmailMessage()
+    m["Message-ID"], m["From"], m["Subject"] = "<1@example.invalid>", "shop@example.invalid", "Your bill"
+    m.add_attachment(b"%PDF-1.7 a bill", maintype="application", subtype="pdf", filename="bill.pdf")
+    monkeypatch.setattr(config, "INBOX_FOLDER", f"{DISK}/In")
+    copied = []
+    monkeypatch.setattr(cloud, "_rclone", lambda args, *a: copied.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
+
+    def arrives():
+        sent = [_anon().post("/api/send", params={"name": "IMG_1.jpg"}, content=b"a photo", headers=key), _anon().put(link, params={"name": "c.txt"}, content=b"c"),
+                nas.post("/api/fs/upload", params={"path": f"{DISK}/In", "name": "a.txt"}, content=b"a")]
+        with db.connect() as c:
+            try:
+                mail._take(c, m.as_bytes())
+                came = "came"
+            except OSError as e:
+                came = str(e)
+            cloud.save_remotes(c, [{"name": "Mine", "type": "drive", "token": {}, "folder": "", "dest": f"{DISK}/Cloud", "id": "1"}])
+            cloud.sync_all(c)
+            return [(r.status_code, r.json().get("detail")) for r in sent], came, json.loads(db.get_state(c, "cloud_status"))["Mine"]
+    away = _pull_out()
+    os.makedirs(_full(f"{DISK}/In"))                    # (somebody has made it there since, or OneNAS had)
+    told, came, how = arrives()
+    why = "drive it goes to isn't connected right now"
+    assert told == [(409, f"The {why}")] * 3 and why in came and not how["ok"] and why in how["error"] and not copied
+    assert _back(away) == [] and os.listdir(_full(f"{DISK}/In")) == []
+    told, came, how = arrives()
+    assert [code for code, _ in told] == [200] * 3 and came == "came" and how["ok"] and len(copied) == 1
+    assert len(os.listdir(_full(f"{DISK}/In"))) == 4
 
 
 def _restored():
