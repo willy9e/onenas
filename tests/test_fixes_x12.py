@@ -483,6 +483,25 @@ def test_what_goes_wrong_for_another_reason_leaves_the_volumes_alone(volumes, na
     assert _runs(volumes) == ["v1", T7, FILMS] and _drives_page(nas) == (False, None)
 
 
+@pytest.mark.parametrize("dead", ["", T7])
+def test_when_another_app_has_the_port_what_does_start_keeps_its_volumes(volumes, nas, dead):
+    """Docker started the scanner and the inbox, and refused the pages: their port was taken. It names no volume then, so OneNAS
+    was tried without any. That was refused as well, and the two that were running were left without their volumes, which
+    then counted as unplugged, while the list still had them and nothing said why."""
+    volumes.docker(ONENAS.replace("start() {\n", """start() {
+  { [ -n "$DEAD" ] && grep -q "$DEAD" "$ST/drives.compose.yml"; } || [ -z "$TAKEN" ] || {
+    rm -f "$HOME/onenas"; jq -r '.services.worker.volumes[]?.source' "$ST/drives.compose.yml" > "$HOME/worker"
+    echo "$TAKEN" >&2; echo "$TAKEN" > "$HOME/stopped"; exit 1; }
+""", 1))
+    before = (volumes.st / "drives.compose.yml").read_text()
+    volumes.leave("restart-request", str(int(time.time())))
+    volumes.turn(TAKEN="Error response from daemon: Bind for 0.0.0.0:8484 failed: port is already allocated", DEAD=dead and f'"{dead}"', SAYS=REFUSED)
+    assert _runs(volumes) is None and (volumes.at / "worker").read_text().split() == [v for v in (T7, FILMS) if v != dead], volumes.log()
+    assert json.loads((volumes.st / "drives.compose.yml").read_text()) == json.loads(before) and _drives_page(nas) == (False, None)
+    volumes.turn(LATE="0")                                              # the port is free again
+    assert _runs(volumes) == ["v1", T7, FILMS] and _drives_page(nas) == (False, None)
+
+
 def test_the_updater_says_its_there_all_through_an_update(box):
     """It said so once in each turn of its loop, and an update is one turn: the pages took it for gone after two minutes."""
     def said():

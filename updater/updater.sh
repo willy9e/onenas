@@ -26,19 +26,24 @@ since() { tail -c "+$(($2 + 1))" "$1"; }
 # the one that was running: OneNAS would stay down, with no page left to say why. So the volumes that Docker names are
 # left out, and it's tried again. With "last", when there's no other way left, that's all of them if it names none and
 # OneNAS is down. They count as unplugged then: they stay on the list, and the scanner keeps their files in the index.
+# If that doesn't help either, it wasn't about them (another app has the port), and what did start gets them back.
 # Settings → Drives & folders shows what Docker said, and its button asks for them again.
 down() { [ "$(cd "$APP" && docker compose ps -q --status running web worker intake 2>/dev/null | grep -c .)" -lt 3 ]; }
 start_up() {
   last=$1; into=$2; shift 2
-  vols=$(cat "$ST/drives.compose.yml" 2>/dev/null); why=""
+  vols=$(cat "$ST/drives.compose.yml" 2>/dev/null); why=""; listed=""
   while true; do
     size=$(long "$into")
     (cd "$APP" && "$@") >> "$into" 2>&1 && break
     said=$(since "$into" "$size" | tail -c 8000)
     gone=$(jq -c --arg said "$said" '[.services[]?.volumes[]?.source] | unique | map(select(. as $path | $said
         | test("(^|[^A-Za-z0-9/._@-])" + ($path | gsub("[.]"; "[.]")) + "([^A-Za-z0-9/ ._@-]|$)")))' "$ST/drives.compose.yml" 2>/dev/null)
-    if [ "$gone" = "[]" ] && [ -n "$last" ] && down; then gone=$(jq -c '[.services[]?.volumes[]?.source] | unique' "$ST/drives.compose.yml"); fi
+    if [ "$gone" = "[]" ] && [ -n "$last" ] && down; then
+      gone=$(jq -c '[.services[]?.volumes[]?.source] | unique' "$ST/drives.compose.yml")
+      [ "$gone" = "[]" ] || listed=$(cat "$ST/drives.compose.yml")
+    fi
     case "$gone" in ''|'[]')                                         # it's about something else, so they stay as they were
+      [ -z "$listed" ] || { printf '%s\n' "$listed" > "$ST/drives.compose.yml"; (cd "$APP" && "$@") >> "$into" 2>&1; }
       [ -z "$why" ] || printf '%s\n' "$vols" > "$ST/drives.compose.yml"
       return 1 ;;
     esac
