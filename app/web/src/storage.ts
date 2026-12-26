@@ -196,7 +196,7 @@ async function applyDrives(want: (DriveChoice & { other?: boolean })[]) {
   const stuck = want.find(d => S.stor?.volumes.some(v => v.path === d.path && v.indexed !== "no" && v.indexed !== "added"));
   if (stuck) throw new Error(`${stuck.path} can't be indexed as a folder of its own any more. Untick it, then press the button again.`);
   const risky = want.filter(d => S.stor?.volumes.some(v => v.path === d.path && v.system));
-  if (risky.length && !confirm(`${risky.map(d => d.path).join(", ")} ${risky.length === 1 ? "looks like a system volume" : "look like system volumes"}. Indexing system files can't help you find anything, and changing them from OneNAS can stop the NAS from starting. Index anyway?`)) return;
+  if (risky.length && !confirm(`${risky.map(d => d.path).join(", ")} ${risky.length === 1 ? "looks like a system volume" : "look like system volumes"}. Indexing system files can't help you find anything, and moving or deleting them from OneNAS can stop the NAS from starting. Index anyway?`)) return;
   const ask = forgets(want);
   if (ask && !confirm(ask)) return;
   // The whole list is sent, and what was asked goes by the one this page shows. A volume that was added somewhere else meanwhile, with the

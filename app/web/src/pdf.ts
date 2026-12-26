@@ -131,7 +131,7 @@ function markPage(i: number) {
   $("#pmD", bg).onclick = () => text(new Date().toLocaleDateString());
   $("#pmS", bg).onclick = async () => { const g = await signature(); if (g) stamp(g.url, g.ratio, .28, "Signature"); };
   $("#pmB", bg).onclick = () => { tool = tool ? "" : "black"; $("#pmB", bg).classList.toggle("primary", !!tool); $("#pmH", bg).textContent = tool ? "Drag over what should go. When you save, this page becomes a picture, so what's underneath is really gone (and its text can't be searched)." : "Drag what you add to move it, or its corner to resize it. Tap × to take it off."; paint(); };
-  $("#pmR", bg).onclick = () => { if (p.marks.length && !confirm("Turn the page? What you added to it comes off.")) return; p.marks = []; p.turn = (p.turn + 90) % 360; paint(); };
+  $("#pmR", bg).onclick = () => { if (p.marks.length && !confirm("Turn the page? What you added to it is removed.")) return; p.marks = []; p.turn = (p.turn + 90) % 360; paint(); };
   const before = JSON.stringify([p.turn, p.marks]);
   $("#pmOk", bg).onclick = () => { bg.remove(); if (JSON.stringify([p.turn, p.marks]) !== before) changed = true; redraw(); };
   paint();
@@ -210,7 +210,7 @@ export const actions = {
   pdSel: () => { const ids = [...S.sel]; go("pdf", {}, ids.join(",")); },
   pdAdd: () => guard(async () => { const id = await pickFile(); if (id && await addFile(id)) { changed = true; redraw(); } }),
   pdAll: () => { sel = sel.size === pages.length ? new Set() : new Set(pages.map(p => p.key)); redraw(); },
-  pdTurn: () => { const l = picked(); if (l.some(p => p.marks.length) && !confirm("Turn these pages? What you added to them comes off.")) return; l.forEach(p => { p.turn = (p.turn + 90) % 360; p.marks = []; }); changed = true; redraw(); },
+  pdTurn: () => { const l = picked(); if (l.some(p => p.marks.length) && !confirm("Turn these pages? What you added to them is removed.")) return; l.forEach(p => { p.turn = (p.turn + 90) % 360; p.marks = []; }); changed = true; redraw(); },
   pdDrop: () => { pages = pages.filter(p => !sel.has(p.key)); sel.clear(); changed = true; redraw(); },
   pdMove: el => { const i = Number(el.dataset.i), j = i + Number(el.dataset.d); [pages[i], pages[j]] = [pages[j], pages[i]]; changed = true; redraw(); },
   pdMark: el => markPage(Number(el.dataset.i)),

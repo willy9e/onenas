@@ -37,3 +37,15 @@ def test_approving_many_asks_first_as_its_option_says():
     # the browser's own question, taken before applyUi puts its own in the way
     assert ui.index("const native = window.confirm.bind(window);") < ui.index("export const askAnyway") < ui.index("window.confirm = ")
     assert 'pref("ui.confirm") === "never" || native(msg)' in ui
+
+
+def test_what_signs_others_out_or_loses_something_is_asked_first():
+    """As OneNAS comes it asks only before something is deleted or emptied, and which questions those are goes by their words
+    (prefs.ts, applyUi). These had none of them: the other accounts were signed out, their browsers forgot their offline files,
+    a system volume was taken in and what had been drawn on a page was gone, without anybody seeing the question."""
+    src = {f: (APP / "web/src" / f).read_text() for f in ("prefs.ts", "security.ts", "storage.ts", "pdf.ts")}
+    words = re.compile(re.search(r'how === "deletes" && !/([^/]+)/i\.test', src["prefs.ts"])[1], re.I)
+    for name, begins in (("security.ts", "Sign out every other browser and phone?"), ("storage.ts", "look like system volumes"),
+                         ("pdf.ts", "Turn the page?"), ("pdf.ts", "Turn these pages?")):
+        said = src[name][src[name].index(begins):]
+        assert words.search(said[:re.search(r'["`]\)', said).start()]), begins

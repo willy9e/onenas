@@ -447,7 +447,7 @@ export const actions = {
     await api("/api/security/2fa/disable", { method: "POST", body: { password: pw } }); toast("Two-step sign-in is off"); secReload(); actReload();
   }),
   sesEnd: el => guard(async () => { await api(`/api/security/sessions/${el.dataset.id}/end`, { method: "POST" }); toast("Signed out"); secReload(); actReload(); }),
-  sesOthers: () => guard(async () => { if (!confirm(`Sign out every other browser and phone?${S.sec?.sessions.some(x => x.who) ? " That signs out the other accounts too." : ""} They'll need the password again.`)) return;
+  sesOthers: () => guard(async () => { if (!confirm(`Sign out every other browser and phone?${S.sec?.sessions.some(x => x.who) ? " That signs out the other accounts too." : ""} They'll need the password again, and the browsers forget their offline files.`)) return;
     const r = await api<{ ended: number }>("/api/security/sessions/others/end", { method: "POST" }); toast(`Signed out ${r.ended}`); secReload(); actReload(); }),
   actMore: () => guard(() => actReload(true)),
   actFails: () => guard(async () => { S.act.kind = "signin_failed"; await actReload(); }),
