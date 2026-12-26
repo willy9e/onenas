@@ -869,6 +869,37 @@ def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch, s
     assert _places()[1] == [] and [_at(f"C/Box/{f}.jpg") for f in ("a", "Deep/b", "c")] == ids and {i: _about(i) for i in ids} == known
 
 
+@pytest.mark.parametrize("act", ["a file moved", "a folder moved", "a folder put back"])
+def test_its_pulled_out_right_before_it_all_goes_there_in_one_step(nas, monkeypatch, act):
+    """Once the drive is gone its folder is one of the NAS's own disk: nothing is copied any more, and what goes there is in it at once."""
+    from onenas import organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    back = act == "a folder put back"
+    at = f"{DISK}/Box/x.jpg" if back else "C/Box/x.jpg"
+    i = _known(at)
+    known = _about(i)
+    _known(f"{DISK}/other.jpg")
+    os.makedirs(_full(f"{DISK}/To"))
+    from onenas import db
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": DISK}]))
+    if back:
+        _trash(nas, folders=[f"{DISK}/Box"])
+    url, body = {"a file moved": ("fs/move", {"item_ids": [i], "to": f"{DISK}/To"}), "a folder moved": ("fs/move", {"folders": ["C/Box"], "to": f"{DISK}/To"}),
+                 "a folder put back": ("trash/restore", {"paths": [f"_to_delete/{DISK}/Box"]})}[act]
+    go, away = organize._go, []
+    with monkeypatch.context() as m:
+        m.setattr(organize, "_go", lambda *a: (away.append(_pull_out()), m.setattr(organize, "_rename", os.rename), go(*a)))
+        r = nas.post(f"/api/{url}", json=body)
+    assert "The drive it goes to isn't connected right now" in r.text, r.text
+    assert _back(away.pop()) == []
+    _settle(monkeypatch)
+    if back:
+        assert nas.post(f"/api/{url}", json=body).json()["errors"] == []
+    _scan()
+    assert _places()[0][f"what {at} holds".encode()] == [at] and _at(at) == i and _about(i) == known
+
+
 def _restored():
     """The NAS has just got a backup's database, as backup.sh leaves it: OneNAS waits until somebody says that the files are here too."""
     from onenas import changes, db

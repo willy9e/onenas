@@ -421,10 +421,13 @@ def _transfer(src: str, dst: str, tmp: str, sure: Callable[[], Exception | None]
     files. The original goes only after that. If it can't go, the copy goes instead. So when this raises, the original is
     still there, whole, and nothing of ours is at `dst`: a move that fails leaves everything as it was, and not one copy
     more with every try. (But for a network drive that stops answering, and may have done it all the same: _left.) `sure` is
-    asked once the copy is there, and may say why the original has to stay."""
+    asked once it's there, and may say why it can't be."""
     folder = os.path.isdir(src) and not os.path.islink(src)
     try:
         _rename(src, dst)
+        if why := sure and sure():
+            _rename(dst, src)
+            raise why
         # On the disk before the database is told, which writes down at once what it's told. Some disks take half a minute:
         # after a power cut in between, the file would be where it was, and OneNAS would look for it at its new place
         for d in {os.path.dirname(src), os.path.dirname(dst)}:
