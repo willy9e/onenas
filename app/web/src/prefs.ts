@@ -44,6 +44,10 @@ const cur = <K extends PrefKey>(k: K): PrefValues[K] => (S.prefTarget ? (S.prefT
 
 // ---------------------------------------------------------------- everywhere: density, text, dates, motion…
 let confirmWrapped = false;
+const native = window.confirm.bind(window);          // as the browser has it, before applyUi puts its own in the way
+/** A question with an option of its own ("Approving many at once: Ask first"). The one below asks only before something is deleted
+    as it comes, and would answer it yes without showing it. This one is shown unless OneNAS is to ask nothing at all. */
+export const askAnyway = (msg: string) => pref("ui.confirm") === "never" || native(msg);
 export function applyUi() {
   const d = document.documentElement;
   d.dataset.density = pref("ui.density"); d.dataset.text = pref("ui.text");
@@ -52,7 +56,6 @@ export function applyUi() {
   setUiFormat({ date: pref("ui.date"), clock: pref("ui.clock"), currency: pref("ui.currency"), toast: pref("ui.toast"), week: pref("ui.week") });
   if (!confirmWrapped) {
     confirmWrapped = true;
-    const native = window.confirm.bind(window);
     // "Ask before" setting: always, only before deleting, or never. Which questions those are goes by their words: one that says
     // what OneNAS would delete or forget needs one of these in it, or it's answered yes without anybody seeing it.
     window.confirm = (msg?: string) => {
