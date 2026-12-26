@@ -125,14 +125,25 @@ def _plain(entries: list[Entry]) -> list[Entry]:
     """An archive that somebody made themselves, of what they had unpacked, can have more before the paths of the export: the
     folder it was in ("My export/Takeout/Drive/…"), the number a Mac gave it ("Takeout 2/…"), the "./" that tar writes.
     That's left off, since where a file goes is found by its path in the export (as for a folder: _takeouts, _folder).
-    Not with two Takeouts in it: they can be two people's, with photos of one name."""
+    With two Takeouts in it they can be two people's, with photos of one name: those stay apart. But the parts of one export
+    that were unpacked side by side (_export) are made one again, as the record of a photo's date can be in another part than
+    the photo. Not two that both have a file of the same path: only Google's own lists are in an export more than once."""
+    tops: dict[str, dict[str, set[str]]] = {}       # each export's parts, by where they begin, and what's in them
     for e in entries:
         e.path = re.sub(r"^(\./)+", "", e.path)
-    tops = {m[0] for e in entries if not LITTER.search(e.path) and (m := PACKED.match(e.path))}
-    if len(tops) == 1 and (top := tops.pop()) != "Takeout":
-        for e in entries:
-            if e.path.startswith(f"{top}/"):
-                e.path = f"Takeout{e.path[len(top):]}"
+        if not LITTER.search(e.path) and (m := PACKED.match(e.path)):
+            its = tops.setdefault(_export(m[0]) or m[0], {}).setdefault(m[0], set())
+            if not e.path.lower().endswith((".json", ".html")):
+                its.add(e.path[len(m[0]):])
+    names: dict[str, str] = {}
+    for parts in tops.values():
+        one = sum(map(len, parts.values())) == len(set().union(*parts.values()))
+        names |= {top: min(parts) if one else top for top in parts}
+    if len(set(names.values())) == 1:
+        names = dict.fromkeys(names, "Takeout")
+    for e in entries:
+        if top := next((t for t in names if e.path.startswith(f"{t}/")), None):
+            e.path = names[top] + e.path[len(top):]
     return _unnamed(entries)
 
 

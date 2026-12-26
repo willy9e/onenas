@@ -365,6 +365,22 @@ def test_two_peoples_exports_in_one_archive_stay_apart_under_their_names(imp):
     assert (st["imported"], st["duplicates"]) == (0, 1), st
 
 
+@pytest.mark.parametrize("one, two", [("takeout-20261201T000000Z-001/Takeout", "takeout-20261201T000000Z-002/Takeout"), ("Takeout", "Takeout 2"), ("My export/Takeout", "My export/Takeout 3")])
+def test_the_parts_of_one_export_in_one_archive_are_one(imp, one, two):
+    """Somebody had unpacked them side by side and packed that: the photo never got its date, which was in the other part, and Drive
+    went to "Imports/Google Drive (Takeout 2)"."""
+    st = _run(imp, [_pack("all of it.zip", {f"{one}/Google Photos/Photos from 2019/IMG_1.jpg": _jpeg(), f"{one}/Drive/a.txt": "a", f"{one}/archive_browser.html": "x", f"{one}/Google Photos/Trip/metadata.json": "{}",
+                                            f"{two}/Google Photos/Photos from 2019/IMG_1.jpg.json": _record(), f"{two}/Drive/b.txt": "b", f"{two}/archive_browser.html": "x", f"{two}/Google Photos/Trip/metadata.json": "{}"})])
+    assert _tree("Imports", "Photos") == ["Imports/Google Drive/a.txt", "Imports/Google Drive/b.txt", f"{G}/2019/07/IMG_1.jpg"] and _left() == [], (st, _tree("Imports", "Photos"))
+    # two people's by those names have files of one path, and stay apart: each photo by its own record
+    _rm("Imports", "Photos")
+    spring = datetime(2018, 3, 5, 12)
+    st = _run(imp, [_pack("two people.zip", {f"{top}/{k}": v for top, those in {
+        one: {f"{YEAR[8:]}/IMG_1.jpg": _jpeg((1, 2, 3)), f"{YEAR[8:]}/IMG_1.jpg.json": _record(), "Drive/a.txt": "dad's"},
+        two: {f"{YEAR[8:]}/IMG_1.jpg": _jpeg((3, 2, 1)), f"{YEAR[8:]}/IMG_1.jpg.json": _record(spring), "Drive/a.txt": "mom's"}}.items() for k, v in those.items()})])
+    assert _tree("Photos") == [f"{G}/2018/03/IMG_1.jpg", f"{G}/2019/07/IMG_1.jpg"] and len(_tree("Imports")) == 2, (st, _tree("Imports", "Photos"))
+
+
 def test_a_folder_google_photos_in_drive_stays_as_it_was_organized(imp):
     """Its pictures went to Photos by their months, and the papers beside them stayed."""
     files = {"Google Photos/Trip/a.jpg": _jpeg((4, 5, 6), AT), "Google Photos/Trip/a.jpg.json": _record(), "Google Photos/Trip/notes.txt": "what they show",
