@@ -1,8 +1,11 @@
 """The last faults of importing a Google or Apple export (importer.py): links, whose export it is, the parts of one
 imported one after another, and what an import leaves behind. Each test failed before its fix."""
+import contextlib
+import inspect
 import io
 import json
 import os
+import posixpath
 import shutil
 import subprocess
 import tarfile
@@ -153,6 +156,117 @@ def test_a_link_to_an_export_is_that_export(imp):
     assert not [p for p in _tree("Imports") if p.endswith("c.txt")] and any("a locked folder" in x for x in st["errors"]), (st, _tree("Imports"))
 
 
+@pytest.mark.parametrize("shut", ["Y2/All/Takeout", "Y2/All/takeout-20260101T000000Z-001"])
+def test_a_locked_export_in_the_folder_that_was_picked_is_passed_over(imp, shut):
+    """An export further down is imported by itself, before the folder it's in is gone through. So a locked one was too: the files
+    beside its folders, and the archives in there."""
+    inner = shut if shut.endswith("Takeout") else f"{shut}/Takeout"
+    _put("Y2/All/note.txt", "mine")
+    _put(f"{inner}/Drive/a.txt", "locked away")
+    _put(f"{inner}/loose.txt", "locked away too")
+    os.rename(os.path.join(NAS, _pack(TWO, {"Takeout/Drive/b.txt": "and packed"})), os.path.join(NAS, inner, TWO))
+    _lock(shut)
+    st = _run(imp, ["Y2/All"])
+    assert _tree("Imports") == ["Imports/All/note.txt"] and st["sources"] == ["Y2/All"], (st, _tree("Imports"))
+    assert [x for x in st["errors"] if x.startswith(shut[3:]) and "a locked folder" in x], st
+    # in the folder an import fills there's nobody to tell it afterwards
+    _put("Imports/Takeout/Drive/c.txt", "c")
+    _lock("Imports/Takeout")
+    assert "Imports/Takeout is in a locked folder" in _refused(imp, "Imports") and "Imports/Google Drive/c.txt" not in _tree("Imports")
+
+
+def test_a_folder_thats_left_out_of_onenas_stays_out_of_imports_too(imp, monkeypatch):
+    """Nobody finds what's in there, and with the folder around it, it was copied to where everybody does."""
+    from onenas import config
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["Y2/All/Old laptop", "Y2/All/Takeout", "Y2/All/Papers/Secret"])
+    src = "Y2/All"
+    for rel in ("note.txt", "Old laptop/Letters/a.txt", "Papers/b.txt", "Papers/Secret/c.txt", "Papers/Secret of the sea/d.txt"):
+        _put(f"{src}/{rel}", rel)
+    _link("../Papers/Secret/c.txt", f"{src}/Links/c.txt")
+    _put(f"{src}/Takeout/Drive/e.txt", "an export, which can well be left out so that nothing is in OneNAS twice")
+    st = _run(imp, [src])
+    assert _tree("Imports") == ["Imports/All/Papers/Secret of the sea/d.txt", "Imports/All/Papers/b.txt", "Imports/All/note.txt", "Imports/Google Drive/e.txt"], (st, _tree("Imports"))
+    told = dict(x.split(": ", 1) for x in st["errors"])
+    assert set(told) == {"All/Old laptop", "All/Papers/Secret", "All/Links/c.txt"} and all("left out of OneNAS" in told[x] for x in ("All/Old laptop", "All/Papers/Secret")), st
+    # chosen itself, or something in it, it's what is wanted
+    st = _run(imp, [f"{src}/Old laptop/Letters", f"{src}/Papers/Secret"])
+    assert st["imported"] == 2 and not st["errors"] and {"Imports/Letters/a.txt", "Imports/Secret/c.txt"} <= set(_tree("Imports")), (st, _tree("Imports"))
+
+
+def test_a_folder_thats_turned_into_a_link_meanwhile_isnt_followed_either(imp, tmp_path):
+    from onenas import importer
+    (tmp_path / "a.txt").write_text("the key to everything")
+    src = os.path.join(NAS, _unpack("Takeout", {"Drive/Deep/a.txt": "mine", "Drive/b.txt": "mine too"}))
+    shut: set[str] = set()
+    entries, close = importer._open(src, shut)
+    shutil.rmtree(f"{src}/Drive/Deep")
+    os.symlink(tmp_path, f"{src}/Drive/Deep")
+    by = {os.path.basename(e.path): e for e in entries}
+    with pytest.raises(OSError, match="a link to a file outside"):
+        by["a.txt"].open()
+    by["b.txt"].open().close()
+    shut.add("Y2/Takeout/Drive")                    # nor is what's locked by then
+    with pytest.raises(OSError, match="a locked folder"):
+        by["b.txt"].open()
+    close()
+
+
+def test_an_export_that_waits_for_its_turn_is_looked_at_again(imp, tmp_path, monkeypatch):
+    """The parts of a big one take hours, and they were only looked at when they were picked."""
+    from onenas import importer
+    with zipfile.ZipFile(tmp_path / "x.zip", "w") as z:
+        z.writestr("Takeout/Drive/secret.txt", "not the NAS's")
+    (tmp_path / "Takeout/Drive").mkdir(parents=True)
+    (tmp_path / "Takeout/Drive/secret as well.txt").write_text("nor is this")
+    one, two = _pack(ONE, {"Takeout/Drive/a.txt": "a"}), _pack("takeout-20261202T000000Z-001.zip", {"Takeout/Drive/b.txt": "b"})
+    three, four = _unpack("Mine/Takeout", {"Drive/c.txt": "c"}), _unpack("Vault/Takeout", {"Drive/d.txt": "d"})
+    real = importer._open
+
+    def turn(full, *a):
+        if full.endswith(ONE):
+            os.unlink(os.path.join(NAS, two))
+            os.symlink(tmp_path / "x.zip", os.path.join(NAS, two))
+            shutil.rmtree(os.path.join(NAS, "Y2/Mine"))
+            os.symlink(tmp_path, os.path.join(NAS, "Y2/Mine"))
+            _lock("Y2/Vault")
+        return real(full, *a)
+    monkeypatch.setattr(importer, "_open", turn)
+    st = _run(imp, [one, two, three, four])
+    assert _tree("Imports") == ["Imports/Google Drive/a.txt"] and (st["state"], st["imported"], st["failed"]) == ("failed", 1, 3), (st, _tree("Imports"))
+    told = dict(x.split(": can't be read: ") for x in st["errors"])
+    assert "a link now" in told[two] and "a link now" in told[three] and "a locked folder" in told[four], told
+
+
+def test_a_link_to_what_isnt_for_everybody_isnt_an_export(imp, monkeypatch):
+    """By a link in Y2 that somebody made all of the NAS was imported, or what's in a private folder or a recycle bin."""
+    from onenas import config
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["Y2/Left out"])
+    monkeypatch.setattr(config, "HOMES_FOLDER", "Y2/Users")
+    for rel in ("Y2/Users/Sam/Drive/a.txt", "Y2/#recycle/Drive/a.txt", "Y2/Left out/Drive/a.txt"):
+        _put(rel, "not for everybody")
+    _link(NAS, "Y2/all")
+    assert "leads to all of the NAS" in _refused(imp, "Y2/all")
+    for n, to in enumerate(("Y2/Users/Sam", "Y2/#recycle", "Y2/Left out/Drive")):
+        _link(os.path.join(NAS, to), f"Y2/link {n}")
+        assert f"leads to {to}, and what's in there isn't for everybody" in _refused(imp, f"Y2/link {n}")
+    assert _tree("Imports") == []
+    # by its own name the owner may, who sees all of them anyway
+    assert _run(imp, ["Y2/Left out"])["imported"] == 1 and _tree("Imports") == ["Imports/Left out/Drive/a.txt"]
+
+
+def test_a_link_to_what_an_import_passes_over_isnt_followed(imp):
+    """Into the NAS's recycle bin, say. And one to an archive of the same folder made a copy of that in Imports, though it's imported by itself."""
+    _put("Y2/All/x.txt", "mine")
+    _put("Y2/All/#recycle/deleted.txt", "thrown away")
+    os.rename(os.path.join(NAS, _pack(ONE, {"Takeout/Drive/a.txt": "a"})), os.path.join(NAS, "Y2/All", ONE))
+    for name, to in (("latest.zip", ONE), (TWO, ONE), ("b.txt", "#recycle/deleted.txt"), ("y.txt", "x.txt")):
+        _link(to, f"Y2/All/{name}")
+    st = _run(imp, ["Y2/All"])
+    assert _tree("Imports") == ["Imports/All/x.txt", "Imports/Google Drive/a.txt"] and st["duplicates"] == 1, (st, _tree("Imports"))
+    assert sorted(x.split(": ")[0] for x in st["errors"]) == sorted(f"All/{n}" for n in ("latest.zip", TWO, "b.txt")), st
+    assert all("a link to a file that isn't one of this export's" in x for x in st["errors"]), st
+
+
 def _tar(name, *members):
     """An archive with these in it: (path, body), or (path, where it leads, kind) for a link."""
     with tarfile.open(os.path.join(NAS, "Y2", name), "w:gz") as t:
@@ -227,6 +341,17 @@ def test_whose_export_it_is(kind, paths):
     assert importer.kind_of(paths) == kind
 
 
+@pytest.mark.parametrize("apples", ["iCloud Photos Part 1 of 1/Photos", "Photos"])
+def test_only_apples_own_folder_loses_its_name(imp, apples):
+    """Somebody had packed their own folders into one .zip with Apple's: "2023.pdf" and "2023 (2).pdf" lay side by side, and nobody could tell which was which."""
+    own = {"Taxes/2023.txt": "taxes", "House/2023.txt": "house", "House/plans/roof.txt": "roof", "read me.txt": "me"}
+    st = _run(imp, [_pack("all of it.zip", {**own, f"{apples}/IMG_1.jpg": _jpeg(), f"{apples}/Photo Details.csv": 'imgName,originalCreationDate\nIMG_1.jpg,"Thursday July 4,2019 12:00 PM GMT"\n',
+                                            f"{apples}/more/a.txt": "a"})])
+    its = apples.split("/", 1)[1] + "/" if "/" in apples else ""
+    assert _tree("Imports", "Photos") == sorted([*(f"Imports/iCloud/{n}" for n in own), f"Imports/iCloud/{its}Photo Details.csv", f"Imports/iCloud/{its}more/a.txt",
+                                                 "Photos/Imported/iCloud/2019/07/IMG_1.jpg"]), (st, _tree("Imports", "Photos"))
+
+
 def test_a_takeout_under_another_name_is_a_takeout(imp):
     """Its Drive files went to "Imports/Google Moms export/Drive". """
     inside = {"Google Photos/Photos from 2019/IMG_1.jpg": _jpeg(), "Google Photos/Photos from 2019/IMG_1.jpg.json": _record(), "Drive/Taxes/2023.txt": "taxes", "Keep/a.txt": "note"}
@@ -257,6 +382,43 @@ def test_two_peoples_exports_in_one_archive_stay_apart_under_their_names(imp):
     _read()
     st = _run(imp, [_pack("takeout-20270101T000000Z-001.zip", {"Takeout/Drive/again.txt": "old"})])
     assert (st["imported"], st["duplicates"]) == (0, 1), st
+
+
+@pytest.mark.parametrize("one, two", [("Dad/Takeout", "Mom/Takeout"), ("takeout-20261201T000000Z-001/Takeout", "takeout-20261201T000000Z-002/Takeout")])
+def test_what_an_older_onenas_filed_under_those_names_isnt_brought_again(imp, one, two):
+    """Its "Imports/Google Dad/Takeout/Drive" looks like an export that's unpacked there, which doesn't count: a second copy of everything came."""
+    files = {f"{one}/Drive/Taxes/2023.txt": "taxes", f"{one}/Keep/a.txt": "note", f"{two}/Drive/b.txt": "b"}
+    for k, v in files.items():
+        _put(f"Imports/Google {k}", v)
+    _read()
+    st = _run(imp, [_pack("all of it.zip", files)])
+    assert (st["imported"], st["duplicates"]) == (0, 3) and len(_tree("Imports")) == 3, (st, _tree("Imports"))
+    # one that isn't there any more, or was changed, is; and so is one in an export that really is unpacked in there
+    os.unlink(os.path.join(NAS, f"Imports/Google {one}/Keep/a.txt"))
+    _put(f"Imports/Google {two}/Drive/b.txt", "B")
+    os.rename(os.path.join(NAS, f"Imports/Google {one}/Drive"), os.path.join(NAS, f"Imports/Google {one}/Drive of old"))
+    _read()
+    st = _run(imp, ["Y2/all of it.zip"])
+    assert (st["imported"], st["duplicates"]) == (3, 0), (st, _tree("Imports"))
+
+
+@pytest.mark.parametrize("one, two", [("takeout-20261201T000000Z-001/Takeout", "takeout-20261201T000000Z-002/Takeout"), ("Takeout", "Takeout 2"), ("My export/Takeout", "My export/Takeout 3")])
+def test_the_parts_of_one_export_in_one_archive_are_one(imp, one, two):
+    """Somebody had unpacked them side by side and packed that: the photo never got its date, which was in the other part, and Drive
+    went to "Imports/Google Drive (Takeout 2)"."""
+    st = _run(imp, [_pack("all of it.zip", {f"{one}/Google Photos/Photos from 2019/IMG_1.jpg": _jpeg(), f"{one}/Drive/a.txt": "a", f"{one}/archive_browser.html": "x", f"{one}/Google Photos/Trip/metadata.json": "{}",
+                                            f"{two}/Google Photos/Photos from 2019/IMG_1.jpg.json": _record(), f"{two}/Drive/b.txt": "b", f"{two}/archive_browser.html": "x", f"{two}/Google Photos/Trip/metadata.json": "{}"})])
+    assert _tree("Imports", "Photos") == ["Imports/Google Drive/a.txt", "Imports/Google Drive/b.txt", f"{G}/2019/07/IMG_1.jpg"] and _left() == [], (st, _tree("Imports", "Photos"))
+    # two people's by those names have files of one path, and stay apart: each photo by its own record
+    _rm("Imports", "Photos")
+    spring = datetime(2018, 3, 5, 12)
+    st = _run(imp, [_pack("two people.zip", {f"{top}/{k}": v for top, those in {
+        one: {f"{YEAR[8:]}/IMG_1.jpg": _jpeg((1, 2, 3)), f"{YEAR[8:]}/IMG_1.jpg.json": _record(), "Drive/a.txt": "dad's"},
+        two: {f"{YEAR[8:]}/IMG_1.jpg": _jpeg((3, 2, 1)), f"{YEAR[8:]}/IMG_1.jpg.json": _record(spring), "Drive/a.txt": "mom's"}}.items() for k, v in those.items()})])
+    assert _tree("Photos") == [f"{G}/2018/03/IMG_1.jpg", f"{G}/2019/07/IMG_1.jpg"] and len(_tree("Imports")) == 2, (st, _tree("Imports", "Photos"))
+    if "Z-001" not in one:          # (two of those with one moment in their names are one person's in any case)
+        assert _tree("Imports") == {"Takeout": ["Imports/Google Drive (Takeout 2)/a.txt", "Imports/Google Drive/a.txt"],
+                                    "My export/Takeout": ["Imports/Google Drive (My export 3)/a.txt", "Imports/Google Drive (My export)/a.txt"]}[one]
 
 
 def test_a_folder_google_photos_in_drive_stays_as_it_was_organized(imp):
@@ -295,6 +457,15 @@ def test_the_pictures_of_a_note_stay_beside_it(imp):
     # the photos in iCloud Photos go by their months as before
     st = _run(imp, [_pack("iCloud Photos.zip", {"iCloud Photos/Photos/IMG_1.jpg": _jpeg((8, 8, 8), AT), "iCloud Photos/Photos/IMG_1.txt": "edited"})])
     assert "Photos/Imported/iCloud/2019/07/IMG_1.jpg" in _tree("Photos"), (st, _tree("Photos"))
+
+
+@pytest.mark.parametrize("folder, text, note", [
+    ("Photos", "P.txt", False), ("Photos", "Ph.txt", False), ("Photos", "Photos from Rome.txt", False), ("Photos", ".txt", False),
+    ("Boiler 2", "Boiler.txt", True), ("Boiler (3)", "Boiler.txt", True), ("The number of the man who mended the boiler", "The number of the man who mended.txt", True)])
+def test_a_text_that_lies_beside_photos_doesnt_make_them_a_notes(imp, folder, text, note):
+    """The first letters of the folder's name were enough: one little text among the photos, and all of them went to Imports as plain files."""
+    st = _run(imp, [_pack("iCloud-Export 1 von 1.zip", {f"iCloud-Export 1 von 1/{folder}/IMG_1.jpg": _jpeg((8, 8, 8), AT), f"iCloud-Export 1 von 1/{folder}/{text}": "my text"})])
+    assert _tree("Photos") == ([] if note else ["Photos/Imported/iCloud/2019/07/IMG_1.jpg"]), (st, _tree("Photos", "Imports"))
 
 
 # ---------------------------------------------------------------- the parts of an export, one after another
@@ -384,6 +555,83 @@ def test_an_export_that_was_asked_for_anew_puts_them_right_too(imp, together, sc
         assert len(there) == 5, there
 
 
+MADE = (datetime.now().replace(day=1) - timedelta(days=45)).replace(day=15, hour=12, minute=0, second=0, microsecond=0)        # when an export was made
+
+
+def _older():
+    """What's here was brought by an older OneNAS, a day after its export was made: that wrote down nothing about it."""
+    from onenas import db, scanner
+    with db.connect() as c:
+        scanner.scan(c)
+        c.execute("DELETE FROM import_left")
+        c.execute("UPDATE items SET added_at = %s WHERE path ~ '^Photos/'", (MADE + timedelta(days=1),))
+
+
+@pytest.mark.parametrize("together", [True, False], ids=["both parts", "one after the other"])
+@pytest.mark.parametrize("read", [True, False], ids=["read", "not read yet"])
+def test_photos_that_an_older_onenas_brought_are_put_right_by_a_new_export_too(imp, together, read):
+    """That one wrote down nothing about them. They stayed in the month of the download for good, unless the very same download was at hand still."""
+    from onenas import db, scanner
+    pics = {f"{YEAR}/IMG_{n}.jpg": _jpeg((n, n, n)) for n in (1, 2, 3, 4, 5, 6, 9)}
+    pics |= {f"{YEAR}/IMG_7.jpg": _jpeg((7, 7, 7), MADE - timedelta(days=3)), f"{YEAR}/IMG_8.HEIC": b"a photo nothing can read", f"{YEAR}/IMG_8.MOV": b"and its clip"}
+    was, other = f"{G}/{MADE:%Y/%m}", f"{G}/{MADE - timedelta(days=60):%Y/%m}"
+    _run(imp, [_pack("takeout-20260301T110000Z-001.zip", pics, at=MADE)])
+    assert _tree("Photos") == sorted(f"{was}/{posixpath.basename(k)}" for k in pics)
+    if read:
+        _read()
+    _older()
+    # somebody has given one another name, put one in another month, given two another date, and had OneNAS put one there
+    os.rename(os.path.join(NAS, f"{was}/IMG_2.jpg"), os.path.join(NAS, f"{was}/beach.jpg"))
+    os.makedirs(os.path.join(NAS, other))
+    os.rename(os.path.join(NAS, f"{was}/IMG_3.jpg"), os.path.join(NAS, f"{other}/IMG_3.jpg"))
+    os.utime(os.path.join(NAS, f"{was}/IMG_4.jpg"), (datetime(2020, 1, 1).timestamp(),) * 2)
+    os.utime(os.path.join(NAS, f"{was}/IMG_9.jpg"), ((MADE - timedelta(days=9)).timestamp(),) * 2)
+    with db.connect() as c:
+        c.execute("INSERT INTO moves (from_path, to_path) VALUES ('Y2/IMG_5.jpg', %s)", (f"{was}/IMG_5.jpg",))
+        scanner.scan(c)
+    if read:
+        _read()
+    kept = {p: _date(p) for p in (f"{was}/beach.jpg", f"{other}/IMG_3.jpg", f"{was}/IMG_4.jpg", f"{was}/IMG_5.jpg", f"{was}/IMG_7.jpg", f"{was}/IMG_9.jpg")}
+    records = {f"{k}.json": _record() for k in pics if not k.endswith(".MOV")}
+    parts = [_pack("takeout-20260520T100000Z-001.zip", pics, at=datetime.now()), _pack("takeout-20260520T100000Z-002.zip", records, at=datetime.now())]
+    for some in ([parts] if together else [[p] for p in parts]):
+        st = _run(imp, some)
+        assert st["state"] == "done" and not st["errors"], st
+    there = _tree("Photos")
+    right = [f"{G}/2019/07/{n}" for n in ("IMG_1.jpg", "IMG_6.jpg", "IMG_8.HEIC", "IMG_8.MOV")]
+    assert set(right) <= set(there) and {p: _date(p) for p in kept if p in there} == kept and st["dated"] >= 4, (st, there)
+    assert not [p for p in there if p.startswith(was) and p not in kept], f"left behind, or here twice: {there}"
+    if read:            # the list knows the others by what's in them
+        assert there == sorted([*right, *kept]), there
+    # undone in History, they stay where somebody wants them
+    batch, = {m["batch"] for m in imp.get("/api/moves").json() if m["batch"]}
+    assert imp.post(f"/api/moves/batch/{batch}/undo").status_code == 200
+    _read()
+    back = _tree("Photos")
+    assert f"{was}/IMG_1.jpg" in back
+    st = _run(imp, parts)
+    assert (st["imported"], st["dated"]) == (0, 0) and _tree("Photos") == back, (st, _tree("Photos"))
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["read", "not read yet"])
+@pytest.mark.parametrize("older, days", [(False, 70), (False, -70), (True, 70), (True, 1)], ids=["later", "earlier", "an older OneNAS's, later", "an older OneNAS's, earlier that month"])
+def test_a_photo_thats_in_two_peoples_exports_doesnt_go_to_and_fro(imp, read, older, days):
+    """Each has a record of it, with a date of its own. It has gone by the first one's, and was never without."""
+    from onenas import db, scanner
+    dads, there = MADE - timedelta(days=100), f"{G}/{MADE - timedelta(days=100):%Y/%m}/IMG_1.jpg"
+    both = [_pack(f"takeout-2026120{n}T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": _jpeg(), f"{YEAR}/IMG_1.jpg.json": _record(when)}, at=MADE)
+            for n, when in enumerate((dads, dads + timedelta(days=days) if days != 1 else dads - timedelta(hours=3)))]
+    for n, src in enumerate((*both, *both)):
+        st = _run(imp, [src])
+        assert _tree("Photos") == [there] and _date(there) == dads.timestamp() and (st["imported"], st["dated"]) == (1 - bool(n), 1 - bool(n)), (n, st, _tree("Photos"))
+        with db.connect() as c:
+            scanner.scan(c)
+        if read:
+            _read()
+        if older:
+            _older()
+
+
 def test_what_belongs_to_the_next_export_of_that_name_isnt_taken_for_this_ones(imp):
     """A Mac unpacks everybody's export into a folder called Takeout. The next one in there can be somebody else's, with photos of the same names."""
     year, other = "Google Photos/Photos from 2019", datetime(2015, 2, 3, 12)
@@ -398,6 +646,73 @@ def test_what_belongs_to_the_next_export_of_that_name_isnt_taken_for_this_ones(i
     _rm("Y2/Takeout")
     st = _run(imp, [_unpack("Takeout", {f"{year}/IMG_1.jpg.json": _record(), f"{year}/IMG_4.jpg": _jpeg((4, 4, 4))})])
     assert _tree("Photos") == sorted([f"{G}/2019/07/IMG_1.jpg", f"{G}/2015/02/IMG_1.jpg", f"{G}/2015/02/IMG_4.jpg", f"{G}/2019/07/IMG_2.jpg"]), (st, _tree("Photos"))
+
+
+@pytest.mark.parametrize("first", ["the photo", "its clip"])
+def test_the_two_halves_of_a_live_photo_in_two_parts(imp, first):
+    """They have one record, the photo's. The clip that came with it went by it, and then it counted as used: the photo, in the
+    other part, stayed in the month of the download, apart from its clip."""
+    photo = _pack(ONE, {f"{YEAR}/IMG_7.HEIC": b"a photo nothing can read"})
+    clip = _pack(TWO, {f"{YEAR}/IMG_7.MOV": b"its clip", f"{YEAR}/IMG_7.HEIC.json": _record()})
+    for part in (photo, clip) if first == "the photo" else (clip, photo):
+        st = _run(imp, [part])
+    assert _tree("Photos") == [f"{G}/2019/07/IMG_7.HEIC", f"{G}/2019/07/IMG_7.MOV"], (st, _tree("Photos"))
+    # the record was with the photo, and the clip comes by itself: with the photo's part once more it's put right
+    _rm("Photos")
+    photo, clip = _pack("takeout-20261202T000000Z-001.zip", {f"{YEAR}/IMG_8.HEIC": b"another one", f"{YEAR}/IMG_8.HEIC.json": _record()}), \
+        _pack("takeout-20261202T000000Z-002.zip", {f"{YEAR}/IMG_8.MOV": b"the other one's clip"})
+    for part in (photo, clip, photo):
+        st = _run(imp, [part])
+    assert _tree("Photos") == [f"{G}/2019/07/IMG_8.HEIC", f"{G}/2019/07/IMG_8.MOV"] and st["dated"] == 1, (st, _tree("Photos"))
+
+
+def test_a_photo_thats_in_an_album_too_is_put_right_by_that_ones_record(imp):
+    """Google gives a photo once more for each album it's in. The next part's came as a second copy, in the right month, and the first
+    stayed in the month of the download."""
+    trip = "Takeout/Google Photos/Trip"
+    _run(imp, [_pack(ONE, {f"{YEAR}/IMG_1.jpg": _jpeg(), f"{trip}/IMG_2.jpg": _jpeg((2, 2, 2)), f"{YEAR}/IMG_2.jpg": _jpeg((2, 2, 2))})])
+    assert _tree("Photos") == [f"{G}/{NOW}/IMG_{n}.jpg" for n in (1, 2)]
+    st = _run(imp, [_pack(TWO, {f"{trip}/IMG_1.jpg": _jpeg(), f"{trip}/IMG_1.jpg.json": _record(), f"{trip}/IMG_2.jpg.json": _record()})])
+    assert _tree("Photos") == [f"{G}/2019/07/IMG_{n}.jpg" for n in (1, 2)] and (st["imported"], st["dated"]) == (0, 2), (st, _tree("Photos"))
+    # nothing is written down about where they were: the next one of that name can get that place
+    assert not [r for r in _left() if r["dest"]], _left()
+
+
+def test_one_that_couldnt_go_yet_is_tried_again(imp):
+    """The list still had something by the name it would get, and then it was never tried again."""
+    was = _put(f"{G}/2019/07/IMG_1.jpg", _jpeg((7, 7, 7)))
+    _read()
+    _run(imp, [_pack(ONE, {f"{YEAR}/IMG_1.jpg": _jpeg()})])
+    os.unlink(was)
+    two = _pack(TWO, {f"{YEAR}/IMG_1.jpg.json": _record()})
+    _run(imp, [two])
+    assert _tree("Photos") == [f"{G}/{NOW}/IMG_1.jpg"], _tree("Photos")
+    _read()
+    st = _run(imp, [two])
+    assert _tree("Photos") == [f"{G}/2019/07/IMG_1.jpg"] and st["dated"] == 1, (st, _tree("Photos"))
+
+
+def test_a_name_that_isnt_text(imp):
+    """From an old computer. A photo's ended the whole import, "surrogates not allowed", and a record's did since they're kept."""
+    names = {f"{YEAR}/Caf\xe9 1.jpg": _jpeg(), f"{YEAR}/Caf\xe9 1.jpg.json": _record().encode(), f"{YEAR}/Caf\xe9 2.jpg.json": _record().encode(),
+             "Takeout/Drive/caf\xe9/men\xfa.txt": b"soup"}
+    with tarfile.open(os.path.join(NAS, "Y2", ONE.replace(".zip", ".tgz")), "w:gz", encoding="latin-1", format=tarfile.GNU_FORMAT) as t:
+        for path, body in names.items():
+            i = tarfile.TarInfo(path)
+            i.size, i.mtime = len(body), int(AT.timestamp())
+            t.addfile(i, io.BytesIO(body))
+    st = _run(imp, ["Y2/" + ONE.replace(".zip", ".tgz")])
+    assert (st["state"], st["imported"], st["failed"]) == ("done", 2, 0), st
+    assert _tree("Imports", "Photos") == ["Imports/Google Drive/café/menú.txt", f"{G}/2019/07/Café 1.jpg"], _tree("Imports", "Photos")
+    assert [r["path"] for r in _left()] == [f"{YEAR}/Café 2.jpg"]
+    _read()                                                         # and the list takes them
+    # in a folder, where the disk takes such a name
+    drive = os.path.join(NAS, _unpack("Takeout", {"Drive/a.txt": "a"}), "Drive")
+    with contextlib.suppress(OSError):
+        with open(os.fsencode(drive) + b"/na\xefve.txt", "w") as f:
+            f.write("b")
+        st = _run(imp, ["Y2/Takeout"])
+        assert st["imported"] == 2 and "Imports/Google Drive/naïve.txt" in _tree("Imports"), (st, _tree("Imports"))
 
 
 def test_apples_list_in_a_later_part_puts_them_right(imp):
@@ -435,6 +750,18 @@ def test_a_folder_that_gets_locked_is_forgotten_there_too(imp):
     assert _left() == []
     st = _run(imp, [_pack(TWO, {f"{YEAR}/IMG_1.jpg.json": _record()})])
     assert _tree("Photos") == [f"{G}/{NOW}/IMG_1.jpg"] and st["dated"] == 0, "nothing in a locked folder is moved"
+    # and when it was locked in the middle of that import: what came after was written down again. Nor does one go into a locked folder
+    for shut, name in (("Photos/Imported", "IMG_7"), (f"{G}/2019", "IMG_8")):
+        _lock()
+        _run(imp, [_pack("takeout-20261203T000000Z-001.zip", {f"{YEAR}/{name}.jpg": _jpeg((7, 7, 7)) + name.encode()})])
+        _lock(shut)
+        st = _run(imp, [_pack("takeout-20261203T000000Z-002.zip", {f"{YEAR}/{name}.jpg.json": _record()})])
+        assert f"{G}/{NOW}/{name}.jpg" in _tree("Photos") and st["dated"] == 0, (st, _tree("Photos"))
+    # also when it's the export itself that's locked
+    _run(imp, [_unpack("Theirs/Takeout", {"Google Photos/Photos from 2019/IMG_6.jpg.json": _record()})])
+    assert [r["export"] for r in _left() if r["export"].startswith("Y2/")] == ["Y2/Theirs/Takeout"]
+    assert imp.post("/api/locked", json={"path": "Y2/Theirs/Takeout", "password": TEST_PASSWORD}).status_code == 200
+    assert not [r for r in _left() if r["export"].startswith("Y2/")], _left()
 
 
 # ---------------------------------------------------------------- when a video was taken
@@ -509,6 +836,29 @@ def test_what_was_being_unpacked_when_onenas_restarted_goes_without_another_impo
     assert not any(map(os.path.exists, left)) and os.path.exists(mine)
     assert importer._lock.acquire(timeout=5)
     importer._lock.release()
+
+
+def test_a_full_disk_doesnt_keep_onenas_from_starting(imp, monkeypatch):
+    """An import can have filled it, and then nothing can be written down about it either. What it was unpacking goes all the
+    same: that may be what makes room again."""
+    from onenas import api, db, importer
+    left = _put(f"{G}/2018/03/.onenas-import", b"x" * 5000)
+    with db.connect() as c:
+        db.set_state(c, "import_status", json.dumps(importer._begun(["Y2/x.zip"])))
+
+    def full(*a):
+        raise OSError("could not extend file: No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(db, "set_state", full)
+        importer.at_start()
+        end = time.time() + 20
+        while os.path.exists(left) and time.time() < end:
+            time.sleep(0.05)
+    assert not os.path.exists(left) and "importer.at_start()" in inspect.getsource(api.lifespan)
+    assert importer._lock.acquire(timeout=5)
+    importer._lock.release()
+    # and the page says so as soon as there's room
+    assert imp.get("/api/import").json()["status"]["state"] == "failed"
 
 
 def test_an_import_doesnt_wait_for_that(imp, monkeypatch):

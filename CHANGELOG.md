@@ -4,6 +4,8 @@ All notable changes. Versions follow [semver](https://semver.org): MAJOR for bre
 to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
+New menus, and about 600 repairs after a read through the whole of OneNAS, the web app and the server behind it.
+What matters most comes first, then the rest by page. The Updates page doesn't show all of it.
 
 ### Added
 - **An Accounts page.** Settings → Accounts has your own details (name, sign-in name, email, password, two-step
@@ -25,19 +27,229 @@ to setup or data, MINOR for new features, PATCH for fixes.
   any more, whoever is signed in, and they aren't listed. Over the network they're where they were.
 - An upload link needs "Add files" for the folder it leads to, and stops when its maker can't add files there any more.
 - People & sharing in Settings is now two pages, Accounts and Sharing. Old links still work.
-- **Tidier menus.** Home, Ask, Coming up and Review come first, then Files (Browse, Scan, Clean up, History), Media
-  (Photos, Music, Movies & books) and your add-ons together under Add-ons. System is at the bottom. Trash and the
-  NAS's recycle bin are now tabs in Clean up, and What changed is one in History. Search has left the side menu, as
-  the search box is on every page. Library is now called Movies & books.
-- **Settings has ten sections under four headings.** Appearance, Menu and Pages are together in Personalize. What was
-  in Rules and General is now in Filing, Drives & folders, Photos & media and AI. The AI and Remote access add-ons
-  open from Settings, under AI and Connections. Old links still work.
-- What you hid, moved or put in your own order stays that way. For the whole new layout, use Settings → Personalize →
-  Menu → Back to the usual menu.
+- **Tidier menus.** Home, Ask, Coming up and Review come first, then Files (Browse, Scan, Clean up, History),
+  Media (Photos, Music, Movies & books) and your add-ons together under Add-ons. System is at the bottom. Trash
+  and the NAS's recycle bin are now tabs in Clean up, and What changed is one in History. Search has left the
+  side menu, as the search box is on every page. Library is now called Movies & books.
+- **Settings has ten sections under four headings.** Appearance, Menu and Pages are together in Personalize.
+  What was in Rules and General is now in Filing, Drives & folders, Photos & media and AI. The AI and Remote
+  access add-ons open from Settings, under AI and Connections. Old links still work.
+- What you hid, moved or put in your own order stays that way. For the whole new layout, use Settings →
+  Personalize → Menu → Back to the usual menu.
+- Home's greeting stands in the middle of the bar at the top. Home's options are at the foot of the page, under
+  Customize Home.
+- **Connect the drives you've added before you update.** With one that was pulled out, Docker may refuse to
+  start OneNAS again. From this version on it starts without that drive, and Drives & folders says so. Once it's
+  back, press "Index the ticked volumes" there.
+- **Some links stop with the update**: links to the folder with everybody's private folders (Users), and shares
+  of it, when an account other than the owner's made them. Settings → Sharing also says which other
+  links nobody can use, and why. Turn those off and make new ones.
+- **Phones, upload links, scans, rules, automations and Ask can't use the Trash any more, or a folder that an
+  app or the NAS keeps for itself.** What landed there could be deleted, or never showed up. The same goes for a
+  locked folder, except for an automation that moves files without asking. What is set to a folder it can't use
+  puts nothing there now, and needs another.
+- **Drives & folders asks before OneNAS forgets a volume's files.** Taking one off, renaming its folder or
+  giving the folder to another drive drops their tags and albums. An unplugged drive stays on the list as "not
+  connected". So does one that has another disk in its place, until you say there that it's the new one. And if
+  a main folder of 20 files or more comes up empty, OneNAS forgets nothing, goes on hold and asks on Home.
+- **Your files off-site waits for your word before an old disk's copy goes.** When more than a few copied files
+  are missing or older after a new disk, a restored backup or a move to another NAS, nothing is cleared out
+  there until you press "The old files may go" in Settings → Backups. It looks once in the first night after the
+  update, too. Only you see what you put back from there, until you share it. The NAS's own folders (Docker's
+  storage, recycle bins, snapshots) aren't copied any more.
+- **Import a Google or Apple export again if you still have it.** Of many parts only the first 50 were taken,
+  and your own .json files and Google's chats, tasks and places were left out. What's here already is skipped.
+- **Signing out leaves less behind in the browser**: no last Ask conversation, recent searches or saved
+  signature, and Back doesn't show the last pages. One that was signed out from elsewhere, or whose sign-in ran
+  out, forgets its offline files the next time it reaches OneNAS.
+- Everybody has their own places in audiobooks and long recordings, and starts with those kept until now. An
+  automation set to "Ask me first" always waits in Review. What's left of an upload that was cut short goes to
+  the Trash after two days, as "Unfinished upload".
+- After the update OneNAS looks once more, in the background, at files that changed since it first saw them: the
+  words and faces in them, their expiry dates and, if you have that on, whether they're sensitive.
 
-### Fixed
-- On a phone, More lists every page that isn't one of your tabs. Scan was missing, and so was Review for anyone who
-  had taken it off the tab bar. Saved searches only show once you have one.
+### Fixed: your files stay safe
+- **Duplicates, Similar photos and Clean up check the copy that stays before any other goes to the Trash.** It
+  has to be on the disk, as OneNAS last saw it, and not one the bit-rot check found damaged. Of copies and
+  look-alikes one always stays, whatever you tick. A file that can be reached in two ways can't be cleared as
+  its own copy any more. And Similar photos keeps the photo you pick. It had kept the one OneNAS chose, and
+  yours went to the Trash.
+- **What you put back from the Trash comes back as it was**, with its tags, albums, people, reminders and
+  earlier versions, unless it went there before the update. Whole folders do too. Everything stays there for its
+  full number of days, on USB sticks as well.
+- **A scan no longer forgets the tags, albums and people of files** in a folder that can't be read for a while,
+  or of files that you rename, move or add while it runs. And what's moved, uploaded or sent to an unplugged
+  drive isn't put into the empty folder in its place. You're told, and email, cloud drives and filing wait for
+  the drive.
+- **Putting back an earlier version, and saving in the document editor, keep the file as it was a moment
+  before**, or replace nothing. A PDF that changed meanwhile isn't saved over, and one of more than 3,000 pages
+  isn't cut short.
+- Two files of one name that arrive at the same moment are both kept.
+- **A restore that's cut short leaves OneNAS as it was, or with the backup in place, and says which.** Folders
+  that changed names or places on a new NAS keep the right tags. A settings file loaded with Replace says first
+  what it removes, and leaves alone what it doesn't speak of.
+
+### Fixed: what other accounts can see and do
+- **Links, shares, phones and rules follow a folder that's renamed or moved.** They had stayed with its old
+  name, for whatever folder got that next.
+- **Folder lists, saved searches and rules leave out what's in somebody's private folder, or a locked one, for
+  other accounts.** What's in a locked folder isn't named in History, What changed, Activity or Analytics
+  either, until you've opened it in that browser.
+- **Sensitive pictures are blurred in more places**: on the Map, in People, albums, Similar photos, Coming up,
+  Review and Movies & books. For accounts that hide them they're also gone from Duplicates, Clean up and Ask,
+  and from the links of an account you've set to hide them.
+- **Settings refuses another folder for the private ones while somebody has files there.** The files had become
+  open to other accounts. Rename or move the folder in Browse instead.
+- **"Sign out everywhere else" works on the web.** It had failed and signed nobody out. It signs the other
+  accounts out too and says so first, and the list shows which browsers are theirs.
+
+### Fixed: every day
+- On a phone, More lists every page that isn't one of your tabs. Scan was missing, and so was Review for anyone
+  who had taken it off the tab bar. Saved searches only show once you have one.
+- **"Approve all" in Review asks first, and moves the files it counted.** What comes in meanwhile waits. A place
+  you typed counts for every button.
+- **Save works again in Family & pets**, and an amount typed with a comma is read right: 12,50 had become 1250.
+- **Ask understands "move all 2024 bills to Taxes" and "How much did I spend on HVAC last month?"** Undoing a
+  change you asked for takes back only that one.
+- **Audiobooks aren't suggested for the Music folder any more.** If you approved that, the book left Audiobooks.
+  Put it back from History.
+- **What comes in belongs to whoever the folder belongs to**, so you can change it from your computer. What a
+  phone sends again because the answer got lost is stored once, and a Live Photo keeps its own clip.
+
+### Fixed: everything else, by page
+- **On every page:** An answer that comes late no longer covers the page you've gone on to, or takes you away
+  from it. Back works with something typed in a search box, and an open box closes with its page. When the NAS
+  doesn't answer, the page says that.
+- **Menu and Settings:** Everybody finds their own menu and display options behind the gear. Viewers and editors
+  can open the add-on pages their menu shows, with only the buttons that work for them. Tabs that only led back
+  to Home are gone. Options changed in two tabs or on two devices are both kept, and one that can't be saved
+  goes back to what holds. After a look at somebody else's options, what you change is your own again. A
+  Settings page with one wrong field saves nothing, where it saved half. An address can be typed without
+  http://, and one that can't be right is refused in words. A folder called "Smith, John" stays one folder.
+- **Signing in:** A link into OneNAS opens its page once you've signed in. Codes typed with the digits of
+  another language work, and so does a recovery code on a phone. Escape no longer closes the box with your
+  recovery codes or a new phone's key, which are shown only once. An account can't be called Owner, as it could
+  never sign in. If you have one, give it another name. When OneNAS asks for your password again, the letters
+  are hidden.
+- **Accounts and private folders:** Two accounts no longer get the same private folder, as "Ann" and "Ann." did,
+  and People & sharing says if you have two like that. A private folder gets another name only together with its
+  account, and that no longer signs the person out. A lock you set for an account isn't undone when you change
+  another one. Some ways around a private or a locked folder are closed. More counts, the spellings Search
+  offers, the names of people in photos and what add-ons made of a file go by what the account may see. The list
+  of imported emails is only the owner's. What others had shared of a folder ends when it goes into somebody's
+  private folder. What you've shared with somebody stays shared when another account that shared it too is
+  deleted.
+- **Locked folders** stay locked when their volume gets another name. One that's locked during a scan leaves
+  search at once. OneNAS suggests no move into one any more, and the AI isn't told its name. Undo takes nothing
+  out of one. When a folder can't be deleted, renamed or moved because of a locked one inside, the owner is told
+  which one it is. Messages about off-site copies don't name the files in one. One inside another keeps its lock
+  when you stop locking the one around it. The page now says that locking a folder, or leaving one out, drops
+  the tags, albums and reminders of its files for good.
+- **Sensitive pictures:** A Live Photo's clip is covered along with its photo. A picture you've just marked is
+  covered at once where it's open. The player's bar and Resumes blur such pictures too, and add-ons leave them
+  out for accounts that hide them.
+- **Browse:** What you upload shows in its folder at once. When one file doesn't get through, the page says
+  which, and the rest go on. A big upload no longer slows OneNAS down for the others, and one whose phone or
+  computer has gone is given up after two minutes. New folder, Upload and Move work at the top of the NAS. A
+  move that the disk refuses leaves no empty folders behind. Names that end with a space work, and so does
+  changing only the capitals in one. A name that's too long, or a full disk, is said in words. A folder with
+  more than the 3,000 files it lists says so, and so does one that isn't on the NAS. A move out of a drive that
+  OneNAS may only read leaves no copies behind. Here and in Search, videos play under the mouse only if Photos'
+  options say so.
+- **Phones, email and the inbox:** A file from a phone gets its ending when its name has none, and arrives under
+  an odd or a very long name. Add a phone makes no key when the folder can't be used. Email works with a letter
+  like ö in its folder, and in its password where the mail server takes one. An email that can't be read is left
+  alone after three tries, and Status says which. A file that can't be moved or opened no longer holds up the
+  rest of the inbox. A phone's key stops working when its account may no longer add to that folder.
+- **Scan and PDFs:** "Restore original" puts a scan's original where the scan is now, and sends no other file to
+  the Trash. When a searchable copy can't be saved, the scan goes back to its folder, or you're told where it
+  is. A book or a form of more than 3,000 pages can be read to its end. When an earlier version can't be put
+  back, the page says why, and nothing half written stays behind.
+- **Duplicates, Similar photos and Clean up:** Duplicates says for how many days copies stay in the Trash, and
+  its buttons call it that. Clean up leaves out the folders you said never count in Duplicates, and groups
+  similar photos as strictly as you chose there. If one file can't go, the others still do, and you're told why.
+  The numbers go down as you decide, and the pages go on by themselves after the last set. "The largest" is gone
+  from the options, as it always kept the oldest. In Similar photos, other accounts get groups and a count of
+  their own. Clearing copies of large videos takes longer, as both are read from start to end.
+- **Trash and History:** Emptying the Trash, or putting things back, goes on past one that can't be. The Trash
+  lists the newest 5,000 things, and says how many more there are. History goes back further with Show older,
+  and a big rename is one row with all of its files. Files you moved by asking are listed as moved there, not as
+  renamed. Over the NAS's own file sharing, nobody gets further into the Trash than into the folder a file came
+  from. Undo of an older move no longer takes the next file of that name back, as with a scanner that calls
+  every scan scan.pdf.
+- **Review and rules:** Pressing Approve twice no longer marks a move as failed, and a file that's in its place
+  already isn't renamed to "name (2)". "Make a rule" offers the folder you picked. A suggested name with a dot,
+  like "Dr. Smith referral", isn't cut short. A new rule, a new automation and the AI no longer make a folder
+  that Windows can't open. What still waits is counted down as you decide.
+- **Automations:** Changing one no longer makes it go over files that were there already. Only "Run on files
+  already here" does, and that takes the oldest ones too. One that can't move a file leaves its suggestion in
+  Review and says why.
+- **Search:** Search by meaning no longer stops at the 40 nearest files, also in one folder of a big library.
+  "Smart only" lists the 200 closest, and says so when its results are matches by words. A tag or sender with a
+  comma works as a filter, a `%` or `_` is looked for as it stands, and a size can be 0,5. A search within one
+  person's photos says whose they are, and the numbers beside its filters count only those.
+- **Alerts:** A watched search also tells you about files that match only a little later, once a face, tag or
+  category is known. One for somebody's photos tells you of those only. An alert that couldn't be sent, as the
+  internet was away, is sent later. "Send a test" says which place didn't get it. The weekly email comes only if
+  you've ticked it. Any Save under Connections had turned it on. The option called "The NAS is almost full" says
+  now what else it turns off: the alerts about a failing drive, damaged files and many files changing at once.
+- **Ask:** A change you ask for stays in the folder you chose, and in the conversation with its Undo. Ask
+  understands "in May", "last quarter", "from 2019 to 2021" and a folder's name in quotes, and gives no total
+  for a time it doesn't understand, where it said $0. Of more than 2,000 files, asking again does the next ones.
+  It says in words why the AI doesn't answer, how many files couldn't be changed or put back, and when an answer
+  broke off.
+- **AI:** When something else answers at the AI's address, files wait instead of failing one by one, and the AI
+  page says so. Search and Ask work by words when the AI's computer lacks the model for meaning.
+- **Photos, Map and People:** Live Photos on the NAS are marked and play in albums, People and Similar photos
+  too, and are one tile in Photos and one pin on the Map. The Map's "Photos & videos" shows the NAS's own as
+  well, also without Immich, and pins that are close together are grouped. Videos from Android phones and some
+  cameras show the hour they were filmed. Those read before keep the old one until they're read again. Photos
+  goes on loading to the last one. When photos can't be loaded, you can try again.
+- **Albums and saved searches:** A smart album keeps a size limit, and one that can't be opened says why and can
+  be deleted. An album's cover is always one of its own pictures. Merging two people keeps the searches and
+  albums made for them.
+- **Music and Movies & books:** A song started after an audiobook plays from its start at normal speed, and the
+  book keeps its place. Another list of songs starts with Shuffle off. "Carry on" goes on where you stopped on
+  another device. Recently added leaves out voice memos if you keep them out. Pressing "Read" twice opens one
+  reader, and a long PDF or comic isn't marked as read before its last page. When themoviedb.org refuses your
+  key, the page says so.
+- **Drives & folders:** When a choice of drives can't be applied, OneNAS goes back to the one before and says
+  why. More than 16 volumes, or one that can't be mounted, are refused with the reason. A disk that's already
+  inside the main folder isn't offered a second time, and a volume with the main folder in it is indexed. Your
+  own folders called `_to_delete` or `_originals` are listed now. The recycle bins of OpenMediaVault, TrueNAS
+  and Unraid no longer turn up in search.
+- **Status, Tasks, Apps and Analytics:** Tasks says how much is left and why something waits. A page that's only
+  left open no longer holds up the work, which also goes on by itself after the database was away. A damaged
+  file that you've put right leaves Status by itself, and the bit-rot check goes on while a drive is unplugged.
+  A restart asked for in Apps isn't lost, or done days later, and two drives can run their self-tests at once.
+  "Show them" in Analytics shows what the card counts. When the disk can't give a file back any more, Status and
+  an alert say so.
+- **Backups and a new NAS:** A backup or a restore that was cut short says so, and can be started again. A
+  backup that's missing something isn't called done, and one that fails isn't tried again every minute. When a
+  backup or a restore fails, you're told why. Two backup files sent at once aren't mixed into one. A backup that
+  this version can't bring up to date says why, with the way back. After a restore, a new file no longer shows
+  another one's old thumbnail. With `PUID` set, backups can be sent off-site and downloaded. A settings file
+  keeps the bells of saved searches, and no longer carries your recent searches or signature. A new installation
+  that starts at night no longer says that its first backup failed.
+- **Your files off-site:** When one folder can't be copied or isn't there, the others are copied all the same,
+  and you're told which one and why. A hold also stops a copy that's on its way, at the next folder at the
+  latest. A backup gets a day to be sent over a slow line, not six hours. The page says when a copy or a
+  put-back was cut short, or the storage doesn't answer. A folder of your own called `_to_delete` is copied too.
+- **Cloud drives:** One that you add or remove while another is copied stays that way. It could disappear again,
+  or come back. Removing one stops its copy, and one that can't be copied says why and no longer stops the
+  others. A first copy that takes more than six hours isn't called failed, and after a restart the page no
+  longer says "Copying" for hours.
+- **Import:** More photos and videos land in the month they were taken, also from an export in another language,
+  and when its parts come one after another. Files in Google Drive and iCloud Drive stay in their folders. A
+  broken part or link costs only itself, and after a restart you can go on. A file that only looks like one
+  that's here, or whose copy here is damaged, is imported. An export puts nothing outside the import's folders,
+  and brings nothing in from outside. When you import an export again, photos that an older OneNAS had put under
+  the month of the download go to their own month.
+- **Add-ons:** The Emergency binder keeps what you wrote into its page or put into its folder. Resumes keeps the
+  resume and letter an application was sent with. The inventory no longer says "no receipt" of one that's only
+  hidden from you. What you're typing stays when the answer to Find comes, and what you pick quickly one after
+  another is all kept. The days left on a vehicle's dates are right in the afternoon too, and new dates start
+  with today where you are.
 
 ## 0.26.0 - 2026-12-25
 

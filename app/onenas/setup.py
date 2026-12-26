@@ -326,6 +326,9 @@ def put_settings(request: Request, body: dict = Body(...)):
         if key == "homes_folder":
             if (there := accounts.spelled(new)) != new:
                 value = there                   # the disk takes USERS for Users, and that's what the folder is called
+            if name := accounts.left_open(there):
+                raise HTTPException(409, f"{name} has files in {config.HOMES_FOLDER}, and the other accounts could open them there. "
+                                         f"Give {config.HOMES_FOLDER} its new name or place in Browse instead: everything in it goes along and stays private.")
         if key in OWNER_KEYS and not accounts.is_owner():
             if secret or new != config.current(key):
                 raise HTTPException(403, "Only the owner can change the email accounts OneNAS uses, and where off-site copies go")

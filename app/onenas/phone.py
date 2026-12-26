@@ -231,7 +231,10 @@ async def send(request: Request, name: str = ""):
             try:
                 if u["role"] != "owner":
                     files._abs(d["folder"])
-                    accounts.need("add", d["folder"] + "/x")
+                    # It may have been more than it is now when the key was made: an editor, or one that sees all folders
+                    if not accounts.sends_into(u, d["folder"]):
+                        raise HTTPException(403, f"Your account can't put files into {d['folder']} any more. Make a new key in OneNAS: "
+                                                 "Settings → Sharing → Send from your phone.")
                 full = files._comes_into(c, d["folder"])
             finally:
                 accounts.CURRENT.reset(tok)

@@ -9,6 +9,6 @@
     "addon_recipes/__init__.py": "7436d16f2c7c6249e2d2f5d9853ca19e7cb5d15b00d2b137fe12421154b33c76",
     "addon_recipes/recipes.py": "d69540643cd21e4c63bf5750a9f8fc79b42ace1e03dbfe24ea574ffe350ba403",
     "addon_recipes/schema.sql": "ed6b33bda72c037dab7b3df78644730c8b28e1b14a73b1150a44cdb3961d87cd",
-    "web.js": "f304adf756a2638ccb2716a8cfd3f69082b96761ef9b8040eb71b9dd99eb3d0d"
+    "web.js": "c152b5b99fdaaafe26f2444974a9a29ed3718a95ea06fbd8853f310745a67efd"
   }
 }

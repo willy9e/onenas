@@ -193,8 +193,9 @@ def _spellfix(c, q):
         # Three separate checks, each able to use its own index. (One "… OR … LIMIT 1" made the
         # planner read the whole table when nothing matched.) The name and details checks count
         # instead of stopping at the first: told it may stop at one, the planner guesses a table
-        # scan finds one fast, and reads the whole table when there's none.
-        return c.execute(f"SELECT EXISTS (SELECT 1 FROM items WHERE tsv @@ websearch_to_tsquery('english', %s){seen}) "
+        # scan finds one fast, and reads the whole table when there's none. Of the words there can be
+        # very many: that check does stop at the first, but is planned as if it had to find them all.
+        return c.execute(f"SELECT EXISTS (WITH m AS MATERIALIZED (SELECT 1 FROM items WHERE tsv @@ websearch_to_tsquery('english', %s){seen}) SELECT 1 FROM m) "
                          f"OR (SELECT count(*) > 0 FROM items WHERE name ILIKE %s{seen}) "
                          f"OR (SELECT count(*) > 0 FROM items WHERE meta_tsv @@ websearch_to_tsquery('english', %s){seen}) AS hit",
                          (qq, *sp, _like_within(qq), *sp, qq, *sp)).fetchone()["hit"]

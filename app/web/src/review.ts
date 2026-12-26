@@ -4,7 +4,7 @@ import { $, $$, $maybe, api, debounce, errText, esc, fmtBytes, fmtDate, fmtDateT
 import { thumbHTML } from "./items";
 import { mayOpen, renderNav, runsIt } from "./router";
 import { ensureFolderList } from "./search";
-import { inTurn, pref } from "./prefs";
+import { askAnyway, inTurn, pref } from "./prefs";
 import { S, onPage, view } from "./state";
 
 export const RV_BY: Record<string, string> = { to: "Where they'd go", from: "Where they are now", category: "Category" };
@@ -125,7 +125,7 @@ export async function rvRulePrompt(id: string, where: { folder: string } | { to:
   if (box) { box.hidden = true; row.append(box); }
 }
 
-const rvConfirm = (msg: string) => !pref("review.confirm") || confirm(msg);
+const rvConfirm = (msg: string) => !pref("review.confirm") || askAnyway(msg);
 let rvStarted = false;
 /** What the page on the screen was drawn from. Its buttons say how many files they take, and take these: not what a
  *  filter changed since then lets in, nor the files that have come in since, until the page is drawn again */

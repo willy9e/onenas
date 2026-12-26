@@ -12,6 +12,7 @@ let R: { id: number; close: () => void; poll: number } | null = null;
 const save = (id: number, position: number, place: string) => fetch(`/api/library/progress/${id}`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position, place }) }).catch(() => {});
 
 function shell(title: string, tools: string, body: string) {
+  closeReader();          // Read pressed twice: both waited for the book, and a second one over the first had no page and dead buttons
   const b = document.createElement("div"); b.id = "rd"; b.className = "rd"; b.setAttribute("role", "dialog"); b.setAttribute("aria-label", title);
   b.innerHTML = `<header><button class="iconbtn" id="rdx" aria-label="Close">${icon("back")}</button><b class="grow ellip">${esc(title)}</b>${tools}</header>${body}
     <footer><button class="iconbtn" id="rdp" aria-label="Back">${icon("prev")}</button><span id="rdw" class="small muted grow"></span><button class="iconbtn" id="rdn" aria-label="Next">${icon("next")}</button></footer>`;

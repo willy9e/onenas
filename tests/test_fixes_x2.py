@@ -1068,6 +1068,8 @@ def test_a_folder_thats_only_called_nearly_the_same_is_everybodys(cl):
     accounts.ensure_homes()
     _scan()
     assert config.HOMES_FOLDER == "Users" and _finds(_signin("Bob")) == ["Users./b.txt", "Users/Bob/mine.txt"]
+    os.remove(_full("Users/Bob/mine.txt"))                   # with something in it, his folder isn't left behind for the others (test_last_look_web.py)
+    _scan()
     assert cl.put("/api/settings", json={"homes_folder": "Users."}).status_code == 200 and config.HOMES_FOLDER == "Users."
 
 

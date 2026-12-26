@@ -176,10 +176,10 @@ export const actions = {
   fsTrashFolder: el => guard(async () => { if (!confirm(`Move the folder ${el.dataset.path} and everything in it to the Trash? You can put it back from the Trash.`)) return;
     const r = await api<FsResult>("/api/fs/trash", { method: "POST", body: { folders: [el.dataset.path] } }); toast(r.errors.length ? r.errors[0] : r.trashed ? "In the Trash" : "It isn't there any more"); render(); }),
   lockFolder: el => guard(async () => {
-    if (!confirm(`Lock ${el.dataset.path}?\n\nOneNAS will forget everything it indexed inside it (it won't be in search, Ask, Home or alerts), turn off its share links, and ask for your password to open it. The files themselves don't change.`)) return;
+    if (!confirm(`Lock ${el.dataset.path}?\n\nOneNAS will forget what it knows of the files inside: they won't be in search, Ask, Home or alerts. The tags, details and reminders you gave them, their places in albums and their earlier versions are gone for good, also if you stop locking the folder later.\n\nIts share links are turned off, and opening it asks for your password. The files themselves don't change.`)) return;
     const n = (await api<{ forgot?: number }>("/api/locked", { method: "POST", body: { path: el.dataset.path } })).forgot;
     toast(n === undefined ? "It was locked already" : `Locked. OneNAS forgot ${n} indexed file${n === 1 ? "" : "s"} inside.`, 4500); render(); }),
-  unlockFolder: el => guard(async () => { const pw = await askPassword(`Stop locking ${el.dataset.path}? OneNAS will index it again.`); if (!pw) return;
+  unlockFolder: el => guard(async () => { const pw = await askPassword(`Stop locking ${el.dataset.path}? OneNAS will index it again, as new files.`); if (!pw) return;
     await api("/api/locked/remove", { method: "POST", body: { path: el.dataset.path, password: pw } }); render(); }),
   lockClose: () => guard(async () => { await api("/api/locked/close", { method: "POST" }); render(); }),
 } satisfies Actions;

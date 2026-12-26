@@ -14,17 +14,17 @@ const S: { inv?: InventoryState; invDraft?: Partial<InventoryItem> | null; ivFil
 export async function viewInventory() {
   const here = onPage("inventory"), d = await api<InventoryState>("/api/inventory");
   if (!here()) return;
-  S.inv = d;
+  S.inv = d; const can = canManage();
   const kept = d.items.filter(i => i.hidden_files).length, byCat: Record<string, InventoryItem[]> = {}; d.items.forEach(i => (byCat[i.category || "Other"] ||= []).push(i));
   view().innerHTML = `${homeTabs("inventory")}<div class="toolbar"><h2 style="margin:0">Inventory</h2><span class="muted small">${d.items.length} item${d.items.length === 1 ? "" : "s"} · ${money(d.total)}</span>
-      <span class="right row"><button class="primary sm" data-act="invNew">${icon("plus")} Add</button>${d.items.length ? `<a class="btn sm" href="/api/inventory/export.csv" download>Spreadsheet</a><a class="btn sm" href="/api/inventory/claim.zip" download>${icon("download")} Claim pack</a>` : ""}</span></div>
-    <p class="muted small">What you'd claim after a theft, fire or flood, with receipts, photos and serial numbers. The claim pack is a spreadsheet plus every linked file. Open a receipt and choose “Add to inventory” to fill one in from it.${d.missing_receipts ? ` <b>${d.missing_receipts} without a receipt or photo.</b>` : ""}${kept ? ` ${kept} with files that are hidden from this account: the claim pack goes without those.` : ""}</p>
+      <span class="right row">${can ? `<button class="primary sm" data-act="invNew">${icon("plus")} Add</button>` : ""}${d.items.length ? `<a class="btn sm" href="/api/inventory/export.csv" download>Spreadsheet</a><a class="btn sm" href="/api/inventory/claim.zip" download>${icon("download")} Claim pack</a>` : ""}</span></div>
+    <p class="muted small">What you'd claim after a theft, fire or flood, with receipts, photos and serial numbers. The claim pack is a spreadsheet plus every linked file.${can ? " Open a receipt and choose “Add to inventory” to fill one in from it." : ""}${d.missing_receipts ? ` <b>${d.missing_receipts} without a receipt or photo.</b>` : ""}${kept ? ` ${kept} with files that are hidden from this account: the claim pack goes without those.` : ""}</p>
     <div id="invform"></div>
     ${d.items.length ? Object.entries(byCat).map(([c, items]) => `<h3>${esc(c)} <span class="muted small">${money(items.reduce((a: number, i) => a + Number(i.price || 0), 0))}</span></h3>
-      <div class="list">${items.map(i => `<div class="it" data-act="invEdit" data-id="${i.id}"><div class="tn">${i.file_rows[0] ? thumbHTML(i.file_rows[0]) : `<span class="tnicon">${icon("box")}</span>`}</div>
+      <div class="list">${items.map(i => `<div class="it" ${can ? `data-act="invEdit" data-id="${i.id}"` : ""}><div class="tn">${i.file_rows[0] ? thumbHTML(i.file_rows[0]) : `<span class="tnicon">${icon("box")}</span>`}</div>
         <div class="grow"><div class="name">${esc(i.name)}</div><div class="path">${[i.brand, i.model, i.serial && "S/N " + i.serial, i.room, i.purchased, i.price != null ? money(i.price) : ""].filter(Boolean).map(esc).join(" · ")}</div>
         <div class="chips" style="margin-top:4px">${i.warranty_until ? `<span class="chip">warranty to ${fmtDate(i.warranty_until + "T00:00:00")}</span>` : ""}${i.file_rows.length ? `<span class="chip">${i.file_rows.length} file${i.file_rows.length === 1 ? "" : "s"}</span>` : i.hidden_files ? "" : `<span class="chip due over">no receipt</span>`}${i.hidden_files ? `<span class="chip">${i.hidden_files} hidden from this account</span>` : ""}</div></div></div>`).join("")}</div>`).join("")
-      : `<div class="empty">Nothing yet. Add your most valuable things first: the car, electronics, appliances, jewelry, tools.</div>`}`;
+      : `<div class="empty">Nothing yet.${can ? " Add your most valuable things first: the car, electronics, appliances, jewelry, tools." : ""}</div>`}`;
   if (S.invDraft) { invForm(S.invDraft); S.invDraft = null; }
 }
 

@@ -353,6 +353,10 @@ rested() {
   [ "$gone" -ge "$wait" ] || [ "$gone" -lt 0 ]       # (the clock was put back: it says nothing of how long it's been)
 }
 
+# A new database has no tables until OneNAS has started for the first time. The backup that was begun before that had nothing in
+# it, and System check said until the next night that it couldn't be read. (If the database doesn't answer, the backup says so.)
+filled() { [ "$(PGCONNECT_TIMEOUT=10 psql -qAtc "SELECT to_regclass('public.items') IS NULL" 2>/dev/null)" != t ]; }
+
 # Says this service is there: the pages take it for gone once the time in this file is three minutes old.
 # The time is worked out first and then written by the shell itself: while `date` wrote it, the file was
 # empty for a moment, and a page that read it just then said the service wasn't running. The file has to be
@@ -389,7 +393,7 @@ while true; do
   if [ -f "$ST/backup-request" ]; then
     rm -f "$ST/backup-request"
     run_backup && failed=0
-  elif [ "$(date +%H | sed 's/^0//')" -ge "$HOUR" ] 2>/dev/null && [ "$(cat "$ST/backup-last-day" 2>/dev/null)" != "$(date +%F)" ] && rested; then
+  elif [ "$(date +%H | sed 's/^0//')" -ge "$HOUR" ] 2>/dev/null && [ "$(cat "$ST/backup-last-day" 2>/dev/null)" != "$(date +%F)" ] && rested && filled; then
     if run_backup; then failed=0; verify_due && verify; else failed=$((failed + 1)); since=$(date +%s); fi
   fi
   if [ -f "$ST/verify-request" ]; then

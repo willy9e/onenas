@@ -7,9 +7,12 @@ import { dlRow } from "@core/deadlines";
 import { $, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
 import { homeCard } from "@core/home";
 import { money, thumbHTML } from "@core/items";
-import { go } from "@core/router";
+import { go, meRole } from "@core/router";
 import { ensureFolderList } from "@core/search";
 import { onPage, S, sameAddress, view } from "@core/state";
+
+/** A property is the owner's to add and change; an editor keeps its units and leases */
+const owner = () => meRole() === "owner";
 
 /** This page's own state */
 const R: { prop?: Property; propId?: number; units?: UnitsState; unitYear?: number; unitSug: Unit[] } = { unitSug: [] };
@@ -18,14 +21,14 @@ export async function viewProperties(params: Params, rest?: string) {
   if (rest) return viewProperty(Number(rest), params);
   const here = onPage("properties"), list = await api<Property[]>("/api/properties");
   if (!here()) return;
-  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Properties</h2><button class="sm primary right" data-act="propNew">Add a property</button></div>
+  view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Properties</h2>${owner() ? `<button class="sm primary right" data-act="propNew">Add a property</button>` : ""}</div>
     <p class="muted small">A rental, your home or a vacation place: its leases, rent, repairs, insurance and taxes in one page, totals by year, and a zip of a year's documents for your accountant. Files stay where they are.</p>
     <div id="propform"></div>
     ${list.length ? `<div class="propgrid">${list.map(p => `<a class="card propcard" href="#/properties/${p.id}"><div class="row">${icon("house")}<b class="grow">${esc(p.name)}</b></div>
         ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ""}
         <div class="propstats"><span><b>${(p.n ?? 0).toLocaleString()}</b> documents</span><span><b>${money(p.year_total)}</b> in ${p.year}</span>${p.next_date ? `<span>next date <b>${fmtDate(p.next_date + "T00:00:00")}</b></span>` : ""}</div></a>`).join("")}</div>`
-      : `<div class="empty">No properties yet. Add one and point it at the folder its documents are in, or a word they all mention, like the street address.</div>`}`;
-  if (params.add) actions.propNew();
+      : `<div class="empty">No properties yet.${owner() ? " Add one and point it at the folder its documents are in, or a word they all mention, like the street address." : ""}</div>`}`;
+  if (params.add && owner()) actions.propNew();
 }
 
 export function propFormHTML(p: Partial<Property> = {}) {
@@ -62,7 +65,7 @@ export async function viewProperty(id: number, params: Params) {
   setTimeout(() => unitsLoad(), 0);
   view().innerHTML = `<div class="toolbar"><a href="#/properties" class="small">‹ Properties</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(p.name)}</h2>${p.address ? `<span class="muted">${esc(p.address)}</span>` : ""}
-      <span class="right row"><button class="sm" data-act="propEdit">Edit</button>
+      <span class="right row">${owner() ? `<button class="sm" data-act="propEdit">Edit</button>` : ""}
       ${cur ? `<a class="btn sm primary" href="/api/properties/${id}/export?year=${cur}" download>Export ${cur} for taxes</a>` : ""}</span></div>
     <div id="propform"></div>
     <p class="muted small">${d.total.toLocaleString()} documents, from ${[...(p.folders || []).map(f => `<code>${esc(f)}</code>`), ...(p.keywords || []).map(k => `"${esc(k)}"`)].join(", ")}. The export is a zip with a folder for each kind and a summary.csv of dates and amounts.</p>
@@ -79,7 +82,7 @@ export async function viewProperty(id: number, params: Params) {
         <div class="list">${b.items.map(r => `<div class="it" data-act="open" data-id="${r.id}"><div class="tn">${thumbHTML(r)}</div><div class="grow"><div class="name">${esc(r.title || r.name)}</div>
           <div class="path">${[r.doc_date && fmtDate(r.doc_date + "T00:00:00"), r.correspondent, r.doc_type, r.amount != null && money(r.amount)].filter(Boolean).map(esc).join(" · ")}</div></div></div>`).join("")}
         ${b.n > b.items.length ? `<div class="muted small">…and ${b.n - b.items.length} more</div>` : ""}</div></details>`).join("")
-      : `<div class="empty">No documents found yet. Check the folders and words in Edit.</div>`}`;
+      : `<div class="empty">No documents found yet.${owner() ? " Check the folders and words in Edit." : ""}</div>`}`;
   R.prop = p;
 }
 

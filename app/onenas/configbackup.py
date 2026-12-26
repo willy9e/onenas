@@ -271,7 +271,7 @@ def _views(f):
 
 def _clean_settings(raw, allow_secret=False):
     """Only known settings with values their checks accept."""
-    from . import setup
+    from . import accounts, setup
     out, skipped = {}, []
     sk = _secret_keys()
     for k, v in (raw or {}).items() if isinstance(raw, dict) else []:
@@ -293,6 +293,9 @@ def _clean_settings(raw, allow_secret=False):
             skipped.append(k)
             continue
         if setup.cant_be(k, new):               # an address with a slip in it, which Settings doesn't take either
+            skipped.append(k)
+            continue
+        if k == "homes_folder" and accounts.left_open(accounts.spelled(new)):       # nor another place for the private folders while there's something in them
             skipped.append(k)
             continue
         out[k] = v

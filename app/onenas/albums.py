@@ -414,9 +414,10 @@ def share_folder(body: dict = Body(...)):
         files.check_shared(c, path)
         valid = {r["id"] for r in c.execute(f"SELECT id FROM users WHERE id = ANY(%s) AND {accounts.live_sql()}", (list(users),))}
         valid.discard(uid if uid is not None else -1)
-        for u in valid:
+        for u in valid:         # what the owner has shared stays the owner's: it would end with the account of whoever shares it once more
             c.execute("""INSERT INTO folder_shares (path, user_id, from_who) VALUES (%s, %s, %s)
-                         ON CONFLICT (path, user_id) DO UPDATE SET from_who = EXCLUDED.from_who""", (path, u, me()))
+                         ON CONFLICT (path, user_id) DO UPDATE SET from_who = EXCLUDED.from_who
+                         WHERE folder_shares.from_who <> 'owner'""", (path, u, me()))
     return {"ok": True, "shared_with": sorted(valid)}
 
 

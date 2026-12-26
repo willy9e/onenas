@@ -99,7 +99,7 @@ def missing(folder):
     gets by typing it ("Old ", with a space at its end), and none of that very name is there now. "" as a rule. picked
     tidies the name then, which is right for what somebody has just typed, but the files would land in its neighbour "Old".
     With a backslash in it, it was typed: on Windows that's a slash, and an automation's folder and Scan's were kept the
-    way they were typed for a long time (up to v0.24.0). An AI may write one that way, too. A line end or a tab in it is a
+    way they were typed for a long time (up to 0.26.0). An AI may write one that way, too. A line end or a tab in it is a
     space for picked: that's no other folder either."""
     def plain(p):
         return p and p.translate(UNSEEN)
@@ -1344,6 +1344,9 @@ def _did_unconvert(conn, m: dict[str, Any]) -> None:
     """The original of a searchable copy is back (intake.restore)."""
     from . import intake, scanner
     rel, iid, st = m["to_path"], m["item_id"], os.stat(_full(m["to_path"]))
+    if iid is None and m["size"] is None:       # OneNAS 0.26 wrote neither down: the row is the one its copy has
+        copy = conn.execute("SELECT item_id FROM conversions WHERE id = %s", (m["ref"],)).fetchone()
+        iid = copy and copy["item_id"]
     if iid is None:
         iid = scanner.index_one(conn, rel)
     else:
@@ -1737,6 +1740,8 @@ def _undoable(conn, m, whole: bool) -> None:
     if not (os.path.isdir if whole else os.path.isfile)(_full(src)):
         raise Gone(f"source no longer exists: {src}")
     if not whole:
+        if not _trashed(src) and _elsewhere(conn, m["item_id"], src):
+            raise Gone("that file has been moved or renamed since, and another one has its name there now")
         return
     if locked.is_locked(conn, dst, storage.offline(conn)):
         raise MoveError("The drive it was on isn't connected right now")
@@ -1747,6 +1752,14 @@ def _undoable(conn, m, whole: bool) -> None:
             files._whole(conn, src)
     except HTTPException as e:
         raise MoveError(e.detail) from None
+
+
+def _elsewhere(conn, item_id: int | None, rel: str) -> bool:
+    """Is this file in another place by now, as far as OneNAS knows, in the Trash maybe? Then what's at `rel` is the next one that got
+    the name: a scanner calls every scan the same."""
+    at = [r["path"] for r in conn.execute(f"""SELECT path FROM items WHERE id = %(id)s UNION ALL
+                                              SELECT path FROM trash_kept WHERE item_id = %(id)s AND starts_with(path, '{QUARANTINE}/')""", {"id": item_id})]
+    return not any(_same_file(p, rel) for p in at) and any(os.path.lexists(_full(p)) for p in at)
 
 
 def _trashed(rel):

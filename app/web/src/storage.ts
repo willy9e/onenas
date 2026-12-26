@@ -90,7 +90,7 @@ export function drivesHTML() {
     <div class="field"><label>Folders OneNAS doesn't index (one per line, from the top of the main folder or a drive, like <code>Backups/Old laptop</code>)</label>
       <textarea data-k="exclude_folders" data-list="lines" id="exclf" rows="4" placeholder="Downloads&#10;Backups/Old laptop">${esc(out.join("\n"))}</textarea>
       ${(S.st?.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to leave it out:</div><div class="chips">${(S.st?.top_folders ?? []).filter(f => !out.includes(f)).map(f => `<button class="chip" data-act="drvExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
-    <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use Scanning, further down.</p>${appFilesHTML()}`;
+    <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. The tags, details and reminders you gave them, their places in albums and their earlier versions are gone for good then, also if you take the folder back in. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use Scanning, further down.</p>${appFilesHTML()}`;
   if (!st || !st.available) return `<p class="small muted">${st && !st.available ? "The list of drives comes from OneNAS's drive health service, which hasn't reported yet (or is turned off with DRIVE_HEALTH=off). If you just installed or updated, give it a minute. If it's still empty, run install.sh on the NAS once to add the service." : "Couldn't load the drives."} ${st ? '<button class="sm" data-act="drvRefresh">Check again</button>' : ""}</p>
     ${st?.main ? `<p class="small">The main folder is <code>${esc(st.main)}</code>.</p>` : ""}${exclField}`;
   const sys = st.volumes.filter(v => v.system), showSys = !!S._drvSys;
@@ -186,7 +186,7 @@ function forgets(want: DriveChoice[]) {
   const one = off.length === 1;
   return [off.length ? `Stop indexing ${listed(off)}?` : renamed.length === 1 ? `Rename ${renamed[0].from} to ${renamed[0].to}?` : renamed.length ? `Rename ${renamed.length} folders?` : "",
     off.length ? `OneNAS forgets the files on ${one ? "it" : "them"} at once: they leave search and Browse, with their tags and what else OneNAS knows about them. Nothing on the ${one ? "drive itself" : "drives themselves"} changes.` : "",
-    ...renamed.map(r => `The files on ${r.from} are read in again as ${r.to}, and their tags and what else OneNAS knew about them under the old name are lost.`),
+    ...renamed.map(r => `The files on ${r.from} are read in again as ${r.to}, and OneNAS forgets their tags and what else it knew about them under the old name.`),
     ...moved.map(m => `Is ${m.to} the drive that was at ${m.path}? Then it goes on as ${m.name}, and its files keep their tags.\n\nIf it's another one, press Cancel and give its folder another name: OneNAS would forget the files it knows as ${m.name}, with their tags.`)].filter(Boolean).join("\n\n");
 }
 
@@ -196,7 +196,7 @@ async function applyDrives(want: (DriveChoice & { other?: boolean })[]) {
   const stuck = want.find(d => S.stor?.volumes.some(v => v.path === d.path && v.indexed !== "no" && v.indexed !== "added"));
   if (stuck) throw new Error(`${stuck.path} can't be indexed as a folder of its own any more. Untick it, then press the button again.`);
   const risky = want.filter(d => S.stor?.volumes.some(v => v.path === d.path && v.system));
-  if (risky.length && !confirm(`${risky.map(d => d.path).join(", ")} ${risky.length === 1 ? "looks like a system volume" : "look like system volumes"}. Indexing system files can't help you find anything, and changing them from OneNAS can stop the NAS from starting. Index anyway?`)) return;
+  if (risky.length && !confirm(`${risky.map(d => d.path).join(", ")} ${risky.length === 1 ? "looks like a system volume" : "look like system volumes"}. Indexing system files can't help you find anything, and moving or deleting them from OneNAS can stop the NAS from starting. Index anyway?`)) return;
   const ask = forgets(want);
   if (ask && !confirm(ask)) return;
   // The whole list is sent, and what was asked goes by the one this page shows. A volume that was added somewhere else meanwhile, with the

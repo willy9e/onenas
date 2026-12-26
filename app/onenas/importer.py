@@ -20,6 +20,7 @@ Runs in the background; its progress is on the Import page.
 """
 import contextlib
 import csv
+import errno
 import io
 import json
 import logging
@@ -97,26 +98,54 @@ PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|
          re.compile(r"^((?:.*?/)??)([^/]*icloud[^/]* )\d+( [^/\d]+ \d+)(?:\.zip|/\2\d+\3)?$", re.I))      # iCloud Photos Part 1 of 3.zip, or its folder (from Windows in another of that name)
 ICLOUD_DRIVE = ("icloud drive", "iclouddrive")      # the folder with somebody's own files in an iCloud export
 RECORD = re.compile(r"^(.+?)(\(\d+\))?\.json$", re.I)
+NUMBERED = re.compile(r" \(\d+\)(?=\.[^.]*$|$)")          # what a name got where it was taken: "IMG_1 (2).jpg" (_spot)
 STILL, CLIP = (".heic", ".heif", ".jpg", ".jpeg", ".avif"), (".mov", ".mp4")      # a Live Photo's two halves (routes/common.py pairs them)
 
 
 class Entry:
     def __init__(self, path: str, size: int, when: float | None, opener: Callable[[], IO[bytes]]):
         self.path, self.size, self.when, self.open = path, size, when, opener
+        self.was = ""               # its path in an archive where the export doesn't begin at the top (_plain)
+
+
+def _text(name: str) -> str:
+    """A path in an export, as text. A name from an old computer can hold bytes that aren't ("café" as Windows used to write
+    it). Neither the database nor a page takes such a name, and a single one ended the whole import. It's read as Windows
+    meant it."""
+    out = []
+    for n in name.split("/"):
+        raw = n.encode("utf-8", "surrogateescape")
+        try:
+            out.append(raw.decode())
+        except UnicodeDecodeError:
+            out.append(raw.decode("cp1252", "replace"))
+    return "/".join(out)
 
 
 def _plain(entries: list[Entry]) -> list[Entry]:
     """An archive that somebody made themselves, of what they had unpacked, can have more before the paths of the export: the
     folder it was in ("My export/Takeout/Drive/…"), the number a Mac gave it ("Takeout 2/…"), the "./" that tar writes.
     That's left off, since where a file goes is found by its path in the export (as for a folder: _takeouts, _folder).
-    Not with two Takeouts in it: they can be two people's, with photos of one name."""
+    With two Takeouts in it they can be two people's, with photos of one name: those stay apart. But the parts of one export
+    that were unpacked side by side (_export) are made one again, as the record of a photo's date can be in another part than
+    the photo. Not two that both have a file of the same path: only Google's own lists are in an export more than once."""
+    tops: dict[str, dict[str, set[str]]] = {}       # each export's parts, by where they begin, and what's in them
     for e in entries:
         e.path = re.sub(r"^(\./)+", "", e.path)
-    tops = {m[0] for e in entries if not LITTER.search(e.path) and (m := PACKED.match(e.path))}
-    if len(tops) == 1 and (top := tops.pop()) != "Takeout":
-        for e in entries:
-            if e.path.startswith(f"{top}/"):
-                e.path = f"Takeout{e.path[len(top):]}"
+        if not LITTER.search(e.path) and (m := PACKED.match(e.path)):
+            its = tops.setdefault(_export(m[0]) or m[0], {}).setdefault(m[0], set())
+            if not e.path.lower().endswith((".json", ".html")):
+                its.add(e.path[len(m[0]):])
+    names: dict[str, str] = {}
+    for parts in tops.values():
+        one = sum(map(len, parts.values())) == len(set().union(*parts.values()))
+        names |= {top: re.sub(r" \d+$", "", min(parts)) if one else top for top in parts}      # the number stays where it tells two apart (_takeout)
+    if len(set(names.values())) == 1:
+        names = dict.fromkeys(names, "Takeout")
+    for e in entries:
+        if top := next((t for t in names if e.path.startswith(f"{t}/")), None):
+            e.was = e.path if "/" in top else ""
+            e.path = names[top] + e.path[len(top):]
     return _unnamed(entries)
 
 
@@ -204,7 +233,8 @@ def _tar(full: str) -> tuple[list[Entry], Callable[[], None]]:
     out = []
     for m in sorted(those, key=lambda m: not m.isfile()):       # the file itself first, and then what else it's called
         to = m if m.isfile() else _led(posixpath.normpath(m.name), links[posixpath.normpath(m.name)], files, links)
-        out.append(Entry(m.name, to.size, when(to), opener(to)) if to else _refused(m.name, when(m), AWAY))
+        name = _text(m.name)
+        out.append(Entry(name, to.size, when(to), opener(to)) if to else _refused(name, when(m), AWAY))
     return _plain(out), t.close
 
 
@@ -221,6 +251,19 @@ def _archives(full: str) -> list[str]:
         return []
 
 
+def _rel(full: str) -> str:
+    """The path on the NAS of something that's in there."""
+    return os.path.relpath(full, config.DATA_ROOT).replace(os.sep, "/")
+
+
+def _apart(rel: str) -> bool:
+    """Is that a place whose files aren't for everybody who may look into Imports? In somebody's private folder, left out of
+    OneNAS, or among what was deleted: a recycle bin has that of private and of locked folders too."""
+    parts = rel.split("/")
+    return (accounts._in(rel, [config.HOMES_FOLDER, *config.EXCLUDE_FOLDERS]) or parts[0] in scanner.ALWAYS_SKIP
+            or any(p in scanner.SYSTEM_DIRS for p in parts))
+
+
 def _dirs(full: str) -> list[str]:
     """The names of the folders in a folder. No links, no hidden ones, and none of the NAS's own (it puts an @eaDir into every
     folder with pictures)."""
@@ -231,7 +274,7 @@ def _dirs(full: str) -> list[str]:
         return []
 
 
-def _takeouts(full: str) -> list[str]:
+def _takeouts(full: str, shut: Collection[str] = ()) -> list[str]:
     """The Takeouts in a folder that was chosen for an import, by their paths in it. Windows unpacks an archive into a folder
     called after it, "takeout-…-001", with Takeout inside it, and some unpack theirs into a folder they made for that. Who
     chose that folder got Drive's files in "Imports/Google takeout-…-001/Takeout/Drive". So each is imported as an
@@ -239,40 +282,44 @@ def _takeouts(full: str) -> list[str]:
     told by their names (_export), and two people's, side by side, don't get each other's dates.
 
     Only one with folders in it, as Google's has one for each of its products: an album can be called Takeout too. And
-    not in somebody's Drive (THEIRS)."""
+    not in somebody's Drive (THEIRS), nor one that's locked or in a folder that is (`shut`)."""
     if re.fullmatch(THEIRS, os.path.basename(full), re.I):
         return []
     here = _dirs(full)
     here += [f"{d}/{n}" for d in here if re.match("takeout-", d, re.I) for n in _dirs(os.path.join(full, d))]
-    return [p for p in here if re.fullmatch(TAKEOUT, posixpath.basename(p), re.I) and _dirs(os.path.join(full, p))]
+    return [p for p in here if re.fullmatch(TAKEOUT, posixpath.basename(p), re.I) and _dirs(os.path.join(full, p))
+            and not locked.is_locked(None, _rel(os.path.join(full, p)), shut)]
 
 
 def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callable[[], None]]:
     """What's in a folder, but for the exports in it that are imported by themselves. `shut`: the folders that are locked."""
     out: list[Entry] = []
-    also: list[Entry] = []              # and the links: after the files they lead to, which have their contents too
+    links: list[tuple[str, os.stat_result]] = []
     real = os.path.realpath(full)
-    others = {*_archives(full), *_takeouts(full)}       # exports of their own, not files of this one
+    own: set[str] = set()               # the files met in here, by where they really are
+    others = {*_archives(full), *_takeouts(full, shut)}       # exports of their own, not files of this one
+    # A folder that the owner left out of OneNAS stays out of Imports too. But not when the export is in one: that's what was chosen
+    left_out = [] if accounts._in(_rel(full), config.EXCLUDE_FOLDERS) else config.EXCLUDE_FOLDERS
     # A Mac unpacks every part of a Takeout beside the last one: Takeout, "Takeout 2", "Takeout 3". The number
     # is left off: where a file goes, and which record is a photo's, is found by its path in the export.
     top = re.sub(r"^(Takeout) \d+$", r"\1", os.path.basename(full), flags=re.I)
 
     def inside(p: str) -> str:
         """The path of a file or a folder in the export."""
-        return os.path.normpath(os.path.join(top, os.path.relpath(p, full)))
-
-    def on_nas(p: str) -> str:
-        return os.path.relpath(p, config.DATA_ROOT).replace(os.sep, "/")
+        return _text(os.path.normpath(os.path.join(top, os.path.relpath(p, full))))
 
     def itself(p: str) -> str:
-        """The file, for a link to one: when that's in this folder too. A link can lead to anything on the disk, outside
-        OneNAS's folders or in a locked one. What it led to was copied into Imports, for everybody to read who may look in
-        there. (Asked when the file is opened as well: until then the link can have been turned to something else.)"""
-        if not os.path.islink(p):
-            return p
+        """Where the contents of one of these are: its own place, or for a link another file of this export's. A link can lead
+        to anything on the disk, outside OneNAS's folders or in a locked one. What it led to was copied into Imports, for
+        everybody to read who may look in there. Asked whenever a file is opened: that can be hours after the folder was gone
+        through, and by then it can have been locked, or the file or a folder on the way to it have become a link."""
         to = os.path.realpath(p)
-        if not to.startswith(real + os.sep) or locked.is_locked(None, on_nas(os.path.join(full, os.path.relpath(to, real))), shut):
+        if not to.startswith(real + os.sep):
             raise OSError("it's a link to a file outside the folder you picked, which an import doesn't follow: that file wasn't imported")
+        if locked.is_locked(None, _rel(os.path.join(full, os.path.relpath(to, real))), shut):
+            raise OSError("it's in a locked folder: that file wasn't imported")
+        if to not in own:               # in a recycle bin, say, or an archive that's imported by itself
+            raise OSError("it's a link to a file that isn't one of this export's: that file wasn't imported")
         return to
 
     def opener(p: str) -> Callable[[], IO[bytes]]:
@@ -293,14 +340,17 @@ def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callabl
         theirs = DRIVE.search(inside(dp))
         # What an import brought isn't part of an export either, whoever picks the folder that has those folders in it
         dirs[:] = [d for d in dirs if d not in scanner.SYSTEM_DIRS and (theirs or not d.startswith("."))
-                   and os.path.relpath(os.path.join(dp, d), full) not in others and f"{on_nas(os.path.join(dp, d))}/" not in INTO]
+                   and os.path.relpath(os.path.join(dp, d), full) not in others and f"{_rel(os.path.join(dp, d))}/" not in INTO]
         for d in list(dirs):
             p = os.path.join(dp, d)
             if os.path.islink(p):       # it can lead out of the export, or round in a circle. Nothing used to say that what's in there isn't here
                 out.append(_refused(inside(p), None, "it's a link to a folder, which an import doesn't follow: what's in that folder wasn't imported"))
-            elif locked.is_locked(None, on_nas(p), shut):
+            elif locked.is_locked(None, _rel(p), shut):
                 dirs.remove(d)
                 out.append(_refused(inside(p), None, "it's a locked folder: what's in there wasn't imported"))
+            elif accounts._in(_rel(p), left_out):
+                dirs.remove(d)
+                out.append(_refused(inside(p), None, "it's a folder that's left out of OneNAS: what's in there wasn't imported"))
         for n in names:
             if dp == full and n in others:
                 continue
@@ -310,14 +360,20 @@ def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callabl
             except OSError as ex:
                 refused(ex)
                 continue
-            try:
-                itself(p)
-                if not stat.S_ISREG(st.st_mode):        # opened, a pipe waits for ever for somebody to write into it
-                    raise OSError("it isn't a file")
-                (also if os.path.islink(p) else out).append(Entry(inside(p), st.st_size, st.st_mtime, opener(p)))
-            except OSError as ex:
-                out.append(_refused(inside(p), None, str(ex)))
-    return _unnamed(out + also), lambda: None
+            if os.path.islink(p):
+                links.append((p, st))
+            elif stat.S_ISREG(st.st_mode):
+                own.add(os.path.join(real, os.path.relpath(p, full)))
+                out.append(Entry(inside(p), st.st_size, st.st_mtime, opener(p)))
+            else:                       # opened, a pipe waits for ever for somebody to write into it
+                out.append(_refused(inside(p), None, "it isn't a file"))
+    for p, st in links:                 # after the files they lead to, which have their contents too
+        try:
+            itself(p)
+            out.append(Entry(inside(p), st.st_size, st.st_mtime, opener(p)))
+        except OSError as ex:
+            out.append(_refused(inside(p), None, str(ex)))
+    return _unnamed(out), lambda: None
 
 
 def _open(full: str, shut: Collection[str] = ()):
@@ -326,6 +382,17 @@ def _open(full: str, shut: Collection[str] = ()):
     if full.lower().endswith(".zip"):
         return _zip(full)
     return _tar(full)
+
+
+def _still(src: str, shut: Collection[str]) -> str:
+    """Where an export is, for opening it. That it leads nowhere else and isn't locked was looked at when it was picked
+    (start), but the parts of a big one wait hours for their turn."""
+    full = os.path.join(config.DATA_ROOT, src)
+    if os.path.realpath(full) != os.path.normpath(os.path.join(os.path.realpath(config.DATA_ROOT), src)):
+        raise OSError(errno.ELOOP, "it's a link now, or in a folder that is one")
+    if locked.is_locked(None, src, shut):
+        raise OSError(errno.EACCES, "it's in a locked folder")
+    return full
 
 
 def _why(ex: Exception) -> str:
@@ -373,6 +440,8 @@ def _takeout(path: str) -> tuple[str, list[str]]:
     whose = "" if top.lower() == "takeout" else top.split("/")[0]
     if part := PARTS[0].match(f"{whose}/Takeout"):          # the parts of one export are one person's
         whose = part[1]
+    if "/" in top and (n := re.search(r" \d+$", top)):      # and these are two people's, side by side in one folder
+        whose += n[0]
     return whose, p[len(top) + 1:].split("/")
 
 
@@ -413,14 +482,25 @@ def _photos(product: str, named: Collection[str]) -> bool:
 def _notes(paths: Collection[str]) -> set[str]:
     """The folders of the notes in an export of iCloud Notes, by their paths in lower case: in each is the note's text, called
     like the folder, and beside it the pictures that are in the note. They're known by that also where Apple calls iCloud
-    Notes by another name (NOTES)."""
+    Notes by another name (NOTES). The two names are the same, but for a number the folder can have, and for the end of a
+    long one: a "P.txt" that lies in the folder Photos doesn't make a note of that."""
     out: set[str] = set()
     for p in paths:
         folder, name = posixpath.split(p.replace("\\", "/").lstrip("/").lower())
-        text, its = posixpath.splitext(name)[0][:20], posixpath.basename(folder)[:20]
-        if name.endswith(".txt") and "/" in folder and (text.startswith(its) or its.startswith(text)):
+        text, its = posixpath.splitext(name)[0], posixpath.basename(folder)
+        if name.endswith(".txt") and "/" in folder and (text in (its, re.sub(r"[ _-]*\(?\d+\)?$", "", its)) or len(text) >= 20 and text[:20] == its[:20]):
             out.add(folder)
     return out
+
+
+def _beside(paths: Collection[str]) -> set[str]:
+    """The folders that somebody packed together with Apple's export, by their names in lower case, with a "/" at the end.
+    Apple's own loses its name on the way to Imports/iCloud. These did too: Taxes/2023.pdf and House/2023.pdf became
+    "2023.pdf" and "2023 (2).pdf", and nothing said any more which was which."""
+    there = [p.replace("\\", "/").lstrip("/") for p in paths]
+    tops = {p.split("/")[0] for p in there if "/" in p and not LITTER.search(p)}
+    apples = {t for t in tops if APPLES.fullmatch(t)} | {p.split("/")[0] for p in there if APPLES_LIST.fullmatch(p)}
+    return {f"{t.lower()}/" for t in tops - apples} if len(tops) > 1 else set()
 
 
 def _own(path: str, kind: str, dates: dict[str, float] | None = None, named: Collection[str] = ()) -> bool:
@@ -454,7 +534,7 @@ def _month(when: float | None) -> str:
 def target(path: str, kind: str, when: float | None, named: Collection[str] = ()) -> str | None:
     """Where a file in the export goes on the NAS, or None to leave it out (the export's own records). `named`: what
     the folder of Google Photos is called in this export, where its records tell (_named); for Apple's, the notes' folders
-    (_notes)."""
+    (_notes) and those that are somebody's own (_beside)."""
     p = path.replace("\\", "/").lstrip("/")
     if LITTER.search(p) or _own(path, kind, None, named):
         return None
@@ -482,7 +562,7 @@ def target(path: str, kind: str, when: float | None, named: Collection[str] = ()
         # Two people's in one archive stay apart
         return "/".join(["Imports", f"{label} ({whose})" if whose else label, *rest])
     if kind == "icloud":
-        return "/".join(["Imports", "iCloud", *parts[1:]]) if len(parts) > 1 else f"Imports/iCloud/{name}"
+        return "/".join(["Imports", "iCloud", *(parts if len(parts) == 1 or f"{parts[0].lower()}/" in named else parts[1:])])
     return "/".join(["Imports", *parts])
 
 
@@ -566,6 +646,11 @@ def _record_of(by_name: Collection[str], path: str) -> str | None:
     return None
 
 
+def _lent(record: str, path: str) -> bool:
+    """Is a record that was found for this photo or clip (_record_of) another one's: the photo's, for the clip of a Live Photo?"""
+    return posixpath.splitext(path)[1].lower() in CLIP and posixpath.splitext(record)[1].lower() in STILL
+
+
 def _join(records: dict[str, float], more: dict[str, float]) -> dict[str, float]:
     """Adds the records of another part of an export to those of the first. Two photos of one name get neither's date (0.0)."""
     for name, at in more.items():
@@ -615,7 +700,7 @@ def icloud_dates(entries: list[Entry]) -> dict[str, float]:
 def _names(entries: list[Entry], kind: str, dates: Collection[str]) -> set[str]:
     """What target() has to know of an export besides a file's path (its `named`)."""
     paths = [e.path for e in entries]
-    return _named(dates, paths) if kind == "google" else _notes(paths) if kind == "icloud" else set()
+    return _named(dates, paths) if kind == "google" else _notes(paths) | _beside(paths) if kind == "icloud" else set()
 
 
 def _dates(entries: list[Entry], kind: str) -> dict[str, float]:
@@ -757,6 +842,12 @@ def _present(conn, unpacked: list[str]) -> set[str]:
     return {r["hash"] for r in conn.execute(f"SELECT hash FROM items WHERE hash IS NOT NULL AND {NOT_IN_EXPORT}{undamaged()}", (unpacked,))}
 
 
+# For a query on items: what no import that writes down where a photo waits for its date (import_left) can have brought, and
+# nobody has changed since OneNAS first saw it. (For a year is how long that's kept.)
+BEFORE = """(added_at < greatest((SELECT value::timestamptz FROM state WHERE key = 'import_left_since'), now() - interval '1 year')
+             AND changed_at IS NULL) AS before"""
+
+
 class _Unsure:
     """The files on the NAS that the list can't tell by their contents. Those the worker hasn't read yet, which after a big
     import takes it hours, wherever they have been put since. And those the last scan didn't meet, for a file that isn't where
@@ -766,8 +857,12 @@ class _Unsure:
     def __init__(self, conn, unpacked: list[str]):
         self.conn, self.unpacked = conn, unpacked
         self.listed: dict[int, list[dict[str, Any]]] = {}
-        for r in conn.execute(f"SELECT path, size, mtime FROM items WHERE hash IS NULL AND size > 0 AND mtime IS NOT NULL AND {NOT_IN_EXPORT}", (unpacked,)):
+        self.photos: dict[str, list[dict[str, Any]]] = {}       # those of them that an import brought, by the name they had in it (_where)
+        for r in conn.execute(f"""SELECT id, path, size, mtime, added_at, {BEFORE} FROM items
+                                  WHERE hash IS NULL AND size > 0 AND mtime IS NOT NULL AND {NOT_IN_EXPORT}""", (unpacked,)):
             self.listed.setdefault(r["size"], []).append(r)
+            if r["path"].startswith("Photos/Imported/"):
+                self.photos.setdefault(NUMBERED.sub("", posixpath.basename(r["path"])), []).append(r)
         self.met: dict[tuple[int, int], list[str]] | None = None
 
     def moved(self, row: dict[str, Any]) -> list[str]:
@@ -792,7 +887,10 @@ class _Unsure:
                 met.setdefault((r["size"], r["at"]), []).append(os.path.join(config.DATA_ROOT, r["path"]))
             batch.clear()
         for full, st in scanner.walk(config.DATA_ROOT, shut, [d["name"] for d in storage.configured(conn)]):
-            batch.append((os.path.relpath(full, config.DATA_ROOT), st.st_size, int(st.st_mtime)))
+            rel = os.path.relpath(full, config.DATA_ROOT)
+            if _text(rel) != rel:       # the list has none of those
+                continue
+            batch.append((rel, st.st_size, int(st.st_mtime)))
             if len(batch) >= 5000:
                 put()
         if batch:
@@ -823,6 +921,16 @@ def _on_nas(conn, tmp: str, h: str, unpacked: list[str], large: bool, brought: l
     return (not large and any(on_disk(r) for r in rows)
             or any(_alike(tmp, p) for p in (*brought, *(os.path.join(config.DATA_ROOT, r["path"]) for r in rows)))
             or any(_alike(tmp, p) for r in rows for p in unsure.moved(r)))
+
+
+def _as_before(e: Entry, tmp: str, shut: Collection[str]) -> bool:
+    """Is a file (unpacked as tmp) where an older OneNAS put it, from an archive with two Takeouts in it: "Imports/Google
+    Dad/Takeout/Drive/…"? By that name it's in an unpacked export, and those don't count as being on the NAS (_present). So
+    all of it came a second time, to where it goes now. Only that very place: anywhere else it can be an export that somebody
+    has unpacked in Imports, to delete it afterwards."""
+    old = f"Imports/Google {e.was}"
+    full = os.path.join(config.DATA_ROOT, old)
+    return bool(e.was) and os.path.isfile(full) and not locked.is_locked(None, old, shut) and os.path.getsize(full) == os.path.getsize(tmp) and _alike(full, tmp)
 
 
 def _which(src: str) -> str:
@@ -866,6 +974,9 @@ def _to_month(conn, item_id: int | None, rel: str, given: float | None, to: str,
     was wrong. None when there was nothing to put right."""
     if not _untouched(rel, given, tmp):
         return None
+    shut = locked.folders(conn)         # one can have been locked while an import wrote down where its photos went
+    if locked.is_locked(None, rel, shut) or locked.is_locked(None, to, shut):
+        return None
     root = config.DATA_ROOT
     old = os.path.join(root, rel)
     at, size = os.path.getmtime(old), os.path.getsize(old)
@@ -890,76 +1001,116 @@ def _to_month(conn, item_id: int | None, rel: str, given: float | None, to: str,
     return rel, final
 
 
-def _put_right(conn, export: str, kind: str, batch: str, stopped: Callable[[], bool]) -> Iterator[tuple[str, str, str]]:
+def _put_right(conn, export: str, kind: str, batch: str, stopped: Callable[[], bool], more: dict[str, float]) -> Iterator[tuple[str, str, str]]:
     """The photos of this export that came without a date, when their records have come without them (_keep): they get their
     dates, and go to their own months (_to_month). Nothing else would ever do that when the parts of an export are imported
     one after another, each deleted when it's done: the photos stayed in the month of the download, and nothing said so. Gives
-    each one's path in the export, where it was and where it is now."""
+    each one's path in the export, where it was and where it is now.
+
+    `more`: the records this import has of that very export. The clip of a Live Photo goes by its photo's, and that wasn't kept
+    when the photo was with it. (A photo whose own record is there was in this import too, and has been seen to: _redate.)
+
+    One that somebody has moved or dated since stays written down where it was, and so does one that couldn't go yet: the
+    next import tries again."""
     here = conn.execute("""SELECT l.path, l.dest, l.given, i.id FROM import_left l LEFT JOIN items i ON i.path = l.dest
                            WHERE l.export = %s AND l.dest IS NOT NULL ORDER BY l.path""", (export,)).fetchall()
     dates = _kept(conn, export) if here else {}
-    for n, r in enumerate(here if dates else []):
+    for n, r in enumerate(here if dates or more else []):
         if n % 50 == 49 and stopped():
             return
         when = _recorded(r["path"], kind, dates, {})
+        if not when and (its := _record_of(more, r["path"])) and _lent(its, r["path"]):
+            when = more[its]
         if not when:
             continue
         to = "/".join([*r["dest"].split("/")[:3], _month(when), posixpath.basename(r["path"])])
         try:
             went = _to_month(conn, r["id"], r["dest"], r["given"], to, when, batch)
-        except (organize.MoveError, OSError) as ex:         # the next import tries again
+        except (organize.MoveError, OSError) as ex:
             log.info("couldn't put %s in its own month: %s", r["dest"], ex)
             continue
-        _note(conn, export, r["path"])
         if went:
+            _settled(conn, r["dest"])
             yield r["path"], *went
 
 
-def _note(conn, export: str, path: str, dest: str | None = None) -> None:
-    """Writes down where a photo is that came without a date (_put_right, _redate). Without a place: that's settled."""
-    if dest:
-        conn.execute("""INSERT INTO import_left (export, path, dest, given) VALUES (%s, %s, %s, %s)
-                        ON CONFLICT (export, path) DO UPDATE SET at = now(), dest = excluded.dest, given = excluded.given""",
-                     (export, path, dest, os.path.getmtime(os.path.join(config.DATA_ROOT, dest))))
-    else:
-        conn.execute("UPDATE import_left SET dest = NULL, given = NULL WHERE export = %s AND path = %s", (export, path))
-        conn.execute("DELETE FROM import_left WHERE export = %s AND path = %s AND taken IS NULL", (export, path))
+def _note(conn, export: str, path: str, dest: str) -> None:
+    """Writes down where a photo is that came without a date (_put_right, _redate)."""
+    conn.execute("""INSERT INTO import_left (export, path, dest, given) VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (export, path) DO UPDATE SET at = now(), dest = excluded.dest, given = excluded.given""",
+                 (export, path, dest, os.path.getmtime(os.path.join(config.DATA_ROOT, dest))))
 
 
-def _where(conn, e: Entry, kind: str, named: Collection[str], h: str) -> list[dict[str, Any]]:
+def _settled(conn, dest: str) -> None:
+    """The photo that waited for its date there isn't there any more. All that was written down about it goes: a photo can be in
+    an export more than once, in its year and in albums. The next one of its name may get this very place."""
+    conn.execute("DELETE FROM import_left WHERE dest = %s AND taken IS NULL", (dest,))
+    conn.execute("UPDATE import_left SET dest = NULL, given = NULL WHERE dest = %s", (dest,))
+
+
+def _dateless(conn, r: dict[str, Any], at: float, month: str, when: float | None) -> bool:
+    """Did an older OneNAS put this photo there (its row; `at`: the file's date) for want of a date? It wrote nothing down. So by
+    what an import gave such a photo: the date of the download, and that month. That's from not long before OneNAS first saw
+    it, and the photo itself knows nothing of it.
+
+    Not one that somebody has given another date since, or moved there, nor one that was put back there in History. And with
+    its date at hand (`when`) only if that's earlier, and in another month: two people's exports can both have a photo,
+    each with a date of its own, and it doesn't go to and fro between those."""
+    if not r["before"] or not -86400 < r["added_at"].timestamp() - at < 366 * 86400 or abs(r["mtime"].timestamp() - at) > 2:
+        return False
+    if month not in ("Undated", _month(at)) or when and (when > at or _month(when) == month):
+        return False
+    its = _inside(os.path.join(config.DATA_ROOT, r["path"]), posixpath.splitext(r["path"])[1])
+    return not (its and abs(its - at) <= 2 or conn.execute("SELECT 1 FROM moves WHERE to_path = %s LIMIT 1", (r["path"],)).fetchone())
+
+
+def _where(conn, e: Entry, kind: str, named: Collection[str], h: str, unsure: _Unsure, when: float | None = None) -> list[dict[str, Any]]:
     """The places where an earlier import may have put this photo for want of its date: under the month of the download.
+    `when`: its date, once that's known.
 
     Which those were is written down (import_left). So it's found before any scan has met it, and also with an export that was
-    asked for anew: that has other dates, in another month. From before it was, it's the file in the folder this archive's
-    date gives, under the name it gets there: not one that somebody has renamed or that was put back there in History, and
-    nothing outside Photos/Imported. Also one the worker hasn't read yet, which the list has without a checksum: who gets the
-    part again at once and imports it had each of those a second time, in its own month."""
+    asked for anew: that has other dates, in another month. By its name alone, as it can come again in an album (they're
+    compared: _untouched).
+
+    From before it was, it's a file in one of the folders for a month, under the name it gets there or a numbered one, where
+    that was taken: with the date it has in this very archive, or one that tells as much (_dateless). Not one that somebody has
+    renamed, and nothing outside Photos/Imported. Also one the worker hasn't read yet, which the list has without a checksum:
+    who gets the part again at once and imports it had each of those a second time, in its own month."""
     was = _place(e.path, kind, e.when, named)
     if not was.startswith("Photos/Imported/"):
         return []
-    folder, (stem, ext) = posixpath.dirname(was), posixpath.splitext(posixpath.basename(was))
-    names = [was, *(f"{folder}/{stem} ({n}){ext}" for n in range(2, 10))]
-    its = re.compile(rf"{re.escape(folder)}/{re.escape(stem)}( \(\d+\))?{re.escape(ext)}")       # or the numbered name it got where its own was taken
-    noted = conn.execute("""SELECT i.id, l.dest AS path, l.given, l.export FROM import_left l LEFT JOIN items i ON i.path = l.dest
-                            WHERE l.dest IS NOT NULL AND l.path = %s""", (e.path,)).fetchall()
-    listed = conn.execute("SELECT id, path FROM items WHERE hash = %s AND starts_with(path, %s) OR hash IS NULL AND path = ANY(%s) ORDER BY path",
-                          (h, f"{folder}/", names)).fetchall()
-    return [*noted, *({**r, "given": e.when, "export": ""} for r in listed if its.fullmatch(r["path"]))]
+    top, name = "/".join(was.split("/")[:3]), posixpath.basename(was)
+    noted = conn.execute("""SELECT i.id, l.dest AS path, l.given FROM import_left l LEFT JOIN items i ON i.path = l.dest
+                            WHERE l.dest IS NOT NULL AND regexp_replace(l.path, '^.*/', '') = %s ORDER BY l.path <> %s, l.path""", (name, e.path)).fetchall()
+    listed = conn.execute(f"SELECT id, path, mtime, added_at, {BEFORE} FROM items WHERE hash = %s AND starts_with(path, %s) ORDER BY path", (h, f"{top}/")).fetchall()
+    stem, ext = posixpath.splitext(name)
+    its = re.compile(rf"{re.escape(top)}/(\d{{4}}/\d\d|Undated)/{re.escape(stem)}( \(\d+\))?{re.escape(ext)}")
+    out, known = [], {r["path"] for r in noted}
+    for r in (*listed, *unsure.photos.get(NUMBERED.sub("", name), ())):
+        m = its.fullmatch(r["path"])
+        full = os.path.join(config.DATA_ROOT, r["path"])
+        if not m or r["path"] in known or not os.path.isfile(full):
+            continue
+        at = os.path.getmtime(full)
+        if m[1] == _month(e.when) and (not e.when or abs(at - e.when) <= 2) or _dateless(conn, r, at, m[1], when):
+            out.append({**r, "given": at})
+    return [*noted, *out]
 
 
-def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp: str, h: str, batch: str) -> tuple[str, str] | None:
+def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp: str, h: str, unsure: _Unsure, batch: str) -> tuple[str, str] | None:
     """Puts right a photo that is here already, under the month of the download (_where). An earlier import found no record of
     when it was taken, since the part of the export with its record couldn't be read then or wasn't picked, and the
     photo itself doesn't say. Importing that part later left it where it was, being "already on the NAS". It gets its
     date now and goes to its own month (_to_month)."""
-    for r in _where(conn, e, kind, named, h):
+    for r in _where(conn, e, kind, named, h, unsure, when):
+        to = "/".join([*r["path"].split("/")[:3], _month(when), posixpath.basename(e.path)])
         try:
-            went = _to_month(conn, r["id"], r["path"], r["given"], _place(e.path, kind, when, named), when, batch, tmp, h)
+            went = _to_month(conn, r["id"], r["path"], r["given"], to, when, batch, tmp, h)
         except (organize.MoveError, OSError) as ex:
             log.info("couldn't put %s in its own month: %s", r["path"], ex)
             return None
         if went:
-            _note(conn, r["export"], e.path)
+            _settled(conn, r["path"])
             return went
     return None
 
@@ -1012,6 +1163,10 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     batch = f"import-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"      # for History: the photos this import puts in their own months (_redate)
     unread: dict[str, str] = {}         # the exports that can't be read, and why
 
+    def still(src: str) -> str:
+        shut.update(locked.folders(conn))       # one can have been locked since this began
+        return _still(src, shut)
+
     def stopped() -> bool:
         if not db.get_state(conn, "import_cancel"):
             return False
@@ -1054,7 +1209,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 if stopped():
                     return st
                 try:
-                    entries, close = _open(os.path.join(root, src), shut)
+                    entries, close = _open(still(src), shut)
                     try:
                         kind = kind_of([e.path for e in entries])
                         own[src] = _dates(entries, kind)
@@ -1065,9 +1220,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 except Exception as ex:          # one that can't be read: that's said when its turn comes
                     log.info("couldn't read the dates in %s: %s", src, ex)
         for src in sources:
-            full = os.path.join(root, src)
             try:
-                entries, close = _open(full, shut)
+                entries, close = _open(still(src), shut)
             except Exception as ex:
                 # A part that was only half downloaded, say. It used to end the import, with no word about which one
                 # it was. The others are imported all the same.
@@ -1121,6 +1275,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 for n, (e, plain) in enumerate(todo):
                     if n % 50 == 0:
                         _save(conn, st)
+                        shut.update(locked.folders(conn))
                         if stopped():
                             return st
                     stem = posixpath.splitext(e.path)[0]
@@ -1146,7 +1301,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         size = os.path.getsize(tmp)
                         h = extract.file_hash(tmp, size)
                         large = size > extract.FULL_HASH_LIMIT
-                        elsewhere = h in sure or h in have and _on_nas(conn, tmp, h, unpacked, large, big.get(h, []), unsure)
+                        elsewhere = h in sure or h in have and _on_nas(conn, tmp, h, unpacked, large, big.get(h, []), unsure) or _as_before(e, tmp, shut)
                         # Apple's list in another part has only names, which come round again: the date in the photo goes before it
                         its = posixpath.basename(e.path) if kind == "icloud" else e.path
                         listed = _photo_date(last, its) if undated else None
@@ -1160,9 +1315,9 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             live[stem] = when or live[stem]
                         # Here already, but maybe under the month of the download, when its date has only come now. Not only
                         # for one with a record of its own: the clip of a Live Photo goes where its photo goes
-                        went = _redate(conn, e, kind, when, named, tmp, h, batch) if when and media else None
+                        went = _redate(conn, e, kind, when, named, tmp, h, unsure, batch) if when and media else None
                         # Or it's here, and waits for its date as this one does. That can come with another part of this export too
-                        waits = next((r["path"] for r in _where(conn, e, kind, named, h) if _untouched(r["path"], r["given"], tmp)),
+                        waits = next((r["path"] for r in _where(conn, e, kind, named, h, unsure) if _untouched(r["path"], r["given"], tmp)),
                                      None) if undated and not when and kind != "other" else None
                         if waits:
                             _note(conn, which, e.path, waits)
@@ -1198,7 +1353,9 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                                 os.utime(dest, (e.when, e.when))
                             if undated and not when and kind != "other":
                                 dateless.setdefault(which, set()).add(e.path)
-                                _note(conn, which, e.path, os.path.relpath(dest, root))
+                                at = _rel(dest)
+                                _settled(conn, at)          # one that was here once
+                                _note(conn, which, e.path, at)
                             st["imported"] += 1
                             st["bytes"] += e.size
                             folders.add(dest_rel.split("/")[0] + "/" + dest_rel.split("/")[1] if "/" in dest_rel else dest_rel)
@@ -1207,7 +1364,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         elif not elsewhere:
                             big.setdefault(h, []).append(dest)
                         if media and (kind == "google" or kind == "icloud" and plain.startswith("Photos/Imported/")):
-                            met.setdefault(which, set()).update(x for some in (dates, others, last) if (x := _record_of(some, its)) is not None)
+                            met.setdefault(which, set()).update(x for some in (dates, others, last)
+                                                                if (x := _record_of(some, its)) is not None and not _lent(x, its))
                     except Exception as ex:
                         if tmp and os.path.exists(tmp):
                             os.unlink(tmp)
@@ -1217,9 +1375,10 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                     st["done"] += 1
             finally:
                 close()
+        its_own = {key: some for key, some in records.items() if STAMP.fullmatch(key)}
         _keep(conn, records, met)
         for key, kind in kinds.items():
-            for path, was, now in _put_right(conn, key, kind, batch, stopped):
+            for path, was, now in _put_right(conn, key, kind, batch, stopped, its_own.get(key, {})):
                 st["dated"] += 1
                 redated += was != now
                 folders.add("Photos/Imported")
@@ -1310,20 +1469,31 @@ def settle(conn) -> dict[str, Any] | None:
         if st and st.get("state") == "running":
             st["state"] = "failed"
             st["message"] = "Stopped when OneNAS restarted. Import again to go on: what's already here is skipped."
-            db.set_state(conn, "scan_requested", "1")       # how much that is wasn't written down any more
-            _save(conn, st)
 
             def tidy() -> None:
                 try:
                     _clear(config.DATA_ROOT, _wanted.is_set)        # an import that's to start does this itself, first of all
                 finally:
                     _lock.release()
-            threading.Thread(target=tidy, daemon=True).start()
-            busy = True
+            try:
+                db.set_state(conn, "scan_requested", "1")       # how much that is wasn't written down any more
+                _save(conn, st)
+            finally:                    # also when the disk is too full to write that: this may be what filled it
+                threading.Thread(target=tidy, daemon=True).start()
+                busy = True
         return st
     finally:
         if not busy:
             _lock.release()
+
+
+def at_start() -> None:
+    """When OneNAS starts: settles an import that was cut off when it last stopped."""
+    try:
+        with db.connect() as c:
+            settle(c)
+    except Exception as ex:             # the disk is full, say: OneNAS starts all the same
+        log.warning("couldn't tidy up after an import that was cut off: %s", ex)
 
 
 @router.get("/api/import")
@@ -1354,8 +1524,12 @@ def start(request: Request, body: dict = Body(...)):
         leads = os.path.relpath(os.path.realpath(full), os.path.realpath(config.DATA_ROOT)).replace(os.sep, "/")
         if leads == ".." or leads.startswith("../"):
             raise HTTPException(400, f"{rel} is a link that leads out of OneNAS's folders. Choose the export itself")
+        if leads == ".":
+            raise HTTPException(400, f"{rel} is a link that leads to all of the NAS. Choose the export itself")
         if locked.is_locked(None, rel, shut) or locked.is_locked(None, leads, shut):
             raise HTTPException(400, f"{rel} is in a locked folder. Move the export out of it first")
+        if _apart(leads) and not _apart(rel):
+            raise HTTPException(400, f"{rel} is a link that leads to {leads}, and what's in there isn't for everybody. Choose the export itself")
         # By a link it's the place that this leads to: by that name the list has what's in there, and knows it for the export's own
         # (_present). Under the link's it was all "already on the NAS", in the export itself
         rel, full = leads, os.path.join(config.DATA_ROOT, leads)
@@ -1364,12 +1538,14 @@ def start(request: Request, body: dict = Body(...)):
             # One of the folders an import fills: what's in there is imported already. It was copied once more, into Imports/Imports.
             # Somebody can have put an export there, though
             ones += [one for n in _dirs(full) if re.fullmatch(FOLDER, n, re.I) and (one := f"{rel}/{n}") not in ones]
+            if away := next((one for one in ones if locked.is_locked(None, one, shut)), None):
+                raise HTTPException(400, f"{away} is in a locked folder. Move the export out of it first, or choose the others by themselves")
             packed = [f"{rel}/{n}" for n in _archives(full)]
             if not ones and not packed:
                 raise HTTPException(400, f"{rel} is where OneNAS puts what it has imported, and there's no export in it. Choose the export itself")
             srcs += packed
-        else:
-            ones.append(rel)
+        else:                   # with what else is in there. What's locked in it is told then (_folder)
+            ones = [one for one in ones if not locked.is_locked(None, one, shut)] + [rel]
         for one in ones:
             srcs += [*(f"{one}/{n}" for n in _archives(os.path.join(config.DATA_ROOT, one))), one]
     srcs = list(dict.fromkeys(srcs))      # one named twice would only be unpacked twice

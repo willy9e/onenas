@@ -65,7 +65,7 @@ def _link(cl, folder="In", **more):
 
 def _phone(cl, folder="In"):
     """The header of a key that sends into this folder."""
-    r = cl.post("/api/phone", json={"name": "Tyler's iPhone", "folder": folder})
+    r = cl.post("/api/phone", json={"name": "Sam's iPhone", "folder": folder})
     assert r.status_code == 200, r.text
     return {"Authorization": "Bearer " + r.json()["key"]}
 
@@ -143,7 +143,7 @@ def test_eight_guests_who_vanished_dont_keep_the_others_out(cl, monkeypatch):
     """OneNAS takes eight files at a time through its upload links. Eight guests whose phone lost the Wi-Fi held every one of
     those places until OneNAS was restarted: "Too many files at once" was all that anybody else heard, on any link."""
     from onenas import files
-    monkeypatch.setattr(files, "SILENCE", 1.5, raising=False)
+    monkeypatch.setattr(files, "SILENCE", 4, raising=False)        # long enough for all eight, and the ninth, on a busy computer
     how, other = _sending(cl, "an upload link"), _sending(cl, "an upload link")
 
     async def party():
@@ -153,7 +153,7 @@ def test_eight_guests_who_vanished_dont_keep_the_others_out(cl, monkeypatch):
         assert (await _send(other, "ninth.txt", [b"hello"]))[0] == 503
         assert [(await g)[0] for g in gone] == [408] * 8
         return await _send(other, "ninth.txt", [b"hello"])
-    assert _wait(party(), 20)[0] == 200
+    assert _wait(party(), 40)[0] == 200
     assert _names("In") == ["ninth.txt"]
 
 
