@@ -1,6 +1,7 @@
 """The last faults of importing a Google or Apple export (importer.py): links, whose export it is, the parts of one
 imported one after another, and what an import leaves behind. Each test failed before its fix."""
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -814,6 +815,29 @@ def test_what_was_being_unpacked_when_onenas_restarted_goes_without_another_impo
     assert not any(map(os.path.exists, left)) and os.path.exists(mine)
     assert importer._lock.acquire(timeout=5)
     importer._lock.release()
+
+
+def test_a_full_disk_doesnt_keep_onenas_from_starting(imp, monkeypatch):
+    """An import can have filled it, and then nothing can be written down about it either. What it was unpacking goes all the
+    same: that may be what makes room again."""
+    from onenas import api, db, importer
+    left = _put(f"{G}/2018/03/.onenas-import", b"x" * 5000)
+    with db.connect() as c:
+        db.set_state(c, "import_status", json.dumps(importer._begun(["Y2/x.zip"])))
+
+    def full(*a):
+        raise OSError("could not extend file: No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(db, "set_state", full)
+        importer.at_start()
+        end = time.time() + 20
+        while os.path.exists(left) and time.time() < end:
+            time.sleep(0.05)
+    assert not os.path.exists(left) and "importer.at_start()" in inspect.getsource(api.lifespan)
+    assert importer._lock.acquire(timeout=5)
+    importer._lock.release()
+    # and the page says so as soon as there's room
+    assert imp.get("/api/import").json()["status"]["state"] == "failed"
 
 
 def test_an_import_doesnt_wait_for_that(imp, monkeypatch):

@@ -1462,20 +1462,31 @@ def settle(conn) -> dict[str, Any] | None:
         if st and st.get("state") == "running":
             st["state"] = "failed"
             st["message"] = "Stopped when OneNAS restarted. Import again to go on: what's already here is skipped."
-            db.set_state(conn, "scan_requested", "1")       # how much that is wasn't written down any more
-            _save(conn, st)
 
             def tidy() -> None:
                 try:
                     _clear(config.DATA_ROOT, _wanted.is_set)        # an import that's to start does this itself, first of all
                 finally:
                     _lock.release()
-            threading.Thread(target=tidy, daemon=True).start()
-            busy = True
+            try:
+                db.set_state(conn, "scan_requested", "1")       # how much that is wasn't written down any more
+                _save(conn, st)
+            finally:                    # also when the disk is too full to write that: this may be what filled it
+                threading.Thread(target=tidy, daemon=True).start()
+                busy = True
         return st
     finally:
         if not busy:
             _lock.release()
+
+
+def at_start() -> None:
+    """When OneNAS starts: settles an import that was cut off when it last stopped."""
+    try:
+        with db.connect() as c:
+            settle(c)
+    except Exception as ex:             # the disk is full, say: OneNAS starts all the same
+        log.warning("couldn't tidy up after an import that was cut off: %s", ex)
 
 
 @router.get("/api/import")
