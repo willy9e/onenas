@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 
-from . import activity, automations, cloud, config, db, keeplog, mail, organize, scanner, tasks
+from . import activity, automations, cloud, config, db, keeplog, mail, movein, organize, scanner, storage, tasks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("onenas.intake")
@@ -257,7 +257,7 @@ def settled_files(conn, inbox):
 def process_inbox(conn, limit=5):
     """OCR new scans in the inbox, then index the inbox right away. Returns files handled."""
     inbox = inbox_rel()
-    if not inbox:
+    if not inbox or storage.not_there(conn, inbox):
         return 0
     organize.make_dirs(_full(inbox))
     moving = organize.noted(conn)       # one whose folder is just going elsewhere has its turn after that
@@ -285,7 +285,7 @@ def process_inbox(conn, limit=5):
         _remember(conn, rel, result, was)
         done += 1
     if done:
-        scanner.scan(conn, sub=inbox)
+        scanner.scan(conn, sub=inbox, forget=not movein.waiting(conn))          # right after a restore, what was in it is still to come
         # link conversions to their index entries
         conn.execute("UPDATE conversions c SET item_id=i.id FROM items i WHERE c.item_id IS NULL "
                      "AND i.path=c.path")
@@ -296,22 +296,21 @@ def process_inbox(conn, limit=5):
 
 def auto_file(conn):
     """File inbox items the AI is sure about, when auto-filing is on."""
-    from . import storage
     inbox = inbox_rel()
     if not (inbox and config.AUTO_FILE):
         return 0
     rows = conn.execute(
         "SELECT s.id, s.from_path, s.to_path, s.reason FROM suggestions s JOIN items i ON i.id=s.item_id WHERE s.status='pending' "
-        "AND s.confidence >= %s AND i.path LIKE %s ORDER BY s.id",
+        f"AND s.confidence >= %s AND i.path LIKE %s{scanner.reachable_sql(conn, 'i.')} ORDER BY s.id",
         (config.AUTO_FILE_MIN, organize._at_or_in(inbox)[1])).fetchall()
     # An automation's isn't the AI's to be sure of: one that moves a file does so itself, so what's waiting from one is
     # there to be asked about ("Ask me first, in Review"), and with all its certainty it would be carried out unasked.
     rows = [r for r in rows if not (r["reason"] or "").startswith("Automation: ")]
     # One from before such places were left out waits for somebody's yes or no in Review. A rule's says in its reason
     # that it's theirs. And one to a drive that isn't connected waits for that, as one to a folder that's just going
-    # elsewhere does, without holding up the others.
-    moving, away = organize.noted(conn), functools.cache(lambda top: storage.away(conn, top))
-    rows = list(itertools.islice((r for r in rows if organize.allowed(
+    # elsewhere does, without holding up the others. So does one for a file that isn't there: a scan tells whether it's gone.
+    moving, away = organize.noted(conn), functools.cache(lambda top: storage.not_there(conn, top))
+    rows = list(itertools.islice((r for r in rows if os.path.lexists(_full(r["from_path"])) and organize.allowed(
         conn, r["from_path"], r["to_path"], by_rule=(r["reason"] or "").startswith("Rule: ")) and not moving(r["to_path"]) and not away(r["to_path"].split("/")[0])), 50))
     n = 0
     for r in rows:
@@ -325,11 +324,11 @@ def auto_file(conn):
 
 def process_queue(conn, limit=2):
     """PDFs you asked to make searchable from the web UI."""
-    moving = organize.noted(conn)       # as in process_inbox
-    rows = [r for r in conn.execute("SELECT id, path FROM items WHERE ocr_state='queued' ORDER BY id").fetchall() if not moving(r["path"])][:limit]
+    rows = conn.execute(f"SELECT id, path FROM items WHERE ocr_state='queued'{scanner.reachable_sql(conn)} ORDER BY id LIMIT %s", (limit,)).fetchall()
     for it in rows:
         if not os.path.isfile(_full(it["path"])):
-            conn.execute("UPDATE items SET ocr_state='failed', ocr_error='file not found' WHERE id=%s", (it["id"],))
+            if not scanner.moved_on(conn, it):
+                conn.execute("UPDATE items SET ocr_state='failed', ocr_error='file not found' WHERE id=%s", (it["id"],))
             continue
         tasks.note(it["path"])
         convert_item(conn, it)

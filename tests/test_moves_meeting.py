@@ -6,11 +6,15 @@ import errno
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 import time
 
 import pytest
 from test_fixes_t1 import _at, _full, _kept, _known, _knows, _renamed, _rows, _run, _scan, _trash, _write, cl  # noqa: F401 (cl is a fixture)
+from test_fixes_x4 import _anon, _link, _phone
+from test_fixes_y12 import EXPLICIT, _all_jobs, _file, _found, _not_mounted
 from test_moves_cut_short import DISK, KINDS, _box, _move_id, _places, _settle, _settled, carry_out, elsewhere, nas, other, stops  # noqa: F401 (two are fixtures)
 
 
@@ -116,6 +120,72 @@ def test_the_others_go_on_with_it_before_the_database_is_back(nas, other, monkey
     _settle(monkeypatch)
     assert _places()[0][b"what C/Box/x.jpg holds"] == [now] and _at(now) == i and _about(i) == known
     assert _kept() == [] and _rows("SELECT * FROM moving") == []
+
+
+@pytest.mark.parametrize("act", ["trashed", "a folder trashed", "put back", "a folder put back", "undone", "moved"])
+def test_two_do_the_same_at_the_same_moment(nas, other, monkeypatch, act):
+    """The other process came and went right after this one had looked at the places, and before it wrote its note. What was kept about
+    the file since then was taken for something about an earlier one of that name, and was gone."""
+    i = _known("C/Box/x.jpg")
+    known = _about(i)
+    os.makedirs(_full("C/To"))
+    file, folder = {"item_ids": [i]}, {"folders": ["C/Box"]}
+    if "back" in act or act == "undone":
+        assert nas.post("/api/fs/trash", json=folder if "folder" in act else file).json()["errors"] == []
+    gone, not_there = "source no longer exists", "not in the Trash any more"
+    url, body, says = {
+        "trashed": ("fs/trash", file, gone), "a folder trashed": ("fs/trash", folder, '"trashed":0'), "moved": ("fs/move", {**file, "to": "C/To"}, gone),
+        "put back": ("trash/restore", {"paths": ["_to_delete/C/Box/x.jpg"]}, not_there),
+        "a folder put back": ("trash/restore", {"paths": ["_to_delete/C/Box"]}, not_there), "undone": (f"moves/{_move_id()}/undo", {}, gone)}[act]
+    moves = len(_rows("SELECT * FROM moves"))
+    with monkeypatch.context() as m:
+        came = _cut_as(m, "_begin", lambda: elsewhere(other, nas, f"cl.post('/api/{url}', json={body!r})"), False)
+        r = nas.post(f"/api/{url}", json=body)
+    assert came and says in r.text, r.text
+    _settle(monkeypatch)
+    assert len(_rows("SELECT * FROM moves")) == moves + (act != "undone")       # (what's undone has its own row)
+    now = "C/To/x.jpg" if act == "moved" else "C/Box/x.jpg"
+    if act.endswith("trashed"):
+        assert _places()[0][b"what C/Box/x.jpg holds"] == [f"_to_delete/{now}"]
+        assert nas.post("/api/trash/restore", json={"paths": ["_to_delete/C/Box" if "folder" in act else f"_to_delete/{now}"]}).json()["errors"] == []
+    assert _places()[0][b"what C/Box/x.jpg holds"] == [now] and _at(now) == i and _about(i) == known and _kept() == []
+
+
+@pytest.mark.parametrize("act", ["trashed", "moved", "renamed", "approved"])
+def test_the_next_scan_comes_while_somebody_waits_for_the_one_before(nas, monkeypatch, act):
+    """scan.jpg is just being filed, and somebody who still sees it where it was wants something with it. By the time that has its turn the
+    scanner has made the next scan.jpg: that one went, and what's known about the first was said of it, or was gone."""
+    from onenas import db, organize
+    i = _known("C/In/scan.jpg")
+    os.makedirs(_full("C/To"))
+    os.makedirs(_full("C/Else"))
+    s = _rows("INSERT INTO suggestions (item_id, from_path, to_path) VALUES (%s, 'C/In/scan.jpg', 'C/Else/scan.jpg') RETURNING id", i)[0]["id"]
+    known = _about(i)
+    hold, begin = Hold(monkeypatch, organize, "_record", lambda *a, **k: True), organize._begin
+
+    def files_it():
+        with db.connect() as c:
+            organize.move(c, "C/In/scan.jpg", "C/To/scan.jpg", item_id=i)
+    one = threading.Thread(target=files_it)
+
+    def begins(*a, **k):
+        if threading.current_thread() is not one:
+            hold.on.set()
+        return begin(*a, **k)
+    monkeypatch.setattr(organize, "_begin", begins)
+    one.start()
+    assert hold.came.wait(20)
+    _write("C/In/scan.jpg", b"the next one, and longer")
+    url, body = {"trashed": ("fs/trash", {"item_ids": [i]}), "moved": ("fs/move", {"item_ids": [i], "to": "C/Else"}),
+                 "renamed": ("fs/rename", {"item_id": i, "name": "z.jpg"}), "approved": (f"suggestions/{s}/approve", {})}[act]
+    r = nas.post(f"/api/{url}", json=body)
+    one.join(20)
+    assert ("That file isn't there any more" if act == "renamed" else "source no longer exists") in r.text, r.text
+    _settle(monkeypatch)
+    now = _about(i)
+    known[1].pop("suggestions"), now[1].pop("suggestions")
+    assert _places()[0][b"what C/In/scan.jpg holds"] == ["C/To/scan.jpg"] and _at("C/To/scan.jpg") == i and now == known
+    assert _places()[0][b"the next one, and longer"] == ["C/In/scan.jpg"] and _at("C/In/scan.jpg") not in (None, i)
 
 
 @pytest.mark.parametrize("name", ["_record", "_home_done"])
@@ -496,6 +566,168 @@ def test_one_that_goes_again_right_then_takes_nothing_from_the_others(nas, monke
     assert _rows("SELECT suggestion_id FROM moves WHERE item_id = %s AND to_path = 'C/To/x.jpg'", ids[0]) == [{"suggestion_id": said[0]}]
 
 
+# ---------------------------------------------------------------- the jobs that read what's there
+def _read_new():
+    from onenas import db, extract
+    with db.connect() as c:
+        return extract.process_batch(c)
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["right then", "cut short"])
+@pytest.mark.parametrize("act", ["renamed", "a folder renamed", "moved"])
+def test_what_has_just_gone_elsewhere_isnt_taken_for_deleted(nas, other, monkeypatch, act, cut):
+    """A document was saved again, and waits to be read. It has its new place, and that's not in the index yet: it was forgotten, with its
+    tags, its albums and all. After a power cut that can take a while: its drive may have to be there first."""
+    i = _known("C/Box/x.jpg")
+    _run("UPDATE items SET status = 'new' WHERE id = %s", i)
+    known = _knows(i)[1]
+    os.makedirs(_full("C/To"))
+    url, body, now = {"renamed": ("rename", {"item_id": i, "name": "y.jpg"}, "C/Box/y.jpg"), "a folder renamed": ("rename", {"path": "C/Box", "name": "Case"}, "C/Case/x.jpg"),
+                      "moved": ("move", {"item_ids": [i], "to": "C/To"}, "C/To/x.jpg")}[act]
+    if cut:
+        stops(other, nas, "_record", f"cl.post('/api/fs/{url}', json={body!r})")
+        _read_new()
+        assert _read_new() == 0                 # what's left to do isn't tried over and over
+    else:
+        with monkeypatch.context() as m:
+            came = _cut_as(m, "_record", _read_new, False)
+            assert nas.post(f"/api/fs/{url}", json=body).status_code == 200 and came
+    _settle(monkeypatch)
+    assert _at(now) == i and _knows(i)[1] == known
+
+
+@pytest.mark.parametrize("when", ["moved", "on its way", "the next one is there"])
+def test_its_moved_as_a_job_gets_to_it(nas, monkeypatch, when):
+    """The jobs that look into files take up some at a time. One that was filed before it had its turn isn't there any more: for good it was
+    a photo with nobody in it, without words, with nothing to hide, and a scan or a recording that can't be read. Or the next one of its
+    name was there by then, and what's in that was said of this one."""
+    from onenas import db, extract, organize, reading, tasks
+    go = _all_jobs(monkeypatch)
+    holds = {"p.jpg": EXPLICIT, "memo.m4a": b"call the plumber", "letter.pdf": b"The party is on Saturday"}
+    ids = {n: _file(f"In/{n}", b, status="new") for n, b in holds.items()}
+    times, note, work, one = [], tasks.note, extract._work, threading.Lock()
+
+    def moved(path, job):
+        name = os.path.basename(path)
+        if name in ids and path == _rows("SELECT path FROM items WHERE id = %s", ids[name])[0]["path"] and times.count((name, job)) < 2 and not _rows(
+                "SELECT 1 FROM moving WHERE item_id = %s", ids[name]):
+            times.append((name, job))
+            with one, db.connect() as c, monkeypatch.context() as m:
+                if when == "on its way":
+                    m.setattr(organize, "_record_surely", lambda *a: False)
+                organize.move(c, path, f"To/{len(times)}/{name}", item_id=ids[name])
+            if when == "the next one is there":
+                _write(path, b"something else")
+    monkeypatch.setattr(tasks, "note", lambda path, *a, **k: (moved(path, sys._getframe(1).f_globals["__name__"].split(".")[-1]), note(path, *a, **k))[1])
+    monkeypatch.setattr(extract, "_work", lambda row: (moved(row["path"], "work"), work(row))[1])
+    monkeypatch.setattr(reading, "_needs_vision", lambda item: item["ext"] == ".pdf")
+    for _ in range(90):
+        with db.connect() as c:
+            did = reading.process_batch(c, [])
+        did = go() or did
+        with db.connect() as c:
+            if not organize.recover(c) and not did:
+                break
+    assert not did and {j for n, j in times} >= {"work", "extract", "reading", "sensitive", "faces", "photo_text", "similar", "pictures", "media_text"}
+    text = {r["name"]: (r["text_content"].strip(), r["status"], r["path"][:3]) for r in _rows("SELECT name, text_content, status, path FROM items WHERE id = ANY(%s)", list(ids.values()))}
+    assert text == {"p.jpg": ("a sign that says beach", "done", "To/"), "memo.m4a": ("Transcript:\ncall the plumber", "done", "To/"),
+                    "letter.pdf": ("The party is on Saturday", "done", "To/")}
+    assert _found()["p.jpg"] == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1, "faces_checked": True}
+
+
+@pytest.mark.parametrize("what", ["the drive", "the main folder"])
+def test_a_job_comes_by_before_a_scan_says_that_its_gone(nas, tmp_path, monkeypatch, what):
+    """A drive is pulled out, or the main folder isn't there any more. Scans look for that, once an hour: until then what waited to be read
+    was forgotten, with its tags, and a photo had nobody in it and nothing to hide."""
+    from onenas import changes, db, scanner, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    go = _all_jobs(monkeypatch)
+    for n in range(25):
+        _file(f"C/Old/{n}.txt", b"old")
+    while go():
+        pass
+    at = DISK if what == "the drive" else "C"
+    ids = _file(f"{at}/p.jpg", EXPLICIT), _file(f"{at}/new.txt", tags=["keep"], status="new")
+    _run("UPDATE items SET added_at = now() - interval '1 day'")
+    known, away = {i: _knows(i) for i in ids}, _pull_out()
+    if what == "the drive":
+        go()
+        assert go() == {} and {i: _knows(i) for i in ids} == known              # nor is it tried over and over
+        _back(away)
+    else:
+        _back(away)
+        with monkeypatch.context() as m:
+            _not_mounted(m, tmp_path)
+            go()
+            assert go() == {} and {i: _knows(i) for i in ids} == known
+        with db.connect() as c:
+            assert changes.held(c) is None and db.get_state(c, "scan_requested") == "1"        # nobody is asked anything: a scan looks at once
+    _scan()
+    while go():
+        pass
+    with db.connect() as c:
+        assert changes.held(c) is None and scanner.main_away(c) is None
+    assert _rows("SELECT status, tags FROM items WHERE id = %s", ids[1]) == [{"status": "extracted", "tags": ["keep"]}]
+    assert _found()["p.jpg"] == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1, "faces_checked": True}
+
+
+def test_who_misses_a_file_doesnt_say_that_a_drive_is_back(nas):
+    """The last scan found another disk in a drive's place, and the jobs leave what's known there alone. The inbox's container can't see that.
+    When it missed a file anywhere else, the drive was off that list, and the other disk's photos were taken for this one's."""
+    from onenas import db, intake, scanner
+    i = _known("C/x.pdf")
+    _run("UPDATE items SET ocr_state = 'queued' WHERE id = %s", i)
+    os.unlink(_full("C/x.pdf"))
+    with db.connect() as c:
+        scanner.note_away(c, [DISK])
+        intake.process_queue(c)
+        assert _rows("SELECT ocr_state FROM items WHERE id = %s", i) == [{"ocr_state": "failed"}] and scanner._noted(c, "volumes_away") == {DISK}
+
+
+# ---------------------------------------------------------------- another way to the same place
+@pytest.mark.parametrize("act", ["a file moved in", "a folder moved in", "approved", "a folder in it renamed", "a folder in it moved", "a folder in it trashed"])
+@pytest.mark.parametrize("way", ["a link", "another spelling"])
+def test_what_goes_there_another_way_is_known_there(nas, act, way):
+    """Through a link to one of the NAS's folders, or with other capitals on a disk that doesn't tell them apart (a USB drive). A scan
+    finds what's in there by the folder's own name only: what was moved under another wasn't found, and all that was known about it was
+    gone."""
+    x, b, i = _known("C/x.jpg"), _known("C/Box/b.jpg"), _known("Real/In/Sub/s.jpg")
+    os.makedirs(_full("C/To"))
+    if way == "a link":
+        to = "C/Link"
+        os.symlink(_full("Real/In"), _full(to))
+    elif os.path.exists(_full(to := "real/in")):
+        pass
+    else:
+        pytest.skip("this disk tells them apart")
+    s = _rows("INSERT INTO suggestions (item_id, from_path, to_path) VALUES (%s, 'C/x.jpg', %s) RETURNING id", x, f"{to}/New/x.jpg")[0]["id"]
+    known = {n: _about(n) for n in (x, b, i)}
+    url, body, now = {
+        "a file moved in": ("fs/move", {"item_ids": [x], "to": to}, "Real/In/x.jpg"), "a folder moved in": ("fs/move", {"folders": ["C/Box"], "to": to}, "Real/In/Box/b.jpg"),
+        "approved": (f"suggestions/{s}/approve", {}, "Real/In/New/x.jpg"), "a folder in it renamed": ("fs/rename", {"path": f"{to}/Sub", "name": "Case"}, "Real/In/Case/s.jpg"),
+        "a folder in it moved": ("fs/move", {"folders": [f"{to}/Sub"], "to": "C/To"}, "C/To/Sub/s.jpg"),
+        "a folder in it trashed": ("fs/trash", {"folders": [f"{to}/Sub"]}, "Real/In/Sub/s.jpg")}[act]
+    r = nas.post(f"/api/{url}", json=body)
+    assert r.status_code == 200 and not r.json().get("errors"), r.text
+    _scan()
+    if act.endswith("trashed"):
+        assert _at(now) is None
+        r = nas.post("/api/trash/restore", json={"paths": [_rows("SELECT to_path FROM moves ORDER BY id DESC")[0]["to_path"]]})
+        assert r.json() == {"restored": 1, "paths": ["Real/In/Sub"], "errors": []}
+        _scan()
+    if act == "approved":
+        known[x][1]["suggestions"] = _about(x)[1]["suggestions"]
+        assert known[x][1]["suggestions"][-1]["to_path"] == now
+    assert _at(now) == (x if "x.jpg" in now else b if "b.jpg" in now else i) and {n: _about(n) for n in known} == known
+
+
+def test_what_is_in_a_folder_already_stays_when_its_moved_there_through_a_link(nas):
+    x, _ = _known("Real/In/x.jpg"), _known("Real/In/Sub/s.jpg")
+    os.symlink(_full("Real/In"), _full("Real/Link"))
+    assert nas.post("/api/fs/move", json={"item_ids": [x], "folders": ["Real/In/Sub"], "to": "Real/Link"}).json() == {"moved": 0, "errors": []}
+    assert sorted(os.listdir(_full("Real/In"))) == ["Sub", "x.jpg"]
+
+
 # ---------------------------------------------------------------- what isn't there right now
 @pytest.mark.parametrize("many", [True, False], ids=["a big library", "a small one"])
 @pytest.mark.parametrize("kind", ["filed", "folder_renamed", "folder_trashed", "folder_put_back"])
@@ -595,6 +827,84 @@ def test_nothing_is_moved_onto_a_drive_that_isnt_there(nas, monkeypatch):
     assert [_at(f"{DISK}/{p}.jpg") for p in ("trashed", "moved", "x", "Box/a")] == [ids["trashed"], ids["moved"], x, box]
 
 
+def test_its_pulled_out_right_before_a_file_goes_to_it(nas, monkeypatch):
+    """OneNAS had just seen that it's there. The file was copied into the folder underneath then, and the original went."""
+    from onenas import organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    x, box = _known("C/x.jpg"), _known("C/Box/a.jpg")
+    known = {i: _about(i) for i in (x, box)}
+    go, away = organize._go, []
+    for body in ({"item_ids": [x], "to": f"{DISK}/Deep/er"}, {"folders": ["C/Box"], "to": f"{DISK}/Deep/er"}):
+        os.makedirs(_full(f"{DISK}/Deep/er"), exist_ok=True)
+        with monkeypatch.context() as m:
+            m.setattr(organize, "_go", lambda *a: (away.append(_pull_out()), go(*a))[1])
+            r = nas.post("/api/fs/move", json=body).json()
+        assert r["moved"] == 0 and "The drive it goes to isn't connected right now" in r["errors"][0], r
+        assert _back(away.pop()) == []
+    _settle(monkeypatch)
+    assert (_at("C/x.jpg"), _at("C/Box/a.jpg")) == (x, box) and {i: _about(i) for i in known} == known
+
+
+@pytest.mark.parametrize("act", ["the folder trashed", "moved", "renamed", "a file trashed", "a file moved", "a file renamed"])
+def test_whats_under_a_drive_isnt_taken_for_whats_on_it(nas, monkeypatch, act):
+    """While it isn't connected a phone goes on sending pictures: they're in a folder of the same name, on the NAS itself. Whoever moved that
+    folder then, or put it into the Trash, took along what's known about all the files on the drive, and when that was back they were new ones."""
+    ids = {n: _known(f"{DISK}/Phone/{n}.jpg") for n in "ab"}
+    known = {i: _about(i) for i in ids.values()}
+    os.makedirs(_full("C/To"))
+    away = _pull_out(["Phone/a.jpg", "Phone/new.jpg"])
+    folder, a = f"{DISK}/Phone", ids["a"]
+    url, body = {"the folder trashed": ("trash", {"folders": [folder]}), "moved": ("move", {"folders": [folder], "to": "C/To"}),
+                 "renamed": ("rename", {"path": folder, "name": "Pictures"}), "a file trashed": ("trash", {"item_ids": [a]}),
+                 "a file moved": ("move", {"item_ids": [a], "to": "C/To"}), "a file renamed": ("rename", {"item_id": a, "name": "z.jpg"})}[act]
+    r = nas.post(f"/api/fs/{url}", json=body)
+    assert "The drive it's on isn't connected right now" in r.text, r.text
+    _settle(monkeypatch)
+    assert sorted(_back(away)) == ["Phone/a.jpg", "Phone/new.jpg"]
+    _settle(monkeypatch)
+    assert {n: _at(f"{folder}/{n}.jpg") for n in "ab"} == ids and {i: _about(i) for i in known} == known and _kept() == []
+
+
+def test_its_pulled_out_right_before_a_folder_goes_from_it(nas, monkeypatch):
+    """As above, but OneNAS had just seen that it's there. What goes is what's underneath, and what's known about the files on the drive stays."""
+    from onenas import organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    ids = {n: _known(f"{DISK}/Phone/{n}.jpg") for n in "ab"}
+    known = {i: _about(i) for i in ids.values()}
+    os.makedirs(_full("C"))
+    go = organize._go
+    for url, body in (("move", {"folders": [f"{DISK}/Phone"], "to": "C"}), ("trash", {"folders": [f"{DISK}/Phone"]})):
+        away = []
+        with monkeypatch.context() as m:
+            m.setattr(organize, "_go", lambda *a: (away.append(_pull_out(["Phone/new.jpg"])), go(*a))[1])
+            nas.post(f"/api/fs/{url}", json=body)
+        _settle(monkeypatch)
+        assert _back(away[0]) == []
+        _settle(monkeypatch)
+        assert {n: _at(f"{DISK}/Phone/{n}.jpg") for n in "ab"} == ids and {i: _about(i) for i in known} == known and _kept() == []
+
+
+def test_its_pulled_out_as_a_scan_on_it_is_made_searchable(nas, monkeypatch):
+    """The original is in _originals already, on the NAS, and the searchable copy can't be saved. It went back to where it was then: to the folder
+    underneath, where nobody sees it once the drive is back. It waits for the drive."""
+    from onenas import db, intake, organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    i = _known(f"{DISK}/Scans/scan.pdf")
+    known, holds = _about(i), open(_full(f"{DISK}/Scans/scan.pdf"), "rb").read()
+    away = []
+
+    def pulled(*a):
+        away.append(_pull_out())
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    with monkeypatch.context() as m, db.connect() as c:
+        m.setattr(organize, "place", pulled)
+        assert intake.convert_item(c, {"id": i, "path": f"{DISK}/Scans/scan.pdf"}) is False
+        organize.recover(c)
+    assert _places()[0][holds] == [f"_originals/{DISK}/Scans/scan.pdf"] and _back(away[0]) == []
+    _settle(monkeypatch)
+    assert _places()[0][holds] == [f"{DISK}/Scans/scan.pdf"] and _at(f"{DISK}/Scans/scan.pdf") == i and _about(i)[1] == known[1]
+
+
 def test_a_new_drive_gets_its_first_file(nas, monkeypatch):
     """There's nothing on it, and that's how one that isn't connected looks. OneNAS knows of nothing on it either."""
     from onenas import db, storage
@@ -611,10 +921,34 @@ def test_a_new_drive_gets_its_first_file(nas, monkeypatch):
     assert (_at(f"{DISK}/x.jpg"), _at(f"{DISK}/Box/a.jpg")) == (x, box)
 
 
-def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch):
+def _pull_out(underneath=()):
+    """The other drive isn't connected any more, and OneNAS knows that. Where it was there's the empty folder that it leaves, or these
+    files are in it, which came there since. Gives where the drive is now."""
+    from onenas import db
+    away = _full(DISK) + "-away"
+    os.rename(_full(DISK), away)
+    os.makedirs(_full(DISK))
+    for rel in underneath:
+        _write(f"{DISK}/{rel}", b"new")
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": DISK}]))
+    return away
+
+
+def _back(away):
+    """Connected again. What was put into the folder underneath meanwhile, which nobody sees now."""
+    under = [os.path.relpath(os.path.join(d, n), _full(DISK)) for d, _, names in os.walk(_full(DISK)) for n in names]
+    shutil.rmtree(_full(DISK))
+    os.rename(away, _full(DISK))
+    return under
+
+
+@pytest.mark.parametrize("says", ["EIO", "ENOENT"])
+def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch, says):
     """The files are where they were. What was copied by then is on that drive, hidden, and in the way of nobody but whoever wonders
-    what the drive is full of: it goes when the drive is back. Not what a move that's still going on is copying there."""
-    from onenas import db, files, organize
+    what the drive is full of: it goes when the drive is back. Not what a move that's still going on is copying there. (When the disk said
+    that the folder it was copying to isn't there, OneNAS made it once more, underneath, and copied all of it there.)"""
+    from onenas import organize
     ids = _box("C/Box")
     known = {i: _about(i) for i in ids}
     os.makedirs(_full(f"{DISK}/To"))
@@ -625,7 +959,8 @@ def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch):
         if len(n) == 2:
             os.rename(_full(DISK), away)
             os.makedirs(_full(DISK))
-            raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
+            if says == "EIO":
+                raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
         data(src, dst)
     monkeypatch.setattr(organize, "_copy_data", pulled_out)
     r = nas.post("/api/fs/move", json={"folders": ["C/Box"], "to": f"{DISK}/To"}).json()
@@ -642,6 +977,273 @@ def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch):
     assert _places()[1] == [f"{organize.TMP}{note}"] and left != f"{organize.TMP}{note}"
     _settle(monkeypatch)
     assert _places()[1] == [] and [_at(f"C/Box/{f}.jpg") for f in ("a", "Deep/b", "c")] == ids and {i: _about(i) for i in ids} == known
+
+
+@pytest.mark.parametrize("act", ["a file moved", "a folder moved", "a folder put back"])
+def test_its_pulled_out_right_before_it_all_goes_there_in_one_step(nas, monkeypatch, act):
+    """Once the drive is gone its folder is one of the NAS's own disk: nothing is copied any more, and what goes there is in it at once."""
+    from onenas import organize, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    back = act == "a folder put back"
+    at = f"{DISK}/Box/x.jpg" if back else "C/Box/x.jpg"
+    i = _known(at)
+    known = _about(i)
+    _known(f"{DISK}/other.jpg")
+    os.makedirs(_full(f"{DISK}/To"))
+    from onenas import db
+    with db.connect() as c:
+        db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": DISK}]))
+    if back:
+        _trash(nas, folders=[f"{DISK}/Box"])
+    url, body = {"a file moved": ("fs/move", {"item_ids": [i], "to": f"{DISK}/To"}), "a folder moved": ("fs/move", {"folders": ["C/Box"], "to": f"{DISK}/To"}),
+                 "a folder put back": ("trash/restore", {"paths": [f"_to_delete/{DISK}/Box"]})}[act]
+    go, away = organize._go, []
+    with monkeypatch.context() as m:
+        m.setattr(organize, "_go", lambda *a: (away.append(_pull_out()), m.setattr(organize, "_rename", os.rename), go(*a)))
+        r = nas.post(f"/api/{url}", json=body)
+    assert "The drive it goes to isn't connected right now" in r.text, r.text
+    assert _back(away.pop()) == []
+    _settle(monkeypatch)
+    if back:
+        assert nas.post(f"/api/{url}", json=body).json()["errors"] == []
+    _scan()
+    assert _places()[0][f"what {at} holds".encode()] == [at] and _at(at) == i and _about(i) == known
+
+
+def test_a_file_thats_called_back_goes_back_too(nas, monkeypatch):
+    """The original changed while it was copied to another drive, so the copy is taken away again. The one of a file called "back" wasn't."""
+    from onenas import organize
+    _write("C/back", b"back it is")
+    _scan()
+    monkeypatch.setattr(organize, "_take_away", lambda *a: organize.MoveError("it changed"))
+    assert nas.post("/api/fs/move", json={"item_ids": [_at("C/back")], "to": DISK}).json() == {"moved": 0, "errors": ["C/back: it changed"]}
+    assert _places()[0][b"back it is"] == ["C/back"] and _places()[1] == []
+
+
+def test_somebody_needs_whats_left_of_a_folder_while_the_drive_is_away(nas, other, monkeypatch):
+    """A folder was on its way to the other drive, all of it was there, and the first of the originals had gone when the power went. After
+    that the drive isn't connected, and somebody files something into what's left: what's known about those that had gone was gone too."""
+    from onenas import storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    ids, y = _box("C/Box"), _known("C/y.jpg")
+    known = {i: _about(i) for i in (*ids, y)}
+    os.makedirs(_full(f"{DISK}/To"))
+    stops(other, nas, "unlink 2", f"cl.post('/api/fs/move', json={{'folders': ['C/Box'], 'to': '{DISK}/To'}})")
+    assert not all(os.path.exists(_full(r["path"])) for r in _rows("SELECT path FROM items"))
+    away = _pull_out()
+    assert nas.post("/api/fs/move", json={"item_ids": [y], "to": "C/Box"}).json()["moved"] == 1
+    _scan()
+    assert _back(away) == []
+    _settle(monkeypatch)
+    assert {i: _about(i) for i in known} == known and _at("C/Box/y.jpg") == y
+    assert all(os.path.isfile(_full(r["path"])) for r in _rows("SELECT path FROM items"))
+
+
+def test_what_arrives_for_a_drive_that_isnt_there_waits_for_it(nas, monkeypatch):
+    """A photo from a phone, a file somebody sends or uploads, an email's attachment, a copy of a cloud drive: they went to the empty folder
+    that the drive leaves on the NAS, and were out of sight when it was back. The phone was told that OneNAS has the photo."""
+    from email.message import EmailMessage
+
+    from onenas import cloud, config, db, mail, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    _known(f"{DISK}/other.jpg")
+    os.makedirs(_full(f"{DISK}/In"))
+    key, link = _phone(nas, f"{DISK}/In"), _link(nas, f"{DISK}/In")
+    m = EmailMessage()
+    m["Message-ID"], m["From"], m["Subject"] = "<1@example.invalid>", "shop@example.invalid", "Your bill"
+    m.add_attachment(b"%PDF-1.7 a bill", maintype="application", subtype="pdf", filename="bill.pdf")
+    monkeypatch.setattr(config, "INBOX_FOLDER", f"{DISK}/In")
+    copied = []
+    monkeypatch.setattr(cloud, "_rclone", lambda args, *a: copied.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
+
+    def arrives():
+        sent = [_anon().post("/api/send", params={"name": "IMG_1.jpg"}, content=b"a photo", headers=key), _anon().put(link, params={"name": "c.txt"}, content=b"c"),
+                nas.post("/api/fs/upload", params={"path": f"{DISK}/In", "name": "a.txt"}, content=b"a")]
+        with db.connect() as c:
+            try:
+                mail._take(c, m.as_bytes())
+                came = "came"
+            except OSError as e:
+                came = str(e)
+            cloud.save_remotes(c, [{"name": "Mine", "type": "drive", "token": {}, "folder": "", "dest": f"{DISK}/Cloud", "id": "1"}])
+            cloud.sync_all(c)
+            return [(r.status_code, r.json().get("detail")) for r in sent], came, json.loads(db.get_state(c, "cloud_status"))["Mine"]
+    away = _pull_out()
+    os.makedirs(_full(f"{DISK}/In"))                    # (somebody has made it there since, or OneNAS had)
+    told, came, how = arrives()
+    why = "drive it goes to isn't connected right now"
+    assert told == [(409, f"The {why}")] * 3 and why in came and not how["ok"] and why in how["error"] and not copied
+    assert _back(away) == [] and os.listdir(_full(f"{DISK}/In")) == []
+    told, came, how = arrives()
+    assert [code for code, _ in told] == [200] * 3 and came == "came" and how["ok"] and len(copied) == 1
+    assert len(os.listdir(_full(f"{DISK}/In"))) == 4
+
+
+def test_nothing_goes_to_a_main_folder_that_isnt_there(nas, monkeypatch):
+    """An encrypted one is an empty folder after a power cut, until somebody unlocks it the next morning. The night's photos from a phone went
+    into that folder, and what was moved off another drive, or thrown away there: all of it was out of sight from then on."""
+    from onenas import automations, config, db, intake, organize, scanner, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    for n in range(25):
+        _file(f"C/Old/{n}.txt", b"old")
+    i, j, duke = (_known(f"{DISK}/{n}.jpg") for n in ("a", "b", "duke"))
+    key = _phone(nas, "C/In")
+    nas.post("/api/automations", json={"name": "Duke", "match": {"field": "name", "pattern": "duke"}, "actions": {"folder": "C/To"}})
+    _run("DELETE FROM suggestions")
+    _run("DELETE FROM automations WHERE name <> 'Duke'")
+    _run("UPDATE automations SET since = '2000-01-01'")
+    _run("UPDATE items SET added_at = now() - interval '1 day'")
+    monkeypatch.setattr(config, "INBOX_FOLDER", "C/In")
+    known, locked, theirs = {n: _knows(n) for n in (i, j, duke)}, config.DATA_ROOT + "-locked", [n for n in os.listdir(config.DATA_ROOT) if n != DISK]
+    os.makedirs(locked)
+
+    def restarts():
+        for n in theirs:
+            os.rename(_full(n), os.path.join(locked, n))
+        with db.connect() as c:
+            db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": DISK}]))
+            scanner.look_first(c)
+
+    def comes():
+        r = [_anon().post("/api/send", params={"name": "IMG_1.jpg"}, content=b"a photo", headers=key), nas.post("/api/fs/upload", params={"path": "C", "name": "a.txt"}, content=b"a")]
+        return [(x.status_code, x.json().get("detail")) for x in r]
+
+    def moves():
+        with db.connect() as c:
+            intake.process_inbox(c), automations.next_batch(c)
+            for go in (lambda: organize.move(c, f"{DISK}/a.jpg", "C/a.jpg", item_id=i), lambda: organize.trash(c, f"{DISK}/b.jpg", item_id=j)):
+                try:
+                    yield go() and "gone"
+                except organize.MoveError as e:
+                    yield str(e)
+    restarts()
+    said = comes()
+    why = said[0][1]
+    assert "has to be unlocked" in (why or "") and said == [(409, why)] * 2 and [*moves()] == [why] * 2
+    assert os.listdir(config.DATA_ROOT) == [DISK] and {n: _knows(n) for n in known} == known
+    for n in theirs:
+        os.rename(os.path.join(locked, n), _full(n))
+    assert [code for code, _ in comes()] == [200] * 2 and [*moves()] == ["gone"] * 2 and _at("C/a.jpg") == i and _at("C/To/duke.jpg") == duke
+    _scan()
+    theirs = [n for n in os.listdir(config.DATA_ROOT) if n != DISK]
+    restarts()
+    assert comes()[0] == (409, why)
+    with db.connect() as c:
+        db.set_state(c, "safety_hold", None)            # somebody has emptied it, and says so
+    assert comes()[0][0] == 200
+
+
+def test_a_big_folder_was_renamed_while_onenas_was_off(nas):
+    """Its first look finds none of the files it has known longest then, and it's on hold until a scan has been through. That's no reason to
+    take nothing in: the rest is there."""
+    from onenas import changes, db, scanner
+    for n in range(25):
+        _file(f"C/Old/{n}.txt", b"old")
+    _file("C/new.txt")                                  # (this one stands for those after the first 200)
+    _run("UPDATE items SET added_at = now() - CASE WHEN starts_with(path, 'C/Old/') THEN interval '1 day' ELSE interval '30 minutes' END")
+    os.rename(_full("C/Old"), _full("C/Older"))
+    with db.connect() as c:
+        scanner.look_first(c)
+        assert changes.held(c)["by"] == "main" and not scanner.main_there(c)
+    assert nas.post("/api/fs/upload", params={"path": "C", "name": "a.txt"}, content=b"a").status_code == 200
+    _scan()
+    with db.connect() as c:
+        assert changes.held(c) is None
+
+
+def _restored():
+    """The NAS has just got a backup's database, as backup.sh leaves it: OneNAS waits until somebody says that the files are here too."""
+    from onenas import changes, db
+    _run("UPDATE items SET added_at = now() - interval '1 day'")
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", "1")
+        changes.hold(c, "Waiting for you to say your files are here, after a restore.", by="move")
+
+
+def test_after_a_restore_what_isnt_here_yet_isnt_taken_for_deleted(nas):
+    """A file that was new or had changed when the backup was made waits to be read. It was forgotten, with all that the backup knew of it.
+    What arrives now is read."""
+    from onenas import db, scanner
+    i = _known("C/Box/x.jpg")
+    _run("UPDATE items SET status = 'new' WHERE id = %s", i)
+    _restored()
+    known = _knows(i)
+    os.unlink(_full("C/Box/x.jpg"))
+    _write("C/new.txt", b"arrived since")
+    with db.connect() as c:
+        n = scanner.index_one(c, "C/new.txt")
+    assert _read_new() == 1 and _knows(i) == known and _rows("SELECT status FROM items WHERE id = %s", n) != [{"status": "new"}]
+
+
+def test_after_a_restore_a_look_at_the_inbox_forgets_nothing(nas, monkeypatch):
+    """The inbox is looked at every few seconds, also while nothing else is scanned. When something had arrived there, all that the backup
+    knew in it was gone."""
+    from onenas import config, db, intake
+    ids = [_known(f"C/Old/{n}.jpg") for n in range(30)]             # (this much of the main folder is there)
+    i = _known("C/In/x.jpg")
+    _restored()
+    known = _knows(i)
+    os.unlink(_full("C/In/x.jpg"))
+    _write("C/In/new.txt", b"arrived since")
+    monkeypatch.setattr(intake, "inbox_rel", lambda: "C/In")
+    monkeypatch.setattr(intake, "SETTLE_SECONDS", -1)
+    monkeypatch.setattr(config, "OCR_INBOX", False)
+    with db.connect() as c:
+        assert intake.process_inbox(c) == 1
+    assert _at("C/In/new.txt") and _at("C/In/x.jpg") == i and _knows(i) == known and _at("C/Old/7.jpg") == ids[7]
+
+
+def _files_by_itself(nas, monkeypatch):
+    """A file for an automation, one that OneNAS is sure of, and a PDF that's to be made searchable. Gives their numbers, and a look by each
+    of the three that see to such: what has become of the files then."""
+    from onenas import automations, config, db, intake
+    d, f, q = _known("C/In/duke.jpg"), _known("C/In/f.jpg"), _known("C/q.pdf")
+    _run("DELETE FROM suggestions")
+    _run("UPDATE items SET ocr_state = 'queued' WHERE id = %s", q)
+    os.makedirs(_full("C/To"))
+    one = {"name": "Duke", "match": {"field": "name", "pattern": "duke"}, "actions": {"folder": "C/To", "add_tags": ["bill"]}}
+    a = nas.post("/api/automations", json=one).json()["id"]
+    _run("UPDATE automations SET since = '2000-01-01'")
+    for i, name, sure in ((d, "duke.jpg", 0.5), (f, "f.jpg", 1)):
+        _run("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s, %s, %s, %s)", i, f"C/In/{name}", f"C/To/{name}", sure)
+    monkeypatch.setattr(config, "AUTO_FILE", True)
+    monkeypatch.setattr(intake, "inbox_rel", lambda: "C/In")
+    monkeypatch.setattr(intake, "convert_item", lambda c, it: None)             # (as if it had that behind it)
+
+    def looks():
+        for job in (intake.process_queue, automations.next_batch, intake.auto_file):
+            with db.connect() as c:
+                db.set_state(c, "main_empty", None)                             # none of them finds out for the next one
+                job(c)
+        return ([r["status"] for r in _rows("SELECT status FROM suggestions ORDER BY id")], len(_rows("SELECT * FROM automation_runs WHERE automation_id = %s AND item_id = %s", a, d)),
+                _rows("SELECT ocr_state FROM items WHERE id = %s", q)[0]["ocr_state"])
+    return d, f, looks
+
+
+def test_after_a_restore_nothing_is_filed_before_its_here(nas, monkeypatch):
+    """What files by itself went through the backup's list at once. The files weren't there yet, so all of it had failed, and none of it
+    was tried again when they were."""
+    from onenas import db
+    d, f, looks = _files_by_itself(nas, monkeypatch)
+    _restored()
+    os.rename(_full("C"), _full("still to come"))
+    assert looks() == (["pending"] * 2, 0, "queued")
+    os.rename(_full("still to come"), _full("C"))
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", None)
+    assert looks() == (["approved"] * 2, 1, "queued") and (_at("C/To/f.jpg"), _at("C/To/duke.jpg")) == (f, d)
+
+
+def test_nothing_is_filed_while_the_main_folder_isnt_there(nas, tmp_path, monkeypatch):
+    """The same when the main folder goes away: no scan has said so yet, and what files by itself was done with all of it."""
+    d, f, looks = _files_by_itself(nas, monkeypatch)
+    for n in range(25):
+        _file(f"C/Old/{n}.txt", b"old")
+    _run("UPDATE items SET added_at = now() - interval '1 day'")
+    with monkeypatch.context() as m:
+        _not_mounted(m, tmp_path)
+        assert looks() == (["pending"] * 2, 0, "queued")
+    assert looks() == (["approved"] * 2, 1, "queued") and (_at("C/To/f.jpg"), _at("C/To/duke.jpg")) == (f, d)
 
 
 def test_a_private_folder_gets_its_own_name_and_no_other(nas, other, monkeypatch):

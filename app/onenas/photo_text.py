@@ -109,6 +109,8 @@ def next_batch(conn, limit: int = 4) -> int:
         full = os.path.join(config.DATA_ROOT, r["path"])
         if os.path.isfile(full):
             text = read(full)
+        if scanner.moved_on(conn, r):
+            continue
         conn.execute("UPDATE items SET photo_text_checked = true, text_content = CASE WHEN %s <> '' THEN %s ELSE text_content END WHERE id = %s",
                      (text, text, r["id"]))
         try:

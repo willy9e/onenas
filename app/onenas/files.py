@@ -267,6 +267,19 @@ def _into(conn, folder: str) -> str:
     return full
 
 
+def _comes_into(conn, folder: str) -> str:
+    """_into, for a file that's here now. A folder on a drive that isn't connected can be chosen for later, but takes nothing."""
+    full = _into(conn, folder)
+    _its_there(conn, full)
+    return full
+
+
+def _its_there(conn, full: str) -> None:
+    from . import storage
+    if why := storage.not_there(conn, os.path.relpath(full, _root())):
+        raise HTTPException(409, why)
+
+
 def _rescan(conn):
     db.set_state(conn, "scan_requested", "1")
 
@@ -419,7 +432,7 @@ def move(request: Request, body: dict = Body(...)):
             try:
                 rel, _ = _abs(it["path"])
                 _guard(c, rel)
-                if posixpath.dirname(rel) == to:
+                if organize._same_file(posixpath.dirname(rel), to):
                     continue
                 dest = posixpath.join(to, posixpath.basename(rel))
                 _not_ours(dest)
@@ -448,14 +461,13 @@ def move(request: Request, body: dict = Body(...)):
                     continue
                 if to == rel or to.startswith(rel + "/"):
                     raise HTTPException(400, "can't move a folder into itself")
-                if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
+                if organize._same_file(posixpath.dirname(rel), to):         # it's there already: left as it is, like a file
                     continue
                 _not_ours(posixpath.join(to, posixpath.basename(rel)))
                 _not_a_home(c, rel)
                 _not_the_nas(c, posixpath.join(to, posixpath.basename(rel)), folder=True)
                 _not_drive(c, rel)
-                organize.move(c, rel, os.path.relpath(os.path.join(to_full, posixpath.basename(rel)), _root()), "folder",
-                              check=partial(_still, c, rel, full, to))
+                organize.move(c, rel, posixpath.join(to, posixpath.basename(rel)), "folder", check=partial(_still, c, rel, full, to))
                 done += 1
             except organize.Gone:                       # while this waited for its turn
                 missing += 1
@@ -528,6 +540,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
         with db.connect() as c:
             _guard(c, posixpath.join(rel, fname))
             _not_the_nas(c, posixpath.join(rel, fname))
+            _its_there(c, full)
         if not os.path.isdir(full):
             raise HTTPException(400, "Upload into an existing folder")
         _fits(full, fname)          # said now, not after all of the file has been sent

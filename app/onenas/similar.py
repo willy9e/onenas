@@ -78,6 +78,8 @@ def compute_batch(conn, limit=BATCH):
     for r in rows:
         tasks.note(r["path"])
         fp = fingerprint(os.path.join(config.DATA_ROOT, r["path"]))
+        if scanner.moved_on(conn, r):
+            continue
         if fp:
             conn.execute("UPDATE items SET phash = %s, sharp = %s, px = %s WHERE id = %s", (*fp, r["id"]))
         else:

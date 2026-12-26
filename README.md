@@ -472,8 +472,9 @@ always indexed; tick any other volume, such as a second pool or a USB drive, to 
 then appears in Browse as a folder of its own at the top, and moves between it and the rest work
 like any other. Applying that restarts OneNAS's containers once: the updater writes
 `state/drives.compose.yml`, which `COMPOSE_FILE` in `.env` adds to every `docker compose` in
-OneNAS's folder. A drive that's unplugged keeps its files in the index until it's back, and nothing
-is moved onto it meanwhile.
+OneNAS's folder. A drive that's unplugged keeps its files in the index until it's back. Meanwhile
+nothing is moved onto it, and what's sent to a folder on it isn't taken. The same goes for the main
+folder when it's empty after a restart, as an encrypted one is until it's unlocked.
 
 Inside a volume, the folders a NAS keeps for itself (`@docker`, `@appstore`, `#recycle`, `@eaDir`, snapshots…)
 are never indexed.

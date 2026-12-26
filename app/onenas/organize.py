@@ -22,6 +22,7 @@ import unicodedata
 from collections import deque
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Callable, Iterator
 
 import psycopg
@@ -449,6 +450,33 @@ REFUSED = (errno.EROFS, errno.EACCES, errno.EPERM, errno.EBUSY, errno.ETXTBSY)
 NO_RIGHTS = (errno.EPERM, errno.EACCES, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS)
 
 
+def _as_found(folder: str) -> str:
+    """A folder's path as scans find it, which is the only one that the index knows its files by: without the links on the way (scans don't
+    follow them), and in its own spelling on a disk that takes another for the same (capitals, on a USB or a Windows drive). As it is when
+    it's in the Trash, or leads out of the main folder."""
+    root = os.path.realpath(config.DATA_ROOT)
+    at = os.path.realpath(os.path.join(root, folder))
+    if _trashed(folder + "/") or not at.startswith(root + os.sep):
+        return folder
+    alike = lambda p: unicodedata.normalize("NFC", p).casefold()
+    found = ""
+    for part in at[len(root) + 1:].split("/"):
+        here, other = posixpath.join(found, part), posixpath.join(found, part.swapcase())
+        if not part.isascii() or here != other and _same_file(here, other):
+            with suppress(OSError):             # it isn't there yet
+                names = os.listdir(_full(found))
+                if part not in names:
+                    part = next((n for n in names if alike(n) == alike(part) and _same_file(here, posixpath.join(found, n))), part)
+        found = posixpath.join(found, part)
+    return found
+
+
+def _in_found(to: str | Callable[[], str]) -> str:
+    """Where something goes, in a folder as scans find it."""
+    rel = to() if callable(to) else to
+    return posixpath.join(_as_found(posixpath.dirname(rel)), posixpath.basename(rel))
+
+
 def _full(rel: str) -> str:
     return os.path.join(config.DATA_ROOT, rel)
 
@@ -514,13 +542,14 @@ def _respell(src: str, dst: str, between: str) -> None:
         raise MoveError("the disk it's on has a spelling of its own for that name")      # and lists it by that one, before and after
 
 
-def _transfer(src: str, dst: str, tmp: str) -> None:
+def _transfer(src: str, dst: str, tmp: str, sure: Callable[[], Exception | None] | None = None) -> None:
     """What's at `src` becomes `dst`, also on another drive, where it has to be copied. The copy is made in the hidden
     folder `tmp` beside its new place and gets its name in one step, when all of it is there: one that stops half way (the
     drive full or unplugged, a read error) leaves nothing that looks like the file, or like the folder with a part of its
     files. The original goes only after that. If it can't go, the copy goes instead. So when this raises, the original is
     still there, whole, and nothing of ours is at `dst`: a move that fails leaves everything as it was, and not one copy
-    more with every try. (But for a network drive that stops answering, and may have done it all the same: _left.)"""
+    more with every try. (But for a network drive that stops answering, and may have done it all the same: _left.) `sure` is
+    asked once it's there, and may say why it can't be."""
     folder = os.path.isdir(src) and not os.path.islink(src)
     try:
         _rename(src, dst)
@@ -530,6 +559,9 @@ def _transfer(src: str, dst: str, tmp: str) -> None:
         if e.errno not in COPY_INSTEAD:
             raise
     else:
+        if why := sure and sure():
+            _rename(dst, src)
+            raise why
         if _respelled(src, dst):                # still
             _respell(src, dst, tmp + BETWEEN)
         # On the disk before the database is told, which writes down at once what it's told. Some disks take half a minute:
@@ -550,9 +582,10 @@ def _transfer(src: str, dst: str, tmp: str) -> None:
         _copy(src, part, was)
         _give(part, dst)                        # never over something that took the name meanwhile
         _sync_dir(os.path.dirname(dst))         # and it has its name for good before the original goes
-        why = _take_away(src, dst, folder, was)
+        why = sure and sure() or _take_away(src, dst, folder, was)
         if why:
-            os.rename(dst, os.path.join(tmp, "back"))
+            with suppress(FileNotFoundError):   # it's on a drive that has just been pulled out
+                os.rename(dst, os.path.join(tmp, TMP))
             raise why
     finally:
         _discard(tmp)
@@ -787,8 +820,9 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
     same moment: a note says that too, whatever happens next. None when another note spoke of one of these places. That one
     comes first, or what's kept about its files would be taken for something long gone (follow), and a file would be looked for
     in a folder that has just gone elsewhere: one that was cut short has been settled now, or can't be yet (`passed`), and one
-    that still runs has had a moment, though not after `until`. Then the places have to be looked at again. `along` is what
-    this move comes from: that's true from the same moment on, or neither is."""
+    that still runs has had a moment, though not after `until`. None too when another process has come and gone since the
+    places were looked at. Then they have to be looked at again. `along` is what this move comes from: that's true from the
+    same moment on, or neither is."""
     cut = mine = None
     try:
         with conn.transaction():
@@ -801,6 +835,15 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
                     cut = m["id"]
                 break
             else:
+                if not os.path.lexists(_full(src)):
+                    return None                 # it has done the same, note and all
+                if _kept_moves(what, src, dst) and os.path.lexists(_full(dst)):         # what's kept there is about what has just come there
+                    if what == "restored":
+                        raise Taken("there's already something with that name there")
+                    return None
+                it = conn.execute("SELECT path FROM items WHERE id = %s", (more["item_id"],)).fetchone() if what in ("file", "trash") and "item_id" in more else None
+                if it and os.path.lexists(_full(it["path"])) and not _same_file(it["path"], src):
+                    raise Gone(f"source no longer exists: {src}")       # it has taken that one elsewhere, and this is the next one of its name
                 mine = conn.execute("""INSERT INTO moving (what, from_path, to_path, item_id, suggestion_id, ref, batch, target, size)
                                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
                                     (what, src, dst, *(more.get(k) for k in ("item_id", "suggestion_id", "ref", "batch", "target", "size")))).fetchone()
@@ -828,12 +871,31 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
     return None
 
 
-def _drive_there(conn, src: str, dst: str) -> None:
-    """Refuses what goes to an added drive that isn't connected right now: it would be in the empty folder that the drive leaves on
-    the NAS, and out of sight as soon as that is back."""
+def _no_drive(conn, src: str, dst: str) -> MoveError | None:
+    """Why something can't go to where nothing can go right now (storage.not_there): the original would go, and all there is of it would be
+    out of sight as soon as the drive is back."""
     from . import storage
-    if src.split("/")[0] != dst.split("/")[0] and storage.away(conn, dst):
-        raise MoveError("The drive it goes to isn't connected right now")
+    if src.split("/")[0] == dst.split("/")[0] or not (why := storage.not_there(conn, dst)):
+        return None
+    return MoveError(why)
+
+
+def _drives_there(conn, src: str, dst: str) -> None:
+    """Refuses what goes to such a drive, or comes from one: when that folder isn't empty, as something was sent there meanwhile, what's in it
+    can have the name of something on the drive, and all that's known about that would go along with it."""
+    from . import storage
+
+    def another(rel: str, size: int | None) -> bool:
+        try:
+            now = os.lstat(_full(rel)).st_size
+        except OSError:                         # or none at all
+            return True
+        return size is not None and now != size
+    if why := _no_drive(conn, src, dst):
+        raise why
+    if storage.away(conn, src):
+        if any(another(r["path"], r["size"]) for r in conn.execute("SELECT path, size FROM items WHERE path = %s OR path LIKE %s", _at_or_in(src))):
+            raise MoveError("The drive it's on isn't connected right now")
 
 
 @contextmanager
@@ -841,7 +903,7 @@ def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool 
            along: Callable[[], Any] | None = None, **more: Any) -> Iterator[dict[str, Any]]:
     """Around a move: its turn, its place, and its note, which is gone by the end unless what it says isn't recorded."""
     passed: set[int] = set()
-    until = time.monotonic() + TURN
+    until, sized = time.monotonic() + TURN, "size" in more
     while True:
         folder = os.path.isdir(_full(src))
         with on_its_way(src, to, folder) if what in IN_TURN else nullcontext() as place:
@@ -855,11 +917,11 @@ def _noted(conn, what: str, src: str, to: str | Callable[[], str], unique: bool 
                 if not _respelled(_full(src), _full(to)):
                     raise Taken("there's already something with that name there")
                 place = to
-            _drive_there(conn, src, place)
+            _drives_there(conn, src, place)
             if check:
                 check()
-            if not folder:
-                more.setdefault("size", os.lstat(_full(src)).st_size)           # tells it from the next one of its name (_settle)
+            if not (folder or sized):
+                more["size"] = os.lstat(_full(src)).st_size                     # tells it from the next one of its name (_settle)
             m = _begin(conn, what, src, place, until, passed, more, along)
             if m:
                 try:
@@ -881,6 +943,10 @@ def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, uni
         # A rule may name a folder in the main one by way of a volume that has that inside it. (Only the folder it goes into:
         # what's called as the main one is there can't be put in that one's place, and gets a name beside it)
         to = accounts.among_homes(posixpath.join(scanner.known_as(conn, posixpath.dirname(to)), posixpath.basename(to)))
+    if what != "home":                          # that one is what the account's name says, also when it's a link
+        if os.path.isdir(_full(src)) and not os.path.islink(_full(src)):
+            src = _as_found(src)
+        to = partial(_in_found, to) if callable(to) else _in_found(to)
     with _noted(conn, what, src, to, unique, check, along, **more) as m:
         began, failed = time.monotonic(), None
         try:
@@ -908,12 +974,19 @@ def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, uni
 
 def _go(conn, m: dict[str, Any], to: str | Callable[[], str], unique: bool = True) -> None:
     """The move itself. Something else may take the name at the last moment: then it's the next one that's free."""
+    from . import storage
     src = _full(m["from_path"])
+
+    def sure() -> MoveError | None:             # it was pulled out right then: this is in the folder underneath
+        with suppress(psycopg.Error):
+            return _no_drive(conn, m["from_path"], m["to_path"])
+        return None
+    ask = [sure] if any(d["name"] == m["to_path"].split("/")[0] for d in storage.configured(conn)) else []       # only an added drive can be
     for _ in range(20):
         dst = _full(m["to_path"])
         make_dirs(os.path.dirname(dst))
         try:
-            return _transfer(src, dst, _tmp(m, dst))
+            return _transfer(src, dst, _tmp(m, dst), *ask)
         except FileExistsError:
             if not unique:
                 raise Taken("there's already something with that name there") from None
@@ -925,8 +998,9 @@ def _go(conn, m: dict[str, Any], to: str | Callable[[], str], unique: bool = Tru
                 conn.execute("UPDATE moving SET to_path = %s WHERE id = %s", (place, m["id"]))
             m["to_path"] = place
         except FileNotFoundError:
-            # The folder in the Trash it was to go into was empty, and has just been cleared away (files._drop_empty)
-            if not os.path.lexists(src) or os.path.isdir(os.path.dirname(dst)):
+            # The folder in the Trash it was to go into was empty, and has just been cleared away (files._drop_empty). Anywhere else
+            # it may be the drive that's gone, after hours of copying: once more, it would all go to the folder underneath
+            if not _trashed(m["to_path"]) or not os.path.lexists(src) or os.path.isdir(os.path.dirname(dst)):
                 raise
     raise MoveError("couldn't find a free name there")
 
@@ -1116,12 +1190,16 @@ def move_rows(conn, old: str, new: str) -> int:
 def _went(conn, m: dict[str, Any]) -> list[int]:
     """The rows of what went: of a file, or of those in a folder. Not of the files that are where the folder was: what came into it
     while it was copied to another drive, or into one that was made by its name right after it had gone. When only a `part`
-    of the originals had gone, also not of those whose original is there. This is looked at once, and the record changes
-    these rows and no others."""
+    of the originals had gone, also not of those whose original is there. And only of those that are at the new place when the drive was
+    pulled out right then, or when they may have gone elsewhere before, with a move that was cut short and can't be settled yet: that one
+    looks for them where they were. This is looked at once, and the record changes these rows and no others."""
+    from . import storage
     old, new = m["from_path"], m["to_path"]
     rows = conn.execute("SELECT id, path FROM items WHERE path = %s OR path LIKE %s", _at_or_in(old)).fetchall()
+    here, there = (lambda p: os.path.lexists(_full(p))), (lambda p: os.path.lexists(_full(new + p[len(old):])))
+    away, before = storage.away(conn, old), [n["from_path"] for n in _notes(conn)]
+    rows = [r for r in rows if not (away or any(r["path"] == p or r["path"].startswith(p + "/") for p in before)) or there(r["path"])]
     if os.path.lexists(_full(old)):
-        here, there = (lambda p: os.path.lexists(_full(p))), (lambda p: os.path.lexists(_full(new + p[len(old):])))
         rows = [r for r in rows if r["path"] == old or not here(r["path"]) or there(r["path"]) and not m["part"]]
     return [r["id"] for r in rows]
 
@@ -1155,11 +1233,8 @@ def _home_done(conn, m: dict[str, Any]) -> None:
 
 def _unlist(conn, m: dict[str, Any]) -> None:
     """What was there, a file or a folder with all that's in it, is in the Trash now, where nothing is listed: the rows of what
-    `_went` go, and what was known about it is kept (keep). But for a file whose own move out of the folder was cut short and can't
-    be settled yet: that's recorded then."""
-    old, new = m["from_path"], m["to_path"]
-    out = conn.execute("SELECT i.id, i.path FROM items i JOIN moving n ON n.from_path = i.path WHERE i.path = %s OR i.path LIKE %s", _at_or_in(old)).fetchall()
-    went = list({*_went(conn, m)} - {r["id"] for r in out if not os.path.lexists(_full(new + r["path"][len(old):]))})
+    `_went` go, and what was known about it is kept (keep)."""
+    old, new, went = m["from_path"], m["to_path"], _went(conn, m)
     with suppress(psycopg.Error), conn.transaction():           # all of them were kept before it went: what's still on the list is about nothing in there
         conn.execute("DELETE FROM trash_kept k USING items i WHERE i.id = k.item_id AND (k.path = %s OR k.path LIKE %s) AND i.id <> ALL(%s)", (*_at_or_in(new), went))
     conn.execute("DELETE FROM items WHERE (path = %s OR path LIKE %s) AND id = ANY(%s)", (*_at_or_in(old), went))
@@ -1270,6 +1345,7 @@ def _go_back(conn, m: dict[str, Any]) -> None:
     names every scan the same has put the next one there."""
     here, back = _full(m["to_path"]), _full(m["from_path"])
     while os.path.lexists(here):                                # else it never went
+        _drives_there(conn, m["to_path"], m["from_path"])
         back = _unique(_full(m["from_path"]))
         make_dirs(os.path.dirname(back))
         with suppress(FileExistsError):                         # the next name, then
@@ -1387,10 +1463,15 @@ def _main_away(conn, m: dict[str, Any]) -> bool:
     return drives | scanner.ALWAYS_SKIP >= set(os.listdir(config.DATA_ROOT)) or not scanner.main_there(conn)
 
 
+def _some_gone(conn, folder: str) -> bool:
+    """Isn't all of it there any more? After it was copied to another drive, the files go one by one."""
+    return any(not os.path.lexists(_full(r["path"])) for r in conn.execute("SELECT path FROM items WHERE path LIKE %s", (_at_or_in(folder)[1],)))
+
+
 def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
     """One move that was cut short. Only what's plain from the disk is acted on; no file of yours is removed. What to say of
     it, "" when nothing had happened. None when it has to wait: it had to do with a drive that's away, or with the main folder
-    itself, and isn't plainly at its new place. (`now`: somebody needs its old place, and it's still there.)"""
+    itself, and isn't plainly at its new place. (`now`: somebody needs its old place, and it's still there, all of it.)"""
     what, src, dst = m["what"], m["from_path"], m["to_path"]
     names = f"{src} to {dst}"
     if what == "renamed":
@@ -1402,7 +1483,7 @@ def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
     here, there = _ends(m, off)
     if not here and not there and _main_away(conn, m):
         return None
-    if off and (what in ("original", "unconvert") or not (there or now and here)):
+    if off and (what in ("original", "unconvert") or not (there or now and here and not _some_gone(conn, src))):
         return None
     for end in (src, dst):
         _discard(_tmp(m, _full(end)))
@@ -1530,7 +1611,7 @@ def _approve(conn, suggestion_id, to_path):
     if _same_file(s["from_path"], target):
         raise MoveError("the file is already there")
     from . import livephoto
-    _drive_there(conn, s["from_path"], target)
+    _drives_there(conn, s["from_path"], _in_found(target))
     try:
         return move(conn, s["from_path"], livephoto.place(s["from_path"], target), item_id=s["item_id"], suggestion_id=suggestion_id)
     except Exception as e:

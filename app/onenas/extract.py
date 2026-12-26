@@ -359,16 +359,20 @@ def process_batch(conn, limit=None):
 
 
 def _batch(conn, rows, workers) -> int:
+    from . import scanner
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(_work, row): row for row in rows}
         for fut in as_completed(futures):
             row = futures[fut]
             tasks.note(row["path"])
             try:
-                _save(conn, row, fut.result())
+                out = fut.result()
+                if not scanner.moved_on(conn, row):
+                    _save(conn, row, out)
             except FileNotFoundError:
-                # seen_at: not one that was moved meanwhile, or is back from the Trash by now, with the number it had
-                conn.execute("DELETE FROM items WHERE id=%s AND seen_at=%s", (row["id"], row["seen_at"]))
+                if not scanner.moved_on(conn, row):
+                    # seen_at: not one that was moved meanwhile, or is back from the Trash by now, with the number it had
+                    conn.execute("DELETE FROM items WHERE id=%s AND seen_at=%s", (row["id"], row["seen_at"]))
             except TikaDown as e:       # not this file's fault: read it when Tika is back, others meanwhile
                 log.info("%s: %s", row["path"], e)
                 _waiting.add(row["id"])

@@ -232,7 +232,7 @@ async def send(request: Request, name: str = ""):
             try:
                 if u["role"] != "owner":
                     files._abs(d["folder"])
-                full = files._into(c, d["folder"])
+                full = files._comes_into(c, d["folder"])
             finally:
                 accounts.CURRENT.reset(tok)
         with files._disk():

@@ -358,10 +358,12 @@ def next_batch(conn, n: int = BATCH) -> int:
     for r in rows:
         tasks.note(r["path"])
         try:
-            got.append((r, _picture(r)))
+            im = _picture(r)
         except Exception as e:
             log.info("picture search: %s: %s", r["path"], e)
-            got.append((r, None))
+            im = None
+        if not scanner.moved_on(conn, r):
+            got.append((r, im))
     ims = [im for _, im in got if im is not None]
     vecs = iter(image_vectors(ims) if ims else [])
     for r, im in got:

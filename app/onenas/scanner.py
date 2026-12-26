@@ -379,8 +379,9 @@ def _left_out(conn, cur, where: str, args: list) -> None:
         log.info("left %d files out of the index that are still on the disk (programs' files, or left out in Settings)", len(left))
 
 
-def scan(conn, sub=None):
-    """Pass over DATA_ROOT, or just the folder `sub` inside it. Returns number of files seen."""
+def scan(conn, sub=None, forget=True):
+    """Pass over DATA_ROOT, or just the folder `sub` inside it. Returns number of files seen. Without `forget`, what isn't there stays in
+    the index all the same."""
     start = datetime.now(timezone.utc)
     row = conn.execute("SELECT now() AS t").fetchone()        # the database's clock: the one seen_at is compared with below
     began = row["t"] if isinstance(row, dict) else row[0]
@@ -388,7 +389,7 @@ def scan(conn, sub=None):
     top = os.path.join(root, sub) if sub else root
     batch: list[tuple[str, str, str | None, int, datetime]] = []
     count = 0
-    from . import changes, db, locked, storage
+    from . import changes, db, locked, organize, storage
     storage.wait_for_look(conn)          # which disk is in each volume's place: asked when OneNAS has just started
     early = storage.unsure(storage.configured(conn))
     away = storage.offline(conn)
@@ -492,7 +493,7 @@ def scan(conn, sub=None):
             return row["n"] if isinstance(row, dict) else row[0]
         # Nothing is known to be gone when the top folder itself couldn't be listed. Nor does a look at one folder say so
         # while it's an open question whether the main folder is there at all (main_empty), or when it doesn't look like it.
-        if "" not in unread and not (sub and sub.split("/")[0] not in vols and (main_away(conn) or not main_there(conn))):
+        if forget and "" not in unread and not (sub and sub.split("/")[0] not in vols and (main_away(conn) or not main_there(conn))):
             if unread:
                 _spare(cur, where, args, unread)
             if sorter:
@@ -558,15 +559,34 @@ def main_there(conn) -> bool:
     return len(rows) < MAIN_FEW or any(os.path.lexists(os.path.join(config.DATA_ROOT, r["path"])) for r in rows)
 
 
-def look_first(conn) -> None:
+def main_gone(conn) -> bool:
+    """Is OneNAS on hold with the question whether the main folder is there, and isn't it there now either? What goes to it then would be
+    out of sight as soon as it's back (storage.not_there). The files it has known longest may all be in one folder that somebody has
+    renamed on the NAS, and nothing is refused for that: of what it knew before, any that's in its place will do."""
+    from . import changes, storage
+    note = main_away(conn)
+    if not note or (changes.held(conn) or {}).get("by") != "main" or main_there(conn):
+        return False
+    rows = conn.execute(f"SELECT i.path FROM items i WHERE {ON_MAIN} AND (i.added_at IS NULL OR i.added_at < %s) ORDER BY random() LIMIT 200",
+                        ([d["name"] for d in storage.configured(conn)], note.get("at"))).fetchall()
+    return not any(os.path.lexists(os.path.join(config.DATA_ROOT, r["path"])) for r in rows)
+
+
+def look_first(conn, hold: bool = True) -> None:
     """At the worker's start, before its jobs begin: what isn't there? They leave that alone (reachable_sql). The first scan
     says for sure, but with a big drive to go through it takes longer than the jobs wait, and longer than an off-site copy
-    does that's due at night: so the hold comes now too, and that scan takes it off again if it was wrong (main_empty)."""
+    does that's due at night: so the hold comes now too, and that scan takes it off again if it was wrong (main_empty).
+    Without `hold`: a job didn't find a file just now (moved_on). It may be that somebody has renamed a big folder on the NAS, and
+    that's nothing to ask about: the scan that tells the two apart is the next thing the worker does. Only a scan says that a volume
+    is back: the inbox's container can't see whether it's another disk that's in its place (storage.cant_tell)."""
     from . import changes, db, storage
-    note_away(conn, storage.offline(conn))
+    note_away(conn, {*storage.offline(conn), *(() if hold else _noted(conn, "volumes_away"))})
     if not main_away(conn) and not main_there(conn):
         at = conn.execute("SELECT now() AS t").fetchone()["t"]          # the database's clock, the one a file's added_at is from
-        changes.hold(conn, "When OneNAS started, the files it has known longest in the main folder weren't there. " + MAIN_ASKS, by="main")
+        if hold:
+            changes.hold(conn, "When OneNAS started, the files it has known longest in the main folder weren't there. " + MAIN_ASKS, by="main")
+        else:
+            db.set_state(conn, "scan_requested", "1")
         asked = (changes.held(conn) or {}).get("by") == "main"
         db.set_state(conn, "main_empty", json.dumps({"at": at.isoformat(), "asked": asked, "look": True}))
         log.warning("the files OneNAS has known longest in the main folder aren't there: nothing looks for them until a scan has been through it")
@@ -722,11 +742,12 @@ def note_away(conn, away: Iterable[str]) -> None:
 def reachable_sql(conn, at: str = "") -> str:
     """SQL, without parameters, for the jobs that open files and write down what they find. It leaves out the files OneNAS
     goes on knowing though the last scan couldn't get at them: on a volume that isn't there, in a main folder that came up
-    empty (main_away), in a folder that couldn't be read. Looked at now, a photo like that would have nobody in it, no words,
-    and nothing that some accounts are to be spared, and none is looked at twice. A new one would even be taken for deleted
-    (extract). They're looked at when they're back. "" as a rule: everything is there. `at`: the table's name in the query,
-    with its dot."""
-    from . import storage
+    empty (main_away), in a folder that couldn't be read. Nor can the jobs at what a backup knew that was only just restored, whose
+    files may not be here yet (movein.py), and at what's just being moved, or was when OneNAS was stopped (organize.py). Looked at now,
+    a photo like that would have nobody in it, no words, and nothing that some accounts are to be spared, and none is looked at twice.
+    A new one would even be taken for deleted (extract). They're looked at when they're back. "" as a rule: everything is there.
+    `at`: the table's name in the query, with its dot."""
+    from . import changes, db, storage
 
     def named(names: Iterable[str]) -> str:                 # a volume's name is letters, digits, spaces and ._- (storage.NAME)
         return "'{" + ",".join(f'"{n}"' for n in names if storage.NAME.match(n)) + "}'::text[]"
@@ -739,7 +760,20 @@ def reachable_sql(conn, at: str = "") -> str:
     if _unread(conn)[0]:
         out += f""" AND NOT EXISTS (SELECT 1 FROM jsonb_object_keys((SELECT value::jsonb -> 'some' FROM state WHERE key = 'scan_unread')) u
                                     WHERE u IN ('', {at}path) OR starts_with({at}path, u || '/'))"""
+    if db.get_state(conn, "move_waiting") == "1":
+        when = (changes.held(conn) or {}).get("at")                 # it was put in place (backup.sh), and what has arrived since is there
+        out += f" AND {at}added_at >= '{datetime.fromisoformat(when).isoformat()}'::timestamptz" if when else " AND false"
+    if conn.execute("SELECT 1 FROM moving LIMIT 1").fetchone():
+        out += f" AND NOT EXISTS (SELECT 1 FROM moving m WHERE {at}path IN (m.from_path, m.target) OR starts_with({at}path, m.from_path || '/'))"
     return out
+
+
+def moved_on(conn, row) -> bool:
+    """A job took up the file `row` a while ago and has looked at what's at its place. Has it been moved since, or is it out of reach by now?
+    Then there was nothing, or the next scan.jpg, and that isn't written down about this one: it has its turn again, where it is by then."""
+    if not os.path.lexists(os.path.join(config.DATA_ROOT, row["path"])):
+        look_first(conn, hold=False)            # it may be the drive that's gone, and the last scan was an hour ago
+    return not conn.execute(f"SELECT 1 FROM items WHERE id = %s AND path = %s{reachable_sql(conn)}", (row["id"], row["path"])).fetchone()
 
 
 def still_shut(conn, met=()) -> set[str]:

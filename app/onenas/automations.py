@@ -19,7 +19,7 @@ import psycopg
 from fastapi import APIRouter, Body, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import accounts, activity, config, db, locked, organize, rules, sensitive
+from . import accounts, activity, config, db, locked, organize, rules, scanner, sensitive, storage
 
 log = logging.getLogger("onenas.automations")
 router = APIRouter()
@@ -106,18 +106,19 @@ def _where(match: dict[str, Any]) -> tuple[str, list[Any]]:
 
 # ---------------------------------------------------------------- doing it (the intake container)
 def next_batch(conn) -> int:
-    from . import storage
     done = 0
     for a in conn.execute("SELECT * FROM automations WHERE enabled ORDER BY id").fetchall():
-        if a["actions"].get("folder") and storage.away(conn, a["actions"]["folder"]):
+        if a["actions"].get("folder") and storage.not_there(conn, a["actions"]["folder"]):
             continue                              # to a drive that isn't connected: that may be for weeks, and it goes on when it's back
         # a category comes from the AI, so one that asks for it waits until the file is tagged
         ready = ("done", "error") if a["match"].get("category") else ("done", "error", "extracted")
+        # one that moves files does so once they're here, and out of nobody else's hands. Tags and the like don't need the file for that
+        here = scanner.reachable_sql(conn, "i.") if a["actions"].get("folder") else ""
         # a file from before 0.10 doesn't say when it came: only "Run on files already here", which goes back to EPOCH, is for it
-        rows = conn.execute("""SELECT i.id, i.path, i.name, i.ext, i.kind, i.category, i.tags, i.title, i.doc_date, i.expires, i.status,
+        rows = conn.execute(f"""SELECT i.id, i.path, i.name, i.ext, i.kind, i.category, i.tags, i.title, i.doc_date, i.expires, i.status,
                                       coalesce(i.added_at, i.mtime) AS added_at, left(i.text_content, 200000) AS text_content
                                FROM items i WHERE coalesce(i.added_at, %s) >= %s AND i.status = ANY(%s)
-                                 AND NOT EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = %s AND r.item_id = i.id)
+                                 AND NOT EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = %s AND r.item_id = i.id){here}
                                ORDER BY i.id LIMIT %s""", (EPOCH, a["since"], list(ready), a["id"], BATCH)).fetchall()
         for it in rows:
             hit = matches(a["match"], it)
@@ -182,8 +183,8 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
     sid = None
     if target:                                    # first of all: when the file has to wait, nothing has been done to it yet
         moving = organize.noted(conn)
-        if moving(it["path"]) or moving(posixpath.join(target, it["name"])):
-            raise Later()
+        if moving(it["path"]) or moving(posixpath.join(target, it["name"])) or scanner.moved_on(conn, it):
+            raise Later()                         # the last of these also when the drive it's on has gone just now: it would be done with the file
         wants: dict[str, Any] = {"confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}",
                                  "by_rule": True, "itself": not act.get("review")}
         to = organize.build_target(it, wants)

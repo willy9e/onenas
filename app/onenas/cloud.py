@@ -11,6 +11,7 @@ goes; OneNAS saves the refreshed one.
 """
 import configparser
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -28,7 +29,7 @@ import requests
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-from . import activity, config, db, organize
+from . import activity, config, db, organize, storage
 
 log = logging.getLogger("onenas.cloud")
 
@@ -385,6 +386,8 @@ def sync_all(conn):
                 dest = os.path.join(config.DATA_ROOT, r["dest"])
                 t0, at = time.time(), []
                 try:
+                    if why := storage.not_there(conn, r["dest"]):
+                        raise OSError(errno.ENODEV, why)
                     organize.make_dirs(dest)
                     was = organize.inside(dest)
                     _into(conn, r)

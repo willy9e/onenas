@@ -235,7 +235,7 @@ def save(request: Request, body: dict = Body(...)):
     # A scan goes only where an upload could: not into a locked folder or an app's library. That holds
     # for the inbox and Scans as much as for a folder the request names
     with db.connect() as c:
-        files._into(c, folder)
+        files._comes_into(c, folder)
     dest_dir = os.path.join(config.DATA_ROOT, folder)
     # Letter-ish resolution: a page about 8.5 inches wide
     dpi = max(150, min(400, int(done[0].width / 8.5)))

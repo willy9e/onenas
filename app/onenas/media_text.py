@@ -90,6 +90,7 @@ def _candidates(conn):
 
 def transcribe_next(conn):
     """Transcribe one file. Returns 1 if it did something."""
+    from . import scanner
     if not transcribe_enabled():
         return 0
     for it in _candidates(conn):
@@ -101,14 +102,14 @@ def transcribe_next(conn):
             conn.execute("UPDATE items SET transcript_state='skipped' WHERE id=%s", (it["id"],))   # family videos (Immich)
             continue
         tasks.note(it["path"])
+        if scanner.moved_on(conn, it):
+            continue
         try:
             text = transcribe_file(os.path.join(config.DATA_ROOT, it["path"]))
-        except TranscribeError as e:
+        except (TranscribeError, OSError, subprocess.TimeoutExpired) as e:
             log.info("transcript failed for %s: %s", it["path"], e)
-            conn.execute("UPDATE items SET transcript_state='failed', error=%s WHERE id=%s", (f"transcript: {e}"[:500], it["id"]))
-            return 1
-        except (OSError, subprocess.TimeoutExpired) as e:
-            conn.execute("UPDATE items SET transcript_state='failed', error=%s WHERE id=%s", (f"transcript: {e}"[:500], it["id"]))
+            if not scanner.moved_on(conn, it):
+                conn.execute("UPDATE items SET transcript_state='failed', error=%s WHERE id=%s", (f"transcript: {e}"[:500], it["id"]))
             return 1
         if not text:
             conn.execute("UPDATE items SET transcript_state='skipped' WHERE id=%s", (it["id"],))

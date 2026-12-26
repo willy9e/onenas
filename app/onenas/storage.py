@@ -767,6 +767,18 @@ def away(conn, rel: str) -> bool:
     return bool(conn.execute("SELECT 1 FROM items WHERE starts_with(path, %s) LIMIT 1", (d["name"] + "/",)).fetchone())
 
 
+def not_there(conn, rel: str) -> str:
+    """Why nothing can go to this place right now, "" as a rule: no photo from a phone, no attachment, nothing that's moved. On an added
+    volume that isn't there it would be in the empty folder that the volume leaves on the NAS, and out of sight as soon as that is back.
+    The same in the main folder, when that's empty and OneNAS is on hold with the question why (scanner.main_empty): an encrypted one
+    is, after a restart, until somebody has unlocked it."""
+    if away(conn, rel):
+        return "The drive it goes to isn't connected right now"
+    if rel.split("/")[0] not in {d["name"] for d in configured(conn)} and scanner.main_gone(conn):
+        return "The main folder isn't there right now. If it's encrypted, it has to be unlocked first"
+    return ""
+
+
 def cant_tell(conn) -> list[str]:
     """Added volumes of which it isn't known here whether another disk is in their place: the inbox's container can't see the
     health service's list (_knows). What was cut short with one of them waits for the web app (organize.recover)."""

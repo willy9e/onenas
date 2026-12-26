@@ -158,7 +158,7 @@ async def receive(token: str, request: Request, name: str = Query(...), who: str
                 there = os.path.join(config.DATA_ROOT, link["folder"])
                 if not os.path.isdir(there) or not _reaches(link["maker"], rel):
                     raise HTTPException(409, "The folder this link points to isn't there any more")
-                full = files._into(c, rel)
+                full = files._comes_into(c, rel)
             fname = files._name(name.translate(organize.UNSEEN))
             files._fits(there, fname)           # said now, not after all of the file has been sent
             with files._disk():
