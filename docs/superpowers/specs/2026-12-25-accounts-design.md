@@ -1,7 +1,7 @@
 # Accounts: design
 
-2026-12-25. Based on `main` after the tidier menus (#130). "Role plus switches" was chosen in conversation;
-the rest of this document is waiting for approval.
+2026-12-25. Based on `main` after the tidier menus (#130). "Role plus switches", and an Admin role that can be given
+to others, were chosen in conversation; the rest of this document is waiting for approval.
 
 ## Why
 
@@ -9,8 +9,8 @@ The owner has only a password: no name, and no place among the accounts. Other a
 too coarse, and anyone limited to some folders can only look, whatever their role. The aim is one page where the
 owner manages their own account and everybody else's, and can say what each person may do.
 
-**Not part of this:** rights that differ per folder, a second administrator, two-step sign-in or password reset
-by email for other accounts, storage limits, profile pictures, and access through the NAS's own network folders.
+**Not part of this:** rights that differ per folder, two-step sign-in for accounts that aren't Admins, password
+reset by email for anyone but the owner, storage limits, profile pictures, and access through the NAS's own network folders.
 **It has failed if** an owner is locked out, someone can do more after the update than before without the owner
 choosing it (the exceptions are below), or a right is only hidden on the page and not refused by the server.
 
@@ -58,8 +58,28 @@ For the owner's account:
   acts exactly like one that's turned off: sign-in, passkeys, open sessions, phones and links all stop. Files stay.
 - **Switching Share off** stops that person's links. Folders and albums they gave to other accounts stay, also when
   their account ends; their page lists those, with a button to stop them.
-- Always the owner's: settings, accounts, security, updates, backups, connections, locked folders, activity log.
+- Always kept from these three roles: settings, accounts, security, updates, backups, connections, locked folders and
+  the activity log.
 - Every action stays refused unless it needs no switch or is on the list for one the person has. A new one is closed by default.
+
+## Admins
+
+The owner is one person and always there. They can make others **Admin**, for someone they fully trust. An Admin has
+every switch, no folder limit, and everything the owner has except what's below, private folders included. The page says
+that before the role is given. Only the owner can make, change, turn off or delete an Admin.
+
+**Stays the owner's alone,** because it could be used to take over the owner's account:
+
+- The owner's own details, password, two-step sign-in, recovery email, passkeys and signed-in devices.
+- Downloading or restoring a whole backup, a settings file with passwords in it, and moving to a new NAS. A backup
+  holds everybody's sign-in details, and restoring one replaces them.
+- Where off-site copies go, and their passphrase.
+- The email accounts OneNAS uses: password reset codes are sent through them.
+- Locked folders: Admins aren't told they exist.
+
+Admins do run and check backups, install updates, change all other settings, manage add-ons and other accounts, and read
+the activity log, which says who did what. Where the owner confirms with a password, an Admin uses their own. Admins can
+turn on two-step sign-in, with recovery codes, as the owner can today, and the page recommends it.
 
 ## The page
 
@@ -106,8 +126,8 @@ from before this.
 - If OneNAS is put back to an older version, no account but the owner's may gain by it. Older versions know
   only two roles, so an account that would be able to do more there, or has an end date, is turned off there until the
   owner turns it on. (Passing on folders doesn't count: older versions let everybody do that.) The owner's account
-  always works.
-- Older iPhone apps know only viewer and editor. Saving a name from one leaves the switches alone; choosing the other
+  always works. An Admin becomes an editor there.
+- Older iPhone apps know only viewer and editor, and show an Admin as an editor; they can't change an Admin. Saving a name from one leaves the switches alone; choosing the other
   role there sets that role's switches.
 
 ## iPhone app
@@ -122,7 +142,7 @@ account may not do. It keeps working with a NAS that hasn't updated yet.
 5. The owner tries it on a trial server with made-up files. Merging, pushing and releasing each need the owner's yes.
 
 Checks: every address the server answers is tried as each role, with each switch alone, and for someone limited to
-folders; no route is unlisted by accident; old and new sign-in both work after an update from 0.26.0 with a real
+folders; an Admin is refused everything that's the owner's alone, by every road to it; no route is unlisted by accident; old and new sign-in both work after an update from 0.26.0 with a real
 earlier database layout; going back works; links, phones, passkeys and sessions stop at the end date; the pages are
 looked at on desktop, phone width and the iPhone simulator.
 
