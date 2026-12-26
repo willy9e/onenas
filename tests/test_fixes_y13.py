@@ -350,6 +350,27 @@ def test_one_thing_with_a_date_out_of_this_world_doesnt_keep_the_rest_in_the_tra
     assert days.look(31) == 1 and os.listdir(_full("_to_delete")) == ["odd.txt"]
 
 
+def test_what_came_out_while_the_database_was_away_is_out(cl, days, monkeypatch):
+    """Its move is recorded as soon as the database is back, over another connection. That it isn't in the Trash any more was still
+    to be written down over the old one: an error, for something that was where it belongs and recorded there."""
+    from onenas import db, organize
+    _trash(cl, _file("Docs/a.txt"))
+    assert days.look(0) == 0 and len(_rows("SELECT 1 FROM trash_seen")) == 1
+    transfer, wait = organize._transfer, time.sleep
+    with db.connect() as c, monkeypatch.context() as m:
+        pid = c.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+
+        def _transfer(*a):
+            transfer(*a)
+            _run("SELECT pg_terminate_backend(%s)", pid)
+            while _rows("SELECT 1 FROM pg_stat_activity WHERE pid = %s", pid):
+                wait(0.02)
+        m.setattr(organize, "_transfer", _transfer)
+        m.setattr(organize.time, "sleep", lambda s: None)
+        assert organize.move(c, "_to_delete/Docs/a.txt", "Docs/a.txt", "restored") == "Docs/a.txt"
+    assert _here("Docs/a.txt") and not _here("_to_delete/Docs") and _rows("SELECT 1 FROM trash_seen") == []
+
+
 # ---------------------------------------------------------------- who may look into it over the NAS's own file sharing
 def _rights(*folders):
     return [oct(stat.S_IMODE(os.stat(_full(f)).st_mode)) for f in folders]

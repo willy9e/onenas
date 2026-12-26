@@ -24,6 +24,7 @@ from functools import partial
 from typing import Any, Iterable, Iterator
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
+from psycopg import OperationalError
 
 from . import accounts, activity, config, db, locked, organize, scanner, sensitive, tasks
 from .routes.common import _id, _ids
@@ -734,7 +735,12 @@ def _drop_empty(conn, path):
             break
         gone.append(d)
         d = os.path.dirname(d)
-    conn.execute("DELETE FROM trash_seen WHERE place = ANY(%s)", ([_place(os.path.relpath(p, _root())) for p in gone],))
+    cross_out = "DELETE FROM trash_seen WHERE place = ANY(%s)", ([_place(os.path.relpath(p, _root())) for p in gone],)
+    try:
+        conn.execute(*cross_out)
+    except OperationalError:            # lost, and what went is recorded on another one by now: so is this, or the next look does it
+        with contextlib.suppress(OperationalError), db.connect() as c:
+            c.execute(*cross_out)
 
 
 @router.get("/api/trash")
