@@ -1340,6 +1340,9 @@ def _did_unconvert(conn, m: dict[str, Any]) -> None:
     """The original of a searchable copy is back (intake.restore)."""
     from . import intake, scanner
     rel, iid, st = m["to_path"], m["item_id"], os.stat(_full(m["to_path"]))
+    if iid is None and m["size"] is None:       # OneNAS 0.26 wrote neither down: the row is the one its copy has
+        copy = conn.execute("SELECT item_id FROM conversions WHERE id = %s", (m["ref"],)).fetchone()
+        iid = copy and copy["item_id"]
     if iid is None:
         iid = scanner.index_one(conn, rel)
     else:
