@@ -910,6 +910,25 @@ def test_a_file_thats_called_back_goes_back_too(nas, monkeypatch):
     assert _places()[0][b"back it is"] == ["C/back"] and _places()[1] == []
 
 
+def test_somebody_needs_whats_left_of_a_folder_while_the_drive_is_away(nas, other, monkeypatch):
+    """A folder was on its way to the other drive, all of it was there, and the first of the originals had gone when the power went. After
+    that the drive isn't connected, and somebody files something into what's left: what's known about those that had gone was gone too."""
+    from onenas import storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    ids, y = _box("C/Box"), _known("C/y.jpg")
+    known = {i: _about(i) for i in (*ids, y)}
+    os.makedirs(_full(f"{DISK}/To"))
+    stops(other, nas, "unlink 2", f"cl.post('/api/fs/move', json={{'folders': ['C/Box'], 'to': '{DISK}/To'}})")
+    assert not all(os.path.exists(_full(r["path"])) for r in _rows("SELECT path FROM items"))
+    away = _pull_out()
+    assert nas.post("/api/fs/move", json={"item_ids": [y], "to": "C/Box"}).json()["moved"] == 1
+    _scan()
+    assert _back(away) == []
+    _settle(monkeypatch)
+    assert {i: _about(i) for i in known} == known and _at("C/Box/y.jpg") == y
+    assert all(os.path.isfile(_full(r["path"])) for r in _rows("SELECT path FROM items"))
+
+
 def _restored():
     """The NAS has just got a backup's database, as backup.sh leaves it: OneNAS waits until somebody says that the files are here too."""
     from onenas import changes, db

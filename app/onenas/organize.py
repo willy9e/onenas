@@ -1045,14 +1045,15 @@ def move_rows(conn, old: str, new: str) -> int:
 def _went(conn, m: dict[str, Any]) -> list[int]:
     """The rows of what went: of a file, or of those in a folder. Not of the files that are where the folder was: what came into it
     while it was copied to another drive, or into one that was made by its name right after it had gone. When only a `part`
-    of the originals had gone, also not of those whose original is there. And when the drive was pulled out right then, only of
-    those that are at the new place. This is looked at once, and the record changes these rows and no others."""
+    of the originals had gone, also not of those whose original is there. And only of those that are at the new place when the drive was
+    pulled out right then, or when they may have gone elsewhere before, with a move that was cut short and can't be settled yet: that one
+    looks for them where they were. This is looked at once, and the record changes these rows and no others."""
     from . import storage
     old, new = m["from_path"], m["to_path"]
     rows = conn.execute("SELECT id, path FROM items WHERE path = %s OR path LIKE %s", _at_or_in(old)).fetchall()
     here, there = (lambda p: os.path.lexists(_full(p))), (lambda p: os.path.lexists(_full(new + p[len(old):])))
-    if storage.away(conn, old):
-        rows = [r for r in rows if there(r["path"])]
+    away, before = storage.away(conn, old), [n["from_path"] for n in _notes(conn)]
+    rows = [r for r in rows if not (away or any(r["path"] == p or r["path"].startswith(p + "/") for p in before)) or there(r["path"])]
     if os.path.lexists(_full(old)):
         rows = [r for r in rows if r["path"] == old or not here(r["path"]) or there(r["path"]) and not m["part"]]
     return [r["id"] for r in rows]
@@ -1084,11 +1085,8 @@ def _home_done(conn, m: dict[str, Any]) -> None:
 
 def _unlist(conn, m: dict[str, Any]) -> None:
     """What was there, a file or a folder with all that's in it, is in the Trash now, where nothing is listed: the rows of what
-    `_went` go, and what was known about it is kept (keep). But for a file whose own move out of the folder was cut short and can't
-    be settled yet: that's recorded then."""
-    old, new = m["from_path"], m["to_path"]
-    out = conn.execute("SELECT i.id, i.path FROM items i JOIN moving n ON n.from_path = i.path WHERE i.path = %s OR i.path LIKE %s", _at_or_in(old)).fetchall()
-    went = list({*_went(conn, m)} - {r["id"] for r in out if not os.path.lexists(_full(new + r["path"][len(old):]))})
+    `_went` go, and what was known about it is kept (keep)."""
+    old, new, went = m["from_path"], m["to_path"], _went(conn, m)
     with suppress(psycopg.Error), conn.transaction():           # all of them were kept before it went: what's still on the list is about nothing in there
         conn.execute("DELETE FROM trash_kept k USING items i WHERE i.id = k.item_id AND (k.path = %s OR k.path LIKE %s) AND i.id <> ALL(%s)", (*_at_or_in(new), went))
     conn.execute("DELETE FROM items WHERE (path = %s OR path LIKE %s) AND id = ANY(%s)", (*_at_or_in(old), went))
@@ -1301,10 +1299,15 @@ def _main_away(conn, m: dict[str, Any]) -> bool:
     return drives | scanner.ALWAYS_SKIP >= set(os.listdir(config.DATA_ROOT)) or not scanner.main_there(conn)
 
 
+def _some_gone(conn, folder: str) -> bool:
+    """Isn't all of it there any more? After it was copied to another drive, the files go one by one."""
+    return any(not os.path.lexists(_full(r["path"])) for r in conn.execute("SELECT path FROM items WHERE path LIKE %s", (_at_or_in(folder)[1],)))
+
+
 def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
     """One move that was cut short. Only what's plain from the disk is acted on; no file of yours is removed. What to say of
     it, "" when nothing had happened. None when it has to wait: it had to do with a drive that's away, or with the main folder
-    itself, and isn't plainly at its new place. (`now`: somebody needs its old place, and it's still there.)"""
+    itself, and isn't plainly at its new place. (`now`: somebody needs its old place, and it's still there, all of it.)"""
     what, src, dst = m["what"], m["from_path"], m["to_path"]
     names = f"{src} to {dst}"
     if what == "renamed":
@@ -1314,7 +1317,7 @@ def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
     here, there = _ends(m, off)
     if not here and not there and _main_away(conn, m):
         return None
-    if off and (what in ("original", "unconvert") or not (there or now and here)):
+    if off and (what in ("original", "unconvert") or not (there or now and here and not _some_gone(conn, src))):
         return None
     for end in (src, dst):
         _discard(_tmp(m, _full(end)))
