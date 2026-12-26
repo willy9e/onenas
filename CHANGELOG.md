@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.29.0 - 2026-12-26
+
 ### Changed
 - **Settings has a Security group**: Accounts, Sharing and Activity. Your password, two-step sign-in, passkeys and signed-in
   browsers were on two pages, Accounts and Security. They're on your card in Accounts now, with password reset by email a
