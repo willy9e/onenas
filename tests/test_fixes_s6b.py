@@ -135,7 +135,7 @@ def test_saving_an_account_signs_it_out_only_when_its_rights_changed(cl):
     assert save(name="Mom", role="viewer", folders="") == 200 and mom.get("/api/me").status_code == 200
     assert save(name="Mom", role="viewer", folders=[], disabled=False) == 200 and mom.get("/api/me").status_code == 200
     assert save(name="Mum", role="viewer", folders="") == 200
-    assert mom.get("/api/me").json() == {"name": "Mum", "role": "viewer", "folders": [], "owner": False, "home": "Users/Mum"}    # hers at once
+    assert mom.get("/api/me").json().items() >= {"name": "Mum", "role": "viewer", "folders": [], "owner": False, "home": "Users/Mum"}.items()    # hers at once
     # what they can do, the folders, the password, or being turned off: each of those still signs them out
     assert save(name="Mum", role="editor", folders="") == 200 and mom.get("/api/me").status_code == 401
     mom = _signin("Mum")

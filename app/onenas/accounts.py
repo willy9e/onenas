@@ -907,6 +907,9 @@ def _in_step(row: dict[str, Any]) -> dict[str, Any]:
 def _shown(r: dict[str, Any]) -> dict[str, Any]:
     """An account as the pages get it. `role` is there for apps from before there were switches."""
     ended = bool(r["ends_on"] and r["ends_on"] < date.today())
+    if r["level"] not in rights.LEVELS:             # an older OneNAS made it, and there was no start since (reconcile)
+        u = as_account(r)
+        r = {**r, "level": u["level"], "rights": rights.ordered(u["rights"]), "turned_off": r["disabled"]}
     return {**{k: v for k, v in r.items() if k != "turned_off"}, "disabled": r["turned_off"], "ended": ended}
 
 
