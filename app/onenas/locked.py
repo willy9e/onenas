@@ -200,10 +200,18 @@ def named(conn, request, rows, key="path"):
     return [r for r in rows if not is_locked(conn, at(r[key]), shut)]
 
 
-def unsaid(conn, v, shut: list[str] | None = None):
+# The fields of what goes through unsaid that hold a word of OneNAS's own, or a time: a folder can be called Text, Done or 2026, too.
+# And how the Admin's own browser looks, which came from there
+OWN_WORDS = frozenset(("format", "field", "match_type", "by", "kind", "state", "night", "at", "made", "browser"))
+
+
+def unsaid(conn, v, shut: list[str] | None = None, admin=False):
     """What an Admin is told in place of `v` (a text, or lists and such of them): not the name of a locked folder, nor that
-    there is one. A text that says so is left out of a list, and empty elsewhere. The owner gets it all."""
-    if accounts.is_owner():
+    there is one. The owner gets it all, or with `admin` what an Admin would. A text that says so is left out of a list, as is
+    a row with such a text anywhere in it, and empty elsewhere: where that can come back to be saved, the caller sees to it
+    that nothing goes by it (setup.instead). It's judged by what somebody can have written there, not by what a field is
+    called, nor by OWN_WORDS."""
+    if accounts.is_owner() and not admin:
         return v
     if shut is None:
         shut = folders(conn)
@@ -215,13 +223,15 @@ def unsaid(conn, v, shut: list[str] | None = None):
         if isinstance(x, str):
             return "" if names.search(x) else x
         if isinstance(x, dict):
-            return {k: go(y) for k, y in x.items() if not names.search(str(k))}
+            return {k: y if k in OWN_WORDS else go(y) for k, y in x.items()}
         if isinstance(x, (list, tuple)):
             return [go(y) for y in x if not says(y)]
         return x
 
-    def says(x) -> bool:
-        return bool(names.search(x)) if isinstance(x, str) else isinstance(x, dict) and any(isinstance(y, str) and names.search(y) for y in x.values())
+    def says(x) -> bool:                # a saved search without its folder would be one for all files: that isn't emptied in its row
+        if isinstance(x, dict):
+            return any(says(y) for k, y in x.items() if k not in OWN_WORDS)
+        return isinstance(x, str) and bool(names.search(x))
     return go(v)
 
 

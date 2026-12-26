@@ -97,7 +97,7 @@ def build() -> str:
                 n[f] = n.get(f, 0) + r["n"]
             return ", ".join(f"{f} {k:,}" for f, k in sorted(n.items(), key=lambda fk: -fk[1])[:most]) or "none"
         out.append(f"OneNAS {__version__} diagnostics, {datetime.now(timezone.utc).isoformat(timespec='seconds')}")
-        out.append("No file contents, passwords, keys or tokens. It names files that couldn't be read, but nothing that's in a private or a locked folder.")
+        out.append("No file contents, passwords, keys or tokens. It names files that couldn't be read, but nothing that's in a private folder or in one that's locked.")
 
         part("this NAS", lambda: [f"processor: {os.cpu_count()} cores, {platform.machine()}", f"memory: {_mem_total()}", f"kernel: {platform.release()}",
                                   f"time zone: {os.environ.get('TZ') or time.strftime('%Z')}, {time.strftime('%Y-%m-%d %H:%M')} there", f"main folder as mounted: {config.DATA_ROOT}",
@@ -231,7 +231,7 @@ def build() -> str:
         logs = keeplog.recent(c)
         for p in ("worker", "intake", "web"):
             section(f"last warnings: {p}", *([scrub(named(x)) for x in logs.get(p, [])] or ["(none)"]))
-        lines = locked.unsaid(c, "\n".join(out).split("\n"))
+        lines = [*out[:2], *locked.unsaid(c, "\n".join(out[2:]).split("\n"))]           # the first two are the same everywhere: one that's missing would tell
     return "\n".join(lines)[:900000] + "\n"
 
 

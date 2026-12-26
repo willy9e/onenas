@@ -721,15 +721,17 @@ def _unread(conn) -> tuple[dict[str, str], int]:
 
 def not_read(conn) -> list[dict[str, str]]:
     """The folders and files the last scan couldn't read, in the words of Status' list of what couldn't be read. And the
-    other roads to a locked volume, which scans don't go by, as long as something is listed there from before."""
-    from . import locked
+    other roads to a locked volume, which scans don't go by, as long as something is listed there from before. An Admin isn't
+    told of what's locked: neither of those roads, nor of a path that has a locked folder's name in it (locked.unsaid)."""
+    from . import accounts, locked
     some, n = _unread(conn)
+    told = set(locked.unsaid(conn, list(some)))
     # shut to OneNAS on purpose, it would stay in search for good: the way to have it forgotten is said with it
     kept = "What OneNAS knows about it is kept. To have it forgotten instead, leave it out in Settings → Drives & folders."
-    out = [{"path": p or "The main folder", "error": f"Couldn't be read at the last scan ({w}). {kept}"} for p, w in some.items()]
+    out = [{"path": p or "The main folder", "error": f"Couldn't be read at the last scan ({w}). {kept}"} for p, w in some.items() if p in told]
     if n > len(some):
         out.append({"path": f"{n - len(some):,} more folders or files", "error": f"Couldn't be read at the last scan either. {kept}"})
-    for p in sorted(locked_roads(conn)):
+    for p in sorted(locked_roads(conn)) if accounts.is_owner() else ():
         k = conn.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s", (locked._like(p),)).fetchone()["n"]
         if k:
             out.append({"path": p, "error": f"This is a drive you locked, reached in another way. Nothing new in it is listed any more. What OneNAS knew here "

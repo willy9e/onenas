@@ -5,6 +5,15 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Fixed
+- **An Admin can open and save Settings again, whatever a locked folder is called.** With a folder locked that's called
+  Scans or Music, or that "About your files" names, they only got an error, even when what they saved had gone through.
+  They still aren't told of that folder, and what you wrote about it stays when they save the page. Its name could also
+  keep automations, and what a scan couldn't read, from an Admin's pages.
+- **A settings file that an Admin downloaded leaves alone what you set for a locked folder.** It can't name that folder.
+  When you loaded it, the folder was no longer copied off-site, say, and what you wrote about your files was gone.
+- Status and the diagnostics file no longer tell an Admin that a drive or a folder is locked.
+
 ## 0.29.0 - 2026-12-26
 
 ### Changed
