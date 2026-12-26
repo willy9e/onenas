@@ -308,15 +308,15 @@ for itself inside a folder (Docker's storage, recycle bins, snapshots, thumbnail
 copied, as it isn't indexed either. Links aren't followed: what one leads to is copied when it's in
 a chosen folder itself, and the page names the links for which it isn't. After each copy a few files
 are read back and compared. **Put a folder back** copies one, as it is now or as it was on a night,
-into `_restored/` on the NAS without overwriting anything. Only the owner sees that folder, and what
-was locked is locked there too. The copy of a folder on a drive that isn't connected stays as it is,
-and so does that of a drive you took off the list in Drives & folders: files that come into a folder
-of the same name later are added to it. When a drive gets another place in Drives & folders, the NAS
-has put another disk at its place, or there are copies already where yours are to go (from the NAS
-you had before, say), OneNAS looks whether what was copied is still there. If more than a few files
-aren't, or are only there as an older version, nothing is cleared out of that copy, none of the
-nights since then goes, and what's there now is added, until you press **The old files may go** on
-that page.
+into `_restored/` on the NAS without overwriting anything. Only the owner sees that folder (what's
+for somebody else can be shared from there), and what was locked is locked there too. The copy of a
+folder on a drive that isn't connected stays as it is, and so does that of a drive you took off the
+list in Drives & folders: files that come into a folder of the same name later are added to it. When
+a drive gets another place in Drives & folders, the NAS has put another disk at its place, or there
+are copies already where yours are to go (from the NAS you had before, say), OneNAS looks whether
+what was copied is still there. If more than a few files aren't, or are only there as an older
+version, nothing is cleared out of that copy, none of the nights since then goes, and what's there
+now is added, until you press **The old files may go** on that page.
 
 ## Home folders
 

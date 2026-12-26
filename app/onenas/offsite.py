@@ -142,7 +142,7 @@ def _rclone(args, timeout=3600):
     except subprocess.TimeoutExpired:
         raise Slow(_too_long(timeout)) from None
     if r.returncode:
-        msg = (r.stderr or r.stdout).strip().splitlines()
+        msg = r.stderr.strip().splitlines()          # not what it had put out: that's names, and all there is when the NAS ended it (short of memory)
         why = _plain(msg[-1] if msg else "rclone failed")
         raise NotThere(why) if r.returncode == 3 or "directory not found" in why else RuntimeError(why)       # 3: rclone's own number for it
     return r.stdout
@@ -156,20 +156,22 @@ def _too_long(seconds):
     return f"It took longer than {h} hour{'s' if h != 1 else ''}, so OneNAS stopped it"
 
 
+# What's wrong with the storage itself, in OneNAS's own words, and what rclone says then
+AT_FAULT = {"The key ID or secret isn't right, or can't write to that bucket": ("SignatureDoesNotMatch", "InvalidAccessKeyId", "403"),
+            "That bucket doesn't exist": ("NoSuchBucket", "404"),
+            "The SFTP name or password isn't right": ("ssh: handshake failed", "unable to authenticate"),
+            "Couldn't reach the storage": ("no such host", "connection refused", "i/o timeout")}
+
+
 def _plain(m):
     """rclone's error, without anything secret and in fewer words."""
     for s in (config.OFFSITE_SECRET, config.OFFSITE_KEY_ID, config.OFFSITE_PASSPHRASE):
         if s:
             m = m.replace(s, "•••")
     m = re.sub(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d +((ERROR|NOTICE|CRITICAL) *: *)?", "", m)
-    if "SignatureDoesNotMatch" in m or "InvalidAccessKeyId" in m or "403" in m:
-        return "The key ID or secret isn't right, or can't write to that bucket (" + m[:160] + ")"
-    if "NoSuchBucket" in m or "404" in m:
-        return "That bucket doesn't exist (" + m[:160] + ")"
-    if "ssh: handshake failed" in m or "unable to authenticate" in m:
-        return "The SFTP name or password isn't right (" + m[:160] + ")"
-    if "no such host" in m or "connection refused" in m or "i/o timeout" in m:
-        return "Couldn't reach the storage (" + m[:160] + ")"
+    for fault, words in AT_FAULT.items():
+        if any(w in m for w in words):
+            return f"{fault} ({m[:160]})"
     return m[:300]
 
 

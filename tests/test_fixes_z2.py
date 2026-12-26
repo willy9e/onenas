@@ -597,6 +597,111 @@ def test_rclones_words_on_anything_else_stay_as_they_are(cl, there):
         assert offsite_files._words(words, "X15/Docs") == words
 
 
+@pytest.mark.parametrize("for_good", [True, False])
+@pytest.mark.parametrize("why, left", [
+    ("connection refused", "Couldn't reach the storage"),
+    ("no route to host", "Failed to create file system for something in X15Disk/Docs/Vault, which is locked: no route to host")])
+def test_a_storage_that_goes_away_while_its_asked_about_a_locked_file_doesnt_name_it(cl, there, monkeypatch, tmp_path, told, caplog, why, left, for_good):
+    """To tell an older backup from the disk that was copied, the storage is asked about a few files by their names there, and rclone
+    repeats what it was asked for: the page, the alert and Tasks had it. for_good: that's the end of the night; or it answers again."""
+    from onenas import db, offsite
+    caplog.set_level("INFO", "onenas.offsite_files")
+    _nas_with_volumes(monkeypatch, tmp_path)
+    for i in range(12):
+        _saved(f"X15Disk/Docs/Vault/divorce papers {i}.txt", "x" * i + "!", 30)
+    _lock("X15Disk/Docs/Vault")
+    _choose(cl, "X15Disk")
+    assert _night(cl)[0]
+    _goes_to(cl, tmp_path, "/volume3")
+    asked = []
+
+    def away(args):
+        if args[0] == "lsjson" or (asked and for_good):
+            asked.append(args[-1])
+            raise RuntimeError(offsite._plain(f'Failed to create file system for "{args[-1]}": failed to make remote "off:x/abc" to wrap: couldn\'t connect SSH: dial tcp 192.0.2.4:22: connect: {why}'))
+    there.meanwhile = away
+    went, page = _night(cl)
+    assert asked[0].startswith("files:current/X15Disk/Docs/Vault/divorce papers ") and went is not for_good
+    with db.connect() as c:
+        kept = db.get_state(c, "files_offsite_status")
+    said = json.dumps([page, told, cl.get("/api/tasks").json(), kept, _history(cl, "")]) + caplog.text
+    assert "divorce" not in said and left in (page["status"]["message"] if for_good else caplog.text)
+
+
+@pytest.mark.parametrize("words, said", [
+    ("SignatureDoesNotMatch: The request signature we calculated does not match", "The key ID or secret isn't right, or can't write to that bucket"),
+    ("Failed to sync: NoSuchBucket: The specified bucket does not exist", "That bucket doesn't exist"),
+    ('Failed to create file system for "files:current/X15/Docs/Vault": couldn\'t connect SSH: ssh: handshake failed: EOF', "The SFTP name or password isn't right"),
+    ('Failed to create file system for "files:current/X15/Docs/Vault": couldn\'t connect SSH: dial tcp 192.0.2.4:22: i/o timeout', "Couldn't reach the storage"),
+    ("Failed to sync: write tcp 192.0.2.7:5123->192.0.2.4:443: write: connection reset by peer", "Something in X15/Docs/Vault, which is locked: connection reset by peer")])
+def test_whats_wrong_with_the_storage_is_said_of_a_locked_folder_too(cl, there, told, words, said):
+    """All of the chosen folder is locked, so any name in rclone's words can be one that isn't told. They were left out whole: a wrong key,
+    or a storage that was off, was "Something in X15/Docs/Vault, which is locked", as if the lock were in the way."""
+    from onenas import offsite
+    _file(f"X15/Docs/Vault/{SECRET}")
+    _choose(cl, "X15/Docs/Vault")
+    _lock("X15/Docs/Vault")
+    assert _night(cl)[0]
+
+    def wrong(args):
+        raise RuntimeError(offsite._plain(words))
+    there.meanwhile = wrong
+    went, page = _night(cl)
+    assert went is False and page["status"]["message"] == said and told[-1][1] == f"Off-site copy of your files failed: {said}"
+
+
+def test_what_onenas_says_itself_is_said_of_a_locked_folder_too(cl, there, monkeypatch):
+    """That it took too long, or that there's no room to put it back: that names nothing."""
+    from onenas import offsite, organize
+    _file(f"X15/Docs/Vault/{SECRET}")
+    _choose(cl, "X15/Docs/Vault")
+    _lock("X15/Docs/Vault")
+    assert _night(cl)[0]
+    _set_up_anew(cl)                                     # (so that it's looked at before it's copied)
+    late = []
+
+    def slow(args):
+        late.append(args)
+        raise offsite.Slow(offsite._too_long(600 if args[0] == "lsf" else 24 * 3600))
+    there.meanwhile = slow
+    went, page = _night(cl)
+    assert went is False and late and page["status"]["message"] == "The storage didn't answer in 10 minutes, so OneNAS stopped waiting"
+
+    def back():
+        cl.post("/api/offsite/files/restore", json={"folder": "X15/Docs/Vault", "night": "current"})
+        return _until(lambda: not (o := cl.get("/api/offsite/files").json())["putting_back"] and o["put_back"])[0]["error"]
+    assert back() == "It took longer than 24 hours, so OneNAS stopped it"
+
+    def full(path):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(organize, "make_dirs", full)
+    assert back() == "its folder couldn't be made on the NAS (No space left on device)"
+
+
+def test_what_rclone_had_listed_when_the_nas_ended_it_is_no_reason(monkeypatch, tmp_path):
+    """A NAS that's short of memory ends rclone, which has no last words then. What it had put out by that moment was taken for them: the
+    name of a file."""
+    from onenas import offsite
+    fake = tmp_path / "bin" / "rclone"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\necho '12;Vault/{SECRET}'\nkill -9 $$\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    monkeypatch.setattr(offsite, "_env", dict)
+    with pytest.raises(RuntimeError) as e:
+        offsite._rclone(["lsf", "--format=sp", "--recursive", "--files-only", "files:current/X15/Docs"])
+    assert str(e.value) == "rclone failed"
+
+
+@pytest.mark.parametrize("name, quoted", [('Mum\'s "own"', 'Mum\'s \\"own\\"'), ("Vault\u00a02", "Vault\\u00a02"), ("a\\b", "a\\\\b")])
+def test_a_locked_folder_that_rclone_cant_put_in_quotes_as_it_is(cl, name, quoted):
+    """It writes a quotation mark, a backslash, or a space that isn't one its own way there: the folder wasn't found in its words, and what's in it stayed."""
+    from onenas import offsite_files
+    _lock(f"X15/Docs/{name}")
+    said = offsite_files._words(f'Failed to sync: error reading source directory "{quoted}/to the lawyer": failed to open directory: input/output error', "X15/Docs")
+    assert said == f"Something in X15/Docs/{name}, which is locked: input/output error"
+
+
 def test_a_locked_folder_thats_put_back_is_locked_where_it_lies(cl, there):
     """Put back from off-site, what was locked lay open in _restored: it could be opened without the password, was read, and turned up
     in searches."""
@@ -676,6 +781,56 @@ def test_whats_put_back_is_the_owners_alone(cl, there):
     assert cl.get(f"/api/items/{iid}").status_code == 200 and kim.get(f"/api/items/{iid}").status_code in (403, 404)
     assert kim.get("/api/browse", params={"path": to}).status_code in (403, 404)
     assert kim.get("/api/browse", params={"path": "X15/Docs"}).status_code == 200
+
+
+@pytest.mark.parametrize("how", ["shared", "one of its folders"])
+def test_what_was_put_back_for_somebody_can_be_given_to_them(cl, there, how):
+    """The owner puts a folder back for whose it is, and shares it with that account, or makes it one of the account's folders. It was on
+    the account's page, and couldn't be opened from there: what's put back was the owner's alone whatever the owner said."""
+    from fastapi.testclient import TestClient
+    from onenas import api, auth, db, scanner
+    _file("X15/Docs/Letters/zanzibar.txt")
+    _file("X15/Docs/Mine/zanzibar.txt")
+    assert _night(cl)[0]
+    to = cl.post("/api/offsite/files/restore", json={"folder": "X15/Docs", "night": "current"}).json()["to"]
+    assert _until(lambda: (cl.get("/api/offsite/files").json()["put_back"] or [{}])[0].get("ok"))
+    shutil.rmtree(f"{NAS}/X15/Docs")
+    given = f"{to}/Letters"
+    who = {"name": "Kim", "password": "Another-Strong-Pass-88", "role": "editor", **({} if how == "shared" else {"folders": ["X15", given]})}
+    uid = cl.post("/api/accounts", json=who).json()["id"]
+    if how == "shared":
+        assert cl.post("/api/shared/folders", json={"path": given, "users": [uid]}).json()["shared_with"] == [uid]
+    auth.reset_limits()
+    kim = TestClient(api.app)
+    assert kim.post("/api/login", json={"name": "Kim", "password": "Another-Strong-Pass-88"}).status_code == 200
+    with db.connect() as c:
+        scanner.scan(c)
+        iid, beside = (c.execute("SELECT id FROM items WHERE path = %s", (f"{p}/zanzibar.txt",)).fetchone()["id"] for p in (given, f"{to}/Mine"))
+    opens = lambda path: kim.get("/api/browse", params={"path": path}).status_code == 200
+    finds = lambda who: sorted(r["path"] for r in who.get("/api/search", params={"q": "zanzibar"}).json()["results"])
+    assert finds(cl) == [f"{given}/zanzibar.txt", f"{to}/Mine/zanzibar.txt"]
+    assert opens(given) and kim.get(f"/api/items/{iid}").status_code == 200 and finds(kim) == [f"{given}/zanzibar.txt"]
+    # and nothing else of what lies there: an account that's kept to some folders may open the way to them, on which it sees nothing beside them
+    assert not opens(f"{to}/Mine") and kim.get(f"/api/items/{beside}").status_code in (403, 404)
+    way = kim.get("/api/browse", params={"path": to})
+    assert way.status_code == 404 if how == "shared" else ([f["name"] for f in way.json()["folders"]], way.json()["files"]) == (["Letters"], []), way.text
+    if how == "shared":
+        sid = kim.get("/api/shared").json()["folders"][0]["id"]
+        assert cl.delete(f"/api/shared/folders/{sid}").status_code == 200
+        assert not opens(given) and kim.get(f"/api/items/{iid}").status_code in (403, 404) and finds(kim) == []
+
+
+def test_a_put_back_thats_cut_short_leaves_no_lock_on_what_never_came(cl, there):
+    """What was locked is locked where it's going to lie before anything comes. When OneNAS was restarted by then, a folder that isn't there
+    stayed among the locked ones in Settings."""
+    from onenas import db, offsite_files
+    to = "_restored/2026-12-25 030000 current/X15/Docs"
+    _file(f"{to}/Vault/came.txt")
+    _lock("X15/Docs/Vault", f"{to}/Vault", f"{to}/Never came")
+    with db.connect() as c:
+        db.set_state(c, "files_offsite_put_backs", json.dumps({"going": [{"folder": "X15/Docs", "night": "current", "to": to, "at": "2026-12-25T03:00:00+00:00"}], "last": None}))
+        offsite_files.settle(c)
+    assert _locked() == sorted(["X15/Docs/Vault", f"{to}/Vault"])
 
 
 # ---------------------------------------------------------------- the line in Tasks

@@ -63,8 +63,8 @@ FILES = "albums a JOIN album_items x ON x.album_id = a.id JOIN items i ON i.id =
 
 def _hidden() -> str:
     """SQL that leaves out what the person looking isn't shown in any album (items is i): sensitive pictures for an account
-    that hides them, and to all but the owner what's on a locked drive ("shut"), whoever added it."""
-    return sensitive.sql("i.") + (scanner.unlocked_sql("i.path") if accounts.current().get("shut") else "")
+    that hides them, and to all but the owner what's on a locked drive (accounts.shut_to), whoever added it."""
+    return sensitive.sql("i.") + (scanner.unlocked_sql("i.path") if accounts.shut_to(accounts.current()) else "")
 
 
 def _open_to(c, aids: list[int]) -> tuple[str, list[Any]]:

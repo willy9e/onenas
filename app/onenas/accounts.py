@@ -241,10 +241,13 @@ def before_moved(path: str) -> str:
 
 
 def _others_home(path: str, u) -> bool:
-    """Inside another account's home folder (and not a folder of it shared with this one)?"""
+    """Inside another account's home folder, or in what was put back from off-site (and not a folder of it shared with this one)? That can
+    be from any folder, somebody's private one too, and lies where nothing tells whose it is: it's the owner's to give."""
     path = before_moved(path)
     if u["role"] == "owner" or _in(path, shared_with(u)):
         return False
+    if _in(path, [RESTORED]):
+        return not _in(path, u["folders"])
     if not _in(path, [config.HOMES_FOLDER]):
         return False
     rest = "/".join(path.split("/")[config.HOMES_FOLDER.count("/") + 1:])
@@ -316,15 +319,14 @@ def link_stands(conn, made_by: str, path: str, making: str) -> bool:
 
 def shut_to(u) -> list[str]:
     """The other roads to a drive that's locked, where files may still be listed (scanner.locked_roads; loaded with the
-    session). What's locked is the owner's alone, also what was shared with this account, or its own folder, before.
-    And so is what was put back from off-site: it can be from any folder, somebody's private one too, and lies where
-    nothing tells whose it is."""
-    return [] if u["role"] == "owner" else [*(u.get("shut") or []), RESTORED]
+    session). What's locked is the owner's alone, also what was shared with this account, or its own folder, before."""
+    return u.get("shut") or []
 
 
 def scope_sql(col="path", u=None):
     """SQL (and parameters) that keeps an account to what it may see: its folders if it's limited to
-    some, and never another account's home folder, nor a locked drive. Empty for the owner."""
+    some, and never another account's home folder, what was put back from off-site, nor a locked drive.
+    Empty for the owner."""
     u = u or CURRENT.get()
     if u["role"] == "owner":
         return "", []
@@ -333,9 +335,9 @@ def scope_sql(col="path", u=None):
     if f:
         sql += " AND (" + " OR ".join(f"{col} LIKE %s" for _ in f) + ")"
         args += [_esc(x) + "/%" for x in f]
-    sh = shared_with(u)
-    sql += f" AND (NOT ({col} LIKE %s AND {col} NOT LIKE %s)" + "".join(f" OR {col} LIKE %s" for _ in sh) + ")"
-    args += [_esc(config.HOMES_FOLDER) + "/_%", _esc(home_of(u) or "") + "/%"] + [_esc(x) + "/%" for x in sh]
+    given = shared_with(u) + [x for x in u["folders"] if _in(x, [RESTORED])]
+    sql += f" AND (NOT ({col} LIKE %s AND {col} NOT LIKE %s) AND {col} NOT LIKE %s" + "".join(f" OR {col} LIKE %s" for _ in given) + ")"
+    args += [_esc(config.HOMES_FOLDER) + "/_%", _esc(home_of(u) or "") + "/%", _esc(RESTORED) + "/%"] + [_esc(x) + "/%" for x in given]
     for x in shut_to(u):
         sql += f" AND {col} NOT LIKE %s"
         args.append(_esc(x) + "/%")

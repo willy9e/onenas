@@ -45,9 +45,11 @@ PUT_BACKS = 5                               # of how many folders that were put 
 FEW = 5                                     # files of a copy that may be gone from the disk without it being taken for another one (_elsewhere)
 ASK = 30                                    # of how many files at most the storage is asked when they were saved (_Look)
 A_DAY = 26 * 3600                           # as far as all of a stick's dates can be off: exFAT keeps the time of day, and not where that is
-# What says why a file couldn't be read or written, as the NAS has it: all that's told of one in a locked folder (_words)
+# What says why a file couldn't be read or written, as the NAS has it, or why the storage wasn't reached: all that's told of one in a locked folder (_words)
 REASON = re.compile(r": (permission denied|operation not permitted|input/output error|no such file or directory|no such device|file name too long|"
-                    r"no space left on device|disk quota exceeded|read-only file system|structure needs cleaning|stale (?:nfs )?file handle|(?:is a|not a) directory)\b", re.I)
+                    r"no space left on device|disk quota exceeded|read-only file system|structure needs cleaning|stale (?:nfs )?file handle|(?:is a|not a) directory|"
+                    r"no route to host|network is unreachable|connection reset by peer|broken pipe|(?:connection|operation) timed out|TLS handshake timeout|"
+                    r"server misbehaving|unexpected EOF)\b", re.I)
 # Characters that rclone writes its own way (a carriage return as ␍, a byte that's no text as ‛ and a number): such a file has another name there
 OWN_WAY = re.compile("[\x00-\x1f\x7f\ud800-\udfff\u201b\u2400-\u2426\uff0e\uff0f]")
 
@@ -158,26 +160,37 @@ def _told(name: str, where: str, shut: list[str]) -> str:
     return os.fsencode(next((x for x in shut if accounts._in(where, [x])), name)).decode("utf-8", "replace")
 
 
+def _fault(said: str) -> str:
+    """What OneNAS says itself when it's the storage that's at fault (offsite._plain): that names nothing, and rclone's words in brackets after it can."""
+    return next((fault for fault in offsite.AT_FAULT if said.startswith(f"{fault} (")), "")
+
+
 def _words(said: str, f: str, to: str = "") -> str:
     """rclone's words on a folder it couldn't copy (or put back into `to`), without the name of anything in a locked folder. rclone has a
-    file's whole path in them, or where it is in the folder that it copies: from the locked folder on, only the reason is left."""
+    file's whole path in them, on the NAS or there, or where it is in the folder that it copies: from the locked folder on, only the
+    reason is left. What OneNAS says itself stays: that the storage is at fault, or that it took too long (which has none of what's
+    beside a name in rclone's words)."""
     from . import locked
     with db.connect() as c:
         shut = locked.folders(c)
     place, at = _place(f) or _name(f), []
     for x in shut:
-        if accounts._in(place, [x]) or (accounts._in(x, [place]) and OWN_WAY.search(x)):         # all of the folder is in there, so any name can be one of those; or
-            at.append((0, x))                                                                    # it's called what rclone writes its own way, which isn't looked for
+        # All of the folder is in there, so any name can be one of those. Or it's called what rclone writes its own way, also in quotes: that isn't looked for
+        if accounts._in(place, [x]) or (accounts._in(x, [place]) and (OWN_WAY.search(x) or re.search(r'["\\]', x) or not x.isprintable())):
+            at.append((0, x))
         elif accounts._in(x, [place]):
             inside = "/".join(x.split("/")[place.count("/") + 1:])
-            for whole in (os.path.join(config.DATA_ROOT, x), os.path.join(config.DATA_ROOT, to or place, inside)):
-                at += [(m.start(), x) for m in re.finditer(re.escape(whole) + "/", said, re.I)]
-            at += [(m.start(), x) for m in re.finditer(r"(?:(?<=[\s\"'(:])|^)" + re.escape(inside) + "/", said, re.I)]
-    if not at:
+            for way in (re.escape(os.path.join(config.DATA_ROOT, x)), re.escape(os.path.join(config.DATA_ROOT, to or place, inside)),
+                        "files:(?:current|versions/[^/]+)/" + re.escape(os.path.join(_name(f), inside)), r"(?:(?<=[\s\"'(:])|^)" + re.escape(inside)):
+                at += [(m.start(), x) for m in re.finditer(way + "/", said, re.I)]
+    if not at or not re.search(r'[:/"]', said):
         return said
     here, x = min(at)
-    why = REASON.findall(said)
-    return f"{said[:here]}{'something' if here else 'Something'} in {x}, which is locked{': ' + why[-1] if why else ''}"
+    why, before = REASON.findall(said), said[:here].rstrip("\"'")
+    it = f"{'something' if before else 'Something'} in {x}, which is locked{': ' + why[-1] if why else ''}"
+    if fault := _fault(said):
+        return f"{fault} ({it[0].lower()}{it[1:]})" if why else fault
+    return before + it
 
 
 def _now() -> str:
@@ -257,7 +270,8 @@ def restore_check(fs: list[str]) -> dict:
         except RuntimeError as e:
             if told not in shut:
                 raise
-            raise RuntimeError(f"Something in {told}, which is locked, couldn't be read back" + "".join(f": {why}" for why in REASON.findall(str(e))[-1:])) from None
+            raise RuntimeError(_fault(str(e)) or f"Something in {told}, which is locked, couldn't be read back"
+                               + "".join(f": {why}" for why in REASON.findall(str(e))[-1:])) from None
         try:
             same = bool(got) and got[0] == _sha(p)
         except OSError:                      # it went while it was read back
@@ -734,8 +748,10 @@ def settle(conn):
     "running" with nobody at it (as offsite.settle does for backups)."""
     with _put_lock:
         lost = [p for p in _put_backs(conn)["going"] if p["to"] not in _at_it]
+    from . import locked
     for p in lost:
         _ended(conn, p, "it was cut short when OneNAS restarted")
+        locked.not_there(conn, [x for x in locked.folders(conn) if accounts._in(x, [p["to"]])])         # what was to be locked there, and hadn't come yet
         # What had come by then is given to whom the main folder belongs to, as at the end of any other. Beside the start of
         # OneNAS, as it can be a lot
         threading.Thread(target=organize.hand_over, args=(os.path.join(config.DATA_ROOT, os.path.dirname(p["to"])),), daemon=True).start()
@@ -921,7 +937,7 @@ def follow(request: Request, body: dict = Body(...)):
 def restore(request: Request, body: dict = Body(...)):
     """Copy a folder back from there into _restored/<when>/<folder>: the current copy, or a night's
     earlier versions and deleted files. What's locked in it is locked there too, and all of it is the
-    owner's alone (accounts.shut_to)."""
+    owner's alone, until it's given to somebody (accounts._others_home)."""
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can do that")
     if not configured():
