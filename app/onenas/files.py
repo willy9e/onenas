@@ -205,19 +205,22 @@ def _not_ours(rel):
             raise HTTPException(400, f"Everybody's private folders are in {config.HOMES_FOLDER}, so only the owner can do that")
 
 
-def _not_the_nas(conn, rel: str) -> None:
+def _not_the_nas(conn, rel: str, folder: bool = False) -> None:
     """Nor may a file land in a folder of the NAS's own: its recycle bin, which it empties by itself, or one that it keeps
     its own things in. No list shows what's in there. OneNAS's own count too: move asks about a folder before it comes to
     the names of what goes there (_not_ours). One that's only left out in Settings takes files: an app's folder that
-    everything a phone sends is for. The index leaves them out there (_scans_keep)."""
+    everything a phone sends is for. The index leaves them out there (_scans_keep). What comes there as a `folder` may not
+    have such a name itself: Browse said it was made, and never showed it."""
     from . import storage
     vols = {d["name"] for d in storage.configured(conn)}
     for at in (rel, _leads(rel)):
-        folders = at.split("/")[:-1]
+        *folders, name = at.split("/")
         if any(f.startswith(".onenas-") or not n and f in scanner.ALWAYS_SKIP for n, f in enumerate(folders)):
             raise HTTPException(400, "OneNAS keeps that folder for itself")
         if any(scanner.system_here("/".join(folders[:n]), f, vols) for n, f in enumerate(folders)):
             raise HTTPException(400, "The NAS keeps that folder for itself")
+        if folder and scanner.system_here("/".join(folders), name, vols):
+            raise HTTPException(400, "The NAS keeps that name for itself")
 
 
 def _guard(conn, rel, locks=True):
@@ -297,7 +300,7 @@ def new_folder(request: Request, body: dict = Body(...)):
     _not_ours(posixpath.join(rel, name))
     with db.connect() as c:
         _guard(c, posixpath.join(rel, name))
-        _not_the_nas(c, posixpath.join(rel, name))
+        _not_the_nas(c, posixpath.join(rel, name), folder=True)
     if body.get("there") and not os.path.isdir(full):
         raise HTTPException(*AWAY)
     dest = os.path.join(full, name)
@@ -352,6 +355,7 @@ def rename(request: Request, body: dict = Body(...)):
                 raise HTTPException(400, "Pick a folder")
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
+            _not_the_nas(c, final, folder=True)
             _not_drive(c, rel)
             _renamed(c, rel, final, "Pick a folder", what="folder", check=partial(_still, c, rel, full))
     activity.log("move", f"Renamed {rel} to {name}", request)
@@ -422,6 +426,7 @@ def move(request: Request, body: dict = Body(...)):
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
                     continue
                 _not_ours(posixpath.join(to, posixpath.basename(rel)))
+                _not_the_nas(c, posixpath.join(to, posixpath.basename(rel)), folder=True)
                 _not_drive(c, rel)
                 organize.move(c, rel, os.path.relpath(os.path.join(to_full, posixpath.basename(rel)), _root()), "folder",
                               check=partial(_still, c, rel, full, to))

@@ -53,7 +53,7 @@ export async function viewTrip(id: number) {
     ${t.notes ? `<div class="card note" style="white-space:pre-wrap">${esc(t.notes)}</div>` : ""}
     ${t.abroad ? `<div class="card"><b>Passports</b> <span class="small muted">${p.passports[0]?.needed_until ? `should be valid until at least ${d(p.passports[0].needed_until)}, 6 months after you're back` : "valid for 6 months after the trip"}</span>
       ${p.passports.length ? `<table class="small" style="margin-top:6px">${p.passports.map(x => `<tr><td><b>${esc(x.traveler)}</b></td><td><span class="chip ${PP[x.state][1]}">${PP[x.state][0]}</span></td>
-          <td>${x.expires ? `ends ${d(x.expires)}` : ""}</td><td class="muted">${x.link ? `<a href="${esc(x.link)}">${esc(x.source)}</a>` : esc(x.source ?? (p.family ? "Add the passport to their page in Family & pets" : "No passport document on the NAS mentions them"))}</td></tr>`).join("")}</table>`
+          <td>${x.expires ? `ends ${d(x.expires)}` : ""}</td><td class="muted">${x.link ? `<a href="${esc(x.link)}">${esc(x.source)}</a>` : esc(x.source ?? (p.family ? "Add the passport to their page in Family & pets" : "No passport document you can open mentions them"))}</td></tr>`).join("")}</table>`
         : `<div class="small muted">Add who's going to check their passports.</div>`}</div>` : ""}
     ${p.groups.map(g => `<h3>${esc(g.label)}</h3><div class="list">${g.bookings.map(b => `<div class="it"><div class="grow"><div class="name">${b.item_id ? `<a href="javascript:void 0" data-act="open" data-id="${b.item_id}">${esc(b.title)}</a>` : esc(b.title)}</div>
         <div class="path">${[d(b.on_date), b.confirmation && `confirmation ${b.confirmation}`, b.notes].filter(Boolean).map(x => esc(x)).join(" · ")}</div></div>

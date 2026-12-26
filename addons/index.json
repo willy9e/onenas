@@ -95,7 +95,7 @@
       "icon": "repeat",
       "summary": "Recurring charges found in your bills and bank exports, with what they cost a year.",
       "description": "Finds what charges you again and again (streaming, software, memberships, insurance) from receipts and bills OneNAS has read, and from bank exports if you have the Rentals add-on. Shows each one's cost per month and per year, when the next charge is due, and when a price went up. Free trials that end soon and yearly renewals show in Coming up.",
-      "sha256": "9973b43a911aac7117509f90964ee9c3fb5d6eb48907ff2d302fa3258402bbcf"
+      "sha256": "d77519952ad2b9180780b5985af302ef8730fbc57d18f6cf0aa064aef54ed5ba"
     },
     {
       "id": "taxes",
@@ -111,7 +111,7 @@
       "icon": "plane",
       "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
       "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
-      "sha256": "6970f9d114bfadc4765c0544367f4ca9becf001d5869bfbe5cdd53a2a835ac00"
+      "sha256": "00513518ee9e6a4f9ecd97a4ff202dd258aba63ecafa2918172b135591785c5c"
     },
     {
       "id": "vehicles",

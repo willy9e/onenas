@@ -42,11 +42,20 @@ export async function viewBrowse(params: Params, rest?: string) {
   if (canManage()) dropUpload(view(), () => S.browsePath || "");
 }
 
-// Upload: the Upload button, or files dropped anywhere on the Browse page
+// Upload: the Upload button, or files dropped anywhere on the Browse page. The place that pages are drawn in stays when another one is
+// opened, and this with it: a file dropped on Photos went into the folder that was seen last
 export function dropUpload(el: HTMLElement, where: () => string) {
-  el.ondragover = e => { if ([...(e.dataTransfer?.types ?? [])].includes("Files")) { e.preventDefault(); el.classList.add("dropping"); } };
+  const browsing = () => onPage("browse")();
+  el.ondragover = e => { if ([...(e.dataTransfer?.types ?? [])].includes("Files")) { e.preventDefault(); if (browsing()) el.classList.add("dropping"); } };
   el.ondragleave = e => { if (e.target === el) el.classList.remove("dropping"); };
-  el.ondrop = e => { e.preventDefault(); el.classList.remove("dropping"); if (e.dataTransfer?.files.length) uploadFiles([...(e.dataTransfer?.files ?? [])], where()); };
+  el.ondrop = e => {
+    el.classList.remove("dropping");
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (!files.length) return;           // words dragged into a box are the box's
+    e.preventDefault();
+    if (browsing()) uploadFiles(files, where());
+    else toast("Files are uploaded in Browse: open the folder they should go into and drop them there.", 5000);
+  };
 }
 
 /** Why sending a file got no answer. The browser says no more than that it failed, also when it's the file that couldn't be

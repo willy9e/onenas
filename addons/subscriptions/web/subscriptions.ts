@@ -16,7 +16,7 @@ export async function viewSubscriptions() {
   if (!here()) return;
   if (mine !== asked) return;                  // of two marks made one after another, what was asked for last is drawn, not what comes last
   const on = s.subscriptions.filter(x => x.active), old = s.subscriptions.filter(x => !x.active);
-  const row = (x: Sub) => `<div class="it subrow ${x.status === "cancel" ? "cancel" : ""}"><div class="grow"><div class="name">${esc(x.name)} ${x.status ? `<span class="chip">${STATUS[x.status]}</span>` : ""}${x.price_rise ? `<span class="chip due">up from ${money(x.price_rise.from)}</span>` : ""}</div>
+  const row = (x: Sub) => `<div class="it subrow ${x.status === "cancel" ? "cancel" : ""}"><div class="grow"><div class="name">${esc(x.name)} ${STATUS[x.status] ? `<span class="chip">${STATUS[x.status]}</span>` : ""}${x.price_rise ? `<span class="chip due">up from ${money(x.price_rise.from)}</span>` : ""}</div>
       <div class="path">${money(x.amount)} ${EVERY[x.cadence]} · ${x.times} charges since ${d(x.since)} · last ${d(x.last)}${x.active ? ` · next about ${d(x.next)}` : ""} · from ${x.source === "bank" ? "the bank" : "receipts"}${x.name !== x.found_as ? ` (“${esc(x.found_as)}”)` : ""}</div></div>
     <div style="text-align:right"><b>${money(x.per_year)}</b><div class="small muted">a year</div></div>
     <select class="sm" data-act="subMark" data-k="${esc(x.key)}" aria-label="Mark ${esc(x.name)}"><option value="">Mark…</option><option value="keep">Keeping it</option><option value="cancel">To cancel</option><option value="cancelled">Cancelled</option><option value="not">Not a subscription</option><option value="rename">Rename…</option></select></div>`;
