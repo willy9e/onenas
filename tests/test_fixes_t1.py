@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 
 import pytest
-from conftest import client, reset_db
+from conftest import client, look_at_trash, reset_db
 
 
 @pytest.fixture()
@@ -258,6 +258,7 @@ def test_what_is_kept_goes_when_the_file_is_deleted_for_good(cl, monkeypatch):
     # by its date
     real = files._when
     monkeypatch.setattr(files, "_when", lambda full: real(full) - (40 * 86400 if full.endswith("/b.jpg") else 0))
+    _run("UPDATE moves SET moved_at = moved_at - interval '40 days' WHERE to_path = '_to_delete/T1/b.jpg'")
     assert files.empty_old() == 1
     assert _kept() == ["_to_delete/T1/Fxx/g.jpg", "_to_delete/T1/c.jpg", "_to_delete/T1/d.jpg"]
 
@@ -987,13 +988,14 @@ def test_what_is_being_put_back_isnt_deleted_for_good(cl, monkeypatch):
     a, b, j = _known("T1/Box/a.jpg"), _known("T1/Box/b.jpg"), _known("T1/pic.jpg")
     before = {i: _knows(i) for i in (a, b)}
     _trash(cl, j, folders=["T1/Box"])
-    said = []
+    said, ago = [], time.time() - 31 * 86400
+    _run("UPDATE moves SET moved_at = moved_at - interval '31 days'")
 
     def deleted(**body):
         said.append(cl.post("/api/trash/delete", json=body).json()["deleted"])
     with monkeypatch.context() as m:
         m.setattr(organize, "TURN", 0.3, raising=False)
-        m.setattr(files, "_when", lambda full: time.time() - 31 * 86400)
+        m.setattr(files, "_when", lambda full: ago)
         done = _in_the_middle(m, organize, "_transfer", lambda: (said.append(files.empty_old()), deleted(paths=["_to_delete/T1/Box/b.jpg", "_to_delete/T1/Box"]),
                                                         deleted(all=True)), waits=False)
         _restore(cl, "_to_delete/T1/Box")
@@ -1014,7 +1016,7 @@ def test_what_is_being_put_back_isnt_deleted_for_good(cl, monkeypatch):
 def test_what_meets_in_the_trash_isnt_mixed_up(cl, monkeypatch):
     """There's a Box in the Trash already, so the next one becomes Box (2) in there. And at that very moment another folder
     goes there, or a file from it, that's really called that."""
-    from onenas import organize
+    from onenas import db, organize
     a, b, c, d = (_known(f"T1/{n}.jpg") for n in ("Box/a", "Box/b", "Box (2)/c", "Box (2)/d"))
     before = {i: _knows(i) for i in (a, b, c, d)}
 
@@ -1042,7 +1044,12 @@ def test_what_meets_in_the_trash_isnt_mixed_up(cl, monkeypatch):
     # beside it, into Box (2) (2) (organize.trash_place). That one is put back while the next file is on its way into it.
     _trash(cl, d)
     assert sorted(os.listdir(_full("_to_delete/T1"))) == ["Box", "Box (2)", "Box (2) (2)"]
-    done = _in_the_middle(monkeypatch, organize, "_transfer", lambda: _restore(cl, "_to_delete/T1/Box (2) (2)"))
+    # (Not by "Put back", which takes no folder that didn't go in whole.)
+    def out():
+        with db.connect() as conn:
+            organize.move(conn, "_to_delete/T1/Box (2) (2)", "T1/Box (2) (2)", "restored")
+            organize.put_back(conn, "T1/Box (2) (2)")
+    done = _in_the_middle(monkeypatch, organize, "_transfer", out)
     _trash(cl, c)
     done()
     assert _at("T1/Box (2) (2)/c.jpg") == c and _at("T1/Box (2) (2)/d.jpg") == d      # both came out with it
@@ -1280,10 +1287,12 @@ def test_what_waited_for_its_turn_is_emptied_by_the_day_it_came_in(cl, monkeypat
     from onenas import files
     old, pic = _known("T1/Box/a.jpg"), _known("T1/pic.jpg")
     _trash(cl, old, pic)                                                  # each by itself, long ago
+    _run("UPDATE moves SET moved_at = moved_at - interval '31 days'")
     a, b = _known("T1/Box/a.jpg"), _known("T1/Box/b.jpg")                 # saved again since
-    before = {i: _knows(i) for i in (a, b)}
+    before, now = {i: _knows(i) for i in (a, b)}, time.time()
     # as the disk has it: a file was last touched years ago, a folder has changed just now
-    monkeypatch.setattr(files, "_when", lambda full: time.time() - (1000 * 86400 if os.path.isfile(full) else 0))
+    monkeypatch.setattr(files, "_when", lambda full: now - (1000 * 86400 if os.path.isfile(full) else 0))
+    assert look_at_trash(monkeypatch, -31) == 0                           # when it had just come
     with monkeypatch.context() as m:
         began = _after_a_wait(m, "_to_delete/T1/Box/a.jpg",
                               lambda: cl.post("/api/trash/delete", json={"paths": ["_to_delete/T1/Box/a.jpg"]}), lambda: _trash(cl, folders=["T1/Box"]))
@@ -1296,15 +1305,16 @@ def test_what_waited_for_its_turn_is_emptied_by_the_day_it_came_in(cl, monkeypat
 
 
 def test_things_in_one_folder_whose_days_are_over_go_in_one_round(cl, monkeypatch):
-    """By the disk's own dates, for once. Deleting a file changes the date of the folder it was in, so the emptying can't
-    read the dates again when a thing's turn has come: of a folder that somebody moved into the Trash by hand, where every
-    file counts from the folder's day, one file would go, and the next one Trash days later."""
+    """By the disk's own dates, for once. Deleting a file changes the date of the folder it was in, and says nothing about
+    the others in there: of a folder that somebody moved into the Trash by hand one file would go, and the next one Trash
+    days later."""
     from onenas import config, files
     monkeypatch.setattr(config, "TRASH_DAYS", 0.4 / 86400)                # a day is 0.4 s here
     for name in ("a.txt", "b.txt", "sub/c.txt"):
         _write(f"T1/Hand/{name}")
     os.makedirs(_full("_to_delete/T1"))
     os.rename(_full("T1/Hand"), _full("_to_delete/T1/Hand"))
+    assert files.empty_old() == 0                                         # it's found there now
     time.sleep(0.5)
     assert files.empty_old() == 3 and not os.path.exists(_full("_to_delete/T1"))
 

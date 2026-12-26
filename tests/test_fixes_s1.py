@@ -10,7 +10,7 @@ from datetime import datetime
 
 import pytest
 
-from conftest import client, reset_db
+from conftest import client, look_at_trash, reset_db
 
 PW = "Another-Good-Pass-77"
 
@@ -562,7 +562,7 @@ def test_the_trash_lists_the_newest_and_counts_everything(cl, monkeypatch):
     t = cl.get("/api/trash").json()
     assert len(t["items"]) == 13 and (t["total"], t["more"], t["bytes"]) == (13, 0, 83)
     assert [e["path"] for e in files.trash_entries()] == [e["path"] for e in t["items"]]
-    assert cl.post("/api/trash/delete", json={"all": True}).json() == {"deleted": 13, "bytes": 83}
+    assert cl.post("/api/trash/delete", json={"all": True}).json() == {"deleted": 13, "bytes": 83, "errors": []}
     assert cl.get("/api/trash").json() == {"items": [], "bytes": 0, "days": 30, "total": 0, "more": 0}
 
 
@@ -576,13 +576,14 @@ def _here(rel):
 
 
 def _in_the_trash(monkeypatch, days):
-    """When things came into the Trash, in days ago: the disk's own dates can't be set. What isn't named is a file
-    last touched three years ago, or a folder that has just changed."""
+    """The dates the disk has for what's in the Trash, in days ago: its own can't be set. What isn't named is a file last
+    touched three years ago, or a folder that has just changed."""
     from onenas import files
+    now = time.time()
 
     def when(full):
         rel = os.path.relpath(full, _root())
-        return time.time() - 86400 * days.get(rel, 1000 if os.path.isfile(full) else 0)
+        return now - 86400 * days.get(rel, 1000 if os.path.isfile(full) else 0)
     monkeypatch.setattr(files, "_when", when)
     return days
 
@@ -591,7 +592,7 @@ def _in_the_trash(monkeypatch, days):
 def test_a_file_from_a_folder_that_was_in_the_trash_before_is_there_as_itself(cl, monkeypatch, left):
     """Once a folder had been in the Trash whole, what was deleted later from a folder of its name was listed as that
     folder, put back inside a new "Folder (2)", and emptied by the folder's date instead of its own."""
-    from onenas import files
+    _in_the_trash(monkeypatch, {})
     for f in ("H/F/a.txt", "H/F/sub/deep.txt"):
         _file(f)
     _trash(cl, folders=["H/F"])
@@ -601,14 +602,14 @@ def test_a_file_from_a_folder_that_was_in_the_trash_before_is_there_as_itself(cl
     elif left == "deleted for good":
         assert cl.post("/api/trash/delete", json={"paths": ["_to_delete/H/F"]}).json()["deleted"] == 1
     elif left == "emptied":
-        with monkeypatch.context() as m:
-            _in_the_trash(m, {"_to_delete/H/F": 31})
-            assert files.empty_old() == 1
-    still = [("H/F", 2)] if left == "not at all" else []
+        assert look_at_trash(monkeypatch, 31) == 1
+    still, day = [("H/F", 2)] if left == "not at all" else [], 31 if left == "emptied" else 0
     assert _listed(cl) == still
 
     # two files and a folder from a folder of that name, each as itself
-    _trash(cl, _file("H/F/b.txt"), _file("H/F/sub/c.txt"))
+    _trash(cl, _file("H/F/sub/c.txt"))
+    assert look_at_trash(monkeypatch, day + 0.5) == 0
+    _trash(cl, _file("H/F/b.txt"))                      # this one and the folder, some weeks later
     _file("H/F/more/m.txt")
     _trash(cl, folders=["H/F/more"])
     singles = [("H/F/b.txt", None), ("H/F/more", 1), ("H/F/sub/c.txt", None)]
@@ -617,10 +618,8 @@ def test_a_file_from_a_folder_that_was_in_the_trash_before_is_there_as_itself(cl
     # each by its own date: the folder's says nothing about them, nor theirs about the folder
     at = {e["from"]: e["path"] for e in cl.get("/api/trash").json()["items"]}
     assert os.path.dirname(at["H/F/b.txt"]) not in at.values()
-    days = _in_the_trash(monkeypatch, {at["H/F/b.txt"]: 1, at["H/F/sub/c.txt"]: 31, at["H/F/more"]: 1})
-    if left == "not at all":
-        days[at["H/F"]] = 31
-    assert files.empty_old() == 1 + len(still)
+    assert look_at_trash(monkeypatch, day + 29) == 0
+    assert look_at_trash(monkeypatch, day + 31) == 1 + len(still)
     assert _listed(cl) == [("H/F/b.txt", None), ("H/F/more", 1)]
 
     # and back where it was
@@ -671,8 +670,8 @@ def test_what_else_goes_to_the_trash_has_a_place_of_its_own(cl):
 def test_the_hourly_emptying_never_takes_a_folder_for_its_files(cl, monkeypatch):
     """A folder that goes into the Trash whole has the day it went in; the files in it keep dates of long before.
     Taken for single files they'd be deleted for good at the next hour, not after Trash days."""
-    from onenas import files, organize
-    days = _in_the_trash(monkeypatch, {})
+    from onenas import organize
+    _in_the_trash(monkeypatch, {})
 
     def goes(name="F"):                 # a folder with old files in it, to the Trash whole. Where it is there
         before = {e["path"] for e in cl.get("/api/trash").json()["items"]}
@@ -682,21 +681,20 @@ def test_the_hourly_emptying_never_takes_a_folder_for_its_files(cl, monkeypatch)
         (new,) = {e["path"] for e in cl.get("/api/trash").json()["items"]} - before
         return new
 
-    def safe(*places):                  # each is one thing on the list, and the emptying leaves it as it is
+    def safe(day, *places):             # each is one thing on the list, and the emptying leaves it as it is that day
         assert _listed(cl) == [("E/F", 2)] * len(places)
-        assert files.empty_old() == 0
+        assert look_at_trash(monkeypatch, day) == 0
         assert all(_here(f"{p}/old.txt") and _here(f"{p}/sub/older.txt") for p in places)
     first = goes()
-    days[first] = 29                    # its days aren't over
-    safe(first)
+    safe(0, first)
+    safe(29, first)                     # its days aren't over
     second = goes()                     # another one of that name, beside it
-    days[second] = 10
-    safe(first, second)
+    safe(29, first, second)
     assert cl.post("/api/trash/restore", json={"paths": [first]}).json()["paths"] == ["E/F"]       # and one of them is put back
-    safe(second)
+    safe(29.5, second)
     third = goes()                      # it goes in once more, to where it was
     assert third == first
-    safe(second, third)
+    safe(31, second, third)             # its days begin again
 
     # a put-back that fails half way: to another drive a folder is copied, and then the one in the Trash goes file by file
     def half(src, dst, tmp):
@@ -707,12 +705,11 @@ def test_the_hourly_emptying_never_takes_a_folder_for_its_files(cl, monkeypatch)
         m.setattr(organize, "_transfer", half)
         cl.post("/api/trash/restore", json={"paths": [third]})
     assert _listed(cl) == [("E/F", 1), ("E/F", 2)]
-    assert files.empty_old() == 0 and _here(f"{third}/sub/older.txt")
+    assert look_at_trash(monkeypatch, 58) == 0 and _here(f"{third}/sub/older.txt")
 
     # when its own days are over it goes, whole, and nothing else does
-    days[third] = 31
-    assert files.empty_old() == 1 and not _here(third)
-    safe(second)
+    assert look_at_trash(monkeypatch, 60) == 1 and not _here(second) and _here(f"{third}/sub/older.txt")
+    assert look_at_trash(monkeypatch, 62) == 1 and not _here(third)
 
 
 def test_a_folder_is_safe_from_the_first_moment_it_is_in_the_trash(cl, monkeypatch):
@@ -773,7 +770,7 @@ def test_a_folder_put_into_the_trash_by_hand_keeps_its_days_whatever_was_there_b
     """A folder that somebody moves into _to_delete over the network waits out its days from then on, old files and all.
     One of its files that had been in the Trash by itself once was taken for that one still, by the move of long
     ago, and deleted for good at the next hour. So was a folder in it that had been there whole."""
-    from onenas import db, files
+    from onenas import db
     names = ("back.txt", "undone.txt", "emptied.txt", "never.txt")
     ids = {n: _file(f"N/{n}") for n in names}
     _file("N/sub/deep.txt")
@@ -781,41 +778,37 @@ def test_a_folder_put_into_the_trash_by_hand_keeps_its_days_whatever_was_there_b
     assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/N/back.txt", "_to_delete/N/sub"]}).json()["restored"] == 2
     with db.connect() as c:
         went = {r["to_path"]: r["id"] for r in c.execute("SELECT id, to_path FROM moves WHERE to_path LIKE '%%to_delete/%%'")}
-        c.execute("UPDATE moves SET moved_at = now() - interval '2000 days' WHERE id = %s", (went["_to_delete/N/emptied.txt"],))
     assert cl.post(f"/api/moves/{went['_to_delete/N/undone.txt']}/undo").json() == {"path": "N/undone.txt"}
-    days = _in_the_trash(monkeypatch, {"_to_delete/N/emptied.txt": 2000, "_to_delete/N": 2000})
-    assert files.empty_old() == 1 and not _here("_to_delete/N")           # its days were over
+    _in_the_trash(monkeypatch, {"_to_delete/N/sub": 1000})                # the date of that one is from when it was put back
+    assert look_at_trash(monkeypatch) == 0
+    assert look_at_trash(monkeypatch, 31) == 1 and not _here("_to_delete/N")                  # its days were over
     _write("N/emptied.txt", b"another one, of three years ago")
 
     os.rename(os.path.join(_root(), "N"), os.path.join(_root(), "_to_delete/N"))
-    days.clear()
-    days["_to_delete/N/sub"] = 1000                                       # when it was put back
     assert _listed(cl) == [("N/back.txt", None), ("N/emptied.txt", None), ("N/never.txt", None), ("N/sub", 1), ("N/undone.txt", None)]
-    assert files.empty_old() == 0 and all(_here(f"_to_delete/N/{n}") for n in (*names, "sub/deep.txt"))
-    days["_to_delete/N"] = 29
-    assert files.empty_old() == 0
-    days["_to_delete/N"] = 31                                             # and then all of it goes
-    assert files.empty_old() == 5 and not _here("_to_delete/N")
+    assert look_at_trash(monkeypatch, 2000) == 0 and all(_here(f"_to_delete/N/{n}") for n in (*names, "sub/deep.txt"))
+    assert look_at_trash(monkeypatch, 2029) == 0
+    assert look_at_trash(monkeypatch, 2031) == 5 and not _here("_to_delete/N")                # and then all of it goes
 
 
 def test_a_name_that_is_not_text_does_not_stop_the_emptying(cl, monkeypatch):
     """A file from an old system can have bytes in its name that aren't UTF-8. The database takes no such name, and
     asking it about one is an error: the rest is emptied all the same."""
-    from onenas import files, organize
+    from onenas import files
     _trash(cl, _file("E/a.txt"))
-    _in_the_trash(monkeypatch, {"_to_delete/E/a.txt": 31, "_to_delete/E": 31})
     entries = files._entries
 
     def with_one():                     # not every disk can hold such a name, so the list is told of it
         yield {"path": "_to_delete/caf\udce9.txt", "from": "caf\udce9.txt", "folder": False, "bytes": 1, "at": 1.0}
         yield from entries()
     monkeypatch.setattr(files, "_entries", with_one)
-    assert files.empty_old() == 1 and not _here("_to_delete/E/a.txt")
+    assert look_at_trash(monkeypatch) == 0
+    assert look_at_trash(monkeypatch, 31) == 1 and not _here("_to_delete/E/a.txt")
 
 
 def test_what_was_put_in_such_a_folder_before_is_listed_as_itself_too(cl, monkeypatch):
-    """What an older OneNAS left: files from a folder of that name, inside the place the folder had in the Trash. The
-    emptying took them by the folder's date, and still never does so before it."""
+    """What an older OneNAS left: files from a folder of that name, inside the place the folder had in the Trash. Each goes
+    by its own day there, not by the folder's."""
     from onenas import db, files
 
     def as_before(rel, body=b"x"):      # to the Trash the way it was done until 0.23.13
@@ -842,17 +835,19 @@ def test_what_was_put_in_such_a_folder_before_is_listed_as_itself_too(cl, monkey
     # the folder that is still there keeps what was put in it: it went in whole, and goes back whole
     assert _listed(cl) == [("back/b.txt", None), ("back/sub/c.txt", None), ("gone/b.txt", None), ("gone/sub", 1), ("there", 2)]
 
-    # the later of its own date and the folder's, which is what the emptying went by
-    days = _in_the_trash(monkeypatch, {"_to_delete/back/b.txt": 40, "_to_delete/back/sub/c.txt": 40, "_to_delete/back": 5,
-                                       "_to_delete/gone/b.txt": 40, "_to_delete/gone/sub": 3, "_to_delete/gone": 33, "_to_delete/there": 10})
+    # each from the day it came in
+    days = _in_the_trash(monkeypatch, {"_to_delete/back/b.txt": 5, "_to_delete/back/sub/c.txt": 5, "_to_delete/gone/b.txt": 33,
+                                       "_to_delete/gone/sub": 3, "_to_delete/there": 2})
+    with db.connect() as c:
+        for place, ago in days.items():
+            c.execute("UPDATE moves SET moved_at = now() - %s * interval '1 day' WHERE to_path = %s", (ago, place))
     at = {e["from"]: e for e in cl.get("/api/trash").json()["items"]}
     left = {k: round((datetime.fromisoformat(e["empties"]).timestamp() - time.time()) / 86400) for k, e in at.items()}
-    assert left == {"back/b.txt": 25, "back/sub/c.txt": 25, "gone/b.txt": -3, "gone/sub": 27, "there": 20}       # and the page says so
+    assert left == {"back/b.txt": 25, "back/sub/c.txt": 25, "gone/b.txt": -3, "gone/sub": 27, "there": 28}       # and the page says so
     assert files.empty_old() == 1 and _listed(cl) == [("back/b.txt", None), ("back/sub/c.txt", None), ("gone/sub", 1), ("there", 2)]
-    days["_to_delete/back"] = 31
     os.unlink(os.path.join(_root(), "back/a.txt"))
     assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/back/sub/c.txt"]}).json()["paths"] == ["back/sub/c.txt"]
-    assert files.empty_old() == 1 and _listed(cl) == [("gone/sub", 1), ("there", 2)]
+    assert look_at_trash(monkeypatch, 26) == 1 and _listed(cl) == [("gone/sub", 1), ("there", 2)]
     os.rmdir(os.path.join(_root(), "there"))
     assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/there"]}).json()["paths"] == ["there"]
     assert _here("there/a.txt") and _here("there/b.txt")

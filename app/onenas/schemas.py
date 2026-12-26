@@ -194,7 +194,7 @@ TrashEntry = TypedDict("TrashEntry", {
     "files": NotRequired[int],      # how many are in such a folder
     "bytes": int,
     "at": ISOTime,                  # when it came in
-    "empties": NotRequired[ISOTime],    # when it's deleted for good; absent when nothing is (Trash days 0)
+    "empties": NotRequired[ISOTime],    # when it's deleted for good; absent when nothing is (Trash days 0), or not this by itself (some links)
 })
 
 
@@ -212,6 +212,13 @@ class PutBack(TypedDict):
     restored: int
     paths: list[str]                # where each is now: a taken name got (2)
     errors: list[str]               # "path: why" for those that couldn't be put back, the first 20
+
+
+class DeletedForGood(TypedDict):
+    """What was deleted from the Trash for good (POST /api/trash/delete)."""
+    deleted: int
+    bytes: int                      # the room it took
+    errors: list[str]               # "path: why" for what couldn't be deleted, the first 20
 
 
 class SavedSearch(TypedDict):
@@ -1916,6 +1923,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("POST", "/api/fs/upload"): Uploaded,
     ("GET", "/api/trash"): TrashList,
     ("POST", "/api/trash/restore"): PutBack,
+    ("POST", "/api/trash/delete"): DeletedForGood,
     ("GET", "/api/saved"): list[SavedSearch],
     ("GET", "/api/items/{item_id}"): Item,
     ("PATCH", "/api/items/{item_id}"): Item,

@@ -241,6 +241,13 @@ export interface PutBack {
   errors: string[];
 }
 
+/** What was deleted from the Trash for good (POST /api/trash/delete). */
+export interface DeletedForGood {
+  deleted: number;
+  bytes: number;
+  errors: string[];
+}
+
 export interface SavedSearch {
   id: number;
   name: string;

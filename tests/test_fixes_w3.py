@@ -300,10 +300,11 @@ def test_map_shows_the_nas_own_photos_as_photos():
 # ---------------------------------------------------------------- Duplicates: what becomes of a copy set aside
 def test_a_copy_set_aside_is_deleted_with_the_trash(cl, monkeypatch):
     """Why the page can't say "Nothing is deleted": a copy set aside is in the Trash, and the Trash empties itself."""
-    from onenas import config, files
+    from onenas import config, db, files
     keep = _file("W3/Papers/deed.pdf", hash="d" * 64)
     aside = lambda rel: cl.post("/api/duplicates/resolve", json={"keep_id": keep, "remove_ids": [_file(rel, hash="d" * 64)]}).json()
-    long_ago = lambda full: time.time() - (40 * 86400 if "/W3/" in full else 0)
+    now = time.time()
+    long_ago = lambda full: now - (40 * 86400 if "/W3/" in full else 0)
 
     monkeypatch.setattr(config, "TRASH_DAYS", 30)
     r = aside("W3/Downloads/deed (1).pdf")
@@ -312,6 +313,8 @@ def test_a_copy_set_aside_is_deleted_with_the_trash(cl, monkeypatch):
     mine = [e for e in cl.get("/api/trash").json()["items"] if e["path"] == r["moved"][0]]
     assert os.path.exists(copy) and len(mine) == 1 and mine[0]["empties"]            # the Trash page says when
     monkeypatch.setattr(files, "_when", long_ago)
+    with db.connect() as c:
+        c.execute("UPDATE moves SET moved_at = now() - interval '40 days'")
     assert files.empty_old() == 1 and not os.path.exists(copy)
     monkeypatch.undo()
 

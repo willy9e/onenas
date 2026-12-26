@@ -476,6 +476,8 @@ def ready(request: Request, body: dict = Body(default={})):
             if (changes.held(c) or {}).get("by") == "move":
                 changes.release(c)
             db.set_state(c, "scan_requested", "1")
+            # since when a thing is in the Trash is from the day of the backup, and it may have been out of there since (files._look)
+            c.execute("DELETE FROM trash_seen")
             # the first look around finds what differs between the two NASes; that isn't news
             db.set_state(c, "changes_since", None)
     activity.log("system", "Said the files are here after a restore; scanning again", request)

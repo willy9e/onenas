@@ -101,7 +101,10 @@ def test_manage_files_and_trash(cl):
     tp = os.path.join(_root(), "_to_delete/T10/old.txt")
     os.utime(tp, (time.time() - 40 * 86400,) * 2)
     import unittest.mock as m
-    with m.patch.object(files, "_when", lambda full: time.time() - 40 * 86400 if full.endswith("old.txt") else time.time()):
+    ago = time.time() - 40 * 86400
+    with db.connect() as c:
+        c.execute("UPDATE moves SET moved_at = now() - interval '40 days' WHERE to_path = '_to_delete/T10/old.txt'")
+    with m.patch.object(files, "_when", lambda full: ago if full.endswith("old.txt") else time.time()):
         assert files.empty_old() == 1
     assert not os.path.exists(tp)
 

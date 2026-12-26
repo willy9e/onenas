@@ -8,11 +8,14 @@ file waits with it in there, and comes back or goes for good with it (organize.k
 import asyncio
 import contextlib
 import errno
+import hashlib
 import heapq
+import itertools
 import logging
 import os
 import posixpath
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -22,6 +25,7 @@ from functools import partial
 from typing import Any, Iterable, Iterator
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
+from psycopg import OperationalError
 
 from . import accounts, activity, config, db, livephoto, locked, organize, scanner, sensitive, tasks
 from .routes.common import _id, _ids
@@ -591,6 +595,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
 
 # ---------------------------------------------------------------- the Trash
 NOT_IN_TRASH = "It's not in the Trash any more"
+NOT_TEXT = "Its name has letters in it that OneNAS can't read. Take it out of _to_delete with the NAS's own file manager"
 
 
 def _trash_root():
@@ -598,10 +603,23 @@ def _trash_root():
 
 
 def _when(full):
+    """The date the disk has for it: a rename sets ctime, so that's when it went in. A link went by the date of what it leads to
+    before, and still does when that's the later one: nothing is to be emptied sooner than it was."""
     try:
-        return os.stat(full).st_ctime                 # a rename sets ctime: when it went in
+        own = os.lstat(full)
     except OSError:
         return time.time()
+    if stat.S_ISLNK(own.st_mode):
+        with contextlib.suppress(OSError):              # (it may lead nowhere)
+            return max(own.st_ctime, os.stat(full).st_ctime)
+    return own.st_ctime
+
+
+def _came(full):
+    """The date the disk has for something in the Trash. A folder's is the last time that anything came into it, however deep:
+    somebody may have moved another folder of that name in since, over the network, and what's in it lies in this one now.
+    A link to a folder isn't gone into: what's in that isn't in here."""
+    return max([_when(full), *(_when(d) for d, _, _ in (() if os.path.islink(full) else os.walk(full)))])
 
 
 def _came_singly(rel: str, moved: dict[str, Any]) -> bool:
@@ -625,7 +643,8 @@ def _came_singly(rel: str, moved: dict[str, Any]) -> bool:
 
 def _entries() -> Iterator[dict[str, Any]]:
     """Every top-level thing in the Trash, in no order: files, and folders that went in whole (with their size).
-    "at" is when it came in, still as a number."""
+    "at" is when it came in, still as a number. "stays" is for a link that nobody but a person deletes: one that leads
+    nowhere, or to a folder and was put here by hand. Those weren't listed before, and never emptied."""
     root = _trash_root()
     if not os.path.isdir(root):
         return
@@ -636,60 +655,114 @@ def _entries() -> Iterator[dict[str, Any]]:
             moved[r["to_path"]] = r
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = os.path.relpath(dirpath, _root())
-        dirnames[:] = [d for d in dirnames if not d.startswith(organize.TMP)]          # still being copied in
+        links = [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]       # to a folder: that's not in here
+        dirnames[:] = [d for d in dirnames if d not in links and not d.startswith(organize.TMP)]          # still being copied in
         for d in list(dirnames):
             rel = posixpath.join(rel_dir, d)
             if rel in moved and not _came_singly(rel, moved):      # a folder trashed whole: one entry
                 full = os.path.join(dirpath, d)
-                n, b = 0, 0
+                n, b, at = 0, 0, _when(full)
                 for dp, _, fs in os.walk(full):
+                    at = max(at, _when(dp))                # as _came has it
                     for f in fs:
                         n += 1
                         try:
-                            b += os.path.getsize(os.path.join(dp, f))
+                            b += os.lstat(os.path.join(dp, f)).st_size
                         except OSError:
                             pass
-                yield {"path": rel, "from": moved[rel]["from_path"], "folder": True, "files": n, "bytes": b, "at": _when(full)}
+                yield {"path": rel, "from": moved[rel]["from_path"], "folder": True, "files": n, "bytes": b, "at": at}
                 dirnames.remove(d)
-        for f in filenames:
+        for f in filenames + links:
             full = os.path.join(dirpath, f)
             rel = posixpath.join(rel_dir, f)
             try:
-                size = os.path.getsize(full)
+                own = os.lstat(full)                        # a link's own
             except OSError:
                 continue
             was = moved[rel]["from_path"] if rel in moved else rel[len(TRASH) + 1:]
-            yield {"path": rel, "from": was, "folder": False, "bytes": size, "at": _when(full)}
+            stays = stat.S_ISLNK(own.st_mode) and (not os.path.exists(full) or f in links and rel not in moved)
+            yield {"path": rel, "from": was, "folder": False, "bytes": own.st_size, "at": _when(full), "stays": stays}
+
+
+def _shown(rel: str) -> str:
+    """A place in the Trash as it's listed. A name on the disk needn't be text (an old computer's "café"), and no answer could
+    be sent with such a one in it: what isn't text in it is written out, "caf\\xe9.txt", so that no two look the same. The page
+    sends it back like that, and _meant finds the one it stands for."""
+    return os.fsencode(rel).decode("utf-8", "backslashreplace")
+
+
+def _meant(paths: list[str]) -> list[str]:
+    """The places in the Trash that somebody chose, each with its name as it is on the disk (_shown). All of the Trash is gone
+    through for that, so it's done once for all of them. What's there under the very name that was sent is what's meant."""
+    odd = {p for p in paths if "\\x" in p and not os.path.lexists(os.path.join(_root(), p))}
+    names = {_shown(e["path"]): e["path"] for e in _entries()} if odd else {}
+    return [names.get(p, p) if p in odd else p for p in paths]
+
+
+def _place(rel: str) -> bytes:
+    """A place in the Trash as trash_seen has it. Not its path: a name on the disk needn't be text, nor fit into an index."""
+    return hashlib.sha256(os.fsencode(rel)).digest()
 
 
 def _since(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The same entries, each with "since": when its Trash days began. That's when it came in, but never before the
-    date of a folder above it that was ever moved into the Trash whole: the files in such a folder keep their
-    own old dates, and taken for single files they'd be emptied at the next hour. For something no move put
-    there, every folder above it counts: it may be in a folder that somebody moved into _to_delete by hand, or
-    that went in before the database was put back to an older day. The same when its move was of something else
-    with that name, long ago: that has been put back since, or this has a later date than that move gave it.
-    The moves are read after the list was made: a folder that went in meanwhile is written down by then (organize.MOVED)."""
-    above = {}
-    for folder in {posixpath.dirname(e["path"]) for e in entries}:
-        parts = folder.split("/")
-        above[folder] = ["/".join(parts[:n]) for n in range(2, len(parts) + 1)]
-    folders = {p for ps in above.values() for p in ps}
+    """The same entries, each with "since": when its Trash days began. That's when the hourly look first found this very
+    thing at this place (_look), or now for what none has found yet. Nothing that can be read about it later on tells that:
+    the files in a folder that somebody moved into _to_delete by hand keep their own old dates, a disk with FAT or exFAT
+    only knows when a file was last written once the NAS has been started again, and the row of a move to this place can be
+    of another thing with that name, which has gone since. Taken at their word, what came in a moment ago has been there
+    for years, and is deleted for good at the next look. So they only ever make it later.
+    What moves had taken there before OneNAS wrote down what it finds goes by the day of its move, until the first look. The
+    disk has to have that day too, give or take a minute (it can have a clock of its own): with a later one it's something
+    else, and with an older one the disk doesn't tell, and then nobody can say whether it's what that move took there."""
     with db.connect() as c:
-        put = organize.moved_to(c, folders)
+        seen = {r["place"]: r for r in c.execute("SELECT * FROM trash_seen WHERE place = ANY(%s)", ([_place(e["path"]) for e in entries],))}
         came = organize.came_to(c, {e["path"] for e in entries})
-    dates = {p: _when(os.path.join(_root(), p)) for p in folders}
+        first = not db.get_state(c, "trash_looked")
+    now = time.time()
     for e in entries:
-        own = e["path"] in came and e["at"] < came[e["path"]] + 3600       # an hour: the disk may have a clock of its own
-        e["since"] = max([e["at"], *(dates[p] for p in above[posixpath.dirname(e["path"])] if p in put or not own)])
+        was, moved = seen.get(_place(e["path"])), came.get(e["path"])
+        if was and was["changed"] == e["at"]:           # with another date it's another thing, or it was changed: that begins anew
+            began = was["since"]
+        elif first and moved and abs(e["at"] - moved) < 60:
+            began = moved
+        else:
+            began = now
+        e["since"] = max(began, moved or began, e["at"])
     return entries
+
+
+def _look(conn, cutoff: float) -> list[dict[str, Any]]:
+    """Look at everything in the Trash, and give what has been there since before `cutoff`. What wasn't written down yet is from
+    now on. And what isn't at its place any more is crossed out: whatever comes there next has only just come, be it the
+    same thing again. Its folders are shut where the ones they stand for are (organize.keep_shut): those from before
+    OneNAS did that when it made them, and where one was shut since."""
+    was = {r["place"]: r["changed"] for r in conn.execute("SELECT place, changed FROM trash_seen")}
+    over, folders = [], set()
+    for some in itertools.batched(_entries(), 5000):
+        new = []
+        for e in _since(list(some)):
+            place = _place(e["path"])
+            if was.pop(place, None) != e["at"]:
+                new.append((place, e["at"], e["since"]))
+            if e["since"] < cutoff and not e.get("stays"):
+                over.append(e)
+            folders.add((posixpath.dirname(e["path"]), posixpath.dirname(e["from"])))
+        if new:
+            conn.execute("""INSERT INTO trash_seen (place, changed, since) SELECT * FROM unnest(%s::bytea[], %s::float8[], %s::float8[])
+                            ON CONFLICT (place) DO UPDATE SET changed = EXCLUDED.changed, since = EXCLUDED.since""", tuple(map(list, zip(*new))))
+    if was:
+        conn.execute("DELETE FROM trash_seen WHERE place = ANY(%s)", (list(was),))
+    db.set_state(conn, "trash_looked", 1)
+    for here, there in folders:
+        organize.keep_shut(here, there)
+    return over
 
 
 def _dated(e: dict[str, Any]) -> dict[str, Any]:
     """An entry as it's listed: when it came in, and when it will be emptied, as times."""
-    at, since = e["at"], e.pop("since")
+    at, since, stays = e["at"], e.pop("since"), e.pop("stays", False)
     e["at"] = datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds")
-    if config.TRASH_DAYS:
+    if config.TRASH_DAYS and not stays:
         e["empties"] = datetime.fromtimestamp(since + config.TRASH_DAYS * 86400, timezone.utc).isoformat(timespec="seconds")
     return e
 
@@ -731,7 +804,7 @@ def _was_in(c, rel: str) -> str:
     """Where something in the Trash was, and goes back to. A file in a folder that went in whole was in that folder,
     whatever that is called in here: "Docs (2)", or by the name its account had then. The last move there counts, be it
     the file's own or the folder's: what an earlier one took to that very place has left it since."""
-    ways = [rel[:i] for i, ch in enumerate(rel) if ch == "/"] + [rel]
+    ways = organize._text([rel[:i] for i, ch in enumerate(rel) if ch == "/"] + [rel])
     m = c.execute(f"SELECT from_path, to_path FROM {organize.MOVED} WHERE to_path = ANY(%s) ORDER BY id DESC LIMIT 1", (ways,)).fetchone()
     return (organize.safe_rel(m["from_path"] + rel[len(m["to_path"]):], exact=True) if m else None) or rel[len(TRASH) + 1:]
 
@@ -776,28 +849,51 @@ def _in_trash(rel):
     rel = organize.safe_rel(rel or "", exact=True)
     if not rel or not rel.startswith(TRASH + "/"):
         raise HTTPException(400, "That isn't in the Trash")
-    full = os.path.realpath(os.path.join(_root(), rel))
-    if not full.startswith(_trash_root() + os.sep) or not os.path.exists(full):
+    if "/" + organize.TMP in rel:                       # still being copied in: a file out of there, and the copy isn't whole
+        raise HTTPException(404, NOT_IN_TRASH)
+    # (Not where a link leads to, when it is one: that's something else, or nothing)
+    full = os.path.join(os.path.realpath(os.path.join(_root(), posixpath.dirname(rel))), posixpath.basename(rel))
+    if not full.startswith(_trash_root() + os.sep) or not os.path.lexists(full):
         raise HTTPException(404, NOT_IN_TRASH)
     _was_seen(rel)
     return rel, full
 
 
-def _drop_empty(path):
-    root = _trash_root()
+def _goes_back(c, rel: str) -> None:
+    """Whether this can still be put back, asked in its turn. A folder can't that things lie in which went there one by one: it's
+    OneNAS's own, called as there was room ("Docs (2)"), and each of them was somewhere else. The page lists those, so only a
+    request by hand asks for the folder."""
+    _, full = _in_trash(rel)
+    if os.path.isdir(full) and not os.path.islink(full) and not organize.moved_to(c, [rel]) \
+            and organize.moved_to(c, [e["path"] for e in _entries() if e["path"].startswith(rel + "/")]):
+        raise HTTPException(409, "That folder didn't go into the Trash as a whole. Put back what's in it one by one")
+
+
+def _drop_empty(conn, path):
+    """Something has gone from this place in the Trash. The folders that are empty without it go too, and what comes to any of
+    these places next isn't what was there, or has only just come again (_look)."""
+    root, gone = _trash_root(), [path]
     d = os.path.dirname(path)
     while d.startswith(root + os.sep):
         try:
             os.rmdir(d)
         except OSError:
             break
+        gone.append(d)
         d = os.path.dirname(d)
+    cross_out = "DELETE FROM trash_seen WHERE place = ANY(%s)", ([_place(os.path.relpath(p, _root())) for p in gone],)
+    try:
+        conn.execute(*cross_out)
+    except OperationalError:            # lost, and what went is recorded on another one by now: so is this, or the next look does it
+        with contextlib.suppress(OperationalError), db.connect() as c:
+            c.execute(*cross_out)
 
 
 @router.get("/api/trash")
 def list_trash():
     """The newest SHOWN things. "bytes" and "total" are of everything in the Trash; "more" says how many aren't listed."""
     items, total, size = trash_newest()
+    items = [{**e, "path": _shown(e["path"]), "from": _shown(e["from"])} for e in items]
     return {"items": items, "bytes": size, "days": config.TRASH_DAYS, "total": total, "more": total - len(items)}
 
 
@@ -805,7 +901,7 @@ def list_trash():
 def restore(request: Request, body: dict = Body(...)):
     """Put things back where they were (a taken name gets (2)). One that can't be put back doesn't stop the
     others: it's named in "errors", as a move's are. Only when none could be is the answer the first one's error."""
-    paths = [str(p) for p in (body.get("paths") or [])][:2000]
+    paths = _meant([str(p) for p in (body.get("paths") or [])][:2000])
     back: list[str] = []
     errors: list[str] = []
     first: HTTPException | OSError | None = None
@@ -817,9 +913,11 @@ def restore(request: Request, body: dict = Body(...)):
         for p in sorted(paths, key=lambda p: (turn[posixpath.splitext(p)[0]], p.lower().endswith(livephoto.CLIP))):
             try:
                 rel, _ = _in_trash(p)
+                if _shown(rel) != rel:                  # a move is written down first, and the database can't hold that name
+                    raise HTTPException(409, NOT_TEXT)
                 # Where it was is asked in its turn, and again after a wait, as is whether it's still in there: what went
                 # first may have been this very thing, put back, and something else at its place in here by now
-                now = organize.move(c, rel, partial(_back_to, c, rel), "restored", check=partial(_in_trash, rel))
+                now = organize.move(c, rel, partial(_back_to, c, rel), "restored", check=partial(_goes_back, c, rel))
                 back.append(now)
                 if left > 0:
                     began = time.monotonic()
@@ -830,7 +928,7 @@ def restore(request: Request, body: dict = Body(...)):
                     e = HTTPException(404, NOT_IN_TRASH) if isinstance(e, organize.Gone) else HTTPException(*TAKEN) if isinstance(e, organize.Taken) \
                         else e.__cause__ if isinstance(e.__cause__, OSError) else HTTPException(409, str(e))
                 first = first or e
-                errors.append(f"{p}: {getattr(e, 'detail', e)}")
+                errors.append(f"{_shown(p)}: {getattr(e, 'detail', e)}")
         if back:
             _rescan(c)
             if organize.waiting(c):                     # a big folder: the answer doesn't wait for all of it
@@ -872,25 +970,52 @@ def _gone(rel: str) -> bool:
     return False
 
 
-def _delete(full):
+def _delete(conn, full, what_it_can=False):
+    """Delete something in the Trash for good. In a folder it stops at the first thing that the disk won't let go. With `what_it_can`
+    that doesn't keep the others: they go, and then it's an error that names the first of those that couldn't."""
     if os.path.isdir(full) and not os.path.islink(full):
-        shutil.rmtree(full)
+        stuck: list[OSError] = []
+
+        def on(_, path, e):
+            e.filename = path                       # (as rmtree has it, it's only the name)
+            if isinstance(e, FileNotFoundError):    # somebody else took it away meanwhile
+                return
+            if e.errno not in (*organize.REFUSED, errno.ENOTEMPTY, errno.EEXIST):       # the disk's trouble, not that one file's: no use going on
+                raise e
+            stuck.append(e)
+        shutil.rmtree(full, onexc=on if what_it_can else None)
+        if stuck:
+            raise stuck[0]
     else:
         os.unlink(full)
-    _drop_empty(full)
+    _drop_empty(conn, full)
+
+
+def _size(full) -> int:
+    """The room that something in the Trash takes."""
+    inside = (os.path.join(dp, f) for dp, _, fs in os.walk(full) for f in fs)
+    size = 0
+    for f in [full] if os.path.islink(full) or not os.path.isdir(full) else inside:
+        with contextlib.suppress(OSError):
+            size += os.lstat(f).st_size
+    return size
 
 
 @router.post("/api/trash/delete")
 def delete_forever(request: Request, body: dict = Body(...)):
-    """Delete for good: {"paths": [...]} or {"all": true}. Owner only; the page asks first."""
+    """Delete for good: {"paths": [...]} or {"all": true}. Owner only; the page asks first. One that can't be deleted doesn't
+    stop the others: it's named in "errors", as in what's put back, or what in it couldn't be, when it's a folder. Only when
+    none of them went is the answer why not."""
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can empty the Trash")
     before = organize.arrivals()
     if body.get("all"):
         paths = [e["path"] for e in trash_entries()]
     else:
-        paths = [str(p) for p in (body.get("paths") or [])][:5000]
-    n, size = 0, 0
+        paths = _meant([str(p) for p in (body.get("paths") or [])][:5000])
+    n = parts = size = 0
+    errors: list[str] = []
+    first: OSError | None = None
     with db.connect() as c:
         for p in paths:
             try:
@@ -900,15 +1025,30 @@ def delete_forever(request: Request, body: dict = Body(...)):
                     # OneNAS was stopped: what goes first is settled first (organize.recover)
                     if organize.came_since(before, rel) or organize.noted(c)(rel):
                         continue
-                    size += sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(full) for f in fs) if os.path.isdir(full) else os.path.getsize(full)
-                    _delete(full)
+                    takes = _size(full)
+                    try:
+                        _delete(c, full, what_it_can=True)
+                    except OSError:
+                        if (left := _size(full)) < takes:           # of a folder, what could go has gone
+                            parts, size = parts + 1, size + takes - left
+                        raise
                     organize.forget_kept(c, rel)
-            except (HTTPException, organize.MoveError):
+            except HTTPException:                                   # it isn't in there any more
                 continue
-            n += 1
-    if n:
-        activity.log("delete", f"Deleted {n} item{'s' if n != 1 else ''} from the Trash for good ({size / 1e6:.1f} MB)", request)
-    return {"deleted": n, "bytes": size}
+            except organize.MoveError as e:
+                errors.append(f"{_shown(p)}: {e}")
+                continue
+            except OSError as e:
+                first = first or e
+                errors.append(f"{_shown(os.path.relpath(e.filename, _root()) if e.filename else p)}: {e.strerror or e}")
+                continue
+            n, size = n + 1, size + takes
+    if n or parts:
+        went = [f"{n} item{'s' if n != 1 else ''}"] * bool(n) + [f"part of {parts} folder{'s' if parts != 1 else ''}"] * bool(parts)
+        activity.log("delete", f"Deleted {' and '.join(went)} from the Trash for good ({size / 1e6:.1f} MB)", request)
+    if first and not n:
+        raise HTTPException(500, f"The NAS couldn't delete {'all of ' if parts else ''}that ({first.strerror or first}).")
+    return {"deleted": n, "bytes": size, "errors": errors[:20]}
 
 
 _not_there: set[str] = set()      # in trash_kept, and the file wasn't there when empty_old last looked
@@ -935,32 +1075,30 @@ def empty_old(conn=None):
         with db.connect() as c:
             return empty_old(c)
     if not os.path.isdir(_trash_root()):
+        if scanner.main_there(conn):                    # somebody took all of it away. (An encrypted main folder isn't open yet)
+            conn.execute("DELETE FROM trash_seen")
         return 0
     from . import changes
+    before, n = organize.arrivals(), 0
+    # (Trash days 0: nothing is that old.) It looks also when nothing is deleted now: what has gone meanwhile has to be known later
+    over = _look(conn, time.time() - config.TRASH_DAYS * 86400 if config.TRASH_DAYS else 0)
     if changes.held(conn):
         return 0
     _forget_emptied(conn)
-    if not config.TRASH_DAYS:
-        return 0
-    cutoff = time.time() - config.TRASH_DAYS * 86400
-    n, before = 0, organize.arrivals()
-    # Every date is read before anything is deleted: deleting a file changes the date of the folder it was in
-    for e in _since([e for e in _entries() if e["at"] < cutoff]):
+    for e in over:
         full = os.path.join(_root(), e["path"])
-        if e["since"] < cutoff and _when(full) < cutoff:
-            try:
-                with organize.on_its_way(e["path"]):
-                    # Still, if this had to wait for somebody else, or the ones before it took long? Its own date doesn't
-                    # tell: what's at that place by now may have come with a folder that went in whole a moment ago,
-                    # and is as old as ever. So not when anything has come there since the dates were read. That waits
-                    # for the next hour, when they're read again (by now they're no good: see above). And not while a
-                    # note says that it's on its way: that's settled first (organize.recover).
-                    if not organize.came_since(before, e["path"]) and _when(full) < cutoff and not organize.noted(conn)(e["path"]):
-                        _delete(full)
-                        organize.forget_kept(conn, e["path"])
-                        n += 1
-            except (organize.MoveError, OSError):
-                pass
+        try:
+            with organize.on_its_way(e["path"]):
+                # Still what was looked at, if this had to wait for somebody else, or the ones before it took long? What's
+                # at that place by now may have come with a folder that went in whole a moment ago. So not when anything
+                # has come there since, or when it has another date by now: that waits for the next hour. And not while a
+                # note says that it's on its way: that's settled first (organize.recover).
+                if not organize.came_since(before, e["path"]) and _came(full) == e["at"] and not organize.noted(conn)(e["path"]):
+                    _delete(conn, full)
+                    organize.forget_kept(conn, e["path"])
+                    n += 1
+        except (organize.MoveError, OSError):
+            pass
     if n:
         activity.log("delete", f"Emptied {n} item{'s' if n != 1 else ''} that had been in the Trash over {config.TRASH_DAYS} days", conn=conn, who="")
     return n

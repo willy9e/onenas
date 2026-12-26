@@ -334,28 +334,56 @@ def match_owner(path, ref):
         pass
 
 
-def make_dirs(full, exist_ok=True):
+def make_dirs(full, exist_ok=True, like=None, made=None):
     """Make a folder, and those above it that aren't there. Each gets the owner and the permissions of the one it's in:
     left as OneNAS's own user's, which is root's on most, nobody could put anything into it, rename it or delete it over
-    SMB. One that was there stays whose it is. (Those in the Trash stay OneNAS's: things are put back or deleted here.)"""
+    SMB. One that was there stays whose it is. (Those in the Trash stay OneNAS's: things are put back or deleted here, and
+    keep_shut sees to who may look into them.) `like` is another folder whose files go there: then it's that one's, and
+    so on upwards. `made` is a list that gets each one made, those above first."""
     if exist_ok and os.path.isdir(full):
         return
     above = os.path.dirname(full)
     if not os.path.isdir(above):
-        make_dirs(above)
+        make_dirs(above, like=like and os.path.dirname(like), made=made)
     try:
         os.mkdir(full)
     except OSError:
         if exist_ok and os.path.isdir(full):    # somebody else has made it meanwhile
             return
         raise
+    if made is not None:
+        made.append(full)
     if _trashed(os.path.relpath(full, config.DATA_ROOT) + "/"):
         return
-    _as_above(full, above)
+    _as_above(full, like or above)
+
+
+def keep_shut(here: str, was: str) -> None:
+    """Over the NAS's own file sharing nobody gets further into the Trash's folders, down to `here`, than into those they stand
+    for, down to `was`. A file is mostly open itself and shut away by its folder, and OneNAS's own folders are open to
+    everybody: what was for its owner alone could be read by all the others in the Trash. Where only a group may look in, it
+    still may, and where it can't be seen from here who may (_as_above), it's nobody but OneNAS. What isn't OneNAS's was
+    moved in by hand, and keeps its rights. Once shut it's never opened again, nor given to another group: the folder that
+    has the name by now needn't be the one that what's in here came from."""
+    while here != QUARANTINE and was:
+        with suppress(OSError):
+            own, now = os.stat(_full(was)), os.stat(_full(here))
+            if own.st_mode & 0o005 != 0o005 and now.st_uid == os.geteuid():
+                rights = 0o700 | own.st_mode & now.st_mode & 0o055
+                if now.st_gid != own.st_gid:
+                    try:
+                        if now.st_mode & 0o005 != 0o005:
+                            raise PermissionError
+                        os.chown(_full(here), -1, own.st_gid)
+                    except OSError:             # shut before, or not running as root: its own group may be everybody's
+                        rights &= 0o705
+                if stat.S_IMODE(now.st_mode) != rights:
+                    os.chmod(_full(here), rights)
+        here, was = posixpath.dirname(here), posixpath.dirname(was)
 
 
 def _as_above(full, above):
-    """A folder that has just been made gets the owner and the permissions of the one it's in."""
+    """A folder that has just been made gets the owner and the permissions of the one it's in (or is like: make_dirs)."""
     with suppress(OSError):
         st = os.stat(above)
         with suppress(OSError):                 # not running as root
@@ -984,7 +1012,9 @@ def _go(conn, m: dict[str, Any], to: str | Callable[[], str], unique: bool = Tru
     ask = [sure] if any(d["name"] == m["to_path"].split("/")[0] for d in storage.configured(conn)) else []       # only an added drive can be
     for _ in range(20):
         dst = _full(m["to_path"])
-        make_dirs(os.path.dirname(dst))
+        make_dirs(os.path.dirname(dst), like=os.path.dirname(src) if m["what"] == "original" else None, made=m.setdefault("made", []))
+        if _trashed(m["to_path"]):
+            keep_shut(posixpath.dirname(m["to_path"]), posixpath.dirname(m["from_path"]))
         try:
             return _transfer(src, dst, _tmp(m, dst), *ask)
         except FileExistsError:
@@ -1042,6 +1072,15 @@ def _call_off(conn, m: dict[str, Any]) -> None:
             put_back(conn, src)
     except psycopg.Error as e:
         log.warning("couldn't clear the note of a move that didn't happen: %s", e)      # recover() will
+    _unmake(m)
+
+
+def _unmake(m: dict[str, Any]) -> None:
+    """The folders that were made for something (_go) go again when it didn't go there. Not one that something is in: another
+    file may have come meanwhile. (One that's just on its way into it makes it again.)"""
+    for d in reversed(m.get("made") or []):
+        with suppress(OSError):
+            os.rmdir(d)
 
 
 def _forget(conn, m: dict[str, Any]) -> bool:
@@ -1119,7 +1158,7 @@ def _after(conn, m: dict[str, Any]) -> None:
     """What there is to do once a move is recorded."""
     from . import files
     if _trashed(m["from_path"]):
-        files._drop_empty(os.path.join(files._root(), m["from_path"]))
+        files._drop_empty(conn, os.path.join(files._root(), m["from_path"]))
     if m["what"] == "home":
         _home_done(conn, m)
     if m["what"] in ("folder", "home"):
@@ -1356,6 +1395,7 @@ def _go_back(conn, m: dict[str, Any]) -> None:
         if it := conn.execute("SELECT id FROM items WHERE path = %s", (m["from_path"],)).fetchone():
             _item_at(conn, it["id"], m["back"])                 # also when that's its old place: it was away for a moment
         _forget(conn, m)
+    _unmake(m)
 
 
 def unconvert(conn, original: str, to: str, conv_id: int, item_id: int | None, copy: str | None) -> str:
