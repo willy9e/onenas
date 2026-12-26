@@ -336,11 +336,11 @@ def test_a_start_page_the_account_cant_open_is_marked_as_a_tab_is(cl):
 
 def test_someone_elses_menu_shows_each_item_in_the_group_it_is_in_for_them(cl):
     """The owner's form for another account's menu showed an item that account hasn't moved in the group the owner
-    chose for it in the owner's own menu: Photos under System, say, though for that person it is under Library."""
+    chose for it in the owner's own menu: Photos under System, say, though for that person it is under Media."""
     ed = cl.post("/api/accounts", json={"name": "Ed", "role": "editor", "folders": "", "password": OTHER}).json()["id"]
-    assert cl.put("/api/prefs", json={"menu.group_of": {"photos": "System"}, "addons.group": True}).status_code == 200
+    assert cl.put("/api/prefs", json={"menu.group_of": {"photos": "System"}, "addons.group": False}).status_code == 200
     theirs = cl.get(f"/api/accounts/{ed}/prefs").json()["prefs"]
-    assert (theirs["menu.group_of"], theirs["addons.group"]) == ({}, False)       # the owner's choices are the owner's: the form is given none for Ed
+    assert (theirs["menu.group_of"], theirs["addons.group"]) == ({}, True)       # the owner's choices are the owner's: the form is given none for Ed
     router, form = _src("router.ts"), _part(_src("menu-settings.ts"), "export function menuHTML() {", "\n}\n")
     # the usual group of an item is one rule, with the account's own "add-ons together" option handed to it
     assert 'export const usualGroup = (r: string, addonsTogether: boolean) => GROUP_OF[r] ?? (addonsTogether ? "Add-ons" : "Organize");' in router
@@ -377,8 +377,8 @@ def test_a_heading_of_the_menu_says_folded_when_it_is_folded():
     # as the menu itself says it when it is drawn: whether the pages under the heading are there. Those of a folded group are, while one of them is
     # open, and the heading said "collapsed" over them
     nav = _part(_src("router.ts"), "export function renderNav(", "\n}\n")
-    assert "const away = (g: string) => collapsed.has(g) && !by.get(g)!.some(i => i[0] === cur);" in nav
-    assert 'aria-expanded="${away(g) ? "false" : "true"}"' in nav and '<div class="navgrp" ${away(g) ? "hidden" : ""}>' in nav
+    assert "const away = collapsed.has(id) && !its.some(i => i[0] === cur);" in nav
+    assert 'aria-expanded="${away ? "false" : "true"}"' in nav and '<div class="navgrp" ${away ? "hidden" : ""}>' in nav
 
 
 def test_testing_stays_on_the_button_until_the_offsite_test_has_answered(cl):
@@ -500,11 +500,12 @@ def test_what_was_typed_stays_when_the_whole_page_of_settings_would_be_drawn_aga
     st, find, stat = _src("settings.ts"), _src("settings-search.ts"), _src("status.ts")
     page = _part(st, "export async function viewSettingsGroup(", "\n}\n")
     # another address of the page that's open, with something typed on it: that part is brought into view, and nothing is asked for or drawn
-    assert "const part = jump ?? parts[0], moved = location.hash !== shown; shown = location.hash;" in page
-    stays = 'if (moved && parts.includes(part) && !["menu", "pages"].includes(gk) && $maybe(`.wsec#ws-${part}`) && $$<Box>("#wz input, #wz select, #wz textarea").some(typedIn)) {'
-    into = "closeFound(); if (params.f) showField(part, params.f); else if (jump) $(`#ws-${part}`).scrollIntoView({ block: \"start\" });"
+    # (under Personalize nothing is typed that waits for a Save, and the owner can turn to another account's options there)
+    assert "const at = part ?? parts[0], moved = location.hash !== shown; shown = location.hash;" in page
+    stays = 'if (moved && gk !== "personalize" && $maybe(`.wsec#ws-${at}`) && $$<Box>("#wz input, #wz select, #wz textarea").some(typedIn)) {'
+    into = "closeFound(); if (part && params.f) showField(part, params.f); else if (part) $(`#ws-${part}`).scrollIntoView({ block: \"start\" });"
     assert page.index("S.step = gk;") < page.index(stays) < page.index(into) < page.index('const here = onPage("settings");') < page.index("await Promise.all(loads);")
-    assert '<section class="wsec" id="ws-${p}">' in page and '<a href="#/settings/${p}">${STEP_LABEL[p]}</a>' in page
+    assert '<section class="wsec" id="ws-${p}">' in page and '<a href="#/settings/${p}${params.account ? ' in page
     # the results of "Find a setting" lie over the page: they go, or what was found on it wouldn't be seen
     assert 'if (q?.value) { q.value = ""; q.dispatchEvent(new Event("input")); }' in _part(find, "export const closeFound = ", "\n")
     # after Save the page is drawn with what's saved, and the forms that have a button of their own keep what that hasn't sent
