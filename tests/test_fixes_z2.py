@@ -570,8 +570,9 @@ def test_a_nas_set_up_anew_adds_to_the_copy_thats_there(cl, there):
     # it stays that way until the owner says that the rest may go
     assert _night(cl)[1]["other_disk"] == ["X15"] and set(old) <= set(there.has("files:current"))
     assert cl.post("/api/offsite/files/follow", json={"volumes": ["X15"]}).status_code == 200
+    _file("X15/Photos/the first photo.jpg")             # with nothing in it, its copy would stay all the same (test_last_look_offsite.py)
     went, page = _night(cl)
-    assert went and page["other_disk"] == [] and there.has("files:current") == ["X15/Docs/the first letter on the new NAS.txt"]
+    assert went and page["other_disk"] == [] and there.has("files:current") == ["X15/Docs/the first letter on the new NAS.txt", "X15/Photos/the first photo.jpg"]
 
 
 def test_a_new_nas_with_everything_back_goes_on_with_the_copy(cl, there):

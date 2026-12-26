@@ -2,6 +2,7 @@
 import type { Actions, FaceInPhoto, People, PersonPage } from "./types";
 import { $maybe, api, esc, guard, icon, toast } from "./dom";
 import { nasTile } from "./photos";
+import { askAnyway } from "./prefs";
 import { canAll, parseHash } from "./router";
 import { S, onPage, sameAddress, view } from "./state";
 
@@ -69,7 +70,7 @@ export const actions = {
     const here = sameAddress(), name = ($maybe<HTMLInputElement>("#pname")?.value ?? "").trim(), id = Number(el.dataset.id);
     try { await api(`/api/people/${id}`, { method: "PUT", body: { name } }); }
     catch (e) {
-      if (!String(e).includes("already called") || !confirm(`${name} is already someone else here. Merge them into one?`)) throw e;
+      if (!String(e).includes("already called") || !askAnyway(`${name} is already someone else here. Merge them into one? This can't be undone.`)) throw e;
       await api(`/api/people/${id}`, { method: "PUT", body: { name, merge: true } });
       if (here()) location.hash = "#/people";
       return;

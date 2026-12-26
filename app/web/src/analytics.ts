@@ -32,10 +32,11 @@ export function hbars(rows: BarRow[]) {
 }
 
 /** The whole disk in one bar: what was measured, what's in use without having been measured, and what the disk says is free */
-export function segbar(groups: { name: string; bytes: number }[], disk: { total: number; free: number }) {
+export function segbar(groups: { name: string; bytes: number }[], disk: { total: number; free: number; used: number }) {
   const parts = groups.filter(g => g.bytes > 0).map(g => ({ name: g.name, bytes: g.bytes, look: "s" + GROUP_SLOT[g.name] }));
-  // The disk keeps a little for itself, so there's always some left over: that's no news under 1%
-  const rest = disk.total - disk.free - parts.reduce((t, g) => t + g.bytes, 0);
+  // The disk keeps a little for itself, so there's always some left over: that's no news under 1%. The room that it holds back for
+  // the system (5% of it on many) is neither free nor used, and isn't in here
+  const rest = disk.used - parts.reduce((t, g) => t + g.bytes, 0);
   if (rest > disk.total / 100) parts.push({ name: "Not measured", bytes: rest, look: "rest" });
   if (disk.free > 0) parts.push({ name: "Free", bytes: disk.free, look: "free" });
   return `<div class="segbar">${parts.map(g => { const p = pct(g.bytes, disk.total);

@@ -187,8 +187,8 @@ def test_what_an_addons_button_brings_late_isnt_put_over_the_page_opened_since()
                     found.append(xid)
                     asked = after[:m.start()]
                     # noted as the button is pressed, and asked once the NAS has answered, right before the page is drawn
-                    # or left. A button in a file's details goes by those instead (Add to inventory).
-                    assert asked.endswith("if (here()) ") and "here = sameAddress()" in before or "if (!stillOpen(id)) return;" in asked, (xid, name, asked[-90:])
+                    # (waited for or not) or left. A button in a file's details goes by those instead (Add to inventory).
+                    assert asked.endswith(("if (here()) ", "if (here()) await ")) and "here = sameAddress()" in before or "if (!stillOpen(id)) return;" in asked, (xid, name, asked[-90:])
     assert set(found) >= {"vehicles", "business", "family", "travel", "household", "resumes", "recipes", "binder", "subscriptions", "rentals",
                           "docedit"} and len(found) >= 50
     # The page drawn again is the one in the address. What the page kept may be another vehicle's by then: one's entry was

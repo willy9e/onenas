@@ -483,22 +483,29 @@ NO_RIGHTS = (errno.EPERM, errno.EACCES, errno.EINVAL, errno.ENOTSUP, errno.EOPNO
 def _as_found(folder: str) -> str:
     """A folder's path as scans find it, which is the only one that the index knows its files by: without the links on the way (scans don't
     follow them), and in its own spelling on a disk that takes another for the same (capitals, on a USB or a Windows drive). As it is when
-    it's in the Trash, or leads out of the main folder."""
+    it's in the Trash, or leads out of the main folder. ("" is the top of that one: a link can lead there too.)"""
     root = os.path.realpath(config.DATA_ROOT)
     at = os.path.realpath(os.path.join(root, folder))
-    if _trashed(folder + "/") or not at.startswith(root + os.sep):
+    if _trashed(folder + "/") or at != root and not at.startswith(root + os.sep):
         return folder
-    alike = lambda p: unicodedata.normalize("NFC", p).casefold()
+    if at == root:
+        return ""
     found = ""
     for part in at[len(root) + 1:].split("/"):
-        here, other = posixpath.join(found, part), posixpath.join(found, part.swapcase())
-        if not part.isascii() or here != other and _same_file(here, other):
-            with suppress(OSError):             # it isn't there yet
-                names = os.listdir(_full(found))
-                if part not in names:
-                    part = next((n for n in names if alike(n) == alike(part) and _same_file(here, posixpath.join(found, n))), part)
-        found = posixpath.join(found, part)
+        found = _spelled(found, part)
     return found
+
+
+def _spelled(folder: str, part: str) -> str:
+    """This name in this folder, in the spelling it has there when the disk takes the two for the same."""
+    alike = lambda p: unicodedata.normalize("NFC", p).casefold()
+    here, other = posixpath.join(folder, part), posixpath.join(folder, part.swapcase())
+    if not part.isascii() or here != other and _same_file(here, other):
+        with suppress(OSError):                 # it isn't there yet
+            names = os.listdir(_full(folder))
+            if part not in names:
+                part = next((n for n in names if alike(n) == alike(part) and _same_file(here, posixpath.join(folder, n))), part)
+    return posixpath.join(folder, part)
 
 
 def _in_found(to: str | Callable[[], str]) -> str:
@@ -1740,15 +1747,17 @@ def undo(conn, move_id):
     m = conn.execute("SELECT * FROM moves WHERE id=%s", (move_id,)).fetchone()
     if not m or m["undone_at"]:
         raise MoveError("move not found or already undone")
-    src, dst = m["to_path"], m["from_path"]
+    dst = m["from_path"]
     _not_locked(conn, m)
+    src = _listed_as(conn, m["item_id"], m["to_path"])
     if os.path.exists(_full(dst)):
-        if not _respelled(_full(src), _full(dst)):          # plan.pdf is Plan.pdf itself, to some disks
+        if not _respelled(_full(src), _full(_in_found(dst))):       # plan.pdf is Plan.pdf itself, to some disks
             raise MoveError("something already exists at the original location")
     whole = _whole_folder(conn, m)
     if _trashed(dst) and not whole:             # it was put back from the Trash: it goes there again as anything does
         went = conn.execute("SELECT item_id FROM moves WHERE to_path=%s AND id<%s ORDER BY id DESC LIMIT 1", (dst, move_id)).fetchone()
-        return trash(conn, src, went and went["item_id"], ref=move_id, check=lambda: _not_locked(conn, m))
+        item = went and went["item_id"]
+        return trash(conn, _listed_as(conn, item, src), item, ref=move_id, check=lambda: _not_locked(conn, m))
     _undoable(conn, m, whole)
     try:
         final = move(conn, src, dst, "unfiled" if m["folder"] else "undo", unique=False, ref=move_id, check=lambda: _undoable(conn, m, whole))        # still, if it had to wait
@@ -1806,6 +1815,13 @@ def _undoable(conn, m, whole: bool) -> None:
             files._whole(conn, src)
     except HTTPException as e:
         raise MoveError(e.detail) from None
+
+
+def _listed_as(conn, item_id: int | None, rel: str) -> str:
+    """The path that OneNAS knows this file by now, when `rel` leads to it too: a disk that doesn't tell capitals apart has it by the name
+    it had before it or its folder got others."""
+    it = conn.execute("SELECT path FROM items WHERE id = %s", (item_id,)).fetchone()
+    return it["path"] if it and _same_file(it["path"], rel) else rel
 
 
 def _elsewhere(conn, item_id: int | None, rel: str) -> bool:
@@ -1914,11 +1930,11 @@ def trash_place(conn, rel):
     it really was."""
     place = QUARANTINE
     for part in rel.split("/")[:-1]:
-        n, here = 1, posixpath.join(place, part)
+        n, here = 1, _spelled(place, part)
         full = os.path.join(config.DATA_ROOT, here)
         while moved_to(conn, [here]) or (os.path.lexists(full) and not os.path.isdir(full)):      # or a file has that name
             n += 1
-            here = posixpath.join(place, f"{cut(part, NAME_BYTES)} ({n})")
+            here = _spelled(place, f"{cut(part, NAME_BYTES)} ({n})")
             full = os.path.join(config.DATA_ROOT, here)
         place = here
     return posixpath.join(place, posixpath.basename(rel))
@@ -2136,11 +2152,11 @@ AHEAD = f"""EXISTS (SELECT 1 FROM moving m WHERE starts_with(m.from_path, '{QUAR
                     AND (k.path = m.to_path OR starts_with(k.path, m.to_path || '/')))"""
 
 
-def put_back(conn, place: str | None = None, until: float | None = None) -> int:
+def put_back(conn, place: str | None = None, until: float | None = None, sorter=None) -> int:
     """Files that are out of the Trash are in the index again as they were, each under the number it had: the one at this
     place or those in it, or all that still wait for it. After `until` (time.monotonic()) the rest goes on waiting.
-    How many it dealt with."""
-    from . import locked
+    `sorter`: one for many places, for when what goes there is all there. How many it dealt with."""
+    from . import appfiles, locked, storage
     done: list[int] = []
     which, args = (OUT, ()) if place is None else ("(k.path = %s OR k.path LIKE %s)", _at_or_in(place))
     which = f"{which} AND NOT {AHEAD}"
@@ -2150,13 +2166,14 @@ def put_back(conn, place: str | None = None, until: float | None = None) -> int:
                          UPDATE items SET seen_at = now() WHERE id IN (SELECT id FROM there)""", args)
         kept = conn.execute(f"SELECT k.path, k.item_id FROM trash_kept k WHERE {which} ORDER BY k.path", args).fetchall()
         tables, links = _around(conn) if kept else ({}, {})
+        sorter = sorter or appfiles.Sorter(d["name"] for d in storage.configured(conn))
         for k in kept:
             if until is not None and time.monotonic() > until:
                 break
             for go in (1, 2):               # twice: a scan can be adding the file at that very moment, and it's in the way only once
                 try:
                     with conn.transaction():
-                        dealt = _put_back(conn, k["path"], tables, links)
+                        dealt = _put_back(conn, k["path"], tables, links, sorter)
                     if dealt:
                         done.append(k["item_id"])
                     break
@@ -2199,9 +2216,10 @@ def waiting(conn, place: str | None = None) -> bool:
         return False
 
 
-def _put_back(conn, path, tables, links) -> bool:
+def _put_back(conn, path, tables, links, sorter) -> bool:
     from . import files, locked
     k = conn.execute("""SELECT item_id > (SELECT last_value FROM items_id_seq) AS ahead, ARRAY(SELECT jsonb_object_keys(item)) AS item,
+                               coalesce((item->>'locked')::boolean, false) OR linked ?| '{album_items,playlist_items}' AS yours,
                                (SELECT jsonb_object_agg(t.key, (SELECT jsonb_agg(c) FROM jsonb_object_keys(t.value->0) c)) FROM jsonb_each(linked) t) AS linked,
                                (SELECT i.path FROM items i WHERE i.id = item_id AND i.path = item->>'path') AS still
                         FROM trash_kept WHERE path = %s FOR UPDATE""", (path,)).fetchone()
@@ -2217,7 +2235,7 @@ def _put_back(conn, path, tables, links) -> bool:
         return False
     # For a file that's there, and that scans keep in the index. And not under a number this index hasn't given out yet
     # (an older backup was restored by hand since): a new file would get it too
-    if not k["ahead"] and stat.S_ISREG(there.st_mode) and not locked.is_locked(conn, path) and files._scans_keep(conn, path):
+    if not k["ahead"] and stat.S_ISREG(there.st_mode) and not locked.is_locked(conn, path) and files._scans_keep(conn, path, k["yours"], sorter):
         # No waiting for the disk after each file of a big folder: what's written after them waits for all of it
         conn.execute("SET LOCAL synchronous_commit TO off")
         # What the index has at this path is about a file that's gone, or is this very file, met by a scan a moment ago.

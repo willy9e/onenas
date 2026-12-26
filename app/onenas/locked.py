@@ -86,13 +86,9 @@ def volumes_chosen(conn, was: list[dict[str, str]], now: list[dict[str, str]]) -
     """There's another list of volumes in Drives & folders. What's locked on one whose folder has another name on it is locked
     by the new path as well, or the next scan would read it in for everybody. By the old one too: the volume is there until
     OneNAS has started again, and What changed and History name its files by it. One that's taken off the list with something
-    locked on it is remembered (locked_volumes), as it can come back under another name. A volume is known by its disk, or by
-    its place when the health service doesn't tell the disk."""
+    locked on it is remembered (locked_volumes), as it can come back under another name."""
     from . import storage
-    lst, known = folders(conn), [*was, *storage.configured(conn, "locked_volumes")]
-
-    def same(v, d):
-        return v["uuid"] == d["uuid"] if v.get("uuid") and d.get("uuid") else v["path"] == d["path"]
+    lst, known, same = folders(conn), [*was, *storage.configured(conn, "locked_volumes")], storage.same_volume
 
     def shut(v):                            # by the path inside it: "" for all of it
         return [f[len(v["name"]):] for f in lst if f"{f}/".startswith(f"{v['name']}/")]

@@ -415,6 +415,11 @@ def configured(conn, key: str = "drives") -> list[dict[str, str]]:
         return []
 
 
+def same_volume(v: dict[str, str], d: dict[str, str]) -> bool:
+    """Whether two choices are about one volume. It's known by its disk, or by its place when the health service doesn't tell the disk."""
+    return v["uuid"] == d["uuid"] if v.get("uuid") and d.get("uuid") else v["path"] == d["path"]
+
+
 def removed(conn, key: str = "drives_removed") -> list[str]:
     """Volumes taken off the list which OneNAS may still have mounted: until the pages have started again without
     them (tidy_removed). A scan leaves them out: read in once more, their files would count as deleted after that."""
@@ -645,12 +650,18 @@ def _note_disks(conn, away: list[str]) -> None:
 def disks_anew(conn, names: set[str]) -> None:
     """After a restore, once the files are said to be here: a backup has the disks of the NAS it was made on written down,
     and this can be another one. For these volumes, whose files are on what's in their places now, that's forgotten, and
-    the scan that comes next notes the disks they're on here (_note_disks)."""
+    the scan that comes next notes the disks they're on here (_note_disks). One that isn't mounted, with its files there all
+    the same, is no volume here: they were copied into the main folder, under the name it had. It leaves the list, or it would
+    be waited for as one that isn't connected, and no scan would ever go into what's a folder like any other now."""
+    def in_main(name: str) -> bool:
+        return (not _is_mounted(os.path.join(config.DATA_ROOT, name))
+                and conn.execute("SELECT 1 FROM items WHERE starts_with(path, %s) LIMIT 1", (name + "/",)).fetchone() is not None)
     with conn.transaction():
         conn.execute("SELECT 1 FROM state WHERE key = 'drives' FOR UPDATE")          # a choice made this moment waits for this
         drives = configured(conn)
-        if any(d.get("uuid") for d in drives if d["name"] in names):
-            db.set_state(conn, "drives", json.dumps([{"path": d["path"], "name": d["name"]} if d["name"] in names else d for d in drives]))
+        now = [{"path": d["path"], "name": d["name"]} if d["name"] in names else d for d in drives if d["name"] not in names or not in_main(d["name"])]
+        if now != drives:
+            db.set_state(conn, "drives", json.dumps(now))
 
 
 def _mount_on(full: str) -> dict[str, str] | None:
@@ -802,7 +813,7 @@ def _owner():
 
 
 @router.get("/api/storage")
-def get_storage():
+def get_storage(request: Request):
     from . import locked
     with db.connect() as c:
         info = overview(c)
@@ -813,7 +824,10 @@ def get_storage():
         info["error"] = why_not() if info["pending"] else None
         info["offline"] = offline(c) if not info["pending"] else []
         info["exclude_folders"] = locked.unsaid(c, list(config.EXCLUDE_FOLDERS))
-        info["app_files"] = json.loads(db.get_state(c, "app_files") or "null")
+        apps = info["app_files"] = json.loads(db.get_state(c, "app_files") or "null")
+        if apps:                # what the last scan met: a folder can have been locked since
+            told = locked.named(c, request, apps["folders"])
+            apps["count"], apps["folders"] = apps["count"] - len(apps["folders"]) + len(told), told
         info["updater"] = _updater()
         return info
 
@@ -911,6 +925,8 @@ def set_drives(request: Request, body: dict = Body(...)):
             want.append({"path": path, "name": name, **({"uuid": uuid} if uuid else {})})
             if took:
                 taken.add(name)
+        from . import accounts, locked, offsite_files
+        accounts.volumes_chosen(c, configured(c), want)          # before anything is made for them: it may say no
         for d in want:                     # the folder each one is mounted on
             try:
                 os.makedirs(os.path.join(config.DATA_ROOT, d["name"]), exist_ok=True)
@@ -934,7 +950,6 @@ def set_drives(request: Request, body: dict = Body(...)):
             db.set_state(c, "drives_removed", json.dumps(off))
             db.set_state(c, "drives_swapped", json.dumps([d["name"] for d in want if d["name"] in other]))
             # nor is the copy off-site of one that's new here, at another place, or said to be another disk now, cleared out for that one's files
-            from . import locked, offsite_files
             offsite_files.may_be_another(c, [d["name"] for d in want if d["name"] in taken or before.get(d["name"]) != d["path"]])
             locked.volumes_chosen(c, was, want)
             open(os.path.join(STATE_DIR, "drives-next"), "w").close()       # there until the updater has been asked for it (start)

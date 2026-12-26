@@ -69,3 +69,14 @@ def test_leaving_a_folder_out_says_that_earlier_versions_go_too():
     page, readme = (APP / "web/src/storage.ts").read_text(), " ".join((APP.parent / "README.md").read_text().split())
     assert "their places in albums and their earlier versions are gone for good then" in page and "their earlier versions are gone for good then" in readme
     assert "Settings → Rules" not in readme and "Settings → General" not in readme
+
+
+def test_home_says_when_it_could_not_be_loaded():
+    """Without a connection, or with one request that failed, Home read as if the NAS were empty: "All caught up", "Nothing in the next
+    60 days", "Nothing indexed yet. OneNAS looks for new files every few minutes." Each card says now what kept it from loading."""
+    home = (APP / "web/src/home.ts").read_text()
+    for card, empty in (("review", "All caught up."), ("due", "Nothing in the next"), ("recent", "Nothing indexed yet.")):
+        assert re.search(rf'\.catch\(or<[^(]+>\("{card}", ', home), card
+        assert re.search(rf': lost\.{card} \? missing\("{card}"\) : `<div class="hempty">[^`]*{empty}', home), card
+    assert '.catch(or<DriveHealth | null>("storage", null))' in home and 'lost.storage && !side ? missing("storage")' in home
+    assert 'if (mine("review") && !lost.review) S.pending = g.total;' in home          # and the menu keeps the count it had

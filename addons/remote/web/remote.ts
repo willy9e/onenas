@@ -1,6 +1,7 @@
 // Remote access: a card for each way in, what it needs from you, and how it's doing (see addon_remote/)
 import type { Actions } from "@core/types";
 import { $maybe, api, esc, fmtDate, guard, toast } from "@core/dom";
+import { askAnyway } from "@core/prefs";
 import { view } from "@core/state";
 
 type Kind = "tailscale" | "cloudflare" | "pangolin";
@@ -118,7 +119,10 @@ export const actions: Actions = {
   }),
   raOff: el => guard(async () => {
     const { k, url, n } = el.dataset, here = !!url && location.origin === new URL(url).origin;
-    if (!confirm(`Turn off ${n}?${here ? " You're using it right now: this page stops working as soon as it's off, so be somewhere you can reach OneNAS at home." : ""} You'd have to connect it again to use it later.`)) return;
+    // Away from home there's no way back in without it, so it's asked also where only deleting is. Whether this page came by it isn't
+    // always known: Pangolin's address can be left out, a tunnel can have two, and there's none to go by while it's starting
+    if (!askAnyway(here ? `Turn off ${n}? You're using it right now: this page stops working as soon as it's off, so be somewhere you can reach OneNAS at home. You'd have to connect it again to use it later.`
+      : `Turn off ${n}? If you opened this page through it, it stops working as soon as it's off, so be somewhere you can reach OneNAS at home. You'd have to connect it again to use it later.`)) return;
     await api(`/api/remote/${k}/off`, { method: "POST" });
     toast(`${n} is off`);
     await viewRemote();

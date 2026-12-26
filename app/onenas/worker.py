@@ -95,7 +95,10 @@ def connections_loop():
             if _scanned.is_set():
                 # Files with nothing in them for the AI get the rules here, not between the AI's batches
                 # (reading.process_plain): those are minutes apart, and stop while its computer sleeps.
-                worked += min(1, tasks.run_for("ai", reading.process_plain, conn, _folders, seconds=20))
+                try:
+                    worked += min(1, tasks.run_for("ai", reading.process_plain, conn, _folders, seconds=20))
+                except reading.AIDown:
+                    pass                             # it was to give one its numbers for search by meaning. That waits; the jobs below don't
             try:
                 notify.weekly(conn)
             except Exception as e:
@@ -253,6 +256,7 @@ def main():
                 db.set_state(conn, "scan_requested", "0")
                 db.set_state(conn, "scan_running", "1")
                 with tasks.running("scan"):
+                    config.refresh(conn, max_age=0)         # a folder can have got its new name a moment ago, and some settings name one
                     scanner.scan(conn)
                 tasks.done("scan", 1)
                 try:

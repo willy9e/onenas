@@ -329,9 +329,9 @@ def test_a_box_thats_still_on_its_way_doesnt_open_over_the_next_page():
             ("albums.ts", "export async function addToAlbum(", "\n}\n", '"/api/albums"', "if (!here()) return;"),
             ("music.ts", "export function pickPlaylist(", "\n}\n", '"/api/music/playlists"', "if (!here()) return;"),
             ("connections.ts", "  calSub:", "\n  }),\n", '"/api/connections"', "if (!here()) return;"),
-            ("security.ts", "  tfStart:", "\n  }),\n", '"/api/security/2fa/start"', "if (!here()) return;")):
+            ("accounts-page.ts", "  me2fa:", "\n  }),\n", '"/api/me/2fa/start"', "if (!here()) return;")):
         part = _part(_src(file), start, end)
-        at = [part.index(x) for x in ('const here = sameAddress("over")', asks, box, 'bg.className = "modal-bg"')]
+        at = [part.index(x) for x in ('const here = sameAddress("over")', asks, box, 'ask(' if start == "  me2fa:" else 'bg.className = "modal-bg"')]
         assert at == sorted(at), start
     # The other way round for the key a phone sends with: made once it's asked for, and never shown again, so its box is brought back
     phone = _part(_src("phone.ts"), "  phNew:", "  phDel:")
@@ -612,18 +612,16 @@ def test_a_files_details_are_boxes_only_for_whoever_may_change_them(cl, tmp_path
 
 # ---------------------------------------------------------------- Settings, Security
 def test_passkeys_are_said_to_be_missing_only_where_they_are(cl):
-    """Under two-step sign-in it said that passkeys aren't offered on this address, on every address: also on an https
-    one, right above the button that adds a passkey there."""
+    """Settings said that passkeys aren't offered on this address, on every address: also on an https one, right above
+    the button that adds a passkey there. It's said in one place now, instead of that button."""
     from fastapi.testclient import TestClient
     from onenas import api
     assert cl.get("/api/passkeys").json()["usable"] is False                       # http, or a number for an address
     https = TestClient(api.app, base_url="https://nas.tail1234.ts.net", cookies={"onenas_session": cl.cookies.get("onenas_session")})
     assert https.get("/api/passkeys").json()["usable"] is True
-    web = _src("settings.ts")
-    line = next(x for x in _part(web, "  twofa: () => {", "\n  },").splitlines() if "Passkeys need OneNAS on an https address" in x)
-    assert line.index("${S.pk?.usable === false ? `") < line.index("Passkeys need")
-    assert '["password", "reset", "twofa", "passkeys", "sessions", "activity"]' in web      # one page, which asks for both before it is drawn
-    assert 'if (parts.includes("passkeys")) loads.push(api<PasskeyState>("/api/passkeys")' in web
+    keys = _part(_src("security.ts"), "export function passkeysHTML", "\n}\n")
+    assert keys.index("p.usable ?") < keys.index("Add a passkey on this device") < keys.index("Passkeys need OneNAS on an <b>https</b>")
+    assert "Passkeys need" not in _src("settings.ts") and 'api<PasskeyState>("/api/passkeys")' in _part(_src("accounts-page.ts"), "export async function loadMine", "\n}\n")
 
 
 # ---------------------------------------------------------------- Scan's options
@@ -700,7 +698,7 @@ def test_a_recovery_code_can_be_typed_on_a_phone(cl):
     codes = cl.post("/api/security/2fa/confirm", json={"code": spaced}).json()["recovery_codes"]
     assert cl.post("/api/security/2fa/disable", json={"password": TEST_PASSWORD}).status_code == 200     # or the next file's tests need a code too
     assert any(ch.isalpha() for ch in "".join(codes)) and re.fullmatch(r"[0-9a-f]{4}(-[0-9a-f]{4}){2}", codes[0])
-    box = re.search(r'id="tfcode"[^>]*maxlength="(\d+)"', _src("security.ts"))
+    box = re.search(r'name="code"[^>]*maxlength="(\d+)"', _src("accounts-page.ts"))
     assert int(box[1]) >= len(spaced)
     with open(os.path.join(ROOT, "app", "onenas", "static", "login.html")) as f:
         page = f.read()
@@ -802,7 +800,7 @@ def test_an_answer_that_comes_once_its_page_was_left_isnt_an_error():
     with another page open by the time the NAS had answered, the message said "Cannot set properties of null". (Tried in a browser.)"""
     sets = re.compile(r'\$(?:<\w+>)?\((?:"[^"]+"|\w+)\)\.(?:(?:innerHTML|textContent|value|hidden) = |focus\(\))')
     seen, late = 0, []
-    for name in ("security.ts", "connections.ts"):
+    for name in ("security.ts", "connections.ts", "accounts-page.ts"):
         src = _src(name)
         for act, body in re.findall(r"^  (\w+): (.*?)(?=^  \w+: |^} satisfies)", src[src.index("export const actions = {"):], re.S | re.M):
             seen += 1

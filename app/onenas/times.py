@@ -6,8 +6,8 @@ April Smith, March of Dimes. So does a time that isn't understood ("last summer"
 """
 import calendar
 import re
-from collections.abc import Callable
-from datetime import date, timedelta
+from collections.abc import Callable, Collection
+from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
 
 from . import prefs
@@ -65,10 +65,12 @@ COUNT = rf"\d{{1,4}}|(?:{'|'.join(TENS)})(?:[ -](?:{'|'.join(ONES[:9])}))?|{'|'.
 OR_SO = rf"(?:(?:\d\d?|{'|'.join(ONES)}) ?(?:-|–|or|to) ?)?"             # "two or three", "2-3": the more of them
 UNIT = r"(?:day|week|wk|month|mo|quarter|qtr|year|yr)s?"
 IN_FIGURES = r"(?:19|20)\d\d"
-M = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?"
-Q = rf"(?:(?<!audi )q[1-4]\b|(?:{'|'.join(ORDER)}) quarter\b)"
+M = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?"
+     r"(?! (?:street|st|avenue|ave|road|rd|lane|ln|boulevard|blvd)\b)")                    # 12 May Street is an address
+Q = rf"(?:(?<!audi )q[1-4]\b|(?:{'|'.join(ORDER)}) quarters?\b)"
 NTH = r"(?:st|nd|rd|th)"
-OF_YEAR = rf",? (?:of |in )?(?P<year>{IN_FIGURES})\b"
+_OF = r"(?:,? (?:of |in )?|[-/])"        # between a month and its year: "May 2025", "May of 2025", "May-2025", "Q1/2025"
+OF_YEAR = rf"{_OF}(?P<year>{IN_FIGURES})\b"
 EVER = date(1900, 1, 1)                 # where "before last month" begins, as "before 2020" does
 
 # "Last month", "this week", "in the last three years". A year after it is the one it's in ("the last three months of 2025",
@@ -89,19 +91,19 @@ A_DAY = re.compile(r"\b(?:the )?day before yesterday\b|\byesterday\b|\btoday\b",
 # Months, quarters and days by their names. "May 5", "May 5-15, 2025", "the 5th of May", "2025 May", "Q1 2026", "May 2024 and 2025"
 _NOT_MORE = r"(?![/.]\d|\d|%)"           # 5/14, 5.9%
 DATED = re.compile(rf"\b(?P<m>{M}) (?:the )?(?P<d>\d\d?)(?P<th>{NTH})?{_NOT_MORE}(?: ?(?P<to>-|–|to|until|till|through|and) ?(?P<d2>\d\d?){NTH}?{_NOT_MORE}(?! (?:of )?{M}))?(?:{OF_YEAR})?", re.I)
-DAY_OF = re.compile(rf"\b(?:the )?(?:(?P<d0>\d\d?){NTH}? ?(?:-|–|to|until|till|through) ?)?(?P<d>\d\d?)(?P<nth>{NTH}?(?: of)?) (?P<m>{M})(?:{OF_YEAR})?", re.I)
+DAY_OF = re.compile(rf"\b(?:the )?(?:(?P<d0>\d\d?)(?:{NTH}? ?(?:-|–|to|until|till|through)|{NTH} (?P<to>and)) ?(?:the )?)?(?P<d>\d\d?)(?P<nth>{NTH}?(?: of)?)[ /-](?P<m>{M})(?:{OF_YEAR})?", re.I)
 WHOLE = re.compile(rf"\b(?:(?P<before>{IN_FIGURES}),? (?:in |during )?)?(?P<which>(?:this past|this|last) )?(?P<p>{M}|{Q})(?:{OF_YEAR}(?P<more>(?:(?:,|,? and|,? or) {IN_FIGURES}\b)+)?)?", re.I)
 # One said without its year is a time only where a time would stand: after one of these, or in a row with others that are.
 # Otherwise it's a word like any other: may, march, somebody called April, the Audi Q3
 _BY = "to|until|till|through|thru|up to"
-_SAID = rf"(?:(?:{M}(?: \d\d?{NTH}?)?|{Q})(?:,? (?:of |in )?{IN_FIGURES})?|{IN_FIGURES}|\x02\d+\x03)"
-_ROW = rf"(?:,|,? and|,? or| ?&| ?-| ?–| {_BY})(?: the)?"
+_SAID = rf"(?:(?:{M}(?: \d\d?{NTH}?)?|{Q})(?:{_OF}{IN_FIGURES})?|{IN_FIGURES}|\x02\d+\x03)"
+_ROW = rf"(?:,|,? and|,? or| ?&| ?/| ?-| ?–| {_BY})(?: the)?"
 LED = re.compile(rf"\b(?P<by>in|since|from|for|during|before|after|until|till|through|thru|up to|between|starting|beginning|as of)(?: the)? (?P<row>(?:{_SAID}{_ROW} ?)*)$", re.I)
-IN_A_ROW = re.compile(rf"(?:{_ROW} ?(?:{M}|{Q}))*{_ROW} ?(?:{M}|{Q})(?:,? (?:of |in )?{IN_FIGURES}\b)", re.I)       # "March and April 2025"
+IN_A_ROW = re.compile(rf"(?:{_ROW} ?(?:{M}|{Q}))*{_ROW} ?(?:{M}|{Q})(?:{_OF}{IN_FIGURES}\b)", re.I)       # "March and April 2025"
 UP_TO_ONE = re.compile(rf" ?(?:-|–|to|through|thru|until|till) ?(?:{M}|{Q}|\x02)", re.I)
-UP_FROM_ONE = re.compile(rf"\b(?:{M}|{Q}) ?[-–] ?$", re.I)                                # "March through May"
+UP_FROM_ONE = re.compile(rf"\b(?:{M}(?: \d\d?{NTH}?)?|{Q})(?:{_OF}{IN_FIGURES})? ?(?:[-–]|to) ?$", re.I)     # "March through May", "March 2025 to May"
 # and after "from" and "for", which may be about somebody of that name, only when nothing follows that would be the rest of it
-ALONE = re.compile(rf"\s*(?:$|[,.;:?!)&–-]|(?:and|or|to|until|till|through|thru|up|on|onwards?|in|at|with|that|which|about|as|into|under|i|we|they|he|she|were|was|is|are)\b|{IN_FIGURES}\b)", re.I)
+ALONE = re.compile(rf"\s*(?:$|[,.;:?!)&/–-]|(?:and|or|to|until|till|through|thru|up|on|onwards?|in|at|with|that|which|about|as|into|under|i|we|they|he|she|were|was|is|are)\b|{IN_FIGURES}\b)", re.I)
 
 MARK = r"\x02(\d+)\x03"                 # where a time stood that was understood, with its number
 _END = rf"(?:{MARK}|({IN_FIGURES})\b)"
@@ -109,11 +111,23 @@ _SINCE = "since|starting(?: in| on| from| with)?|beginning(?: in| on| with)?|as 
 _AFTER = "after|later than|newer than"
 _BEFORE = "before|prior to|older than|earlier than"
 _UNTIL = "until|till|up to|through|thru|by|no later than|not later than|not after"
+# A month with its year beside it can be somebody all the same: "Dr. May last year", or "paid to June in 2024", where no time would stand
+TITLE = re.compile(r"\b(?:dr|mrs?|ms|prof|aunt|auntie|uncle)\.? $", re.I)
+PLACED = re.compile(rf"(?:^|[,;:(–-]|\b(?:of|around|throughout|within|over|{_SINCE}|{_AFTER}|{_BEFORE}|{_UNTIL})(?: the)?|{_SAID}{_ROW}) ?$", re.I)
+AND_NOW = re.compile(rf"(?P<since>\bbetween (?:the )?{_END},? (?:and|&) )(?:right )?(?:now|the present(?: day)?)\b", re.I)
 BETWEEN = re.compile(rf"\b(?P<by>between) (?:the )?{_END},? (?P<to>and|&) (?:the )?{_END}", re.I)
 RANGE = re.compile(rf"(?:\b(?P<by>from|{_SINCE}|{_AFTER}) (?:the )?)?{_END},?(?: (?:and|but))? ?(?P<to>to|{_UNTIL}|{_BEFORE}|-|–) ?(?:the )?{_END}", re.I)
 BACKWARDS = re.compile(rf"\b(?P<to>{_UNTIL}|{_BEFORE}) (?:the )?{_END},? (?:and|but) (?P<by>{_SINCE}|{_AFTER}) (?:the )?{_END}", re.I)
 SIDE = re.compile(rf"\b(?P<side>{_SINCE}|{_AFTER}|{_BEFORE}|{_UNTIL}) (?:the )?{MARK}", re.I)
 FROM_THEN = re.compile(rf"(?:\b(?:from|{_SINCE}) (?:the )?)?{MARK} (?:onwards?\b|and (?:later|after|since|onwards?)\b|on(?=[,.?!]|$))", re.I)
+# A year that's said by itself, which a month, a quarter or a day said without one is of: "in 2025 from May to June", "my 2025 Duke bills
+# from May". Not when the two are joined ("May and 2024", "from 2024 until May"). And "the 2019 Honda in May" may be any year's May, as "my 2024 taxes in April" may
+IN_A_YEAR = re.compile(rf"(?P<led>\b(?:in|during|throughout|for|of|from(?! {IN_FIGURES} ?(?:[-–]|(?:{_BY}|on)\b)))(?: the year)? )?(?P<year>{IN_FIGURES})\b"
+                       r"(?P<papers>(?:'s)?(?: (?!tax)[\w&-]+){0,3} (?:bills?|receipts?|invoices?|statements?|payments?|purchases|orders|expenses|letters?|papers?|documents?|files?|photos?|pictures?)\b)?", re.I)
+JOINED = re.compile(rf"(?:\b(?:and|or|vs\.?|versus|than|plus|to|with|from|between|{_SINCE}|{_AFTER}|{_BEFORE}|{_UNTIL})|[&–-]) ?(?:the )?$", re.I)
+BY_ITSELF = re.compile(r"$|[,;:?!)]|\.(?!\d)| \x02| (?:in|on|at|from|for|with|by|since|before|after|until|till|up to|through|thru|between|during|starting|beginning|as of|"
+                       r"did|do|does|was|were|is|are|have|has|had|costs?|come|what|how|which|when|where|i|we)\b", re.I)
+AND_THEN = re.compile(rf"(?:\bbetween (?:the )?{MARK},? ?(?:and|&)|{MARK}(?:,? ?and)? ?(?:{_BY}|{_BEFORE}|-|–)) ?(?:the )?{MARK}", re.I)
 PLAIN = re.compile(rf"(?:\b(?:in|on|from|during|over|within|for|of|at|around|throughout|between) (?:the )?)?{MARK}(?:'s?(?!\w))?", re.I)
 # A word that says a time. Left among the words, it wasn't understood
 TIMES = re.compile(rf"\b(?:{M}|q[1-4]|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|(?:week|month|quarter|year|decade|semester|season|day|weekend|weekday|holiday)s?|centur(?:y|ies)|"
@@ -188,10 +202,12 @@ class _Reader:
 
     def __init__(self, c, q: str, today: date):
         self.c, self.today, self.times = c, today, []       # type: Any, date, list[Time]
-        self.text = q
+        self.q = self.text = q
+        self.within = EVER, date.max
 
     def mark(self, t: Time) -> str:
-        self.times.append(Time(max(t.first, EVER), max(t.last, EVER), *t[2:]))
+        begins, ends = self.within
+        self.times.append(Time(max(t.first, begins), max(min(t.last, ends), begins), *t[2:]))
         return f"\x02{len(self.times) - 1}\x03"
 
     def take(self, rx: re.Pattern[str], read: Callable[[re.Match[str]], Time | str | None]) -> None:
@@ -249,7 +265,10 @@ class _Reader:
     def to_date(self, m: re.Match[str]) -> Time:
         return Time(_around(self.c, self.today, m["unit"] or "year")[0], self.today)
 
-    def day(self, m: re.Match[str]) -> Time:
+    def day(self, m: re.Match[str]) -> Time | None:
+        before, after = m.string[:m.start()], m.string[m.end():]
+        if m[0][0].isupper() and (re.search(r"\b(?!I )[A-Z][\w&'.-]* $", before) or before and re.match(r"'s [A-Z]", after)):
+            return None                         # USA Today, Yesterday's Cafe
         day = self.today - timedelta(days=("yesterday" in m[0].lower()) + ("before" in m[0].lower()))
         return Time(day, day)
 
@@ -277,7 +296,7 @@ class _Reader:
                 return Time(date(y, month, d), date(y, month, d2))
             except ValueError:                  # no such day
                 return None
-        sure = m["year"] or found.get("nth") or found.get("th") or m.re is DATED and m["m"].lower() != "may"
+        sure = m["year"] or found.get("nth") or found.get("th") or m.re is DATED and (m["m"].lower() != "may" or UP_TO_ONE.match(m.string[m.end():]) or UP_FROM_ONE.search(before))
         if not sure and not LED.search(before) and not re.search(r"\b(?:on|to|and|by)$", before.rstrip(), re.I):
             return None                         # "my 12 March bills", "how much may 3 of us"
         years = [int(m["year"])] if m["year"] else range(self.today.year, self.today.year - 9, -1)
@@ -300,11 +319,14 @@ class _Reader:
         def make(y: int) -> Time:
             begins = date(y, first, 1)
             return Time(begins, _months_before(begins, -months) - timedelta(days=1), unit)
-        after, year = m.string[m.end():], m["year"] or m["before"]
-        if re.match(r" of\b", after) or not (year or m["which"]) and re.match(r" ?'", after):
-            return None                         # March of Dimes, April's birthday
+        before, after, year = m.string[:m.start()], m.string[m.end():], m["year"] or m["before"]
+        if re.match(rf" of\b|-(?!(?:{M}|{Q}|to|end)\b)[a-z]", after, re.I) or not (year or m["which"]) and re.match(r" ?'", after):
+            return None                         # March of Dimes, Mar-a-Lago, April's birthday
+        in_year = m["year"] and re.match(",? in ", m.string[m.end("p"):])
+        if unit == "month" and not (m["before"] or m["which"]) and (TITLE.search(before) or in_year and not (LED.search(before) or PLACED.search(before))):
+            return None                         # Dr. May, Mark March in 2024
         lead = m["before"] + " " if m["before"] and m["year"] else ""
-        if m["more"] and not re.search(r"\bbetween (?:the )?$", m.string[:m.start()], re.I):        # the same month of each
+        if m["more"] and not re.search(r"\bbetween (?:the )?$", before, re.I):        # the same month of each
             return lead + " and ".join(self.mark(make(int(y))) for y in [year, *re.findall(IN_FIGURES, m["more"])])
         if m["more"]:
             return lead + self.mark(make(int(year))) + m["more"]
@@ -317,13 +339,33 @@ class _Reader:
         return lead + self.mark(found) if found else None
 
     # ------------------------------------------------ what they are together
+    def of_the_year(self) -> int | None:
+        """Where all that's said is without its year, and the sentence names one by itself, it's of that one: "in 2025 from May to
+        June", "last year since June", "in 2024, how much was it in May?". The year, then."""
+        ids, said = [int(m[1]) for m in re.finditer(MARK, self.text)], [*IN_A_YEAR.finditer(self.text)]
+        if len(said) != 1 or not ids or not all(self.times[n].free for n in ids) or re.search(r"\b(?:not|except|excluding|without)\b", self.text, re.I):
+            return None
+        m, year = said[0], int(said[0]["year"])
+        before, after = self.text[:m.start()], (m["papers"] or "") + self.text[m.end():]
+        by_itself = m["papers"] or BY_ITSELF.match(after) and (m["led"] or re.search(r"\b(?:last|this) year\b|\byear before last\b", self.q, re.I))
+        if not by_itself or JOINED.search(before):
+            return None
+        then = {int(x[3]) for x in AND_THEN.finditer(self.text)}                # "to June" is the first one after May (beside)
+        begin = {n: _in_year(self.times[n], year) for n in ids if n not in then}
+        if any(t.first > self.today for t in begin.values()):                   # "this year since November" is said of one that has been
+            return None
+        for n, t in begin.items():
+            self.times[n] = t
+        self.text = before + after
+        return year
+
     def beside(self) -> None:
         """One said without its year is of the year that what stands beside it says: "from March to May 2025", "November 2024
         to February", "in March and April 2025"."""
         found = list(re.finditer(MARK, self.text))
         between = [self.text[a.end():b.start()].strip().lower() for a, b in zip(found, found[1:])]
         ids = [int(m[1]) for m in found]
-        joins = re.compile(rf"(?:,|,? ?(?:and|or)|&|-|–|(?:,? ?and )?(?:{_BY}|{_BEFORE}))(?: the)?")
+        joins = re.compile(rf"(?:,|,? ?(?:and|or)|&|/|-|–|(?:,? ?and )?(?:{_BY}|{_BEFORE}))(?: the)?")
         ranged = re.compile(rf".*(?:-|–|{_BY}|{_BEFORE})(?: the)?")
         for i in range(len(between) - 1, -1, -1):
             a, b = self.times[ids[i]], self.times[ids[i + 1]]
@@ -386,19 +428,24 @@ def _plainer(q: str, today: date) -> str:
     """The sentence with fewer ways to say the same: "the current month" is this one, "by the end of May" is until May."""
     unit = r"(?=(?:week|month|quarter|year)\b)"
     named = rf"(?=(?:last|this|{M}|{Q}|{IN_FIGURES})\b)"
-    for said, plain in ((rf"\b(?:the )?current {unit}", "this "), (rf"\b(?:previous|prior) (?=(?:{OR_SO}(?:{COUNT}) )?{UNIT}\b)", "last "),
+    nth, join = "|".join(ORDER), rf"(?:,|,? and| or| ?&| {_BY}) (?:the )?"
+    for said, plain in ((r"\bup (?=(?:until|till)\b)", ""), (rf"\b(?:the )?current {unit}", "this "), (rf"\b(?:previous|prior) (?=(?:{OR_SO}(?:{COUNT}) )?{UNIT}\b)", "last "),
                         (rf"\blast (?:calendar|full|whole) {unit}", "last "),
                         (rf"\b(?:since|from) (?:the )?(?:very )?(?:beginning|start) of (?:the|this) {unit}", "since this "),
                         (rf"\b(?:since|from) (?:the )?(?:very )?(?:beginning|start) of {named}", "since "),
                         (rf"\b(?:{_BY}|by) (?:the )?(?:very )?end of (?:the|this) {unit}", "until this "),
                         (rf"\b(?:{_BY}|by) (?:the )?(?:very )?end of {named}", "until "),
                         (rf"\b(?:the )?(?:whole |entire |full )?month of (?={M})", ""),
-                        (rf"\b({_BY}) (?:now|the present(?: day)?)\b", r"\1 today"), (r"(?<!\bup )\bto date\b", "to today"),
-                        (rf"\b(?:the )?year before last(?: year)?\b(?! (?:week|month|quarter|{M}|{Q}))", str(today.year - 2)), (r"\blast year\b", str(today.year - 1)), (r"\bthis year\b", str(today.year)),
-                        # and then "from 2019 to last year" is read as any years are, as "since 2019 until today" is
-                        (rf"\b(?:(?:from|since) )?({IN_FIGURES}) (?:onwards?|(?:{_BY}) today)\b", r"since \1")):
+                        (rf"\b({nth})(?={join}(?:(?:{nth}){join})*(?:{nth}) quarters?\b)", r"\1 quarter"),               # "the first and second quarter"
+                        (rf"\b({_BY}) (?-i:(?!N(?:ow|OW) [A-Z]))(?:now|the present(?: day)?)\b", r"\1 today"),                  # not "paid to Now Foods"
+                        (r"(?<!\bup )\bto date\b", "to today"),
+                        (rf"\b(?:the )?year before last(?: year)?\b(?! (?:week|month|quarter|{M}|{Q}))", str(today.year - 2)), (r"\blast year\b", str(today.year - 1)), (r"\bthis year\b", str(today.year))):
         q = re.sub(said, plain, q, flags=re.I)
-    return q
+    # And then "from 2019 to last year" is read as any years are, as "since 2019 until today" is. Not the year of a month, a day
+    # or a part of it: "from May 2025 to today" begins in that May
+    of = rf"\b(?:(?:{M}|{Q}){_OF}|(?:half|h[12]|{UNIT} of|\d\d?{NTH}?),? (?:of |in )?)"
+    return re.sub(rf"(?:(?P<of>{of})|\b(?:from |since )?)(?P<year>{IN_FIGURES}) (?:onwards?|(?:{_BY}) today)\b",
+                  lambda m: m[0] if m["of"] else f"since {m['year']}", q, flags=re.I)
 
 
 def read(c, q: str, today: date | None = None) -> tuple[set[int], list[tuple[date, date]], str]:
@@ -409,12 +456,16 @@ def read(c, q: str, today: date | None = None) -> tuple[set[int], list[tuple[dat
     r.take(TO_DATE, r.to_date)
     r.text = _plainer(r.text, today)
     for rx, how in ((NEWER, r.newer), (OLDER, r.older), (A_WHILE_AGO, r.ago), (FIRST, r.first_of), (HALF, r.half), (STRETCH, r.stretch),
-                    (A_DAY, r.day), (DATED, r.dated), (DAY_OF, r.dated), (WHOLE, r.whole)):
+                    (A_DAY, r.day), (DATED, r.dated), (DAY_OF, r.dated), (WHOLE, r.whole),
+                    (AND_NOW, lambda m: m["since"] + r.mark(Time(today, today)))):             # "now" is a time only after another one
         r.take(rx, how)
+    year = r.of_the_year()
     r.beside()
     for rx in (BETWEEN, RANGE, BACKWARDS, RANGE):       # once more, for "last week to yesterday until today"
         r.take(rx, r.range)
     r.take(FROM_THEN, lambda m: "since " + f"\x02{m[1]}\x03")
+    if year:                                            # "in 2025 since June" ends with it, "in 2025 before June" begins with it
+        r.within = date(year, 1, 1), date(year, 12, 31)
     r.take(SIDE, r.side)
     days: list[tuple[date, date]] = []
     for t in sorted((r.times[int(m[1])] for m in re.finditer(MARK, r.text)), key=lambda t: t[:2]):       # two that meet or overlap are one: "last month and this month"
@@ -435,3 +486,17 @@ def only(said: str) -> bool:
 def unread(rest: str) -> bool:
     """Whether what's left of a sentence says a time that wasn't understood: "last summer", "on the 14th", "over the holidays"."""
     return bool(TIMES.search(rest))
+
+
+def sql(years: Collection[int], days: list[tuple[date, date]]) -> tuple[str, list[Any]]:
+    """What's of these years or of these days, for a search in items: by the day on the document, else the day its file last
+    changed. Those days are the NAS's own. The database goes by Greenwich's clock, where an evening in America is tomorrow
+    already: "today" left out what had just come in, and had what came the evening before."""
+    def begins(day: date) -> datetime:
+        return datetime(day.year, day.month, day.day).astimezone()
+    of: list[str] = ["extract(year FROM coalesce(doc_date, mtime::date)) = ANY(%s)"] * bool(years)
+    args: list[Any] = [sorted(years)] * bool(years)
+    for first, last in days:
+        of.append("doc_date BETWEEN %s::date AND %s::date OR doc_date IS NULL AND mtime >= %s AND mtime < %s")
+        args += [first.isoformat(), last.isoformat(), begins(first), begins(last + timedelta(days=1))]
+    return f"({' OR '.join(of)})", args

@@ -1,6 +1,7 @@
 // Drives & folders (Settings and the setup wizard): every volume on the NAS and whether OneNAS
 // indexes it, folders to leave out, the drives and the RAID arrays and pools they're in. The pools
 // also have a card on Status.
+import { parseHash } from "./router";
 import { drawPart } from "./settings";
 import type { Actions, DriveChoice, Storage, StoragePool } from "./types";
 import { $, $$, $maybe, api, copyText, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
@@ -43,7 +44,7 @@ export function poolsCard(st: Storage | null) {
   return `<div class="card"><div class="row"><b class="grow">Storage pools</b><a class="small" href="#/settings/drives">Drives & folders</a></div>
     ${st.pools.length ? `<div class="list" style="margin-top:8px">${st.pools.map(poolRow).join("")}</div>`
       : `<div class="small muted" style="margin-top:4px">No RAID arrays or pools found: ${st.disks.length > 1 ? "each volume is on drives of its own, without a second copy" : "the volume is on one drive"}. A drive failure would lose what's on it, so keep a backup (Settings → Backups → Your files off-site).</div>`}
-    <div class="muted small" style="margin-top:6px">Read from the NAS every few minutes. OneNAS only watches pools; create, grow and repair them in your NAS's own storage manager. A degraded pool sends an alert if "Disk" alerts are on.</div></div>`;
+    <div class="muted small" style="margin-top:6px">Read from the NAS every few minutes. OneNAS only watches pools; create, grow and repair them in your NAS's own storage manager. A degraded pool sends an alert if alerts for “Trouble with the disks” are on.</div></div>`;
 }
 
 /** A volume's boxes in the table: its tick, and its folder's name, which can be typed while it's ticked */
@@ -90,7 +91,7 @@ export function drivesHTML() {
     <div class="field"><label>Folders OneNAS doesn't index (one per line, from the top of the main folder or a drive, like <code>Backups/Old laptop</code>)</label>
       <textarea data-k="exclude_folders" data-list="lines" id="exclf" rows="4" placeholder="Downloads&#10;Backups/Old laptop">${esc(out.join("\n"))}</textarea>
       ${(S.st?.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to leave it out:</div><div class="chips">${(S.st?.top_folders ?? []).filter(f => !out.includes(f)).map(f => `<button class="chip" data-act="drvExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
-    <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. The tags, details and reminders you gave them, their places in albums and their earlier versions are gone for good then, also if you take the folder back in. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use Scanning, further down.</p>${appFilesHTML()}`;
+    <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. The tags, details and reminders you gave them, their places in albums and their earlier versions are gone for good then, also if you take the folder back in. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use ${parseHash().route === "setup" ? "the Organizing step" : "Scanning, further down"}.</p>${appFilesHTML()}`;
   if (!st || !st.available) return `<p class="small muted">${st && !st.available ? "The list of drives comes from OneNAS's drive health service, which hasn't reported yet (or is turned off with DRIVE_HEALTH=off). If you just installed or updated, give it a minute. If it's still empty, run install.sh on the NAS once to add the service." : "Couldn't load the drives."} ${st ? '<button class="sm" data-act="drvRefresh">Check again</button>' : ""}</p>
     ${st?.main ? `<p class="small">The main folder is <code>${esc(st.main)}</code>.</p>` : ""}${exclField}`;
   const sys = st.volumes.filter(v => v.system), showSys = !!S._drvSys;

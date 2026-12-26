@@ -45,6 +45,7 @@ DS = os.environ.get("DOCEDIT_URL", "http://docedit")                  # the serv
 SELF = os.environ.get("DOCEDIT_CALLBACK", "http://web:8080")         # OneNAS, as the server reaches it
 PREFIX = "/office"
 LINK_HOURS = 12
+SAVE_DAYS = 30            # a document may stay open for days: what's written in it is saved when it's closed, by the link from its opening
 
 WORD = {".docx", ".doc", ".docm", ".dotx", ".dot", ".odt", ".ott", ".rtf", ".txt", ".html", ".htm", ".epub", ".fb2"}
 CELL = {".xlsx", ".xls", ".xlsm", ".xltx", ".xlt", ".ods", ".ots", ".csv"}
@@ -184,19 +185,19 @@ def editor_config(item_id: int, request: Request, mode: str = "edit"):
     can_edit = mode == "edit" and ext in EDITABLE and accounts.may("organize", it["path"])
     by = str(u.get("id") or "owner")
     key = doc_key(it)
-    until = int(time.time()) + LINK_HOURS * 3600
-    q = f"k={key}&u={until}"
+    now = int(time.time())
+    until, save_until = now + LINK_HOURS * 3600, now + SAVE_DAYS * 24 * 3600
     cfg: dict[str, Any] = {
         "document": {
             "fileType": ext.lstrip("."), "key": key, "title": it["name"],
-            "url": f"{SELF}/docedit/file/{item_id}?{q}&s={link_sig(item_id, key, until, 'file')}",
+            "url": f"{SELF}/docedit/file/{item_id}?k={key}&u={until}&s={link_sig(item_id, key, until, 'file')}",
             "permissions": {"edit": can_edit, "download": True, "print": True, "comment": can_edit, "review": can_edit},
         },
         "documentType": dt,
         "editorConfig": {
             "mode": "edit" if can_edit else "view",
             "lang": "en",
-            "callbackUrl": f"{SELF}/docedit/save/{item_id}?{q}&by={by}&s={link_sig(item_id, key, until, 'save', by)}",
+            "callbackUrl": f"{SELF}/docedit/save/{item_id}?k={key}&u={save_until}&by={by}&s={link_sig(item_id, key, save_until, 'save', by)}",
             "user": {"id": by, "name": u.get("display") or u.get("name") or "Owner"},
             "customization": {"forcesave": True, "autosave": True, "compactHeader": True, "uiTheme": "theme-system",
                               "goback": False, "feedback": False, "help": False, "chat": False},

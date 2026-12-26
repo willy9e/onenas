@@ -100,12 +100,12 @@ def set_email(request: Request, body: dict = Body(...)):
         raise HTTPException(400, "That doesn't look like an email address")
     if not mailer.ready():
         # The iPhone app knows this refusal by its first five words
-        raise HTTPException(400, "Set up sending email first: OneNAS has no email account to send the code with (Settings → Security → Password reset by email)")
+        raise HTTPException(400, "Set up sending email first: OneNAS has no email account to send the code with (Settings → Accounts → Password reset by email)")
     code, rec = _new_code()
     rec["email"] = addr
     try:
         mailer.send(addr, "Confirm your OneNAS recovery email",
-                    f"Your confirmation code is {code[:4]} {code[4:]}\n\nType it in OneNAS (Settings → Security) to use this address "
+                    f"Your confirmation code is {code[:4]} {code[4:]}\n\nType it in OneNAS (Settings → Accounts → Password reset by email) to use this address "
                     "for password resets. It works for 15 minutes.\n\nIf you didn't ask for this, someone signed in to your OneNAS "
                     "is trying to add this address: you can ignore this email.")
     except mailer.SendError as e:

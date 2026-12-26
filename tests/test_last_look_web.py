@@ -66,6 +66,15 @@ def test_a_recent_search_can_be_pressed_on_home_on_an_iphone():
     assert button + "{width:36px" in phone and button + " .sugbox{display:none}" in phone
 
 
+# ---------------------------------------------------------------- the menu
+def test_a_tab_with_a_long_name_has_it_under_its_icon():
+    """What was “Library” is “Movies & books” now. Among a phone's five tabs that takes two lines, and whoever had it there found
+    them standing to the left, under an icon that's in the middle."""
+    with open(os.path.join(ROOT, "app", "onenas", "static", "app.css"), encoding="utf-8") as f:
+        phone = _part(f.read(), "/* phone */", "@media (min-width:821px){.tabbar")
+    assert re.search(r"\n  \.tabbar a\{[^}]*text-align:center", phone)
+
+
 # ---------------------------------------------------------------- Movies & books
 def test_read_pressed_twice_opens_one_reader():
     """Both presses waited for the book, and both opened a reader. The second lay over the first with nothing in it, and none of
@@ -87,6 +96,26 @@ def test_the_weekly_email_is_sent_to_whoever_ticked_it():
     with client(addons=()) as c:
         for on in (True, False):
             assert c.put("/api/settings", json={"weekly_email": on}).json()["values"]["weekly_email"] is on
+
+
+def test_the_folder_in_the_bucket_is_the_one_that_was_typed():
+    """Save sends the boxes that aren't shown too, and of two with one name the last. Copies to a bucket have a folder there, copies to
+    another NAS one as well: its box, out of sight and still with the old name in it, was sent after the one that had been typed in."""
+    html = _part(_src("security.ts"), "export function offsiteHTML()", "\n}\n")
+    bucket, there = html.index('id="offS3"'), html.index('id="offSftp"')
+    boxes = lambda part: set(re.findall(r'(?:txt|sec)\("(\w+)"', part))
+    nas_only = html[there:html.index('id="offCommon"')]
+    both = boxes(html[bucket:there]) & boxes(nas_only)
+    assert both == {"offsite_path", "offsite_secret"}
+    assert both == set(re.findall(r'\$\{k === "sftp" \? (?:txt|sec)\("(\w+)"', nas_only))
+
+
+def test_the_setup_says_which_step_skips_names():
+    """Drives & folders says where names are skipped wherever they are: “further down”, now that Settings has them on one page. In the
+    first-time setup nothing is further down: the same words have to name the step that asks for it."""
+    settings, storage = _src("settings.ts"), _src("storage.ts")
+    assert re.search(r'SETUP_PARTS[^\n]*organize: \[[^]]*"scanning"', settings) and '["organize", "Organizing"]' in settings
+    assert 'use ${parseHash().route === "setup" ? "the Organizing step" : "Scanning, further down"}.' in storage
 
 
 @pytest.fixture()

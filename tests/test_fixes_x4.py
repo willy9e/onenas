@@ -684,7 +684,7 @@ def test_a_link_into_a_private_folder_is_no_way_into_it_for_others(cl, monkeypat
     out of it to where everybody reads it, and see in Browse what folders are in there."""
     ed, ann = _account(cl, "Ed"), _account(cl, "Ann")
     page, doc, pdf = _page(ed, monkeypatch, tmp_path_factory), _file("In/a.txt"), _file("In/a.pdf", _pdf("one"))
-    _write("Users/Ann/Diary/may.txt")
+    _file("Users/Ann/Diary/may.txt")
     os.symlink("../Users/Ann", _full("In/Ann"))
     was = _all_there()
     for folder in ("In/Ann", "In/Ann/Diary"):
@@ -702,7 +702,14 @@ def test_a_link_into_a_private_folder_is_no_way_into_it_for_others(cl, monkeypat
         assert [f["name"] for f in who.get("/api/browse?path=In/Ann").json()["folders"]] == ["Diary"]
     me = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Ed")
     assert ann.post("/api/shared/folders", json={"path": "Users/Ann/Diary", "users": [me]}).json()["shared_with"] == [me]
-    assert ed.post("/api/fs/upload", params={"path": "In/Ann/Diary", "name": "ed.txt"}, content=b"x").json()["path"] == "Users/Ann/Diary/ed.txt"
+    # now the link leads him there too, and by it as in its own place it's only for looking at
+    was = _all_there()
+    assert [f["name"] for f in ed.get("/api/browse?path=Users/Ann/Diary").json()["files"]] == ["may.txt"]
+    for folder in ("In/Ann/Diary", "Users/Ann/Diary"):
+        assert not ed.get(f"/api/browse?path={folder}").json().get("missing"), folder
+        r = ed.post("/api/fs/upload", params={"path": folder, "name": "ed.txt"}, content=b"x")
+        assert (r.status_code, r.json()) == (403, {"detail": "That's in somebody's private folder. It was shared with you to look at"}), folder
+    assert _all_there() == was
 
 
 def test_a_link_leads_where_it_leads(cl, monkeypatch, tmp_path_factory):

@@ -90,6 +90,7 @@ class Sorter:
         self.count = 0                     # folders
         self.files = 0                     # single files
         self._how: dict[str, str] = {}     # what folders still to come are, for being inside a program's
+        self._passed: dict[str, set[str]] = {}     # what isn't gone into or indexed, of what's in a folder (takes)
 
     def _note(self, rel: str, why: str) -> None:
         self.count += 1
@@ -151,6 +152,22 @@ class Sorter:
             if part not in go and (part, True) in here:
                 return False
             rel = f"{rel}/{part}" if rel else part
+        return True
+
+    def takes(self, rel: str) -> bool:
+        """Whether a scan has the file at `rel` in the index, for one that's to be there before the next one: an upload, or
+        what comes back from the Trash. What's in a folder is looked up once, as thousands of files can come back into one."""
+        at = ""
+        for part in rel.split("/"):
+            if at not in self._passed:
+                # As a scan has them (scanner.walk): a link to a folder is one too, and what it's called can say whose files these are
+                here = next(os.walk(os.path.join(config.DATA_ROOT, at)), None)
+                if here is None:
+                    return True
+                self._passed[at] = {*here[1], *here[2]}.difference(*self.sort(at, here[1], here[2]))
+            if part in self._passed[at]:
+                return False
+            at = f"{at}/{part}" if at else part
         return True
 
     def report(self) -> dict[str, object]:

@@ -215,6 +215,17 @@ def make_tables(x: Addon, conn=None) -> None:
         conn.execute(sql)
 
 
+def tables_again(conn) -> None:
+    """A backup has taken the database's place (movein.py), and it can be from before an update: the add-ons running here have
+    their tables brought up to this version in it, too. That's done as one is loaded, and none is loaded twice."""
+    installed(conn, max_age=0)            # by the list that came with the backup
+    for x in active():
+        try:
+            make_tables(x, conn)
+        except Exception as e:            # said, and the restore is done all the same: the next start does it again
+            log.warning("couldn't bring the tables of the add-on %s up to this version: %s", x.id, e)
+
+
 def _register(x: Addon) -> None:
     from . import schemas
     rights.addon_paths(x.id, x.read, x.edit, [getattr(r, "path", "") for router in x.routers for r in router.routes])

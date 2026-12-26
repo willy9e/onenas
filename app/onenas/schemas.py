@@ -184,7 +184,7 @@ class Uploaded(TypedDict):
     """A file added in Browse (POST /api/fs/upload)."""
     path: str                       # where it is now: a taken name got (2)
     bytes: int
-    id: int | None                  # None: a file OneNAS doesn't index (.DS_Store, a folder that's left out)
+    id: int | None                  # None: a file OneNAS doesn't index (.DS_Store, a program's own, a folder that's left out)
 
 
 TrashEntry = TypedDict("TrashEntry", {
@@ -1632,7 +1632,7 @@ class UploadLink(TypedDict):
     created_at: str
     created_by: str
     expires_at: str
-    revoked_at: str | None          # when it was turned off
+    revoked_at: str | None          # when it was turned off, if that was before it ended by itself
     files: int
     bytes: int
     last_used: str | None

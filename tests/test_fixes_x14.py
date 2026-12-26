@@ -212,7 +212,7 @@ def test_home_has_a_card_only_for_whoever_can_open_its_page(cl):
         assert f'mine("{card}") ? {asked}' in home, asked
     assert home.count('api<') == home.count('.catch(')                         # and each still has its answer for when the NAS says no
     assert ".filter(c => mine(c) && !hide.has(c) && " in home
-    assert 'if (mine("review")) S.pending = g.total;' in home                  # the menu's count of what waits in Review is theirs who have it
+    assert 'if (mine("review") && !lost.review) S.pending = g.total;' in home                  # the menu's count of what waits in Review is theirs who have it
 
     # Options: the boxes that hide a card are the cards that account has, whoever's form it is (its own, or the owner's for it)
     assert "choices: () => HOME_CARDS.filter(([c]) => !HOME_LEADS[c] || formOpens(HOME_LEADS[c]))" in prefs
@@ -503,7 +503,7 @@ def test_what_was_typed_stays_when_the_whole_page_of_settings_would_be_drawn_aga
     assert "const at = part ?? parts[0], moved = location.hash !== shown; shown = location.hash;" in page
     stays = 'if (moved && gk !== "personalize" && $maybe(`.wsec#ws-${at}`) && $$<Box>("#wz input, #wz select, #wz textarea").some(typedIn)) {'
     into = "closeFound(); if (part && params.f) showField(part, params.f); else if (part) $(`#ws-${part}`).scrollIntoView({ block: \"start\" });"
-    assert page.index("S.step = gk;") < page.index(stays) < page.index(into) < page.index('const here = onPage("settings");') < page.index("await Promise.all(loads);")
+    assert page.index('S.step = reset ? "reset" : gk;') < page.index(stays) < page.index(into) < page.index('const here = onPage("settings");') < page.index("await Promise.all(loads);")
     assert '<section class="wsec" id="ws-${p}">' in page and '<a href="#/settings/${p}${params.account ? ' in page
     # the results of "Find a setting" lie over the page: they go, or what was found on it wouldn't be seen
     assert 'if (q?.value) { q.value = ""; q.dispatchEvent(new Event("input")); }' in _part(find, "export const closeFound = ", "\n")

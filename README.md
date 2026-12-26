@@ -311,9 +311,11 @@ a chosen folder itself, and the page names the links for which it isn't. After e
 are read back and compared. **Put a folder back** copies one, as it is now or as it was on a night,
 into `_restored/` on the NAS without overwriting anything. Only the owner sees that folder (what's
 for somebody else can be shared from there), and what was locked is locked there too. The copy of a
-folder on a drive that isn't connected stays as it is, and so does that of a drive you took off the
-list in Drives & folders: files that come into a folder of the same name later are added to it, and
-an older version never takes the place of a newer one there. When a drive gets another place in
+folder on a drive that isn't connected stays as it is, and so does that of a folder with nothing in
+it, since an encrypted one that isn't unlocked looks just like that: it follows the folder again when
+there's something in it. The copy of a drive you took off the list in Drives & folders stays too:
+files that come into a folder of the same name later are added to it, and an older version never
+takes the place of a newer one there. When a drive gets another place in
 Drives & folders, the NAS has put another disk at its place, you've restored a backup of OneNAS, or
 there are copies already where yours are to go (from the NAS you had before, say), OneNAS looks
 whether what was copied is still there. If more than a few files aren't, or are only there as an
@@ -326,6 +328,7 @@ Each account gets a folder in `Users/` (`HOMES_FOLDER`), named after it. Other a
 inside it or change anything in it anywhere in OneNAS: Browse, Search, Ask, Coming up, Review, History,
 the Trash, Duplicates, Status and add-ons. Filing never moves a file out of one by itself, not even
 because of a rule. The owner sees everything, as for every folder. Renaming an account renames its folder.
+To give `Users` itself another name or place, rename or move it in Browse: what's in it stays private.
 
 ## Add-ons
 
@@ -544,12 +547,12 @@ Docker's socket, reads all this; the web container still has none.
   characters, not a common one). The first person to open a new install creates it, so open it
   yourself right after installing. Keep the port on your home network; to open OneNAS from
   elsewhere, use [Remote access](#away-from-home). Don't forward it to the internet.
-- Forgot the password? Set up Settings → Security → Password reset by email beforehand, then use
+- Forgot the password? Set up Settings → Accounts → Password reset by email beforehand, then use
   "Forgot password?" on the sign-in page. Or, in the OneNAS folder on the NAS, run
   `docker compose exec web python -m onenas.reset_password`.
 - Sign-ins last 30 days. Signing out, or changing the password (which needs the current one),
   ends them on the server. After 5 wrong passwords, that address waits 15 minutes.
-- Two-step sign-in (Settings → Security) adds a code from an authenticator app, with recovery
+- Two-step sign-in (Settings → Accounts) adds a code from an authenticator app, with recovery
   codes for a lost phone. The same page lists the signed-in browsers and an activity log of
   sign-ins, opened files, moves and setting changes. Passkeys need an https address (Remote
   access gives OneNAS one), so they aren't offered while OneNAS is reached over plain http.

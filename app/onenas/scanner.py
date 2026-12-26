@@ -376,18 +376,27 @@ def _keep_yours(cur, where: str, args: list, skip, volumes) -> None:
         cur.execute("INSERT INTO scan_seen SELECT unnest(%s::text[])", (keep,))
 
 
-def _left_out(conn, cur, where: str, args: list) -> None:
-    """Of what this scan is about to forget (`where`), some is on the disk all the same, and only left out now: programs'
+def _on_disk(cur, where: str, args: list) -> list[str]:
+    """Of what this scan is about to forget (`where`), what's on the disk all the same. It's only left out now: programs'
     files, or what's left out in Settings. It leaves the index, but it isn't deleted: it's not in What changed, no part of
     the mass-change alarm, and no sign that the main folder isn't there (main_empty), which the first scan that leaves out
-    a big backup would take it for."""
-    from . import db
+    a big backup would take it for. (But see _back_since.)"""
     cur.execute(f"SELECT i.path FROM items i WHERE {where}", args)
-    left = [p for r in cur.fetchall() if os.path.lexists(os.path.join(config.DATA_ROOT, p := (r["path"] if isinstance(r, dict) else r[0])))]
-    if left:
-        db.delete_many(conn, "items", "path = ANY(%s)", (left,))
-        db.delete_many(conn, "file_events", "path = ANY(%s)", (left,))
-        log.info("left %d files out of the index that are still on the disk (programs' files, or left out in Settings)", len(left))
+    return [p for r in cur.fetchall() if os.path.lexists(os.path.join(config.DATA_ROOT, p := (r["path"] if isinstance(r, dict) else r[0])))]
+
+
+def _back_since(paths: list[str], skip: set[str], vols: list[str]) -> set[str]:
+    """Of these (_on_disk), the files in the main folder that nothing leaves out. It was empty when the walk was there, or as good as,
+    and is back by now: a drive was slow to come up, or folders were put aside for a moment, and the walk went on to a big volume.
+    Only a second look at it tells them from what's passed by on purpose. What can't be read there this time isn't told apart, nor
+    what's away again: that stays as well."""
+    ours = {p for p in paths if p.split("/")[0] not in vols}
+    if not ours:
+        return ours
+    unread: dict[str, str] = {}
+    again = walk(config.DATA_ROOT, skip | set(vols), unread=unread, sorter=appfiles.Sorter(vols) if config.APP_FILES else None)
+    met = {p for full, _ in again if (p := os.path.relpath(full, config.DATA_ROOT)) in ours}
+    return {p for p in ours if p in met or _in_one(p, unread) or not os.path.lexists(os.path.join(config.DATA_ROOT, p))}
 
 
 def scan(conn, sub=None, forget=True):
@@ -507,19 +516,29 @@ def scan(conn, sub=None, forget=True):
         if forget and "" not in unread and not (sub and sub.split("/")[0] not in vols and (main_away(conn) or not main_there(conn))):
             if unread:
                 _spare(cur, where, args, unread)
+            note, met = None if sub else main_away(conn), inside
+            if note and not note.get("look"):
+                # What arrives while it's away (a phone's photos, a scan, a mail's attachment) lands in the empty folder
+                # underneath. Files are there, but not the main folder's: it's back when those that were known before are
+                met = number(f"EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) AND {ON_MAIN} AND (i.added_at IS NULL OR i.added_at < %s)",
+                             [vols, note.get("at")])
             if sorter:
                 _keep_yours(cur, where, args, skip, vols)
-            _left_out(conn, cur, where, args)           # before anybody counts what's missing: these are all there
+            passed = _on_disk(cur, where, args)         # the walk passed these by, but they're there: no part of what's missing
             if not sub:             # a main folder with next to nothing in it, where OneNAS knows many files, may not be there: the volumes are read as ever
-                note, met = main_away(conn), inside
-                if note and not note.get("look"):
-                    # What arrives while it's away (a phone's photos, a scan, a mail's attachment) lands in the empty folder
-                    # underneath. Files are there, but not the main folder's: it's back when those that were known before are
-                    met = number(f"EXISTS (SELECT 1 FROM scan_seen s WHERE s.path = i.path) AND {ON_MAIN} AND (i.added_at IS NULL OR i.added_at < %s)",
-                                 [vols, note.get("at")])
-                kept, emptied = main_empty(conn, met, number(f"{where} AND {ON_MAIN}", [*args, vols]), began)
+                # This goes by what the walk met, before anything leaves the index: by now the main folder can be back, with all its files on the disk
+                missing = number(f"{where} AND {ON_MAIN}", [*args, vols])
+                back = _back_since(passed, skip, vols) if met * MAIN_PART < missing else set()
+                passed = [p for p in passed if p not in back]
+                kept, emptied = main_empty(conn, met, missing - sum(p.split("/")[0] not in vols for p in passed), began)
                 if kept:
                     where, args = f"{where} AND NOT {ON_MAIN}", [*args, vols]
+                elif back:
+                    cur.execute("INSERT INTO scan_seen SELECT unnest(%s::text[])", (list(back),))
+            if passed:
+                db.delete_many(conn, "items", "path = ANY(%s)", (passed,))
+                db.delete_many(conn, "file_events", "path = ANY(%s)", (passed,))
+                log.info("left %d files out of the index that are still on the disk (programs' files, or left out in Settings)", len(passed))
             cur.execute(f"DELETE FROM items i WHERE {where} RETURNING i.path, i.size", args)
             gone = cur.fetchall()
         removed = len(gone)
@@ -657,11 +676,15 @@ def _spare(cur, where: str, args: list, unread: dict[str, str]) -> None:
     kept = []
     for r in cur.fetchall():
         path = r["path"] if isinstance(r, dict) else r[0]
-        parts = path.split("/")
-        if any("/".join(parts[:n]) in unread for n in range(1, len(parts) + 1)):       # itself, or any folder above it
+        if _in_one(path, unread):
             kept.append(path)
     for n in range(0, len(kept), 2000):
         cur.execute("INSERT INTO scan_seen SELECT unnest(%s::text[])", (kept[n:n + 2000],))
+
+
+def _in_one(path: str, unread: dict[str, str]) -> bool:
+    parts = path.split("/")
+    return any("/".join(parts[:n]) in unread for n in range(len(parts) + 1))       # itself, or any folder above it
 
 
 def note_unread(conn, unread: dict[str, str], sub: str | None = None) -> None:

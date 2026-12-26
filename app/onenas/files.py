@@ -27,7 +27,7 @@ from typing import Any, Iterable, Iterator
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from psycopg import OperationalError
 
-from . import accounts, activity, config, db, livephoto, locked, organize, own, scanner, sensitive, tasks
+from . import accounts, activity, appfiles, config, db, livephoto, locked, organize, own, scanner, sensitive, tasks
 from .routes.common import _id, _ids
 
 router = APIRouter()
@@ -121,9 +121,11 @@ def _whole(conn, rel: str) -> None:
 
 def _not_a_home(conn, rel: str) -> None:
     """Nor does somebody's private folder get another name or another place here, from the owner either: it's found by the
-    account's name, and would be nobody's. (It may go to the Trash: the account has it in its own list there, and can put it
-    back.)"""
-    if name := accounts.whose_home(conn, rel):
+    account's name, and would be nobody's. Asked for by way of a link it's that folder that goes (organize.move), so it's
+    looked at where the way there leads. (A link to one goes by itself, and may.) (It may go to the Trash: the account has it
+    in its own list there, and can put it back.)"""
+    goes = posixpath.join(_leads(posixpath.dirname(rel), conn=conn), posixpath.basename(rel))
+    if name := accounts.whose_home(conn, rel) or accounts.whose_home(conn, goes):
         raise HTTPException(400, f"That's {name}'s private folder, called after the account, so it stays where it is. "
                                  "Give the account another name (Settings → Accounts) and the folder gets it too")
 
@@ -302,18 +304,22 @@ def _listed(conn, rel: str) -> bool:
     return bool(conn.execute("SELECT 1 FROM items WHERE path = %s OR path LIKE %s LIMIT 1", organize._at_or_in(rel)).fetchone())
 
 
-def _scans_keep(conn, rel: str) -> bool:
+def _scans_keep(conn, rel: str, yours: bool = False, sorter: appfiles.Sorter | None = None) -> bool:
     """Whether scans keep a file at this path in the index. One they leave out by its name (.DS_Store, ._x)
     or by a folder above it (one called docker or @eaDir, the folders left out in Settings) mustn't be put
     there by hand either: the next scan would drop it again, and its id would be no file's. Nor one whose folder
-    was locked while it was on its way here (a film can take an hour), or is on a locked drive by another road."""
+    was locked while it was on its way here (a film can take an hour), or is on a locked drive by another road.
+    Nor a program's own (appfiles.py), unless it's `yours`: somebody did something with it, as in scanner._keep_yours.
+    `sorter`: one for all of them, when there are many to ask about."""
     from . import storage
     parts = rel.split("/")
     if any(scanner.excluded(p) for p in parts) or any(rel.startswith(f + "/") for f in config.EXCLUDE_FOLDERS) \
             or locked.is_locked(conn, rel, [*locked.folders(conn), *scanner.locked_roads(conn)]):
         return False
     vols = {d["name"] for d in storage.configured(conn)}
-    return not any(scanner.system_here("/".join(parts[:n]), p, vols) for n, p in enumerate(parts[:-1]))
+    if any(scanner.system_here("/".join(parts[:n]), p, vols) for n, p in enumerate(parts[:-1])):
+        return False
+    return yours or not config.APP_FILES or (sorter or appfiles.Sorter(vols)).takes(rel)
 
 
 def _like(s: str) -> str:
@@ -935,7 +941,6 @@ def restore(request: Request, body: dict = Body(...)):
     back: list[str] = []
     errors: list[str] = []
     first: HTTPException | OSError | None = None
-    left: float = WAIT
     turn: dict[str, int] = {}               # of a Live Photo the clip comes right after its photo
     for p in paths:
         turn.setdefault(posixpath.splitext(p)[0], len(turn))
@@ -947,12 +952,7 @@ def restore(request: Request, body: dict = Body(...)):
                     raise HTTPException(409, NOT_TEXT)
                 # Where it was is asked in its turn, and again after a wait, as is whether it's still in there: what went
                 # first may have been this very thing, put back, and something else at its place in here by now
-                now = organize.move(c, rel, partial(_back_to, c, rel), "restored", check=partial(_goes_back, c, rel))
-                back.append(now)
-                if left > 0:
-                    began = time.monotonic()
-                    organize.put_back(c, now, began + left)
-                    left -= time.monotonic() - began
+                back.append(organize.move(c, rel, partial(_back_to, c, rel), "restored", check=partial(_goes_back, c, rel)))
             except (HTTPException, organize.MoveError, OSError) as e:
                 if isinstance(e, organize.MoveError):
                     e = HTTPException(404, NOT_IN_TRASH) if isinstance(e, organize.Gone) else HTTPException(*TAKEN) if isinstance(e, organize.Taken) \
@@ -960,6 +960,13 @@ def restore(request: Request, body: dict = Body(...)):
                 first = first or e
                 errors.append(f"{_shown(p)}: {getattr(e, 'detail', e)}")
         if back:
+            # What's known about them comes when all of them are there: what's beside a file can say that it's an app's (_scans_keep),
+            # and that's looked up once for them all
+            from . import storage
+            until, sorter = time.monotonic() + WAIT, appfiles.Sorter(d["name"] for d in storage.configured(c))
+            for now in back:
+                if time.monotonic() < until:
+                    organize.put_back(c, now, until, sorter)
             _rescan(c)
             if organize.waiting(c):                     # a big folder: the answer doesn't wait for all of it
                 _finish_soon()

@@ -132,8 +132,9 @@ def _match(c, what: str, kind: str, target: str, today: date, folder: str | None
     would never get past them."""
     years, days, rest = times.read(c, what, today)
     rest = re.sub(r"\b(from|by|sent by)\b", " ", rest, flags=re.I)
-    words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{2,}", rest) if w.lower() not in STOP]
-    if not words and not years and not days:
+    words = [w.lower() for w in re.findall(r"\b[A-Za-z]-\d+\b|[A-Za-z0-9]{2,}", rest) if w.lower() not in STOP]          # W-2, K-1 and the like as well
+    # With nothing but a time it's everything of it. Not when something was named that can't be looked for: "X from 2025"
+    if not words and (not (years or days) or {w.lower() for w in re.findall(r"(?<![\w'])[^\W\d_]\w*", rest)} - STOP - {"a", "i"}):
         return []
     sc, sp = accounts.scope_sql()
     sql = "SELECT id, path, name, tags, category, locked FROM items WHERE path NOT LIKE '\\_to\\_delete/%%'" + sc + sensitive.sql()
@@ -148,10 +149,10 @@ def _match(c, what: str, kind: str, target: str, today: date, folder: str | None
         sql += " AND (tsv @@ to_tsquery('english', %s) OR meta_tsv @@ to_tsquery('english', %s) OR lower(path) LIKE %s)"
         q = " & ".join(words)
         args += [q, q, "%" + "%".join(words) + "%"]
-    if years or days:                       # by the day on the document, else the day its file last changed: as Ask's totals go
-        day = "coalesce(doc_date, mtime::date)"
-        sql += f" AND ({' OR '.join([f'extract(year FROM {day}) = ANY(%s)'] * bool(years) + [f'{day} BETWEEN %s::date AND %s::date'] * len(days))})"
-        args += [sorted(years)] * bool(years) + [d.isoformat() for one in days for d in one]
+    if years or days:                       # as Ask's totals go
+        when, more = times.sql(years, days)
+        sql += f" AND {when}"
+        args += more
     # the same three tests as _preview's
     if kind == "move":
         sql += " AND path <> (%s::text || name)"

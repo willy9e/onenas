@@ -27,14 +27,17 @@ export function tuck() {
 // ---------------------------------------------------------------- finding
 interface Hit { part: string; label: string; field: string; words: string; rank: number }
 // words people use that aren't on the page
-const ALSO: Record<string, string> = { ai: "ollama llm gpu gemma chatgpt ai smart faces tags meaning semantic", twofa: "2fa mfa otp authenticator google", reset: "forgot forgotten password recover smtp", phones: "iphone ipad shortcut camera roll upload", offsite: "s3 backblaze b2 dropbox cloud backup rclone",
+const ALSO: Record<string, string> = { ai: "ollama llm gpu gemma chatgpt ai smart faces tags meaning semantic", reset: "forgot forgotten password recover smtp", phones: "iphone ipad shortcut camera roll upload", offsite: "s3 backblaze b2 dropbox cloud backup rclone",
   offfiles: "s3 backblaze b2 cloud backup rclone", cloud: "google drive dropbox onedrive icloud sync", alerts: "ntfy pushover notifications telegram discord push", appearance: "dark mode light theme color accent", uiopts: "font size currency date clock compact tips",
-  immich: "photos api key", inbox: "scanner imap gmail email", sessions: "devices logged in sign out", accounts: "users family members role admin permissions rights password email name", links: "share public", uploads: "file request drop", move: "migrate restore new hardware", cfgfile: "export import json",
-  drives: "raid volumes exclude folders index smart", library: "movies plex tmdb posters transcode graphics gpu 4k books", aipage: "ollama llm gpu gemma chatgpt ask summaries", remotepage: "tailscale cloudflare pangolin vpn away outside https", scanning: "skip exclude ignore interval speed tika reader", trashdays: "delete empty bin", photoset: "ocr photo folders videos", safety: "checksum corruption versions history", menu: "sidebar navigation tabs badges order hide", passkeys: "face id touch id fingerprint", connect: "calendar ics home assistant whisper" };
+  immich: "photos api key", inbox: "scanner imap gmail email", sessions: "security devices logged in sign out", accounts: "users family members role admin permissions rights email name", links: "share public", uploads: "file request drop", move: "migrate restore new hardware", cfgfile: "export import json",
+  drives: "raid volumes exclude folders index smart", library: "movies plex tmdb posters transcode graphics gpu 4k books", aipage: "ollama llm gpu gemma chatgpt ask summaries", remotepage: "tailscale cloudflare pangolin vpn away outside https", scanning: "skip exclude ignore interval speed tika reader", trashdays: "delete empty bin", photoset: "ocr photo folders videos", safety: "checksum corruption versions history", menu: "sidebar navigation tabs badges order hide", connect: "calendar ics home assistant whisper" };
+// What's on your card in Accounts: rows with a button, not boxes to fill in, so they aren't found by reading the page
+const CARD: [label: string, words: string][] = [["Change your password", "sign-in"], ["Two-step sign-in", "2fa mfa otp two-factor authenticator google recovery codes"],
+  ["Passkeys", "face id touch id fingerprint security key"], ["Where you're signed in", "devices browsers sessions logged in sign out"]];
 let index: Hit[] | null = null;
 
 function build(): Hit[] {
-  const out: Hit[] = [], text = (e: Element | null) => (e?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const out: Hit[] = CARD.map(([label, words]) => ({ part: "accounts", label, field: "", words: `accounts ${label} ${words}`.toLowerCase(), rank: 1 })), text = (e: Element | null) => (e?.textContent ?? "").replace(/\s+/g, " ").trim();
   for (const [, group, parts] of groups()) for (const part of parts) {
     out.push({ part, label: STEP_LABEL[part], field: "", words: `${group} ${STEP_LABEL[part]} ${SET_SUB[part] ?? ""} ${ALSO[part] ?? ""}`.toLowerCase(), rank: 1 });
     const box = document.createElement("template");

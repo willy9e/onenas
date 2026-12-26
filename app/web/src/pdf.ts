@@ -6,6 +6,7 @@ import { go } from "./router";
 import { chipsHTML } from "./form";
 import { closePreview } from "./preview";
 import { S, onPage, sameAddress, view } from "./state";
+import { askAnyway } from "./prefs";
 
 interface Mark { kind: "black" | "stamp"; x: number; y: number; w: number; h: number; image?: string; label?: string }
 interface Page { item: number; page: number; turn: number; marks: Mark[]; w: number; h: number; key: number }
@@ -73,9 +74,9 @@ const body = (list: Page[]) => list.map(p => ({ item: p.item, page: p.page, turn
 const seen = (list: Page[]) => Object.fromEntries(files.filter(f => list.some(p => p.item === f.id)).map(f => [f.id, f.state]));
 const picked = () => pages.filter(p => sel.has(p.key));
 
-async function saved(req: Record<string, unknown>, say: string) {
+async function saved(req: Record<string, unknown>, say: string, after = "") {
   const t = document.createElement("div"); t.className = "toast"; t.textContent = "Saving…"; document.body.appendChild(t);
-  try { const r = await api<{ id: number; path: string }>("/api/pdf/save", { method: "POST", body: req }); toast(`${say} ${r.path}`, 5000); return r; } finally { t.remove(); }
+  try { const r = await api<{ id: number; path: string }>("/api/pdf/save", { method: "POST", body: req }); toast(`${say} ${r.path}${after}`, 5000); return r; } finally { t.remove(); }
 }
 
 function askName(title: string, start: string): Promise<string | null> {
@@ -218,8 +219,10 @@ export const actions = {
   pdSave: () => guard(async () => { const here = onPage("pdf"), n = await askName("Save as a new file", files[0].name.replace(/\.[^.]+$/, "") + (files.length > 1 ? " (combined)" : " (edited)")); if (!n) return; await saved({ pages: body(pages), name: n, seen: seen(pages) }, "Saved"); if (here()) { changed = false; redraw(); } }),
   pdReplace: () => guard(async () => {
     const id = files[0].id, here = sameAddress(), black = pages.some(p => p.marks.some(m => m.kind === "black"));
-    if (!confirm(`Replace ${files[0].name}? The one before is kept under its Earlier versions.${black ? " That earlier version still has what you blacked out." : ""}`)) return;
-    await saved({ pages: body(pages), replace: id, seen: seen(pages) }, "Replaced"); if (here()) { changed = false; await viewPdf({}, String(id)); } }),
+    // Whoever may see the file may open its earlier versions too. So with something blacked out it's asked also where only deleting is
+    if (!(black ? askAnyway(`Replace ${files[0].name}? The one before is kept under its Earlier versions. That earlier version still has what you blacked out.`)
+      : confirm(`Replace ${files[0].name}? The one before is kept under its Earlier versions.`))) return;
+    await saved({ pages: body(pages), replace: id, seen: seen(pages) }, "Replaced", black ? ". The one before, under its Earlier versions, still has what you blacked out." : ""); if (here()) { changed = false; await viewPdf({}, String(id)); } }),
   pdSplit: () => guard(async () => { const v = prompt("How many pages in each file?", "1"); if (!v) return;
     const r = await api<{ made: { path: string }[] }>("/api/pdf/split", { method: "POST", body: { item: files[0].id, every: Number(v) || 1 } }); toast(`Made ${r.made.length} files next to it`, 4000); }),
 } satisfies Actions;

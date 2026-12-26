@@ -320,7 +320,7 @@ def test_what_comes_up_over_the_page_comes_also_while_the_next_page_loads():
     another one was opened since it was pressed. (Tried in a browser.)"""
     texts = {os.path.basename(p): _read(p) for p in glob.glob(os.path.join(WEB, "*.ts")) if os.path.basename(p) != "state.ts"}
     over = {name: text.count('sameAddress("over")') for name, text in texts.items() if 'sameAddress("over")' in text}
-    assert over == {"albums.ts": 2, "browse.ts": 1, "connections.ts": 1, "library.ts": 2, "music.ts": 1, "player.ts": 1, "reader.ts": 2, "security.ts": 1}
+    assert over == {"albums.ts": 2, "browse.ts": 1, "connections.ts": 1, "library.ts": 2, "music.ts": 1, "player.ts": 1, "reader.ts": 2, "accounts-page.ts": 1}
     # every box that waits for the NAS before it opens is one of those (test_fixes_x9.py), and nothing that leads to another page
     for name, text in texts.items():
         assert not re.search(r'sameAddress\("over"\)[^\n]*\n?[^\n]*if \(here\(\)\) (?:go\(|location\.hash = )', text), name

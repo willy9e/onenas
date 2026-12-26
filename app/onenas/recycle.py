@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from . import accounts, activity, analytics, config, db, delivery, locked, storage
+from . import accounts, activity, analytics, config, db, delivery, storage
 
 router = APIRouter()
 MOST = 2000                # files and folders sent for one folder
@@ -61,7 +61,7 @@ def _find(conn, folder: str, path: str) -> str:
     parts = path.split("/") if path else []
     if folder not in [b["path"] for b in st["folders"]] or "\0" in path or any(p in ("", ".", "..") for p in parts):
         raise HTTPException(404, "It isn't in the recycle bin")
-    if analytics.from_locked(folder, path, locked.folders(conn)):
+    if analytics.from_locked(folder, path, analytics.locked_too(conn)(folder)):
         raise HTTPException(404, "It isn't in the recycle bin")
     top = on_disk(conn, folder, bool(st["root"]))
     if not top:
@@ -77,7 +77,7 @@ def list_inside(folder: str = Query(..., max_length=4000), path: str = Query("",
     """One folder inside a recycle folder, straight from the disk: its folders by name, its files largest first."""
     with db.connect() as c:
         full = _find(c, folder, path)
-        hidden = locked.folders(c)
+        hidden = analytics.locked_too(c)(folder)
     if not os.path.isdir(full):
         raise HTTPException(404, "That isn't a folder")
     folders: list[dict[str, Any]] = []

@@ -1,4 +1,4 @@
-// base64url, as WebAuthn (passkeys) uses it: shared by the sign-in page and Settings → Security
+// base64url, as WebAuthn (passkeys) uses it: shared by the sign-in page and Settings → Accounts
 import type { B64 } from "./types";
 
 export const b64u = (b: ArrayBuffer): B64 => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
