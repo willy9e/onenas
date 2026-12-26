@@ -20,6 +20,7 @@ Runs in the background; its progress is on the Import page.
 """
 import contextlib
 import csv
+import errno
 import io
 import json
 import logging
@@ -221,6 +222,19 @@ def _archives(full: str) -> list[str]:
         return []
 
 
+def _rel(full: str) -> str:
+    """The path on the NAS of something that's in there."""
+    return os.path.relpath(full, config.DATA_ROOT).replace(os.sep, "/")
+
+
+def _apart(rel: str) -> bool:
+    """Is that a place whose files aren't for everybody who may look into Imports? In somebody's private folder, left out of
+    OneNAS, or among what was deleted: a recycle bin has that of private and of locked folders too."""
+    parts = rel.split("/")
+    return (accounts._in(rel, [config.HOMES_FOLDER, *config.EXCLUDE_FOLDERS]) or parts[0] in scanner.ALWAYS_SKIP
+            or any(p in scanner.SYSTEM_DIRS for p in parts))
+
+
 def _dirs(full: str) -> list[str]:
     """The names of the folders in a folder. No links, no hidden ones, and none of the NAS's own (it puts an @eaDir into every
     folder with pictures)."""
@@ -231,7 +245,7 @@ def _dirs(full: str) -> list[str]:
         return []
 
 
-def _takeouts(full: str) -> list[str]:
+def _takeouts(full: str, shut: Collection[str] = ()) -> list[str]:
     """The Takeouts in a folder that was chosen for an import, by their paths in it. Windows unpacks an archive into a folder
     called after it, "takeout-…-001", with Takeout inside it, and some unpack theirs into a folder they made for that. Who
     chose that folder got Drive's files in "Imports/Google takeout-…-001/Takeout/Drive". So each is imported as an
@@ -239,20 +253,22 @@ def _takeouts(full: str) -> list[str]:
     told by their names (_export), and two people's, side by side, don't get each other's dates.
 
     Only one with folders in it, as Google's has one for each of its products: an album can be called Takeout too. And
-    not in somebody's Drive (THEIRS)."""
+    not in somebody's Drive (THEIRS), nor one that's locked or in a folder that is (`shut`)."""
     if re.fullmatch(THEIRS, os.path.basename(full), re.I):
         return []
     here = _dirs(full)
     here += [f"{d}/{n}" for d in here if re.match("takeout-", d, re.I) for n in _dirs(os.path.join(full, d))]
-    return [p for p in here if re.fullmatch(TAKEOUT, posixpath.basename(p), re.I) and _dirs(os.path.join(full, p))]
+    return [p for p in here if re.fullmatch(TAKEOUT, posixpath.basename(p), re.I) and _dirs(os.path.join(full, p))
+            and not locked.is_locked(None, _rel(os.path.join(full, p)), shut)]
 
 
 def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callable[[], None]]:
     """What's in a folder, but for the exports in it that are imported by themselves. `shut`: the folders that are locked."""
     out: list[Entry] = []
-    also: list[Entry] = []              # and the links: after the files they lead to, which have their contents too
+    links: list[tuple[str, os.stat_result]] = []
     real = os.path.realpath(full)
-    others = {*_archives(full), *_takeouts(full)}       # exports of their own, not files of this one
+    own: set[str] = set()               # the files met in here, by where they really are
+    others = {*_archives(full), *_takeouts(full, shut)}       # exports of their own, not files of this one
     # A Mac unpacks every part of a Takeout beside the last one: Takeout, "Takeout 2", "Takeout 3". The number
     # is left off: where a file goes, and which record is a photo's, is found by its path in the export.
     top = re.sub(r"^(Takeout) \d+$", r"\1", os.path.basename(full), flags=re.I)
@@ -261,18 +277,18 @@ def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callabl
         """The path of a file or a folder in the export."""
         return os.path.normpath(os.path.join(top, os.path.relpath(p, full)))
 
-    def on_nas(p: str) -> str:
-        return os.path.relpath(p, config.DATA_ROOT).replace(os.sep, "/")
-
     def itself(p: str) -> str:
-        """The file, for a link to one: when that's in this folder too. A link can lead to anything on the disk, outside
-        OneNAS's folders or in a locked one. What it led to was copied into Imports, for everybody to read who may look in
-        there. (Asked when the file is opened as well: until then the link can have been turned to something else.)"""
-        if not os.path.islink(p):
-            return p
+        """Where the contents of one of these are: its own place, or for a link another file of this export's. A link can lead
+        to anything on the disk, outside OneNAS's folders or in a locked one. What it led to was copied into Imports, for
+        everybody to read who may look in there. Asked whenever a file is opened: that can be hours after the folder was gone
+        through, and by then it can have been locked, or the file or a folder on the way to it have become a link."""
         to = os.path.realpath(p)
-        if not to.startswith(real + os.sep) or locked.is_locked(None, on_nas(os.path.join(full, os.path.relpath(to, real))), shut):
+        if not to.startswith(real + os.sep):
             raise OSError("it's a link to a file outside the folder you picked, which an import doesn't follow: that file wasn't imported")
+        if locked.is_locked(None, _rel(os.path.join(full, os.path.relpath(to, real))), shut):
+            raise OSError("it's in a locked folder: that file wasn't imported")
+        if to not in own:               # in a recycle bin, say, or an archive that's imported by itself
+            raise OSError("it's a link to a file that isn't one of this export's: that file wasn't imported")
         return to
 
     def opener(p: str) -> Callable[[], IO[bytes]]:
@@ -293,12 +309,12 @@ def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callabl
         theirs = DRIVE.search(inside(dp))
         # What an import brought isn't part of an export either, whoever picks the folder that has those folders in it
         dirs[:] = [d for d in dirs if d not in scanner.SYSTEM_DIRS and (theirs or not d.startswith("."))
-                   and os.path.relpath(os.path.join(dp, d), full) not in others and f"{on_nas(os.path.join(dp, d))}/" not in INTO]
+                   and os.path.relpath(os.path.join(dp, d), full) not in others and f"{_rel(os.path.join(dp, d))}/" not in INTO]
         for d in list(dirs):
             p = os.path.join(dp, d)
             if os.path.islink(p):       # it can lead out of the export, or round in a circle. Nothing used to say that what's in there isn't here
                 out.append(_refused(inside(p), None, "it's a link to a folder, which an import doesn't follow: what's in that folder wasn't imported"))
-            elif locked.is_locked(None, on_nas(p), shut):
+            elif locked.is_locked(None, _rel(p), shut):
                 dirs.remove(d)
                 out.append(_refused(inside(p), None, "it's a locked folder: what's in there wasn't imported"))
         for n in names:
@@ -310,14 +326,20 @@ def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callabl
             except OSError as ex:
                 refused(ex)
                 continue
-            try:
-                itself(p)
-                if not stat.S_ISREG(st.st_mode):        # opened, a pipe waits for ever for somebody to write into it
-                    raise OSError("it isn't a file")
-                (also if os.path.islink(p) else out).append(Entry(inside(p), st.st_size, st.st_mtime, opener(p)))
-            except OSError as ex:
-                out.append(_refused(inside(p), None, str(ex)))
-    return _unnamed(out + also), lambda: None
+            if os.path.islink(p):
+                links.append((p, st))
+            elif stat.S_ISREG(st.st_mode):
+                own.add(os.path.join(real, os.path.relpath(p, full)))
+                out.append(Entry(inside(p), st.st_size, st.st_mtime, opener(p)))
+            else:                       # opened, a pipe waits for ever for somebody to write into it
+                out.append(_refused(inside(p), None, "it isn't a file"))
+    for p, st in links:                 # after the files they lead to, which have their contents too
+        try:
+            itself(p)
+            out.append(Entry(inside(p), st.st_size, st.st_mtime, opener(p)))
+        except OSError as ex:
+            out.append(_refused(inside(p), None, str(ex)))
+    return _unnamed(out), lambda: None
 
 
 def _open(full: str, shut: Collection[str] = ()):
@@ -326,6 +348,17 @@ def _open(full: str, shut: Collection[str] = ()):
     if full.lower().endswith(".zip"):
         return _zip(full)
     return _tar(full)
+
+
+def _still(src: str, shut: Collection[str]) -> str:
+    """Where an export is, for opening it. That it leads nowhere else and isn't locked was looked at when it was picked
+    (start), but the parts of a big one wait hours for their turn."""
+    full = os.path.join(config.DATA_ROOT, src)
+    if os.path.realpath(full) != os.path.normpath(os.path.join(os.path.realpath(config.DATA_ROOT), src)):
+        raise OSError(errno.ELOOP, "it's a link now, or in a folder that is one")
+    if locked.is_locked(None, src, shut):
+        raise OSError(errno.EACCES, "it's in a locked folder")
+    return full
 
 
 def _why(ex: Exception) -> str:
@@ -1012,6 +1045,10 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
     batch = f"import-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"      # for History: the photos this import puts in their own months (_redate)
     unread: dict[str, str] = {}         # the exports that can't be read, and why
 
+    def still(src: str) -> str:
+        shut.update(locked.folders(conn))       # one can have been locked since this began
+        return _still(src, shut)
+
     def stopped() -> bool:
         if not db.get_state(conn, "import_cancel"):
             return False
@@ -1054,7 +1091,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 if stopped():
                     return st
                 try:
-                    entries, close = _open(os.path.join(root, src), shut)
+                    entries, close = _open(still(src), shut)
                     try:
                         kind = kind_of([e.path for e in entries])
                         own[src] = _dates(entries, kind)
@@ -1065,9 +1102,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 except Exception as ex:          # one that can't be read: that's said when its turn comes
                     log.info("couldn't read the dates in %s: %s", src, ex)
         for src in sources:
-            full = os.path.join(root, src)
             try:
-                entries, close = _open(full, shut)
+                entries, close = _open(still(src), shut)
             except Exception as ex:
                 # A part that was only half downloaded, say. It used to end the import, with no word about which one
                 # it was. The others are imported all the same.
@@ -1121,6 +1157,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                 for n, (e, plain) in enumerate(todo):
                     if n % 50 == 0:
                         _save(conn, st)
+                        shut.update(locked.folders(conn))
                         if stopped():
                             return st
                     stem = posixpath.splitext(e.path)[0]
@@ -1354,8 +1391,12 @@ def start(request: Request, body: dict = Body(...)):
         leads = os.path.relpath(os.path.realpath(full), os.path.realpath(config.DATA_ROOT)).replace(os.sep, "/")
         if leads == ".." or leads.startswith("../"):
             raise HTTPException(400, f"{rel} is a link that leads out of OneNAS's folders. Choose the export itself")
+        if leads == ".":
+            raise HTTPException(400, f"{rel} is a link that leads to all of the NAS. Choose the export itself")
         if locked.is_locked(None, rel, shut) or locked.is_locked(None, leads, shut):
             raise HTTPException(400, f"{rel} is in a locked folder. Move the export out of it first")
+        if _apart(leads) and not _apart(rel):
+            raise HTTPException(400, f"{rel} is a link that leads to {leads}, and what's in there isn't for everybody. Choose the export itself")
         # By a link it's the place that this leads to: by that name the list has what's in there, and knows it for the export's own
         # (_present). Under the link's it was all "already on the NAS", in the export itself
         rel, full = leads, os.path.join(config.DATA_ROOT, leads)
@@ -1364,12 +1405,14 @@ def start(request: Request, body: dict = Body(...)):
             # One of the folders an import fills: what's in there is imported already. It was copied once more, into Imports/Imports.
             # Somebody can have put an export there, though
             ones += [one for n in _dirs(full) if re.fullmatch(FOLDER, n, re.I) and (one := f"{rel}/{n}") not in ones]
+            if away := next((one for one in ones if locked.is_locked(None, one, shut)), None):
+                raise HTTPException(400, f"{away} is in a locked folder. Move the export out of it first, or choose the others by themselves")
             packed = [f"{rel}/{n}" for n in _archives(full)]
             if not ones and not packed:
                 raise HTTPException(400, f"{rel} is where OneNAS puts what it has imported, and there's no export in it. Choose the export itself")
             srcs += packed
-        else:
-            ones.append(rel)
+        else:                   # with what else is in there. What's locked in it is told then (_folder)
+            ones = [one for one in ones if not locked.is_locked(None, one, shut)] + [rel]
         for one in ones:
             srcs += [*(f"{one}/{n}" for n in _archives(os.path.join(config.DATA_ROOT, one))), one]
     srcs = list(dict.fromkeys(srcs))      # one named twice would only be unpacked twice

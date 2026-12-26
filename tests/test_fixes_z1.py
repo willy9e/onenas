@@ -153,6 +153,99 @@ def test_a_link_to_an_export_is_that_export(imp):
     assert not [p for p in _tree("Imports") if p.endswith("c.txt")] and any("a locked folder" in x for x in st["errors"]), (st, _tree("Imports"))
 
 
+@pytest.mark.parametrize("shut", ["Y2/All/Takeout", "Y2/All/takeout-20260101T000000Z-001"])
+def test_a_locked_export_in_the_folder_that_was_picked_is_passed_over(imp, shut):
+    """An export further down is imported by itself, before the folder it's in is gone through. So a locked one was too: the files
+    beside its folders, and the archives in there."""
+    inner = shut if shut.endswith("Takeout") else f"{shut}/Takeout"
+    _put("Y2/All/note.txt", "mine")
+    _put(f"{inner}/Drive/a.txt", "locked away")
+    _put(f"{inner}/loose.txt", "locked away too")
+    os.rename(os.path.join(NAS, _pack(TWO, {"Takeout/Drive/b.txt": "and packed"})), os.path.join(NAS, inner, TWO))
+    _lock(shut)
+    st = _run(imp, ["Y2/All"])
+    assert _tree("Imports") == ["Imports/All/note.txt"] and st["sources"] == ["Y2/All"], (st, _tree("Imports"))
+    assert [x for x in st["errors"] if x.startswith(shut[3:]) and "a locked folder" in x], st
+    # in the folder an import fills there's nobody to tell it afterwards
+    _put("Imports/Takeout/Drive/c.txt", "c")
+    _lock("Imports/Takeout")
+    assert "Imports/Takeout is in a locked folder" in _refused(imp, "Imports") and "Imports/Google Drive/c.txt" not in _tree("Imports")
+
+
+def test_a_folder_thats_turned_into_a_link_meanwhile_isnt_followed_either(imp, tmp_path):
+    from onenas import importer
+    (tmp_path / "a.txt").write_text("the key to everything")
+    src = os.path.join(NAS, _unpack("Takeout", {"Drive/Deep/a.txt": "mine", "Drive/b.txt": "mine too"}))
+    shut: set[str] = set()
+    entries, close = importer._open(src, shut)
+    shutil.rmtree(f"{src}/Drive/Deep")
+    os.symlink(tmp_path, f"{src}/Drive/Deep")
+    by = {os.path.basename(e.path): e for e in entries}
+    with pytest.raises(OSError, match="a link to a file outside"):
+        by["a.txt"].open()
+    by["b.txt"].open().close()
+    shut.add("Y2/Takeout/Drive")                    # nor is what's locked by then
+    with pytest.raises(OSError, match="a locked folder"):
+        by["b.txt"].open()
+    close()
+
+
+def test_an_export_that_waits_for_its_turn_is_looked_at_again(imp, tmp_path, monkeypatch):
+    """The parts of a big one take hours, and they were only looked at when they were picked."""
+    from onenas import importer
+    with zipfile.ZipFile(tmp_path / "x.zip", "w") as z:
+        z.writestr("Takeout/Drive/secret.txt", "not the NAS's")
+    (tmp_path / "Takeout/Drive").mkdir(parents=True)
+    (tmp_path / "Takeout/Drive/secret as well.txt").write_text("nor is this")
+    one, two = _pack(ONE, {"Takeout/Drive/a.txt": "a"}), _pack("takeout-20261202T000000Z-001.zip", {"Takeout/Drive/b.txt": "b"})
+    three, four = _unpack("Mine/Takeout", {"Drive/c.txt": "c"}), _unpack("Vault/Takeout", {"Drive/d.txt": "d"})
+    real = importer._open
+
+    def turn(full, *a):
+        if full.endswith(ONE):
+            os.unlink(os.path.join(NAS, two))
+            os.symlink(tmp_path / "x.zip", os.path.join(NAS, two))
+            shutil.rmtree(os.path.join(NAS, "Y2/Mine"))
+            os.symlink(tmp_path, os.path.join(NAS, "Y2/Mine"))
+            _lock("Y2/Vault")
+        return real(full, *a)
+    monkeypatch.setattr(importer, "_open", turn)
+    st = _run(imp, [one, two, three, four])
+    assert _tree("Imports") == ["Imports/Google Drive/a.txt"] and (st["state"], st["imported"], st["failed"]) == ("failed", 1, 3), (st, _tree("Imports"))
+    told = dict(x.split(": can't be read: ") for x in st["errors"])
+    assert "a link now" in told[two] and "a link now" in told[three] and "a locked folder" in told[four], told
+
+
+def test_a_link_to_what_isnt_for_everybody_isnt_an_export(imp, monkeypatch):
+    """By a link in Y2 that somebody made all of the NAS was imported, or what's in a private folder or a recycle bin."""
+    from onenas import config
+    monkeypatch.setattr(config, "EXCLUDE_FOLDERS", ["Y2/Left out"])
+    monkeypatch.setattr(config, "HOMES_FOLDER", "Y2/Users")
+    for rel in ("Y2/Users/Sam/Drive/a.txt", "Y2/#recycle/Drive/a.txt", "Y2/Left out/Drive/a.txt"):
+        _put(rel, "not for everybody")
+    _link(NAS, "Y2/all")
+    assert "leads to all of the NAS" in _refused(imp, "Y2/all")
+    for n, to in enumerate(("Y2/Users/Sam", "Y2/#recycle", "Y2/Left out/Drive")):
+        _link(os.path.join(NAS, to), f"Y2/link {n}")
+        assert f"leads to {to}, and what's in there isn't for everybody" in _refused(imp, f"Y2/link {n}")
+    assert _tree("Imports") == []
+    # by its own name the owner may, who sees all of them anyway
+    assert _run(imp, ["Y2/Left out"])["imported"] == 1 and _tree("Imports") == ["Imports/Left out/Drive/a.txt"]
+
+
+def test_a_link_to_what_an_import_passes_over_isnt_followed(imp):
+    """Into the NAS's recycle bin, say. And one to an archive of the same folder made a copy of that in Imports, though it's imported by itself."""
+    _put("Y2/All/x.txt", "mine")
+    _put("Y2/All/#recycle/deleted.txt", "thrown away")
+    os.rename(os.path.join(NAS, _pack(ONE, {"Takeout/Drive/a.txt": "a"})), os.path.join(NAS, "Y2/All", ONE))
+    for name, to in (("latest.zip", ONE), (TWO, ONE), ("b.txt", "#recycle/deleted.txt"), ("y.txt", "x.txt")):
+        _link(to, f"Y2/All/{name}")
+    st = _run(imp, ["Y2/All"])
+    assert _tree("Imports") == ["Imports/All/x.txt", "Imports/Google Drive/a.txt"] and st["duplicates"] == 1, (st, _tree("Imports"))
+    assert sorted(x.split(": ")[0] for x in st["errors"]) == sorted(f"All/{n}" for n in ("latest.zip", TWO, "b.txt")), st
+    assert all("a link to a file that isn't one of this export's" in x for x in st["errors"]), st
+
+
 def _tar(name, *members):
     """An archive with these in it: (path, body), or (path, where it leads, kind) for a link."""
     with tarfile.open(os.path.join(NAS, "Y2", name), "w:gz") as t:
