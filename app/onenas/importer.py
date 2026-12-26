@@ -822,6 +822,12 @@ def _present(conn, unpacked: list[str]) -> set[str]:
     return {r["hash"] for r in conn.execute(f"SELECT hash FROM items WHERE hash IS NOT NULL AND {NOT_IN_EXPORT}{undamaged()}", (unpacked,))}
 
 
+# For a query on items: what no import that writes down where a photo waits for its date (import_left) can have brought, and
+# nobody has changed since OneNAS first saw it. (For a year is how long that's kept.)
+BEFORE = """(added_at < greatest((SELECT value::timestamptz FROM state WHERE key = 'import_left_since'), now() - interval '1 year')
+             AND changed_at IS NULL) AS before"""
+
+
 class _Unsure:
     """The files on the NAS that the list can't tell by their contents. Those the worker hasn't read yet, which after a big
     import takes it hours, wherever they have been put since. And those the last scan didn't meet, for a file that isn't where
@@ -832,7 +838,8 @@ class _Unsure:
         self.conn, self.unpacked = conn, unpacked
         self.listed: dict[int, list[dict[str, Any]]] = {}
         self.photos: dict[str, list[dict[str, Any]]] = {}       # those of them that an import brought, by the name they had in it (_where)
-        for r in conn.execute(f"SELECT id, path, size, mtime FROM items WHERE hash IS NULL AND size > 0 AND mtime IS NOT NULL AND {NOT_IN_EXPORT}", (unpacked,)):
+        for r in conn.execute(f"""SELECT id, path, size, mtime, added_at, {BEFORE} FROM items
+                                  WHERE hash IS NULL AND size > 0 AND mtime IS NOT NULL AND {NOT_IN_EXPORT}""", (unpacked,)):
             self.listed.setdefault(r["size"], []).append(r)
             if r["path"].startswith("Photos/Imported/"):
                 self.photos.setdefault(NUMBERED.sub("", posixpath.basename(r["path"])), []).append(r)
@@ -1011,27 +1018,41 @@ def _settled(conn, dest: str) -> None:
     conn.execute("UPDATE import_left SET dest = NULL, given = NULL WHERE dest = %s", (dest,))
 
 
-def _where(conn, e: Entry, kind: str, named: Collection[str], tmp: str, h: str, unsure: _Unsure, when: float | None = None) -> list[dict[str, Any]]:
-    """The places where an earlier import may have put this photo (unpacked as tmp) for want of its date: under the month of the
-    download. `when`: its date, once that's known.
+def _dateless(conn, r: dict[str, Any], at: float, month: str, when: float | None) -> bool:
+    """Did an older OneNAS put this photo there (its row; `at`: the file's date) for want of a date? It wrote nothing down. So by
+    what an import gave such a photo: the date of the download, and that month. That's from not long before OneNAS first saw
+    it, and the photo itself knows nothing of it.
+
+    Not one that somebody has given another date since, or moved there, nor one that was put back there in History. And with
+    its date at hand (`when`) only if that's earlier, and in another month: two people's exports can both have a photo,
+    each with a date of its own, and it doesn't go to and fro between those."""
+    if not r["before"] or not -86400 < r["added_at"].timestamp() - at < 366 * 86400 or abs(r["mtime"].timestamp() - at) > 2:
+        return False
+    if month not in ("Undated", _month(at)) or when and (when > at or _month(when) == month):
+        return False
+    its = _inside(os.path.join(config.DATA_ROOT, r["path"]), posixpath.splitext(r["path"])[1])
+    return not (its and abs(its - at) <= 2 or conn.execute("SELECT 1 FROM moves WHERE to_path = %s LIMIT 1", (r["path"],)).fetchone())
+
+
+def _where(conn, e: Entry, kind: str, named: Collection[str], h: str, unsure: _Unsure, when: float | None = None) -> list[dict[str, Any]]:
+    """The places where an earlier import may have put this photo for want of its date: under the month of the download.
+    `when`: its date, once that's known.
 
     Which those were is written down (import_left). So it's found before any scan has met it, and also with an export that was
     asked for anew: that has other dates, in another month. By its name alone, as it can come again in an album (they're
     compared: _untouched).
 
-    An older OneNAS wrote nothing down. What it brought is told by where it is: in a folder for the photos of one month, by the
-    name it has in the export (or a numbered one, where that was taken), with a date of that month that the photo itself
-    knows nothing of. So not one that somebody has renamed since, put in another folder or given the date of another month,
-    nor one that was put back there in History: that has kept its own date. Also one the worker hasn't read yet, which the
-    list has without a checksum: who gets the part again at once and imports it had each of those a second time, in its own
-    month."""
+    From before it was, it's a file in one of the folders for a month, under the name it gets there or a numbered one, where
+    that was taken: with the date it has in this very archive, or one that tells as much (_dateless). Not one that somebody has
+    renamed, and nothing outside Photos/Imported. Also one the worker hasn't read yet, which the list has without a checksum:
+    who gets the part again at once and imports it had each of those a second time, in its own month."""
     was = _place(e.path, kind, e.when, named)
     if not was.startswith("Photos/Imported/"):
         return []
     top, name = "/".join(was.split("/")[:3]), posixpath.basename(was)
     noted = conn.execute("""SELECT i.id, l.dest AS path, l.given FROM import_left l LEFT JOIN items i ON i.path = l.dest
                             WHERE l.dest IS NOT NULL AND regexp_replace(l.path, '^.*/', '') = %s ORDER BY l.path <> %s, l.path""", (name, e.path)).fetchall()
-    listed = conn.execute("SELECT id, path FROM items WHERE hash = %s AND starts_with(path, %s) ORDER BY path", (h, f"{top}/")).fetchall()
+    listed = conn.execute(f"SELECT id, path, mtime, added_at, {BEFORE} FROM items WHERE hash = %s AND starts_with(path, %s) ORDER BY path", (h, f"{top}/")).fetchall()
     stem, ext = posixpath.splitext(name)
     its = re.compile(rf"{re.escape(top)}/(\d{{4}}/\d\d|Undated)/{re.escape(stem)}( \(\d+\))?{re.escape(ext)}")
     out, known = [], {r["path"] for r in noted}
@@ -1041,10 +1062,7 @@ def _where(conn, e: Entry, kind: str, named: Collection[str], tmp: str, h: str, 
         if not m or r["path"] in known or not os.path.isfile(full):
             continue
         at = os.path.getmtime(full)
-        if when and abs(at - when) <= 2 or m[1] not in ("Undated", _month(at)):
-            continue
-        mine = _inside(tmp, ext)
-        if not (mine and abs(mine - at) <= 2 or conn.execute("SELECT 1 FROM moves WHERE to_path = %s LIMIT 1", (r["path"],)).fetchone()):
+        if m[1] == _month(e.when) and (not e.when or abs(at - e.when) <= 2) or _dateless(conn, r, at, m[1], when):
             out.append({**r, "given": at})
     return [*noted, *out]
 
@@ -1054,7 +1072,7 @@ def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp:
     when it was taken, since the part of the export with its record couldn't be read then or wasn't picked, and the
     photo itself doesn't say. Importing that part later left it where it was, being "already on the NAS". It gets its
     date now and goes to its own month (_to_month)."""
-    for r in _where(conn, e, kind, named, tmp, h, unsure, when):
+    for r in _where(conn, e, kind, named, h, unsure, when):
         to = "/".join([*r["path"].split("/")[:3], _month(when), posixpath.basename(e.path)])
         try:
             went = _to_month(conn, r["id"], r["path"], r["given"], to, when, batch, tmp, h)
@@ -1269,7 +1287,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         # for one with a record of its own: the clip of a Live Photo goes where its photo goes
                         went = _redate(conn, e, kind, when, named, tmp, h, unsure, batch) if when and media else None
                         # Or it's here, and waits for its date as this one does. That can come with another part of this export too
-                        waits = next((r["path"] for r in _where(conn, e, kind, named, tmp, h, unsure) if _untouched(r["path"], r["given"], tmp)),
+                        waits = next((r["path"] for r in _where(conn, e, kind, named, h, unsure) if _untouched(r["path"], r["given"], tmp)),
                                      None) if undated and not when and kind != "other" else None
                         if waits:
                             _note(conn, which, e.path, waits)

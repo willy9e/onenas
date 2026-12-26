@@ -499,31 +499,45 @@ def test_an_export_that_was_asked_for_anew_puts_them_right_too(imp, together, sc
         assert len(there) == 5, there
 
 
+MADE = (datetime.now().replace(day=1) - timedelta(days=45)).replace(day=15, hour=12, minute=0, second=0, microsecond=0)        # when an export was made
+
+
+def _older():
+    """What's here was brought by an older OneNAS, a day after its export was made: that wrote down nothing about it."""
+    from onenas import db, scanner
+    with db.connect() as c:
+        scanner.scan(c)
+        c.execute("DELETE FROM import_left")
+        c.execute("UPDATE items SET added_at = %s WHERE path ~ '^Photos/'", (MADE + timedelta(days=1),))
+
+
 @pytest.mark.parametrize("together", [True, False], ids=["both parts", "one after the other"])
 @pytest.mark.parametrize("read", [True, False], ids=["read", "not read yet"])
 def test_photos_that_an_older_onenas_brought_are_put_right_by_a_new_export_too(imp, together, read):
     """That one wrote down nothing about them. They stayed in the month of the download for good, unless the very same download was at hand still."""
     from onenas import db, scanner
-    pics = {f"{YEAR}/IMG_{n}.jpg": _jpeg((n, n, n)) for n in range(1, 7)}
-    pics |= {f"{YEAR}/IMG_7.jpg": _jpeg((7, 7, 7), datetime(2026, 3, 1, 9)), f"{YEAR}/IMG_8.HEIC": b"a photo nothing can read", f"{YEAR}/IMG_8.MOV": b"and its clip"}
-    first, anew, was = datetime(2026, 3, 1, 12), datetime(2026, 5, 20, 12), f"{G}/2026/03"
-    _run(imp, [_pack("takeout-20260301T110000Z-001.zip", pics, at=first)])
+    pics = {f"{YEAR}/IMG_{n}.jpg": _jpeg((n, n, n)) for n in (1, 2, 3, 4, 5, 6, 9)}
+    pics |= {f"{YEAR}/IMG_7.jpg": _jpeg((7, 7, 7), MADE - timedelta(days=3)), f"{YEAR}/IMG_8.HEIC": b"a photo nothing can read", f"{YEAR}/IMG_8.MOV": b"and its clip"}
+    was, other = f"{G}/{MADE:%Y/%m}", f"{G}/{MADE - timedelta(days=60):%Y/%m}"
+    _run(imp, [_pack("takeout-20260301T110000Z-001.zip", pics, at=MADE)])
     assert _tree("Photos") == sorted(f"{was}/{posixpath.basename(k)}" for k in pics)
-    # somebody has given one another name, put one in another month, given one another date, and had OneNAS put one there
+    if read:
+        _read()
+    _older()
+    # somebody has given one another name, put one in another month, given two another date, and had OneNAS put one there
     os.rename(os.path.join(NAS, f"{was}/IMG_2.jpg"), os.path.join(NAS, f"{was}/beach.jpg"))
-    os.makedirs(os.path.join(NAS, f"{G}/2026/01"))
-    os.rename(os.path.join(NAS, f"{was}/IMG_3.jpg"), os.path.join(NAS, f"{G}/2026/01/IMG_3.jpg"))
+    os.makedirs(os.path.join(NAS, other))
+    os.rename(os.path.join(NAS, f"{was}/IMG_3.jpg"), os.path.join(NAS, f"{other}/IMG_3.jpg"))
     os.utime(os.path.join(NAS, f"{was}/IMG_4.jpg"), (datetime(2020, 1, 1).timestamp(),) * 2)
+    os.utime(os.path.join(NAS, f"{was}/IMG_9.jpg"), ((MADE - timedelta(days=9)).timestamp(),) * 2)
     with db.connect() as c:
-        c.execute("DELETE FROM import_left")
         c.execute("INSERT INTO moves (from_path, to_path) VALUES ('Y2/IMG_5.jpg', %s)", (f"{was}/IMG_5.jpg",))
         scanner.scan(c)
     if read:
         _read()
-    kept = {p: _date(p) for p in (f"{was}/beach.jpg", f"{G}/2026/01/IMG_3.jpg", f"{was}/IMG_4.jpg", f"{was}/IMG_5.jpg", f"{was}/IMG_7.jpg")}
-    records = {f"{k}.json": _record() for k in pics if not k.endswith((".MOV", "IMG_7.jpg"))}
-    records[f"{YEAR}/IMG_7.jpg.json"] = _record(datetime(2026, 2, 28, 23, 59))              # hours from what the photo says itself
-    parts = [_pack("takeout-20260520T100000Z-001.zip", pics, at=anew), _pack("takeout-20260520T100000Z-002.zip", records, at=anew)]
+    kept = {p: _date(p) for p in (f"{was}/beach.jpg", f"{other}/IMG_3.jpg", f"{was}/IMG_4.jpg", f"{was}/IMG_5.jpg", f"{was}/IMG_7.jpg", f"{was}/IMG_9.jpg")}
+    records = {f"{k}.json": _record() for k in pics if not k.endswith(".MOV")}
+    parts = [_pack("takeout-20260520T100000Z-001.zip", pics, at=datetime.now()), _pack("takeout-20260520T100000Z-002.zip", records, at=datetime.now())]
     for some in ([parts] if together else [[p] for p in parts]):
         st = _run(imp, some)
         assert st["state"] == "done" and not st["errors"], st
@@ -541,6 +555,25 @@ def test_photos_that_an_older_onenas_brought_are_put_right_by_a_new_export_too(i
     assert f"{was}/IMG_1.jpg" in back
     st = _run(imp, parts)
     assert (st["imported"], st["dated"]) == (0, 0) and _tree("Photos") == back, (st, _tree("Photos"))
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["read", "not read yet"])
+@pytest.mark.parametrize("older, days", [(False, 70), (False, -70), (True, 70), (True, 1)], ids=["later", "earlier", "an older OneNAS's, later", "an older OneNAS's, earlier that month"])
+def test_a_photo_thats_in_two_peoples_exports_doesnt_go_to_and_fro(imp, read, older, days):
+    """Each has a record of it, with a date of its own. It has gone by the first one's, and was never without."""
+    from onenas import db, scanner
+    dads, there = MADE - timedelta(days=100), f"{G}/{MADE - timedelta(days=100):%Y/%m}/IMG_1.jpg"
+    both = [_pack(f"takeout-2026120{n}T000000Z-001.zip", {f"{YEAR}/IMG_1.jpg": _jpeg(), f"{YEAR}/IMG_1.jpg.json": _record(when)}, at=MADE)
+            for n, when in enumerate((dads, dads + timedelta(days=days) if days != 1 else dads - timedelta(hours=3)))]
+    for n, src in enumerate((*both, *both)):
+        st = _run(imp, [src])
+        assert _tree("Photos") == [there] and _date(there) == dads.timestamp() and (st["imported"], st["dated"]) == (1 - bool(n), 1 - bool(n)), (n, st, _tree("Photos"))
+        with db.connect() as c:
+            scanner.scan(c)
+        if read:
+            _read()
+        if older:
+            _older()
 
 
 def test_what_belongs_to_the_next_export_of_that_name_isnt_taken_for_this_ones(imp):
