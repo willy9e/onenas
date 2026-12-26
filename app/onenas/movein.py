@@ -30,7 +30,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from . import accounts, activity, backups, changes, config, db, files, locked, organize, scanner, storage
+from . import accounts, activity, backups, changes, config, db, files, locked, offsite_files, organize, scanner, storage
 
 log = logging.getLogger("onenas.movein")
 router = APIRouter()
@@ -469,6 +469,8 @@ def ready(request: Request, body: dict = Body(default={})):
                 raise HTTPException(409, f"Only about {found}% of the files are here so far. Files that aren't here are forgotten, with their tags, once you go on.")
             # (before a scan can begin: it passes by a volume that has another disk in its place)
             storage.disks_anew(c, {d["name"] for d in storage.configured(c) if _here(got := _sample(c, d["name"])) * 2 >= len(got)})
+            # (and before the copies go on: no alarm goes off for what differs, so what's off-site is compared with the files before it follows them)
+            offsite_files.after_a_restore(c)
             db.set_state(c, "move_waiting", None)
             db.set_state(c, TOLD, None)
             if (changes.held(c) or {}).get("by") == "move":

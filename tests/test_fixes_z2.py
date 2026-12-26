@@ -566,6 +566,95 @@ def test_the_main_folder_on_another_disk_is_asked_about_as_a_volume_is(cl, there
     assert went and page["other_disk"] == ["X15"] and there.has("files:current") == sorted([*old, "X15/Photos/new.jpg"])
 
 
+# ---------------------------------------------------------------- a backup of OneNAS that was restored
+def _restored(cl, there, monkeypatch, where):
+    """A backup of OneNAS's own was put in place, and it waits to be told that the files are here (backup/backup.sh). where: on a NAS that
+    says which disk the main folder is on (the same one still), on one that doesn't, or the backup is from the version before."""
+    from onenas import changes, db, storage
+    real = storage.filesystem
+    monkeypatch.setattr(storage, "filesystem", lambda name: ([None, None] if where == "nobody says" else ["the same", None]) if name == "" else real(name))
+    for i in range(300):
+        _saved(f"X15/Photos/{i:03}.jpg", f"photo {i}", 100)
+    for i in range(20):
+        _saved(f"X15/Letters/{i:02}.odt", NEW, 3)
+    _choose(cl, "X15/Photos", "X15/Letters")
+    assert _night(cl)[0] and _night(cl)[1]["other_disk"] == []
+    with db.connect() as c:
+        if where == "the version before":
+            _as_the_version_before(c)
+        changes.hold(c, "Waiting for you to say your files are here, after a restore.", by="move")
+        db.set_state(c, "move_waiting", "1")
+    assert not _night(cl)[0]
+    return there.has("files:current")
+
+
+WHERE = ["the same disk", "nobody says", "the version before"]
+
+
+@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize("what", ["older letters", "the last photos are missing"])
+def test_after_a_restore_the_files_are_looked_at_before_anything_is_copied(cl, there, monkeypatch, what, where):
+    """The NAS broke, and on the new one the files came from a backup of a month ago. OneNAS was told that they're here, as they were, and
+    with that no alarm goes off for what differs. The copy of that night put the older letters in place of the newer ones, and cleared
+    out the photos that were taken since then: 30 days later both were gone, and they were nowhere else."""
+    from onenas import db
+    old = _restored(cl, there, monkeypatch, where)
+    if what == "older letters":
+        for i in range(20):
+            _saved(f"X15/Letters/{i:02}.odt", OLD, 40)
+    else:                                                # eight of three hundred: no more than an ordinary day's tidying
+        for i in range(292, 300):
+            os.unlink(f"{NAS}/X15/Photos/{i}.jpg")
+    assert cl.post("/api/move/ready", json={"anyway": True}).status_code == 200
+    went, page = _night(cl)
+    assert went and page["other_disk"] == ["X15"] and there.has("files:current") == old
+    monkeypatch.setattr("onenas.config.FILES_OFFSITE_DAYS", 1)
+    for d in os.listdir(there.path("files:versions")) if what == "older letters" else ():
+        os.rename(there.path(f"files:versions/{d}"), there.path("files:versions/2020-01-01"))
+    with db.connect() as c:                              # a month on: as if it had been then
+        o = json.loads(db.get_state(c, "files_offsite_other"))
+        db.set_state(c, "files_offsite_other", json.dumps({**o, "kept": {"X15": "2020-01-01"}}))
+    went, page = _night(cl)
+    assert went and page["other_disk"] == ["X15"] and there.has("files:current") == old
+    assert len(there.has("files:versions")) == (20 if what == "older letters" else 0)
+
+
+def test_after_a_restore_its_written_down_before_the_copies_can_go_on(cl, there, monkeypatch):
+    """The hold is what they wait for, and one can begin the moment it's lifted. And what the backup knew of a copy that's kept stays, whatever
+    folders were chosen on the new NAS before the restore."""
+    from onenas import changes, config, db
+    _restored(cl, there, monkeypatch, "the same disk")
+    with db.connect() as c:
+        o = json.loads(db.get_state(c, "files_offsite_other"))
+        db.set_state(c, "files_offsite_other", json.dumps({**o, "kept": {"X15": "2026-12-01"}}))
+    chosen, seen, real = config.FILES_OFFSITE, [], changes.release
+
+    def release(c):
+        seen.append(json.loads(db.get_state(c, "files_offsite_other")))
+        real(c)
+    monkeypatch.setattr(changes, "release", release)
+    monkeypatch.setattr(config, "refresh", lambda *a, **k: None)
+    monkeypatch.setattr(config, "FILES_OFFSITE", [])
+    assert cl.post("/api/move/ready", json={"anyway": True}).status_code == 200
+    assert [(o["there"], o["kept"]) for o in seen] == [("", {"X15": "2026-12-01"})]
+    monkeypatch.setattr(config, "FILES_OFFSITE", chosen)
+    assert _night(cl)[1]["other_disk"] == ["X15"]
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_after_a_restore_with_everything_here_nobody_is_asked(cl, there, monkeypatch, where):
+    """It's looked at once, and from then on the copy is as the folders are. So is what was saved meanwhile, or the odd file that was deleted."""
+    old = _restored(cl, there, monkeypatch, where)
+    for i in range(6):
+        _saved(f"X15/Letters/{i:02}.odt", NEW + ", and January's")
+    os.unlink(f"{NAS}/X15/Photos/000.jpg")
+    assert cl.post("/api/move/ready", json={"anyway": True}).status_code == 200
+    went, page = _night(cl)
+    assert went and page["other_disk"] == [] and there.has("files:current") == [p for p in old if p != "X15/Photos/000.jpg"]
+    there.asked.clear()
+    assert _night(cl)[0] and not [a for a, _ in there.asked if a[0] in ("lsf", "lsjson") and a[-1].startswith("files:current/")]
+
+
 # ---------------------------------------------------------------- names that are no text
 LATIN = "caf\udce9.txt"            # how Python has a name that an old computer wrote as b"caf\xe9.txt" (a Mac's disk takes none, so it's played here)
 

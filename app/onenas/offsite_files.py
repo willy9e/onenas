@@ -8,8 +8,8 @@ deleted by mistake, or one ransomware encrypted, can be got back as it was. Afte
 files are read back and compared with the ones here (the restore test). The copy of a folder that
 isn't on the NAS right now (renamed, or on a drive that's unplugged) stays there as it is, and that
 of a drive that was taken off the list is never cleared out: see _how(). Nor is that of a drive whose
-folder name another disk may have got, or of a folder on a NAS that was set up anew, until the owner
-says that the old files may go: see _others().
+folder name another disk may have got, or of a folder on a NAS that was set up anew or had a backup
+restored, until the owner says that the old files may go: see _others().
 
 "Put back" copies a folder from there into _restored/<date>/ on the NAS; nothing of yours is
 overwritten. By hand, on any computer with rclone, see README.md → Off-site backup.
@@ -356,25 +356,28 @@ def _whose(f: str, volumes: set[str]) -> str:
     return where if where in volumes else _name(f).split(os.sep)[0]
 
 
-def _others(conn) -> dict[str, Any]:
-    """The copies there that may be another disk's, by the names that _whose gives. "asked": Drives & folders gave a volume its place on
-    the NAS (may_be_another), or another filesystem is there now (_another_here), and nobody has looked yet whether what's here now is
-    what was copied; with the moment. "first": the same for a volume, or for what's in the main folder, that nothing was written down of
-    yet, as an older OneNAS didn't.
-    "kept": it was looked at, and not all of the copy is here (_elsewhere); with the day of that moment. The disk from before may have
-    broken, with its files nowhere else any more, so nothing is cleared out of that copy, nor any of the nights since then (prune), until
-    the owner says that they may go (follow). "disks": the filesystem each volume was on the last night, and the main folder's under "".
-    "there": where copies went that night (_address). "known": the chosen folders whose copies there are this NAS's own. What's there of
-    another one is from a NAS before this, or from before OneNAS was set up anew or the folder was left out for a while: it's looked at
-    as well before the first night that it's copied. Only volumes that are on the list: the copy of one that's taken off stays as it is
-    anyway (_how), and it's asked about again when it comes back."""
-    from . import storage
+def _written(conn) -> dict[str, Any]:
+    """What's written down of whose copies are there, as it is."""
     try:
         v = json.loads(db.get_state(conn, "files_offsite_other") or "null")
     except ValueError:
-        v = None
-    v = v if isinstance(v, dict) else {}
-    volumes = {d["name"] for d in storage.configured(conn)}
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
+def _others(conn) -> dict[str, Any]:
+    """The copies there that may be another disk's, by the names that _whose gives. "asked": Drives & folders gave a volume its place on the
+    NAS (may_be_another), or another filesystem is there now (_another_here), and nobody has looked yet whether what's here now is what was
+    copied; with the moment. "first": the same for a volume, or for what's in the main folder, that nothing was written down of yet, as an
+    older OneNAS didn't. "kept": it was looked at, and not all of the copy is here (_elsewhere); with the day of that moment. The disk from
+    before may have broken, with its files nowhere else any more, so nothing is cleared out of that copy, nor any of the nights since then
+    (prune), until the owner says that they may go (follow). "disks": the filesystem each volume was on the last night, and the main
+    folder's under "". "there": where copies went that night (_address), or nothing after a restore. "known": the chosen folders whose
+    copies there are this NAS's own. What's there of another one is from a NAS before this, or from before OneNAS was set up anew or the
+    folder was left out for a while: it's looked at as well before the first night that it's copied. Only volumes that are on the list: the
+    copy of one that's taken off stays as it is anyway (_how), and it's asked about again when it comes back."""
+    from . import storage
+    v, volumes = _written(conn), {d["name"] for d in storage.configured(conn)}
     on = {"", *volumes, *({_whose(f, volumes) for f in config.FILES_OFFSITE} - {*storage.former(conn), *storage.removed(conn)})}
     named = lambda k: {n: at for n, at in v[k].items() if n in on} if isinstance(v.get(k), dict) else {}
     chosen = {_name(f) for f in config.FILES_OFFSITE}
@@ -394,6 +397,13 @@ def may_be_another(conn, names: list[str]) -> None:
     if names:
         other, at = _others(conn), datetime.now(timezone.utc).isoformat()
         db.set_state(conn, "files_offsite_other", json.dumps({**other, "asked": {**other["asked"], **{n: at for n in names}}}))
+
+
+def after_a_restore(conn) -> None:
+    """The files are said to be here, after a backup of OneNAS was restored (movein.ready). They can be from an older backup than the copies
+    are, or not all of them, on a new NAS or the same one, and the alarm says nothing of what differs then: none of the copies is known
+    to be this NAS's own any more, so each is looked at before the first night."""
+    db.set_state(conn, "files_offsite_other", json.dumps({**_written(conn), "there": ""}))
 
 
 def _another_here(conn, away: set[str]) -> None:
