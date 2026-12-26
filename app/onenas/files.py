@@ -515,7 +515,8 @@ def _came_singly(rel: str, moved: dict[str, Any]) -> bool:
 
 def _entries() -> Iterator[dict[str, Any]]:
     """Every top-level thing in the Trash, in no order: files, and folders that went in whole (with their size).
-    "at" is when it came in, still as a number."""
+    "at" is when it came in, still as a number. "stays" is for a link that nobody but a person deletes: one that leads
+    nowhere, or to a folder and was put here by hand. Those weren't listed before, and never emptied."""
     root = _trash_root()
     if not os.path.isdir(root):
         return
@@ -547,11 +548,12 @@ def _entries() -> Iterator[dict[str, Any]]:
             full = os.path.join(dirpath, f)
             rel = posixpath.join(rel_dir, f)
             try:
-                size = os.lstat(full).st_size               # a link's own
+                own = os.lstat(full)                        # a link's own
             except OSError:
                 continue
             was = moved[rel]["from_path"] if rel in moved else rel[len(TRASH) + 1:]
-            yield {"path": rel, "from": was, "folder": False, "bytes": size, "at": _when(full)}
+            stays = stat.S_ISLNK(own.st_mode) and (not os.path.exists(full) or f in links and rel not in moved)
+            yield {"path": rel, "from": was, "folder": False, "bytes": own.st_size, "at": _when(full), "stays": stays}
 
 
 def _shown(rel: str) -> str:
@@ -613,7 +615,7 @@ def _look(conn, cutoff: float) -> list[dict[str, Any]]:
             place = _place(e["path"])
             if was.pop(place, None) != e["at"]:
                 new.append((place, e["at"], e["since"]))
-            if e["since"] < cutoff:
+            if e["since"] < cutoff and not e.get("stays"):
                 over.append(e)
             folders.add((posixpath.dirname(e["path"]), posixpath.dirname(e["from"])))
         if new:
@@ -629,9 +631,9 @@ def _look(conn, cutoff: float) -> list[dict[str, Any]]:
 
 def _dated(e: dict[str, Any]) -> dict[str, Any]:
     """An entry as it's listed: when it came in, and when it will be emptied, as times."""
-    at, since = e["at"], e.pop("since")
+    at, since, stays = e["at"], e.pop("since"), e.pop("stays", False)
     e["at"] = datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds")
-    if config.TRASH_DAYS:
+    if config.TRASH_DAYS and not stays:
         e["empties"] = datetime.fromtimestamp(since + config.TRASH_DAYS * 86400, timezone.utc).isoformat(timespec="seconds")
     return e
 

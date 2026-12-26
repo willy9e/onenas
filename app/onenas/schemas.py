@@ -172,7 +172,7 @@ TrashEntry = TypedDict("TrashEntry", {
     "files": NotRequired[int],      # how many are in such a folder
     "bytes": int,
     "at": ISOTime,                  # when it came in
-    "empties": NotRequired[ISOTime],    # when it's deleted for good; absent when nothing is (Trash days 0)
+    "empties": NotRequired[ISOTime],    # when it's deleted for good; absent when nothing is (Trash days 0), or not this by itself (some links)
 })
 
 

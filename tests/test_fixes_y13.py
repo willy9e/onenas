@@ -658,24 +658,28 @@ def test_a_disk_in_trouble_isnt_asked_for_every_file(cl, monkeypatch):
 
 def test_a_link_goes_on_the_day_the_page_says(cl, days):
     """One to a folder was listed with that day, and stayed: when anything had gone on in there, however deep, it wasn't the same any
-    more. As ever, it's put off by what comes right into the folder it leads to, or by a change to the file. The page knows of that."""
+    more. As ever, it's put off by what comes right into the folder it leads to, or by a change to the file. The page knows of that.
+    One that leads nowhere, or to a folder and was put in by hand, has never gone by itself, and doesn't now that it's listed."""
     def empties():
-        return {e["path"]: round((datetime.fromisoformat(e["empties"]).timestamp() - days.began[0][0] - time.time()) / DAY) for e in cl.get("/api/trash").json()["items"]}
+        return {e["path"][len("_to_delete/to "):]: round((datetime.fromisoformat(e["empties"]).timestamp() - days.began[0][0] - time.time()) / DAY) if "empties" in e else None
+                for e in cl.get("/api/trash").json()["items"]}
     _file("Films/2025/long.mkv")
     _file("Music/a.mp3")
-    for name, to in (("to films", "Films"), ("to music", "Music"), ("to a song", "Music/a.mp3"), ("to nowhere", "gone")):
-        os.symlink(_full(to), _full(name))
+    for name, to in (("films", "Films"), ("music", "Music"), ("a song", "Music/a.mp3"), ("nowhere", "gone"), ("a folder", "Films")):
+        os.symlink(_full(to), _full("to " + name))
     _trash(cl, folders=["to films", "to music"])
-    _by_hand("to a song")
-    _by_hand("to nowhere")
-    assert days.look(0) == 0 and empties() == {f"_to_delete/{n}": 30 for n in ("to films", "to music", "to a song", "to nowhere")}
+    for name in ("a song", "nowhere", "a folder"):
+        _by_hand("to " + name)
+    never = {"nowhere": None, "a folder": None}
+    assert days.look(0) == 0 and empties() == {"films": 30, "music": 30, "a song": 30, **never}
     days.on(10)
     _file("Films/2025/new.mkv")
     _file("Music/a.mp3", b"another")
     _file("Music/b.mp3")
-    assert days.look(11) == 0 and empties() == {"_to_delete/to films": 30, "_to_delete/to nowhere": 30, "_to_delete/to music": 41, "_to_delete/to a song": 41}
-    assert days.look(29) == 0 and days.look(31) == 2 and sorted(empties()) == ["_to_delete/to a song", "_to_delete/to music"]
-    assert days.look(40) == 0 and days.look(42) == 2 and os.listdir(_full("_to_delete")) == []
+    assert days.look(11) == 0 and empties() == {"films": 30, "music": 41, "a song": 41, **never}
+    assert days.look(29) == 0 and days.look(31) == 1 and empties() == {"music": 41, "a song": 41, **never}
+    assert days.look(40) == 0 and days.look(42) == 2 and days.look(99) == 0 and empties() == never
+    assert cl.post("/api/trash/delete", json={"all": True}).json()["deleted"] == 2 and os.listdir(_full("_to_delete")) == []
     assert _files_in("Films") == ["2025/long.mkv", "2025/new.mkv"] and _files_in("Music") == ["a.mp3", "b.mp3"]
 
 
