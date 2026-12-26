@@ -434,7 +434,7 @@ async function chipDraw() {
     : `Built, but not used. ${esc(t.why)}${times}`;
   $maybe("#chiprow")?.remove();
   box.insertAdjacentHTML("beforeend", `<div class="it" id="chiprow"><div class="grow"><div class="name">Photo search on the graphics chip <span class="small muted">Intel, optional</span></div><div class="small muted">${said}</div></div>
-    ${c.building ? "" : `<button class="sm ${c.on ? "" : "primary"}" data-act="chipSet" data-on="${c.on ? "" : "1"}">${c.on ? "Turn off" : "Try it"}</button>`}</div>`);
+    ${c.on && t?.use && !c.building && !c.failed ? `<span class="chip">On</span>` : ""}${c.building ? "" : `<button class="sm ${c.on ? "" : "primary"}" data-act="chipSet" data-on="${c.on ? "" : "1"}">${c.on ? "Turn off" : "Try it"}</button>`}</div>`);
   if (c.building || (c.on && (!t || t.waiting))) setTimeout(() => { if ($maybe("#chiprow")) void chipDraw(); }, 5000);
 }
 

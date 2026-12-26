@@ -24,6 +24,10 @@ to setup or data, MINOR for new features, PATCH for fixes.
   Click it, and its files open right under it: where each is now, where it would go, its new name and why. Before,
   they showed only in the list below all the groups, so a click seemed to do nothing.
 
+### Fixed
+- In Settings → AI, "On" and the Turn off button beside each smart feature are level with each other, and photo search
+  on the graphics chip says On too.
+
 ## 0.27.0 - 2026-12-26
 New menus, and about 600 repairs after a read through the whole of OneNAS, the web app and the server behind it.
 What matters most comes first, then the rest by page. The Updates page doesn't show all of it.

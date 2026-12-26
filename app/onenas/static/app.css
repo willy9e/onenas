@@ -980,3 +980,7 @@ input.switch:checked{background:var(--fill)}input.switch:checked::after{transfor
 @media (max-width:520px){.hello .logo{display:none}.top.greets{grid-template-columns:36px minmax(0,1fr) max-content}.hello h2{white-space:normal;text-wrap:balance;overflow-wrap:anywhere}}
 .door{max-width:440px;margin:6vh auto;padding:28px}.door h2{margin:0 0 4px}
 body.alone .side,body.alone .top,body.alone .tabbar,body.alone .mergetabs,body.alone .tip{display:none}body.alone .app{display:block}
+
+/* Smart features: "On" and its button beside the words, level with each other; under them on a phone */
+#smart .it{align-items:center;cursor:default}#smart .it:hover{border-color:var(--line)}#smart .it>.chip,#smart .it>button{flex:none}
+@media (max-width:640px){#smart .it{flex-wrap:wrap}#smart .it>.grow{flex:1 0 100%}#smart .it>button{margin-left:auto}}
