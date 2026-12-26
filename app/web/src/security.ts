@@ -153,7 +153,8 @@ export function accountsHTML() {
   const a = S.accts || [];
   return `<div id="acctbox"><p class="small muted">Give family or a friend their own sign-in. Everyone signs in at the same page with their name and password. Settings, security, updates, backups and the activity log stay yours.</p>
     ${a.length ? `<div class="list">${a.map(u => `<div class="it"><div class="tn">${icon("users")}</div><div class="grow"><div class="name">${esc(u.name)}${u.disabled ? ' <span class="chip">off</span>' : ""}</div>
-      <div class="path">${ROLE_LABEL[u.role]}${u.folders.length ? ` · only ${u.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : " · every folder"}${u.last_login ? ` · last signed in ${fmtDate(u.last_login)}` : " · hasn't signed in yet"}</div></div>
+      <div class="path">${ROLE_LABEL[u.role]}${u.folders.length ? ` · only ${u.folders.map(f => `<code>${esc(f)}</code>`).join(", ")}` : " · every folder"}${u.last_login ? ` · last signed in ${fmtDate(u.last_login)}` : " · hasn't signed in yet"}</div>
+      ${u.same_folder ? `<div class="small warnt">Has the same private folder as ${esc(u.same_folder.join(", "))}, so each can open what the other keeps there. Give one of them another name: that one gets a new folder, and all that's in this one stays with the other.</div>` : ""}</div>
       <a class="btn sm" href="#/settings/menu?account=${u.id}">Menu &amp; options</a><button class="sm" data-act="acctEdit" data-id="${u.id}">Edit</button></div>`).join("")}</div>` : ""}
     <div id="acctform"></div>
     <button class="primary sm" data-act="acctNew" style="margin-top:10px">Add an account</button></div>`;
@@ -170,7 +171,7 @@ export function acctForm(acct: Account | null | undefined) {
       <div class="small muted">One per line. With folders, they can only search, browse and open files inside them.</div></div>
     <div class="field"><label>${isNew ? "Password" : "New password (leave empty to keep it)"}</label><input id="acPw" type="password" autocomplete="new-password" maxlength="128">
       <div class="small muted">At least 12 characters. Give it to them in person or in a password manager; they can change it after signing in.</div></div>
-    ${isNew ? "" : `<label class="row" style="gap:8px"><input type="checkbox" id="acOff" ${u.disabled ? "checked" : ""}> Turned off (can't sign in)</label>`}
+    ${isNew ? "" : `<label class="row" style="gap:8px"><input type="checkbox" id="acOff" ${u.disabled ? "checked" : ""}> Turned off (can't sign in, and links they made don't open)</label>`}
     <div class="row" style="margin-top:12px">${isNew ? "" : `<button class="sm" data-act="acctDelete" data-id="${u.id}">Delete account</button>`}
       <span class="right row"><button class="sm" data-act="acctCancel">Cancel</button><button class="primary sm" data-act="acctSave" data-id="${isNew ? "" : u.id}">${isNew ? "Make account" : "Save"}</button></span></div></div>`;
   $("#acName").focus();
@@ -376,7 +377,7 @@ export const actions = {
     else await api("/api/accounts", { method: "POST", body });
     toast(el.dataset.id ? "Saved. They'll sign in again if their rights changed." : `Account made. ${body.name} signs in with their name and password.`, 4000); acctReload();
   }),
-  acctDelete: el => guard(async () => { if (!confirm("Delete this account? They're signed out everywhere. Their share links keep working until they end.")) return;
+  acctDelete: el => guard(async () => { if (!confirm("Delete this account? They're signed out everywhere, and the links they made stop working.")) return;
     await api(`/api/accounts/${el.dataset.id}`, { method: "DELETE" }); acctReload(); }),
   offTest: el => guard(async () => {
     // "Testing…" stays on the button, which is off meanwhile: the test is three steps of up to two minutes each when the storage is slow. The

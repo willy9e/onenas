@@ -445,6 +445,9 @@ def folder(request: Request, body: dict = Body(...)):
                 was = away.get(old, old)
                 c.execute("DELETE FROM items WHERE id = ANY(%s)", (_in_the_way(c, was, new),))
                 back += organize.move_rows(c, was, new)
+            # What's locked in there, linked to, shared or sent to is there now, too. (What was in the new place already is here as well)
+            accounts.folder_moved(c, dict(pairs), fresh=False)
+        config.refresh(c, max_age=0)
         if back:                                    # some were only just back from the Trash, and aren't in the index again yet
             files._finish_soon()
         fs = _folders(c)

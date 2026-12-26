@@ -47,12 +47,15 @@ def _root():
     return os.path.realpath(config.DATA_ROOT)
 
 
-def _leads(rel: str, shut: Iterable[str] = (), who: dict[str, Any] | None = None) -> str:
-    """Where a path leads. With a link on the way it's another place than the path says, and what holds for that
-    place (it's locked, it's somebody's own, it's the Trash) holds for the way through the link too. So does it on a
-    disk that doesn't tell capitals from small letters, where users/ann is Users/Ann: these places come back as OneNAS
-    writes them. `shut` are the locked folders, and `who` is the account when it isn't the one that asks."""
+def _leads(rel: str, shut: Iterable[str] = (), who: dict[str, Any] | None = None, conn: Any = None) -> str:
+    """Where a path leads. With a link on the way it's another place than the path says, or by way of a volume that has the
+    main folder inside it (scanner.known_as), and what holds for that place (it's locked, it's somebody's own, it's the
+    Trash) holds for the way there too. So does it on a disk that doesn't tell capitals from small letters, where users/ann
+    is Users/Ann: these places come back as OneNAS writes them. `shut` are the locked folders, and `who` is the account when
+    it isn't the one that asks."""
     at = os.path.relpath(os.path.realpath(os.path.join(_root(), rel)), _root())
+    with contextlib.nullcontext(conn) if conn is not None else db.connect() as c:
+        at = scanner.known_as(c, at) or "."
     alike = lambda p: unicodedata.normalize("NFC", p).casefold()
     for own in (*scanner.ALWAYS_SKIP, config.HOMES_FOLDER, accounts.home_of(who) or "", *shut):
         parts, n = at.split("/"), own.count("/") + 1
@@ -95,12 +98,23 @@ def _whole(conn, rel: str) -> None:
     inside (it would be unlocked where it lands). A locked one that isn't there any more is in nobody's way: the owner
     couldn't stop locking it either, as Browse doesn't show it."""
     shut = locked.folders(conn)
-    for at in (rel, _leads(rel, shut)):
+    for at in (rel, _leads(rel, shut, conn=conn)):
         accounts.check_whole(at)
+        if any(accounts._in(f, [at]) for f in scanner.main_twice(conn)):        # on a volume that has the main folder inside, everything would go along
+            raise HTTPException(400, "Your main folder or another drive is inside that one, so it stays where it is")
         if at == accounts.home_of():
             raise HTTPException(400, "That's your own folder: it stays where it is")
         if inside := [f for f in shut if accounts._in(f, [at]) and not _gone(f)]:
             raise _locked_inside(inside, "renamed, moved or deleted")
+
+
+def _not_a_home(conn, rel: str) -> None:
+    """Nor does somebody's private folder get another name or another place here, from the owner either: it's found by the
+    account's name, and would be nobody's. (It may go to the Trash: the account has it in its own list there, and can put it
+    back.)"""
+    if name := accounts.whose_home(conn, rel):
+        raise HTTPException(400, f"That's {name}'s private folder, called after the account, so it stays where it is. "
+                                 "Give the account another name (Settings → People & sharing) and the folder gets it too")
 
 
 def _abs(rel):
@@ -111,9 +125,13 @@ def _abs(rel):
     rel = organize.safe_rel(rel, exact=True) if rel.strip("/") else ""
     if rel is None:
         raise HTTPException(400, "That isn't a place inside OneNAS")
-    at = _leads(rel)
+    asked = rel
+    with db.connect() as c:
+        rel = scanner.known_as(c, rel)      # what's done there is done by this path, so that the index has it where it is
+        at = _leads(rel, conn=c)
     if any(p == TRASH or p.startswith(TRASH + "/") for p in (rel, at)):
         raise HTTPException(400, "Use the Trash page for things in the Trash")
+    accounts.check_path(asked)              # to others, the other road to a locked drive isn't there
     accounts.check_path(rel)
     if not _in_reach(at):
         raise HTTPException(404, "not found")
@@ -213,7 +231,7 @@ def _not_the_nas(conn, rel: str, folder: bool = False) -> None:
     have such a name itself: Browse said it was made, and never showed it."""
     from . import storage
     vols = {d["name"] for d in storage.configured(conn)}
-    for at in (rel, _leads(rel)):
+    for at in (rel, _leads(rel, conn=conn)):
         *folders, name = at.split("/")
         if any(f.startswith(".onenas-") or not n and f in scanner.ALWAYS_SKIP for n, f in enumerate(folders)):
             raise HTTPException(400, "OneNAS keeps that folder for itself")
@@ -225,7 +243,7 @@ def _not_the_nas(conn, rel: str, folder: bool = False) -> None:
 
 def _guard(conn, rel, locks=True):
     shut = locked.folders(conn) if locks else []
-    for at in (rel, _leads(rel, shut)):
+    for at in (rel, _leads(rel, shut, conn=conn)):
         if config.in_library(at):
             raise HTTPException(400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
         if locked.is_locked(conn, at, shut):
@@ -306,8 +324,13 @@ def new_folder(request: Request, body: dict = Body(...)):
     dest = os.path.join(full, name)
     if os.path.exists(dest):
         raise HTTPException(409, "There's already something with that name here")
+    first = posixpath.join(rel, name)
+    while (above := posixpath.dirname(first)) and not os.path.isdir(os.path.join(_root(), above)):
+        first = above                       # that one is gone, and made again with it
     with _disk():
         organize.make_dirs(dest, exist_ok=False)
+    with db.connect() as c:
+        accounts.folder_made(c, first)
     activity.log("move", f"Made the folder {posixpath.join(rel, name)}", request)
     return {"path": posixpath.join(rel, name)}
 
@@ -342,7 +365,8 @@ def rename(request: Request, body: dict = Body(...)):
             _guard(c, rel)
             dst = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(dst)
-            if os.path.exists(os.path.join(_root(), dst)):
+            here, there = os.path.join(_root(), rel), os.path.join(_root(), dst)
+            if os.path.exists(there) and not organize._respelled(here, there):          # to some disks plan.pdf is Plan.pdf already
                 raise HTTPException(409, "There's already something with that name here")
             final = _renamed(c, rel, dst, "That file isn't there any more", item_id=it["id"])
         else:
@@ -355,6 +379,7 @@ def rename(request: Request, body: dict = Body(...)):
                 raise HTTPException(400, "Pick a folder")
             final = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(final)
+            _not_a_home(c, rel)
             _not_the_nas(c, final, folder=True)
             _not_drive(c, rel)
             _renamed(c, rel, final, "Pick a folder", what="folder", check=partial(_still, c, rel, full))
@@ -426,6 +451,7 @@ def move(request: Request, body: dict = Body(...)):
                 if posixpath.dirname(rel) == to:           # it's there already: left as it is, like a file
                     continue
                 _not_ours(posixpath.join(to, posixpath.basename(rel)))
+                _not_a_home(c, rel)
                 _not_the_nas(c, posixpath.join(to, posixpath.basename(rel)), folder=True)
                 _not_drive(c, rel)
                 organize.move(c, rel, os.path.relpath(os.path.join(to_full, posixpath.basename(rel)), _root()), "folder",
@@ -698,9 +724,17 @@ def _was_in(c, rel: str) -> str:
 
 
 def _back_to(c, rel: str) -> str:
-    """Where something is put back: where it was. But the half of a Live Photo doesn't go beside somebody else's photo that has
-    their name by now, it goes with its other half (livephoto)."""
+    """Where something is put back: where it was. But an account's private folder can be there again by then, and so can the one
+    they're all in, since OneNAS makes them at each start. Beside that it would be nobody's, or open to everybody. So a folder
+    goes into the new one: the account has all of its own there, and what's everybody's is where only the owner sees it.
+    And the half of a Live Photo doesn't go beside somebody else's photo that has their name by now, it goes with its other
+    half (livephoto)."""
     was = _was_in(c, rel)
+    if os.path.isdir(os.path.join(_root(), rel)) and os.path.isdir(os.path.join(_root(), was)):
+        if accounts.whose_home(c, was):
+            return posixpath.join(was, posixpath.basename(was))
+        if accounts.has_homes(c) and accounts._in(config.HOMES_FOLDER, [was]):
+            return posixpath.join(config.HOMES_FOLDER, posixpath.basename(was))
     return livephoto.place(rel, was) if livephoto.is_half(was) and os.path.isfile(os.path.join(_root(), rel)) else was
 
 

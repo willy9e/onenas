@@ -288,6 +288,10 @@ def put_settings(request: Request, body: dict = Body(...)):
             raise HTTPException(400, f"bad value for {key}")
         if cant_be(key, new):
             raise HTTPException(400, "%s isn't one OneNAS can use. It should look like %s" % ADDRESSES[key])
+        if key == "homes_folder":
+            from . import accounts
+            if (there := accounts.spelled(new)) != new:
+                value = there                   # the disk takes USERS for Users, and that's what the folder is called
         changes.append((key, value))
     with db.connect() as c:
         lines = [n for n, (key, value) in enumerate(changes) if key in FOLDER_LINES and isinstance(value, str) and "," in value]
@@ -300,6 +304,9 @@ def put_settings(request: Request, body: dict = Body(...)):
                 _save(c, key, value)
         _reload(c)
         activity.log("settings", "Changed " + ", ".join(sorted(body))[:300], request, conn=c)
+    if "homes_folder" in body:
+        from . import accounts
+        accounts.ensure_homes()           # everybody's is there right away, and what accounts share of that folder ends
     return get_settings()
 
 

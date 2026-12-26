@@ -1137,7 +1137,7 @@ def _lock_usb(cl):
 def test_a_drive_locked_before_this_version_is_shut_by_its_other_road_too(cl, monkeypatch, volumes, road):
     """Every version before this one listed a drive with two roads by both. Locking it forgot the one, and by the other all
     that's on it stayed open to every account, papers put there after the lock as well."""
-    from onenas import config, db, scanner
+    from onenas import config, db, locked, scanner
     _two_roads(monkeypatch, volumes, road)
     old, b = _file(f"{road}/passport.txt", b"passport", tags=["papers"]), _file("Volume1/b.txt")
     _file("Usb/passport.txt", b"passport")
@@ -1145,7 +1145,9 @@ def test_a_drive_locked_before_this_version_is_shut_by_its_other_road_too(cl, mo
     guest, _ = _kid(cl, "Guest", role="viewer", folders=[road])             # one that sees nothing but that
     assert cl.post("/api/shared/folders", json={"path": road, "users": [uid]}).status_code == 200
     assert sorted(_finds(kid)) == sorted([f"{road}/passport.txt", "Usb/passport.txt"]) and _finds(guest) == [f"{road}/passport.txt"]
-    _lock_usb(cl)
+    with db.connect() as c:                         # as those versions locked it: by the name it was given
+        db.set_state(c, "locked_folders", json.dumps(["Usb"]))
+        locked.forget(c, "Usb")
     for at in (road, "Usb"):
         _write(f"{at}/tax-return.txt", b"secret")
     for _ in range(2):
@@ -1236,12 +1238,22 @@ def test_a_drive_that_isnt_locked_any_more_is_listed_as_itself(cl, monkeypatch):
 
 
 def test_a_file_sent_to_a_locked_drive_by_its_other_road_isnt_listed(cl, monkeypatch):
+    """One that was on its way when the drive was locked is kept where it was sent. After that none is taken in, as by the
+    drive's own name."""
+    from onenas import organize
     _two_roads(monkeypatch)
     _file("Volume1/usb/passport.txt", b"passport")
-    _lock_usb(cl)
-    _scan()
-    r = cl.post("/api/fs/upload", params={"path": "Volume1/usb", "name": "will.txt"}, content=b"a will")
-    assert r.status_code == 200 and r.json()["id"] is None and list(_known()) == ["Volume1/usb/passport.txt"], r.text
+    real, send = organize.place, lambda name: cl.post("/api/fs/upload", params={"path": "Volume1/usb", "name": name}, content=b"secret")
+    with monkeypatch.context() as m:
+        m.setattr(organize, "place", lambda tmp, dest: _lock_usb(cl) or real(tmp, dest))
+        r = send("will.txt")
+    assert r.status_code == 200 and r.json()["id"] is None and os.listdir(_full("Usb")) == ["will.txt"], r.text
+    for _ in range(2):
+        assert list(_known()) == ["Volume1/usb/passport.txt"]
+        _scan()
+        r = send("deed.txt")
+        assert (r.status_code, r.json()) == (400, {"detail": "That's in a locked folder"})
+        assert os.listdir(_full("Usb")) == ["will.txt"] and os.listdir(_full("Volume1/usb")) == ["passport.txt"]
 
 
 def test_whats_waiting_on_a_locked_drive_isnt_read(cl, monkeypatch):

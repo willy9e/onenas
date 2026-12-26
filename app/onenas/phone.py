@@ -86,8 +86,7 @@ def add(request: Request, body: dict = Body(...)):
         raise HTTPException(400, "Files can't go into that folder. Pick another one inside OneNAS.")
     if u["role"] != "owner":
         files._abs(folder)
-        home = accounts.home_of(u) or ""
-        if (u["role"] != "editor" or u.get("folders")) and not (folder == home or folder.startswith(home + "/")):
+        if not accounts.sends_into(u, folder):
             raise HTTPException(403, "Your account can send into your own folder")
     if _is_another(asked.strip("/"), folder):
         raise HTTPException(400, "Files can't go into a folder whose name begins or ends with a space, or has a \\ in it. Pick another, or rename it in your NAS's own file manager first.")

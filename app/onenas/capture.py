@@ -223,9 +223,8 @@ def save(request: Request, body: dict = Body(...)):
     if (why := organize.missing(said)) and said == prefs.mine("scan.folder"):         # tidied already, when it was saved
         raise HTTPException(409, why)
     if asked:
-        files._abs(asked)                           # not the Trash, nor where a link leads out of the NAS
-        accounts.check_path(asked + "/x")
-        folder = asked
+        folder, _ = files._abs(asked)               # not the Trash, nor where a link leads out of the NAS
+        accounts.check_path(posixpath.join(folder, "x"))
     elif body.get("review") is False and config.INBOX_FOLDER:
         folder = "Scans"
     else:

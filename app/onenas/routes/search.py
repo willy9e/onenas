@@ -22,6 +22,7 @@ from .common import (
     conn,
     log,
 )
+from .filing_rules import sees_typed
 
 router = APIRouter()
 # Every file that was read is near to what's asked to some degree, so "Smart only" has no end of its own: it lists
@@ -291,12 +292,15 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
     folder = organize.safe_rel(path, exact=True) if path else ""
     if path and not folder:
         raise HTTPException(400, "bad path")
+    asked = folder                               # the answer names this one: where it leads can be a locked drive, which isn't there for everybody
+    with conn() as c:
+        folder = scanner.known_as(c, folder)     # by way of a volume that has the main folder inside: a phone's backup may go there, and looks first
     prefix = f"{folder}/" if folder else ""
     start = len(prefix) + 1
     like = _like_prefix(folder) if folder else "%"
     order = SORTS.get(sort, SORTS["name"])
     mine = accounts.my_folders()
-    if folder and (accounts.put_away(folder) or not mine and not accounts.in_scope(folder)):
+    if folder and (accounts.put_away(folder) or not mine and not all(accounts.in_scope(p) for p in (asked, folder))):
         raise HTTPException(404, "not found")                # another account's home folder, or one no page shows
     if mine and not accounts.in_scope(folder):
         # Above an account's folders: show only the way down to them, nothing beside them
@@ -307,7 +311,7 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
         with conn() as c:
             folders = [c.execute("SELECT %s AS name, count(*) AS files, coalesce(sum(size), 0) AS bytes, max(mtime) AS mtime "
                                  f"FROM items WHERE path LIKE %s{sc}", (n, _like_prefix(prefix + n), *sp)).fetchone() for n in below]
-        return {"path": folder, "folders": folders, "files": []}
+        return {"path": asked, "folders": folders, "files": []}
     with conn() as c:
         folders = _subfolders(c, start, like)
         from .. import sensitive
@@ -326,12 +330,12 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
                                                or leads[-1] != folder and accounts.put_away(leads[-1])):
         # To other accounts a locked folder isn't there, nor somebody's private one that a link on the NAS leads to:
         # the answer a folder that never was gets, word for word
-        return {"path": folder, "folders": [], "files": [], "missing": True}
+        return {"path": asked, "folders": [], "files": [], "missing": True}
     if shut:
         # The owner is told nothing that's in a locked folder, or in what a link leads to in one, before it was opened
         # with the password in this browser (locked.py): no folder's name either. Empty and not refused: the iPhone
         # app takes a folder with nothing in it as the one to ask about, and shows its page for the password.
-        return {"path": folder, "folders": [], "files": [], "locked": True}
+        return {"path": asked, "folders": [], "files": [], "locked": True}
     # Folders on disk with nothing indexed yet (a new folder, a locked one) still show
     have = {f["name"] for f in folders}
     full = os.path.join(config.DATA_ROOT, folder) if folder else config.DATA_ROOT
@@ -360,7 +364,7 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
         f["locked"] = any(locked.is_locked(None, w + f["name"], lockd) for w in ways)
     folders = [f for f in folders if accounts.is_owner() or (not f["locked"] and all(_in_reach(w + f["name"]) for w in ways))]
     folders.sort(key=lambda f: f["name"].lower())
-    out: dict[str, Any] = {"path": folder, "folders": folders, "files": files[:BROWSE_MAX]}
+    out: dict[str, Any] = {"path": asked, "folders": folders, "files": files[:BROWSE_MAX]}
     if len(files) > BROWSE_MAX:
         out["more"] = True
     if missing:
@@ -421,10 +425,24 @@ def folders(depth: int = Query(3, ge=1, le=4)):
 
 
 # ---------------------------------------------------------------- saved searches
+def given(c):
+    """Whether this account is told what a kept search asks for: not one that looks in a folder it can't see, somebody's private
+    one or a locked one. The search names that folder, and mostly is named after it."""
+    typed = sees_typed(c)
+    return lambda asks: typed(organize.picked(str((asks or {}).get("folder") or "")) or "")
+
+
+def _saved(c, sid: int):
+    """One of the household's saved searches by its number, which is easily guessed: one that's told to this account."""
+    r = c.execute("SELECT * FROM saved_searches WHERE id = %s", (sid,)).fetchone()
+    return r if r and given(c)(r["params"]) else None
+
+
 @router.get("/api/saved")
 def list_saved():
     with conn() as c:
-        return c.execute("SELECT * FROM saved_searches ORDER BY lower(name)").fetchall()
+        told = given(c)
+        return [r for r in c.execute("SELECT * FROM saved_searches ORDER BY lower(name)") if told(r["params"])]
 
 
 @router.post("/api/saved")
@@ -443,6 +461,8 @@ def watch_saved(sid: int, body: dict = Body(...)):
     """The bell: tell me when something new matches this search (through Alerts)."""
     on = bool(body.get("on"))
     with conn() as c:
+        if not _saved(c, sid):
+            raise HTTPException(404)
         r = c.execute("UPDATE saved_searches SET watch = %s, watch_last_id = (SELECT coalesce(max(id), 0) FROM items) "
                       "WHERE id = %s RETURNING *", (on, sid)).fetchone()
         c.execute("DELETE FROM watch_told WHERE search_id = %s", (sid,))          # what it told of was before that
@@ -454,5 +474,6 @@ def watch_saved(sid: int, body: dict = Body(...)):
 @router.delete("/api/saved/{sid}")
 def delete_saved(sid: int):
     with conn() as c:
-        c.execute("DELETE FROM saved_searches WHERE id=%s", (sid,))
+        if _saved(c, sid):
+            c.execute("DELETE FROM saved_searches WHERE id=%s", (sid,))
     return {"ok": True}

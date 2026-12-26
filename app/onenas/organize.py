@@ -387,6 +387,7 @@ def _same_file(a_rel, b_rel):
 
 # ---------------------------------------------------------------- on the disk
 TMP = ".onenas-moving-"         # and the note's number: a hidden folder beside the new place, with a copy that isn't finished in it
+BETWEEN = "-name"               # and this after it: what something of yours is called for a moment, when only the spelling of its name changes
 CHUNK = 4 * 1024 * 1024
 # What a disk answers when something can't be moved in one step: the new place is on another drive, or this one can't
 # do it at all. After any other no (it's full, it doesn't take that name, no rights) a copy wouldn't get further.
@@ -448,6 +449,21 @@ def _rename(src: str, dst: str) -> None:
             os.rename(src, dst)
 
 
+def _respell(src: str, dst: str, between: str) -> None:
+    """Give something the other spelling of its own name (_respelled) where asking for it changes nothing: Linux takes the two
+    for names of one file, says yes and leaves it as it was. It gets there by way of a name in between. If it can't have the
+    new one it has the old one back. (And when the disk refuses that too, it's in between: _waits.)"""
+    _rename(src, between)
+    try:
+        _rename(between, dst)
+    except OSError:
+        if os.path.lexists(between):            # else it was done all the same, and only the answer got lost (_left)
+            _rename(between, src)
+            raise
+    if os.path.basename(dst) not in os.listdir(os.path.dirname(dst)):
+        raise MoveError("the disk it's on has a spelling of its own for that name")      # and lists it by that one, before and after
+
+
 def _transfer(src: str, dst: str, tmp: str) -> None:
     """What's at `src` becomes `dst`, also on another drive, where it has to be copied. The copy is made in the hidden
     folder `tmp` beside its new place and gets its name in one step, when all of it is there: one that stops half way (the
@@ -458,16 +474,19 @@ def _transfer(src: str, dst: str, tmp: str) -> None:
     folder = os.path.isdir(src) and not os.path.islink(src)
     try:
         _rename(src, dst)
-        # On the disk before the database is told, which writes down at once what it's told. Some disks take half a minute:
-        # after a power cut in between, the file would be where it was, and OneNAS would look for it at its new place
-        for d in {os.path.dirname(src), os.path.dirname(dst)}:
-            _sync_dir(d)
-        return
     except OSError as e:
         if isinstance(e, PermissionError) and not folder:
             raise MoveError(e.strerror or str(e)) from e
         if e.errno not in COPY_INSTEAD:
             raise
+    else:
+        if _respelled(src, dst):                # still
+            _respell(src, dst, tmp + BETWEEN)
+        # On the disk before the database is told, which writes down at once what it's told. Some disks take half a minute:
+        # after a power cut in between, the file would be where it was, and OneNAS would look for it at its new place
+        for d in {os.path.dirname(src), os.path.dirname(dst)}:
+            _sync_dir(d)
+        return
     if folder and (os.path.realpath(dst) + os.sep).startswith(os.path.realpath(src) + os.sep):
         raise OSError("can't move a folder into itself")
     # Said before hours of copying. Copied all the same, there would be a whole copy more with each try, and the original where it was
@@ -807,6 +826,11 @@ def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, uni
     asked in its turn, right before: it raises when this mustn't be done any more. So does `look` right after, with the new
     place: then it goes straight back. `along`: see _begin. More that goes into the note: item_id, suggestion_id, batch, `ref` (the move this
     undoes), `target` (the file that is to stay when this one is set aside because of it). Returns where it is now."""
+    from . import scanner
+    if isinstance(to, str):
+        # A rule may name a folder in the main one by way of a volume that has that inside it. (Only the folder it goes into:
+        # what's called as the main one is there can't be put in that one's place, and gets a name beside it)
+        to = accounts.among_homes(posixpath.join(scanner.known_as(conn, posixpath.dirname(to)), posixpath.basename(to)))
     with _noted(conn, what, src, to, unique, check, along, **more) as m:
         began, failed = time.monotonic(), None
         try:
@@ -819,7 +843,8 @@ def move(conn, src: str, to: str | Callable[[], str], what: str = "file", *, uni
                 _looked(m, look)
         except BaseException as e:
             if not _left(src, m["to_path"]):
-                _call_off(conn, m)
+                if not _waits(m):               # else the note stays, for recover()
+                    _call_off(conn, m)
                 raise
             failed = e          # it went all the same: a network drive has done it and its answer got lost, or it can't go back
         # What people did meanwhile counts too, when all this took a while: a big folder's files are kept for seconds
@@ -858,6 +883,13 @@ def _go(conn, m: dict[str, Any], to: str | Callable[[], str], unique: bool = Tru
 
 def _tmp(m: dict[str, Any], beside: str) -> str:
     return os.path.join(os.path.dirname(beside), f"{TMP}{m['id']}")
+
+
+def _waits(m: dict[str, Any]) -> str | None:
+    """Where it is when it has neither its old name nor its new one: only the spelling was to change, and that stopped half way
+    (_respell). No list shows it there, and scans leave it out."""
+    at = _tmp(m, _full(m["from_path"])) + BETWEEN
+    return at if os.path.lexists(at) else None
 
 
 def _looked(m: dict[str, Any], look: Callable[[str], Any]) -> None:
@@ -966,6 +998,8 @@ def _after(conn, m: dict[str, Any]) -> None:
         files._drop_empty(os.path.join(files._root(), m["from_path"]))
     if m["what"] == "home":
         _home_done(conn, m)
+    if m["what"] in ("folder", "home"):
+        config.refresh(conn, max_age=0)         # some settings name a folder: the one with all private folders in it, say (accounts.folder_moved)
     if m.get("back"):                           # not before the index has the new place: a row a scan made for such a file is on its way there too
         files._finish_soon()
 
@@ -976,9 +1010,12 @@ def _item_at(conn, item_id: int | None, path: str) -> None:
     tags stays. seen_at says "touched just now": a scan that's under way would forget it otherwise (scanner.scan)."""
     if item_id is None:
         return
+    was = conn.execute("SELECT path FROM items WHERE id = %s", (item_id,)).fetchone()
     conn.execute("DELETE FROM items WHERE path = %s AND id <> %s AND EXISTS (SELECT 1 FROM items WHERE id = %s)", (path, item_id, item_id))
     conn.execute(f"UPDATE items SET path = %s, name = %s, {NEW_ENDING}, seen_at = now(), updated_at = now() WHERE id = %s",
                  (path, os.path.basename(path), ending(path), ending(path), item_id))
+    if was and was["path"] != path and conn.execute("SELECT 1 FROM shares WHERE path IN (%s, %s) LIMIT 1", (was["path"], path)).fetchone():
+        accounts.shares_moved(conn, {was["path"]: path})
 
 
 def _add_move(conn, m: dict[str, Any]) -> None:
@@ -1020,8 +1057,9 @@ def move_rows(conn, old: str, new: str) -> int:
     Trash that aren't in there again yet, how many this returns, and what was being moved in the middle of that backup."""
     waiting = follow(conn, old, new)
     _rows_follow(conn, old, new)
-    for col in ("from_path", "to_path", "target"):
-        conn.execute(f"UPDATE moving SET {col} = %s || substr({col}, %s) WHERE {col} = %s OR {col} LIKE %s", (new, len(old) + 1, *_at_or_in(old)))
+    for col in ("from_path", "to_path", "target"):      # (the old name of a private folder is what that note is there to say: _home_done)
+        conn.execute(f"UPDATE moving SET {col} = %s || substr({col}, %s) WHERE ({col} = %s OR {col} LIKE %s) AND NOT (what = 'renamed' AND %s)",
+                     (new, len(old) + 1, *_at_or_in(old), col == "from_path"))
     return waiting
 
 
@@ -1046,12 +1084,15 @@ def _did_folder(conn, m: dict[str, Any]) -> None:
     conn.execute("DELETE FROM items d WHERE d.path LIKE %s AND EXISTS (SELECT 1 FROM items i WHERE i.path = %s || substr(d.path, %s) AND i.id = ANY(%s))",
                  (_at_or_in(new)[1], old, len(new) + 1, went))
     _rows_follow(conn, old, new, went)
+    if m["what"] == "folder":                   # (recorded a second time: what points to the new place by now went along the first)
+        accounts.folder_moved(conn, {old: new}, fresh=not m["gone"])
 
 
 def _did_home(conn, m: dict[str, Any]) -> None:
     """An account's own folder has its new name. More than the index goes by that, and it isn't lost either when this ends here."""
     _did_folder(conn, m)
-    conn.execute("INSERT INTO moving (what, from_path, to_path) VALUES ('renamed', %s, %s)", (m["from_path"], m["to_path"]))
+    if not m["gone"]:
+        conn.execute("INSERT INTO moving (what, from_path, to_path) VALUES ('renamed', %s, %s)", (m["from_path"], m["to_path"]))
 
 
 def _home_done(conn, m: dict[str, Any]) -> None:
@@ -1264,6 +1305,22 @@ def _settle_original(conn, m: dict[str, Any], here: bool, there: bool) -> str:
     return f"Making {src} searchable was cut short. " + ("Both it and its original were left alone" if here else "It's missing")
 
 
+def _settle_name(conn, m: dict[str, Any], at: str) -> str:
+    """Something that's still in between two spellings of its name gets the new one, or one beside that when something else
+    has it by now."""
+    want = _full(m["to_path"])
+    if m["what"] == "home":
+        with suppress(OSError):                 # an empty one, made for the account when it had none
+            os.rmdir(want)
+    place = _unique(want, os.path.isdir(at))
+    _rename(at, place)
+    m["to_path"] = os.path.relpath(place, config.DATA_ROOT)
+    if not _record(conn, m, True):
+        return ""
+    _after(conn, m)
+    return f"Recorded a move that was cut short: {m['from_path']} to {m['to_path']}"
+
+
 def _one_drive(src: str, dst: str) -> bool:
     """Are both on the same drive? Nothing is copied then, and a file that has its new place is gone from the old one."""
     a, b = (os.stat(os.path.dirname(_full(p))).st_dev for p in (src, dst))
@@ -1289,6 +1346,8 @@ def _settle(conn, m: dict[str, Any], away: set[str], now: bool) -> str | None:
     if what == "renamed":
         _home_done(conn, m)
         return f"Finished the new name of a private folder: {names}"
+    if at := _waits(m):
+        return _settle_name(conn, m, at)
     off = {p for p in _places(m) if p.split("/")[0] in away}
     here, there = _ends(m, off)
     if not here and not there and _main_away(conn, m):
@@ -1456,7 +1515,8 @@ def undo(conn, move_id):
     src, dst = m["to_path"], m["from_path"]
     _not_locked(conn, m)
     if os.path.exists(_full(dst)):
-        raise MoveError("something already exists at the original location")
+        if not _respelled(_full(src), _full(dst)):          # plan.pdf is Plan.pdf itself, to some disks
+            raise MoveError("something already exists at the original location")
     whole = _whole_folder(conn, m)
     if _trashed(dst) and not whole:             # it was put back from the Trash: it goes there again as anything does
         went = conn.execute("SELECT item_id FROM moves WHERE to_path=%s AND id<%s ORDER BY id DESC LIMIT 1", (dst, move_id)).fetchone()

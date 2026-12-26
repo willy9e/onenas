@@ -452,7 +452,7 @@ SETTINGS = {
     "ntfy_token": ("NTFY_TOKEN", lambda v: str(v or "").strip()[:200], True),
     "pushover_token": ("PUSHOVER_TOKEN", lambda v: _plain(v, 64), True),
     "pushover_user": ("PUSHOVER_USER", lambda v: _plain(v, 64), True),
-    "homes_folder": ("HOMES_FOLDER", lambda v: (str(v or "Users").strip().strip("/") or "Users")[:80] if ".." not in str(v) else _bad(), False),
+    "homes_folder": ("HOMES_FOLDER", lambda v: (str(v or "Users").strip().strip("/") or "Users")[:1000] if ".." not in str(v).split("/") else _bad(), False),
     "hold_on_change": ("HOLD_ON_CHANGE", _bool, False),
     "picture_search": ("PICTURE_SEARCH", _bool, False),
     "meaning_search": ("MEANING_SEARCH", _bool, False),

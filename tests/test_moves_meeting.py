@@ -351,7 +351,8 @@ def test_what_files_by_itself_has_its_turn_again(nas, monkeypatch, why):
             folder.on.set()
             one.join(60)
     assert by_itself() == (1, 1)
-    assert (_at(f"{to}/duke.jpg"), _at(f"{to}/f.jpg")) == (d, f) and _rows("SELECT tags FROM items WHERE id = %s", d) == [{"tags": ["bill"]}]
+    now = to if to == DISK else "C/Case"            # both go along with their folder (accounts.folder_moved)
+    assert (_at(f"{now}/duke.jpg"), _at(f"{now}/f.jpg")) == (d, f) and _rows("SELECT tags FROM items WHERE id = %s", d) == [{"tags": ["bill"]}]
 
 
 @contextlib.contextmanager
