@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 
 from onenas import accounts, config, db, faces, organize, pictures, reading, sensitive, times
 from onenas.routes.common import _live_pairs, _taken_sql
+from onenas.routes.search import _reads_on
 
 from . import ollama
 
@@ -54,8 +55,13 @@ def retrieve(c, q, k=6, folder=None):
     sem = []
     try:
         vec = str(reading.embed(q, kind="query"))
-        sem = c.execute(f"SELECT {COLS} FROM items WHERE embedding IS NOT NULL{fw} "
-                        "ORDER BY embedding <=> %s::vector LIMIT 20", (*fp, vec)).fetchall()
+        # As a search does: Postgres's index hands over the 40 nearest files of the whole NAS and stops, and the folder and
+        # what this account may see are laid over those. So it's told to look further, and to read on from there
+        with c.transaction():
+            c.execute("SET LOCAL hnsw.ef_search = 400")
+            _reads_on(c)
+            sem = c.execute(f"SELECT {COLS} FROM items WHERE embedding IS NOT NULL{fw} "
+                            "ORDER BY embedding <=> %s::vector LIMIT 20", (*fp, vec)).fetchall()
     except reading.AIDown:
         pass                          # by words alone, then
     except Exception as e:            # its computer refused: the model for this isn't downloaded there, or has no memory left

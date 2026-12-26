@@ -392,3 +392,52 @@ def test_a_slow_computer_with_many_models_is_still_heard_out(ai, at):  # noqa: F
 def test_one_model_is_one_model(ai, monkeypatch):  # noqa: F811
     for n, said in ((0, "0 models"), (1, "1 model"), (2, "2 models")):
         assert _tested(ai, monkeypatch, _Says({"models": [{"name": f"m{i}"} for i in range(n)]}))["message"] == f"Connected: {said} installed"
+
+
+# ---------------------------------------------------------------- the files an answer is made from
+@pytest.mark.parametrize("nearer, reads_on", [(600, True), (100, False)], ids=["pgvector", "one from before its version 0.8"])
+def test_ask_finds_what_is_in_the_folder_although_much_elsewhere_is_nearer(ai, monkeypatch, nearer, reads_on):  # noqa: F811
+    """Of the 40 files of the whole NAS that are nearest to a question, those in the folder it was asked about were taken, and
+    those this account may see: with enough of them elsewhere, or in somebody else's private folder, none was left, and
+    Ask said that it couldn't find any files about that."""
+    from contextlib import contextmanager
+
+    import psycopg
+    from onenas import config, db, reading
+    from test_fixes_x5 import _accounts, _signin
+    monkeypatch.setattr(reading, "embed", lambda text, kind="document": [1.0] + [0.0] * (config.EMBED_DIM - 1))
+    _accounts(ai, "Mom", "Dad")
+    with db.connect() as c:
+        for folder, name, n, start in ((f"{config.HOMES_FOLDER}/Dad", "f", nearer, 0), ("Trip", "g", 5, 10)):       # each of Dad's is nearer than any of the trip's
+            c.execute("""INSERT INTO items (path, name, ext, status, size, text_content, embedding)
+                         SELECT %s || '/' || %s || g || '.txt', %s || g || '.txt', '.txt', 'done', 1, 'The house by the sea.', ('[1,' || (%s + g * 0.01)::text || repeat(',0', %s) || ']')::vector
+                         FROM generate_series(1, %s) g""", (folder, name, name, start, config.EMBED_DIM - 2, n))
+    real = db.connect
+
+    @contextmanager
+    def by_index():
+        """The database going by its index, as it does by itself with many files, and stopping where pgvector does before its version 1.0."""
+        with real() as c:
+            for way in ("seqscan", "sort", "bitmapscan"):
+                c.execute(f"SET enable_{way} = off")
+            try:
+                c.execute("SET hnsw.iterative_scan = off")
+            except psycopg.Error:
+                pytest.skip("this pgvector can't read on")
+            try:
+                yield c
+            finally:
+                c.execute("RESET ALL")
+    from addon_ai import ask
+    monkeypatch.setattr(ask.db, "connect", by_index)
+    if not reads_on:                    # there it's what lies among the 400 nearest
+        monkeypatch.setattr(ask, "_reads_on", lambda c: None, raising=False)
+    trip = [f"g{n}.txt" for n in range(1, 6)]
+
+    def sources(who, **more):
+        found = [x["sources"] for x in _ask(who, "What did we rent up north?", **more) if "sources" in x]
+        assert len(found) == 1, found
+        return [s["title"] for s in found[0]]
+    assert sources(ai, folder="Trip") == trip                           # it was nothing
+    assert sources(_signin("Mom")) == trip                              # all she may see
+    assert sources(ai) == [f"f{n}.txt" for n in range(1, 7)]            # and the owner is still shown the nearest of all
