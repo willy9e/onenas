@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS suggestions (
     decided_at  TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS suggestions_status_idx ON suggestions (status);
+CREATE INDEX IF NOT EXISTS suggestions_item_idx ON suggestions (item_id);   -- they go with their file into the Trash, and come back with it: for each file of a folder
 
 CREATE TABLE IF NOT EXISTS moves (
     id             BIGSERIAL PRIMARY KEY,
@@ -64,6 +65,7 @@ CREATE TABLE IF NOT EXISTS moves (
 
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS batch TEXT;   -- one bulk rename's moves share it
 CREATE INDEX IF NOT EXISTS moves_to_path_idx ON moves (to_path);   -- has anything been moved here before? (organize.trash_place)
+CREATE INDEX IF NOT EXISTS moves_suggestion_idx ON moves (suggestion_id) WHERE suggestion_id IS NOT NULL;   -- the move of a decision: for each one in Review's history
 
 CREATE TABLE IF NOT EXISTS state (
     key    TEXT PRIMARY KEY,
@@ -730,6 +732,7 @@ CREATE TABLE IF NOT EXISTS listen_progress (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (who, item_id)
 );
+CREATE INDEX IF NOT EXISTS listen_progress_item_idx ON listen_progress (item_id);
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_listen_progress') THEN
     INSERT INTO listen_progress (who, item_id, position, duration, updated_at)

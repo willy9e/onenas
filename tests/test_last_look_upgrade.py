@@ -84,3 +84,12 @@ def test_a_search_that_finds_nothing_does_not_read_every_file_for_an_account_kep
     (q, p), = [x for x in asked if "AS hit" in str(x[0])]
     plan = "\n".join(x["QUERY PLAN"] for x in _rows("EXPLAIN " + q, *p))
     assert "Seq Scan on items" not in plan, plan
+
+
+def test_a_file_that_goes_does_not_have_every_decision_and_every_move_read_for_it(cl):
+    """What OneNAS knows of a file goes with it into the Trash and comes back with it, and Review's history shows the move of
+    each decision. After a year there are tens of thousands of both: they were read from end to end for each single file."""
+    whole = _rows("""SELECT c.conrelid::regclass::text AS tab FROM pg_constraint c
+                     WHERE c.contype = 'f' AND c.confrelid IN ('items'::regclass, 'suggestions'::regclass)
+                       AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid AND i.indkey[0] = c.conkey[1])""")
+    assert {r["tab"] for r in whole} <= {"playlist_items", "library_progress"}          # these two never have many rows
