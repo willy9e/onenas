@@ -306,7 +306,7 @@ export async function viewDupes() {
   dupNow = { sets: d.total_groups, bytes: d.total_wasted };
   view().innerHTML = `<h2>Duplicates</h2>
     <div class="card"><span id="dtop">${dupTop()}</span>
-      <div class="small muted" style="margin-top:4px">Extra copies go to the <a href="#/trash">Trash</a>. Put them back from there, or undo from History. ${!d.trash_days && meRole() !== "owner" ? "Nothing is deleted until the owner empties the Trash." : d.trash_days ? `Each is deleted for good ${d.trash_days} day${d.trash_days === 1 ? "" : "s"} after it went in${meRole() === "owner" ? " (change it in Settings → Rules)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>
+      <div class="small muted" style="margin-top:4px">Extra copies go to the <a href="#/trash">Trash</a>. Put them back from there, or undo from History. ${!d.trash_days && meRole() !== "owner" ? "Nothing is deleted until the owner empties the Trash." : d.trash_days ? `Each is deleted for good ${d.trash_days} day${d.trash_days === 1 ? "" : "s"} after it went in${meRole() === "owner" ? " (change it in Settings → Drives & folders)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>
     ${d.groups.length ? `<div class="toolbar"><button class="sm" data-act="dupAuto">Keep ${KEEP_LABEL[pref("dupes.keep")]} in every set below</button></div>` : ""}
     <div id="dgroups">${d.groups.map(g => `
       <div class="card dgroup" data-hash="${esc(g.hash)}">

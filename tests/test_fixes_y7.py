@@ -1160,7 +1160,7 @@ def test_the_library_says_that_themoviedb_didnt_accept_the_key(cl, tmdb, monkeyp
     monkeypatch.setattr(config, "TMDB_KEY", BAD_KEY)
     assert _said(cl) is None                                                     # nor before it has been tried
     assert _looked_up() == 0 and library._wait_until > time.time()
-    assert _said(cl) == "themoviedb.org didn't accept the key in Settings → Rules → Library, so no posters or descriptions come from it."
+    assert _said(cl) == "themoviedb.org didn't accept the key in Settings → Photos & media → Movies & books, so no posters or descriptions come from it."
     assert cl.get("/api/library").json()["tmdb"] is True
     # the other accounts can't change the key: they aren't told about it
     assert cl.post("/api/accounts", json={"name": "Kid", "password": "Another-Horse-43-Battery", "role": "viewer"}).status_code == 200

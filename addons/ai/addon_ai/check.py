@@ -33,7 +33,7 @@ def check():
         return sc.fail(f"Something answers at {where}, but not as Ollama does.", f"{NOT_OLLAMA} Put the right one in here.", "#/ai")
     missing = [m for m in dict.fromkeys(filter(None, (config.OLLAMA_MODEL, None if meaning.ready() else config.EMBED_MODEL, config.VISION_MODEL))) if not _has(models, m)]
     if missing:
-        return sc.fail(f"Ollama answers at {where}, but these models aren't on it: {', '.join(missing)}.", "Download them on the AI page." + (" The one for search isn't needed if you turn on Search by meaning in Settings → Smart features." if config.EMBED_MODEL in missing else ""), "#/ai")
+        return sc.fail(f"Ollama answers at {where}, but these models aren't on it: {', '.join(missing)}.", "Download them on the AI page." + (" The one for search isn't needed if you turn on Search by meaning in Settings → AI → Smart features." if config.EMBED_MODEL in missing else ""), "#/ai")
     at = time.time()
     try:
         r = requests.post(f"{url}/api/generate", json={"model": config.OLLAMA_MODEL, "prompt": "Reply with the word ready.", "stream": False, "options": {"num_predict": 8, **ollama._threads()}}, timeout=240)

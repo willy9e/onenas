@@ -2,7 +2,7 @@
 import type { Actions, BinFile, BinFolder, BinListing, Params, RecyclePage } from "./types";
 import { $$, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, toast } from "./dom";
 import { ago } from "./analytics";
-import { parseHash, renderNav } from "./router";
+import { parseHash } from "./router";
 import { S, onPage, sameAddress, view } from "./state";
 
 const count = (n: number) => `${n.toLocaleString()} file${n === 1 ? "" : "s"}`;
@@ -28,7 +28,6 @@ const folder = (b: BinFolder, open: boolean) => `<details class="card bin" data-
 export async function viewRecycle(params: Params = {}) {
   const here = onPage("recycle");
   if (!here()) return;
-  renderNav("analytics");
   if (params.folder) return viewInside(String(params.folder), String(params.path ?? ""), here);
   const r = await api<RecyclePage>("/api/analytics/recycle"), b = r.bin;
   if (!here()) return;

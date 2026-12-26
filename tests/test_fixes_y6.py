@@ -322,7 +322,7 @@ def test_duplicates_tells_only_the_owner_to_empty_the_trash():
     assert said, "an editor is told to empty the Trash"
     # the owner's words are as they were (test_fixes_w3: test_duplicates_page_says_the_copies_go_to_the_trash), and so is the
     # sentence for a Trash that is emptied by its date, which already told the owner alone where to change that
-    assert '${meRole() === "owner" ? " (change it in Settings → Rules)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>' in top[said.end():]
+    assert '${meRole() === "owner" ? " (change it in Settings → Drives & folders)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>' in top[said.end():]
     assert _page("review.ts").count("until you empty the Trash") == 1
     # and a drive of its own, which can't be moved or deleted like a folder: the owner is named there too
     assert "That's a drive of its own. The owner can change or remove it in Settings → Drives & folders" in inspect.getsource(files._not_drive)

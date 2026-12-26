@@ -9,6 +9,6 @@
     "addon_shipping/__init__.py": "1aba288ead73192087db147632c6d52e0627e9c573a9ff34a787182a2ebca78b",
     "addon_shipping/packages.py": "a96b985de7989b1de74c42972ae5bcdb1e7765c7dcbdaf03545c21cf5834e9f0",
     "addon_shipping/schema.sql": "f1e3c3b0d3c06fc9febca8bda9e770a4c151ef030a1b001db9168b3681e0c671",
-    "web.js": "d604fe5ac7f2561a92a8df8429114d594a477cb708271f2e90b58bcc73f85b73"
+    "web.js": "061cf2fd5e582ab2e4134bda83691e59ac6028c53e32e7823f4b236c2b16075b"
   }
 }

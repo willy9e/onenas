@@ -418,7 +418,7 @@ export const actions = {
     const r = await api<{ done: Record<string, number>; not_loaded?: Record<string, string>; browser: Record<string, string> | null }>("/api/config-backup/restore", { method: "POST", body: { file: c.text, replace: c.replace, passphrase: c.phrase || undefined, password: pw } });
     if (r.browser) for (const [k, v] of Object.entries(r.browser)) { try { if (k.startsWith("onenas.")) localStorage.setItem(k, v); } catch { } }
     // What the file has for an add-on that isn't added here stayed out. Said in a box to close: the page loads itself anew, and a toast would go with it
-    const left = Object.entries(r.not_loaded ?? {}).map(([k, addon]) => `The file's ${(CFG_LABEL[k] ?? k).toLowerCase()} weren't loaded: they need the ${addon} add-on. Add it in Add-ons, then load the file again.`);
+    const left = Object.entries(r.not_loaded ?? {}).map(([k, addon]) => `The file's ${(CFG_LABEL[k] ?? k).toLowerCase()} weren't loaded: they need the ${addon} add-on. Add it in Manage add-ons, then load the file again.`);
     S.cfgFile = null;
     if (left.length) { alert(`Settings loaded.\n\n${left.join("\n")}`); location.reload(); return; }
     toast("Settings loaded"); setTimeout(() => location.reload(), 700);

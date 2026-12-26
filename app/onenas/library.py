@@ -372,7 +372,7 @@ def _mark(key: str) -> str:
 
 def _why(e: Exception) -> str:
     if isinstance(e, (Refused, UnicodeError)):          # UnicodeError: a long key goes in a header, which takes plain letters only
-        return "themoviedb.org didn't accept the key in Settings → Rules → Library, so no posters or descriptions come from it."
+        return "themoviedb.org didn't accept the key in Settings → Photos & media → Movies & books, so no posters or descriptions come from it."
     if isinstance(e, requests.HTTPError):
         return "themoviedb.org didn't answer as expected, " + LATER
     return "themoviedb.org couldn't be reached, " + LATER
@@ -595,7 +595,7 @@ def one(tab: str, id: int = Query(...)):
     with db.connect() as c:
         g = c.execute(f"SELECT l.grp FROM library l JOIN items i ON i.id = l.item_id WHERE l.item_id = %s AND l.kind = %s {sc}", [id, KIND[tab], *sp]).fetchone()
         if not g:
-            raise HTTPException(404, "That isn't in the Library any more")
+            raise HTTPException(404, "That isn't in Movies & books any more")
         card = _cards(c, KIND[tab], grp=g["grp"])
         files = c.execute(f"""SELECT l.item_id AS id, l.title, l.season, l.episode::real AS episode, l.duration, l.overview, l.rating, i.name, i.path, i.ext, i.size, i.meta->>'Resolution' AS resolution,
                                      coalesce(p.position, 0) AS position, coalesce(p.done, false) AS done, coalesce(p.place, '') AS place, p.updated_at,

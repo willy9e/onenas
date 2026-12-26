@@ -19,7 +19,7 @@ export async function viewPeople(params: { hidden?: string; all?: string }, rest
   const named = d.people.filter(p => p.name), unnamed = d.people.filter(p => !p.name);
   const card = (p: People["people"][number]) => `<a class="personcard${p.hidden ? " dim" : ""}" href="#/people/${p.id}">${face(p.cover)}<b>${label(p.name)}</b><span class="muted small">${p.photos.toLocaleString()} photo${p.photos === 1 ? "" : "s"}</span></a>`;
   const note = !d.available ? `<div class="card" style="padding:14px">This OneNAS doesn't have the face models. They come with the Docker image; ${S.cfg.me?.owner !== false ? "update OneNAS (Settings → Updates) to get them" : "they're there once the owner updates OneNAS"}.</div>`
-    : !d.on ? `<div class="card" style="padding:14px">Finding faces is off. ${S.cfg.me?.owner !== false ? `Turn it on in <a href="#/settings/general">Settings → General</a>.` : "The owner can turn it on."}</div>`
+    : !d.on ? `<div class="card" style="padding:14px">Finding faces is off. ${S.cfg.me?.owner !== false ? `Turn it on in <a href="#/settings/ai">Settings → AI</a>.` : "The owner can turn it on."}</div>`
     : d.left ? `<p class="muted small">Still looking through ${d.left.toLocaleString()} photo${d.left === 1 ? "" : "s"}; more people appear as it goes (it works while nobody is using OneNAS).</p>` : "";
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">People</h2><span class="muted small">${d.faces.toLocaleString()} faces found</span>
       <span class="right row"><a class="sm" href="#/people?${hidden ? "" : "hidden=1"}${all ? "&all=1" : ""}"><button class="sm ghost">${hidden ? "Hide hidden people" : "Show hidden people"}</button></a>

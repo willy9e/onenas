@@ -5,6 +5,21 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Changed
+- **Tidier menus.** Home, Ask, Coming up and Review come first, then Files (Browse, Scan, Clean up, History), Media
+  (Photos, Music, Movies & books) and your add-ons together under Add-ons. System is at the bottom. Trash and the
+  NAS's recycle bin are now tabs in Clean up, and What changed is one in History. Search has left the side menu, as
+  the search box is on every page. Library is now called Movies & books.
+- **Settings has ten sections under four headings.** Appearance, Menu and Pages are together in Personalize. What was
+  in Rules and General is now in Filing, Drives & folders, Photos & media and AI. The AI and Remote access add-ons
+  open from Settings, under AI and Connections. Old links still work.
+- What you hid, moved or put in your own order stays that way. For the whole new layout, use Settings → Personalize →
+  Menu → Back to the usual menu.
+
+### Fixed
+- On a phone, More lists every page that isn't one of your tabs. Scan was missing, and so was Review for anyone who
+  had taken it off the tab bar. Saved searches only show once you have one.
+
 ## 0.26.0 - 2026-12-25
 
 ### Added

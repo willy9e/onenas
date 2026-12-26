@@ -13,6 +13,8 @@ export function tuck() {
   for (const sec of parts) {
     const move = [...sec.querySelectorAll<HTMLElement>("[data-k],[data-adv]")].filter(el => el.dataset.adv !== undefined || ADVANCED.includes(el.dataset.k ?? "")).map(el => el.dataset.adv !== undefined ? el : el.closest<HTMLElement>(".field"));
     const els = [...new Set(move)].filter((e): e is HTMLElement => !!e); if (!els.length) continue;
+    // Nothing else in the section: folding them away would leave a heading over an empty page
+    if (![...sec.querySelectorAll<HTMLElement>("[data-k],[data-pref],button,.btn")].some(e => !els.some(x => x.contains(e)))) continue;
     const det = document.createElement("details"); det.className = "adv";
     det.innerHTML = `<summary>More options</summary><div class="advin"></div>`;
     const grids = new Set(els.map(e => e.closest<HTMLElement>(".grid2")).filter((g): g is HTMLElement => !!g));
@@ -28,7 +30,7 @@ interface Hit { part: string; label: string; field: string; words: string; rank:
 const ALSO: Record<string, string> = { ai: "ollama llm gpu gemma chatgpt ai smart faces tags meaning semantic", twofa: "2fa mfa otp authenticator google", reset: "forgot forgotten password recover smtp", phones: "iphone ipad shortcut camera roll upload", offsite: "s3 backblaze b2 dropbox cloud backup rclone",
   offfiles: "s3 backblaze b2 cloud backup rclone", cloud: "google drive dropbox onedrive icloud sync", alerts: "ntfy pushover notifications telegram discord push", appearance: "dark mode light theme color accent", uiopts: "font size currency date clock compact tips",
   immich: "photos api key", inbox: "scanner imap gmail email", sessions: "devices logged in sign out", accounts: "users family members", links: "share public", uploads: "file request drop", move: "migrate restore new hardware", cfgfile: "export import json",
-  drives: "raid volumes exclude folders index smart", library: "movies plex tmdb posters transcode graphics gpu 4k books", safety: "checksum corruption versions history", menu: "sidebar navigation tabs badges order hide", passkeys: "face id touch id fingerprint", connect: "calendar ics home assistant whisper" };
+  drives: "raid volumes exclude folders index smart", library: "movies plex tmdb posters transcode graphics gpu 4k books", aipage: "ollama llm gpu gemma chatgpt ask summaries", remotepage: "tailscale cloudflare pangolin vpn away outside https", scanning: "skip exclude ignore interval speed tika reader", trashdays: "delete empty bin", photoset: "ocr photo folders videos", safety: "checksum corruption versions history", menu: "sidebar navigation tabs badges order hide", passkeys: "face id touch id fingerprint", connect: "calendar ics home assistant whisper" };
 let index: Hit[] | null = null;
 
 function build(): Hit[] {
@@ -67,7 +69,7 @@ export function wireSearch() {
     const t = q.value.trim(); main.classList.toggle("finding", !!t); res.hidden = !t; if (!t) return;
     const group = (p: string) => SET_GROUPS.find(g => g[2].includes(p))?.[1] ?? "";
     res.innerHTML = find(t).map(h => `<a class="it" href="#/settings/${h.part}${h.field ? `?f=${encodeURIComponent(h.field)}` : ""}"><div class="grow"><div class="name">${esc(h.label)}</div><div class="path">${esc([...new Set([group(h.part), STEP_LABEL[h.part]])].join(" › "))}</div></div></a>`).join("")
-      || `<div class="empty small">No setting matches that. Page options, like how Photos groups, are under Pages.</div>`;
+      || `<div class="empty small">No setting matches that. Page options, like how Photos groups, are under Personalize › Pages.</div>`;
   };
   q.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $maybe("#setres a")?.click(); } if (e.key === "Escape" && q.value) { e.stopPropagation(); q.value = ""; q.dispatchEvent(new Event("input")); } };
   // the same address twice changes nothing, so close the results and go there ourselves

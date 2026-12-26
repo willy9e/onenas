@@ -190,7 +190,7 @@ def tracks(q: str = Query("", max_length=100), artist: str | None = Query(None, 
 def organize_all():
     """Suggest where every audio file outside the music folder belongs (they wait in Review)."""
     if not config.MUSIC_ORGANIZE:
-        raise HTTPException(409, "Filing music is off in Settings → Rules → Music & audio")
+        raise HTTPException(409, "Filing music is off in Settings → Photos & media → Music & audio")
     made = 0
     with db.connect() as c:
         for it in c.execute(f"SELECT id, path, name, mtime, meta FROM items WHERE {AUDIO} LIMIT 50000",

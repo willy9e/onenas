@@ -69,6 +69,17 @@ def test_prefs(cl):
     assert r["search.sort"] == "relevance" and r["menu.hidden"] == ["music"]          # only that section went back
 
 
+def test_addons_have_their_own_group_unless_the_menu_is_one_plain_list(cl):
+    def saved(patch):
+        cl.delete("/api/prefs?section=menu"); cl.delete("/api/prefs?section=addons")
+        return cl.put("/api/prefs", json=patch).json()["prefs"]["addons.group"] if patch else cl.get("/api/prefs").json()["prefs"]["addons.group"]
+    assert saved({}) is True
+    assert saved({"menu.groups": False}) is False
+    assert saved({"menu.groups": False, "addons.group": True}) is True
+    assert saved({"menu.groups": True, "addons.group": False}) is False
+    saved({})
+
+
 def test_owner_sets_and_locks_an_account(cl):
     assert cl.post("/api/accounts", json={"name": "Kid", "password": OTHER, "role": "viewer"}).status_code == 200
     kid_id = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Kid")

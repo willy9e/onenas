@@ -373,6 +373,7 @@ body.hasplayer .content{padding-bottom:150px}
 .setwrap{display:grid;grid-template-columns:200px minmax(0,1fr);gap:40px;align-items:start}
 .setnav{position:sticky;top:88px;display:flex;flex-direction:column;gap:2px}
 .setnav-h{font-size:12px;font-weight:500;color:var(--muted);padding:0 10px 10px}
+.setnav-g{font-size:12px;font-weight:500;color:var(--muted);padding:12px 14px 3px}
 .setnav a{padding:8px 14px;border-radius:99px;color:var(--ink)}
 .setnav a:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
 .setnav a.on{background:var(--soft);color:var(--accent);font-weight:600}
@@ -388,7 +389,7 @@ body.hasplayer .content{padding-bottom:150px}
 .setmain .wz{max-width:760px}
 .setmain .setbtns{max-width:760px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
 .wizard .setbtns{margin-top:12px}
-@media (max-width:820px){.setwrap{grid-template-columns:1fr;gap:14px}.setnav{position:static;flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:4px}.setnav-h,.setnav-v{display:none}.setnav a{white-space:nowrap;flex:none}}
+@media (max-width:820px){.setwrap{grid-template-columns:1fr;gap:14px}.setnav{position:static;flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:4px}.setnav-h,.setnav-g,.setnav-v{display:none}.setnav a{white-space:nowrap;flex:none}}
 /* Appearance page */
 .appear.full{display:flex;flex-wrap:wrap;gap:40px;align-items:flex-start;max-width:none}
 .setmain .wz:has(.appear.full){max-width:none}
@@ -757,6 +758,8 @@ html.navcompact .side .brand span,html.navcompact .side .navl,html.navcompact .s
 html.navcompact .side .nav a{justify-content:center;position:relative}
 html.navcompact .side .nav a .badge{position:absolute;top:0;right:4px}
 .navgroup{display:flex;width:100%;align-items:center;justify-content:space-between;background:none;border:0;padding:14px 12px 5px;font-size:12px;font-weight:500;color:var(--muted);opacity:.75;cursor:pointer}.navgroup:hover{background:none;opacity:1}
+.navlast{border-top:1px solid var(--line);margin-top:14px;padding-top:10px}
+.moremenu{padding:18px 14px}.moremenu .nav{display:grid;grid-template-columns:1fr 1fr}.moremenu .nav a{gap:10px;padding:9px 10px}.moremenu .nav.navlast{margin-top:10px}.moremenu h3{font-size:12px;font-weight:500;color:var(--muted);margin:14px 10px 2px}.mergetabs.back{display:block!important;font-size:13.5px}
 .navgroup .chev{transition:transform .15s}.navgroup.shut .chev{transform:rotate(-90deg)}
 .mergetabs{padding:8px 32px 0;overflow-x:auto;scrollbar-width:none}.mergetabs.hidden{display:none}
 @media (max-width:820px){.mergetabs{padding:6px 14px 0}.note.row{flex-wrap:wrap}.note.row>.grow{flex-basis:100%}}

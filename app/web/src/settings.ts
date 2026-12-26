@@ -23,42 +23,55 @@ import { bringUp, closeFound, searchBoxHTML, showField, tuck, wireSearch } from 
 
 // One line under each page's title in Settings
 export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "What OneNAS recognizes by itself: what files are about, and who and what is in photos.",
-  immich: "Show your Immich library in Photos, Videos and Map.", organize: "Where things go, and which folders to leave alone.",
+  immich: "Show your Immich library in Photos, Videos and Map.", organize: "Where things go, and how sure to be.",
   inbox: "A drop folder, scans to searchable PDFs, and attachments from email.", alerts: "Notifications on your phone or anywhere else.",
   connect: "Calendars, Home Assistant, transcripts and photo descriptions.", cloud: "Copy cloud drives onto the NAS.",
-  appearance: "Make OneNAS yours. Changes apply right away on this browser.", addons: "Pages for particular jobs, like rentals or taxes. Add only what you'll use; you can change this any time in Add-ons, in the menu.", updates: "New versions of OneNAS, and how often to look for them." };
+  appearance: "Make OneNAS yours. Changes apply right away on this browser.", addons: "Pages for particular jobs, like rentals or taxes. Add only what you'll use; you can change this any time in Manage add-ons, in the menu.", updates: "New versions of OneNAS, and how often to look for them." };
 
 export const STEPS: [step: string, label: string][] = [["welcome", "Welcome"], ["drives", "Drives & folders"], ["ai", "Smart features"], ["addons", "Add-ons"], ["immich", "Immich"], ["organize", "Organizing"], ["inbox", "Inbox & email"], ["alerts", "Alerts"], ["connect", "Connections"], ["cloud", "Cloud drives"], ["appearance", "Appearance"], ["updates", "Updates"], ["done", "Finish"]];
 
 // Settings, grouped (the setup wizard still walks STEPS one at a time)
-export const SET_GROUPS: [group: string, label: string, steps: string[]][] = [["general", "General", ["welcome", "ai"]], ["drives", "Drives & folders", ["drives"]],
-  ["menu", "Menu", ["menu"]], ["pages", "Pages", ["pages"]], ["appearance", "Appearance", ["appearance", "uiopts"]],
-  ["connections", "Connections", ["immich", "inbox", "alerts", "connect", "cloud"]], ["rules", "Rules", ["organize", "music", "library", "myrules"]],
-  ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"]],
-  ["people", "People & sharing", ["accounts", "homes", "links", "uploads", "phones"]],
-  ["updates", "Updates", ["updates"]], ["backups", "Backups", ["backups", "offsite", "offfiles", "safety", "move", "cfgfile"]]];
+export const SET_GROUPS: [group: string, label: string, steps: string[], heading: string][] = [
+  ["personalize", "Personalize", ["appearance", "uiopts", "menu", "pages"], "You"],
+  ["drives", "Drives & folders", ["drives", "scanning", "trashdays"], "Files"], ["filing", "Filing", ["welcome", "organize", "myrules"], "Files"],
+  ["photos", "Photos & media", ["immich", "photoset", "music", "library"], "Files"], ["ai", "AI", ["ai", "aipage"], "Files"],
+  ["connections", "Connections", ["inbox", "alerts", "connect", "cloud", "remotepage"], "Access"],
+  ["people", "People & sharing", ["accounts", "homes", "links", "uploads", "phones"], "Access"],
+  ["security", "Security", ["password", "reset", "twofa", "passkeys", "sessions", "activity"], "Access"],
+  ["backups", "Backups", ["backups", "offsite", "offfiles", "safety", "move", "cfgfile"], "System"], ["updates", "Updates", ["updates"], "System"]];
+/** Sections that were split up or renamed: where their old addresses (bookmarks, older add-ons, the iPhone app) go */
+const OLD_GROUPS: Record<string, string> = { general: "filing", rules: "filing" };
+/** First-time setup asks some questions together that Settings keeps in different places */
+const SETUP_PARTS: Record<string, string[]> = { organize: ["organize", "scanning", "trashdays"], immich: ["immich", "photoset"] };
 
-export const GROUP_SUB: Record<string, string> = { general: "About you and your files, and what OneNAS recognizes by itself.", appearance: SET_SUB.appearance,
-  connections: "Immich, the inbox and email, alerts, calendars and other apps, and cloud drives.",
-  rules: "How sure the AI must be, which folders to leave alone, and your filing rules.", updates: SET_SUB.updates,
+export const GROUP_SUB: Record<string, string> = { personalize: "How OneNAS looks and works for you: colors, text and dates, the menu, and options for each page.",
+  drives: "Which volumes and folders OneNAS indexes, how often it looks for new files, and when the Trash empties.",
+  filing: "What OneNAS should know about you, how it sorts files, and your filing rules.",
+  photos: "Immich, your photo folders, music, movies and books.",
+  ai: "What OneNAS recognizes by itself, and the AI add-on.",
+  connections: "The inbox and email, alerts, calendars and other apps, cloud drives, and opening OneNAS away from home.",
+  updates: SET_SUB.updates,
   backups: "OneNAS's own backups, off-site copies, the bit-rot check and earlier versions of documents.",
   security: "Your password and how to reset it, two-step sign-in, passkeys, the browsers signed in, and everything that happened.",
   people: "Accounts for family or friends, and links that share a file or folder with anyone." };
 
-export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["library", "Library"], ["uploads", "Upload links"], ["phones", "Send from your phone"], ["move", "Move to a new NAS"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"], ["menu", "Menu"], ["pages", "Pages"], ["uiopts", "Everywhere"]]);
+export const STEP_LABEL: Record<string, string> = Object.fromEntries([...STEPS, ["welcome", "About you"], ["password", "Password"], ["music", "Music & audio"], ["myrules", "Filing rules"], ["library", "Movies & books"], ["uploads", "Upload links"], ["phones", "Send from your phone"], ["move", "Move to a new NAS"], ["twofa", "Two-step sign-in"], ["sessions", "Signed-in browsers"], ["activity", "Activity"], ["backups", "Backups"], ["cfgfile", "Settings file"], ["safety", "Bit-rot check and versions"], ["passkeys", "Passkeys"], ["reset", "Password reset by email"], ["accounts", "Accounts"], ["links", "Share links"], ["offsite", "Off-site copy"], ["offfiles", "Your files off-site"], ["homes", "Home folders"], ["menu", "Menu"], ["pages", "Pages"], ["uiopts", "Everywhere"], ["drives", "Volumes and folders"], ["scanning", "Scanning"], ["trashdays", "Trash"], ["photoset", "Photos and videos"], ["connect", "Calendars and other apps"], ["aipage", "AI add-on"], ["remotepage", "Remote access"]]);
 
 SET_SUB["drives"] = "Which volumes and folders OneNAS indexes, and how the NAS's drives and RAID pools are doing.";
-GROUP_SUB["drives"] = SET_SUB["drives"];
+SET_SUB["scanning"] = "How often OneNAS looks for new files, how many it reads at once, and names to skip.";
+SET_SUB["trashdays"] = "When things in the Trash are deleted for good.";
+SET_SUB["photoset"] = "Where your photos are, and how they show.";
+SET_SUB["aipage"] = "Summaries, better filing, messy scans, and Ask.";
+SET_SUB["remotepage"] = "Open OneNAS away from home, without opening ports on your router.";
 SET_SUB["menu"] = "What the menu shows, in what order and groups, which pages share one item, the phone's tabs, the start page and badges.";
 SET_SUB["pages"] = "Options for each page: how Search sorts, where Browse starts, how Photos groups and whether it shows sensitive photos, and more. Each page's ⋯ Options button has the same.";
 SET_SUB["uiopts"] = "Spacing, text size, dates and times, currency, “are you sure?” questions, animations and keyboard shortcuts.";
-GROUP_SUB["menu"] = SET_SUB["menu"]; GROUP_SUB["pages"] = SET_SUB["pages"];
 SET_SUB["music"] = "A Music page, and where music and recordings get filed.";
 SET_SUB["library"] = "Movies, TV, books and audiobooks: which folders they're in, and where posters come from.";
 SET_SUB["move"] = "Take everything OneNAS knows to new hardware, or put a backup back.";
 SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of documents to put back.";
 
-export const groupOf = (k: string) => (SET_GROUPS.find(g => g[0] === k || g[2].includes(k)) || SET_GROUPS[0]);
+export const groupOf = (k: string) => { const to = OLD_GROUPS[k] ?? k; return SET_GROUPS.find(g => g[0] === to) ?? SET_GROUPS.find(g => g[2].includes(to)) ?? SET_GROUPS[0]; };
 
 // The boxes of a part of Settings that somebody can fill in. One is known by the setting it is for, or by its id; one that picks a file
 // can't be filled in by a page.
@@ -122,7 +135,7 @@ export async function viewSettings(params: Params, rest?: string) {
   view().innerHTML = wizard ? `<div class="wizard">
     <h2>Set up OneNAS</h2><p class="muted">A few quick steps. You can change any of this later in Settings.</p>
     <div class="steps">${steps.map(([k, l], j) => `<a href="#/${base}/${k}" class="${k === S.step ? "on" : ""} ${j < i ? "done" : ""}"><span class="num">${j < i ? "✓" : j + 1}</span>${l}</a>`).join("")}</div>
-    <div class="card wz" id="wz">${WZ[S.step]()}</div>${buttons}</div>`
+    <div class="card wz" id="wz">${(SETUP_PARTS[S.step] ?? [S.step]).map(p => WZ[p]()).join("")}</div>${buttons}</div>`
     : `<div class="setwrap">
     <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
       ${steps.map(([k, l]) => `<a href="#/settings/${k}" class="${k === S.step ? "on" : ""}" ${k === S.step ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
@@ -144,13 +157,16 @@ let shown = "";          // the address the page of Settings that's on the scree
 // Settings: one page per group, its sections one under another, saved together
 export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (rest === "addons") { location.hash = "#/addons"; return; }      // moved to its own page
-  const [gk, label, parts] = groupOf(rest || "general"), jump = rest && rest !== gk ? rest : null;
+  const [gk, label, all] = groupOf(rest || SET_GROUPS[0][0]), part = rest && all.includes(rest) ? rest : null;
+  // Someone else's options are only their menu and pages: the rest of this page is this browser's and yours
+  const parts = params.account && gk === "personalize" ? ["menu", "pages"] : all;
   S.step = gk; S.wizard = false;
   // Another address of the page that's open: one of the links under its title, a setting that was looked for, or Back from there. While something is typed
   // on it and not saved yet, that part is only brought into view: drawn again, the page lost it, and Save at its end says it saves everything on it.
-  const part = jump ?? parts[0], moved = location.hash !== shown; shown = location.hash;
-  if (moved && parts.includes(part) && !["menu", "pages"].includes(gk) && $maybe(`.wsec#ws-${part}`) && $$<Box>("#wz input, #wz select, #wz textarea").some(typedIn)) {
-    closeFound(); if (params.f) showField(part, params.f); else if (jump) $(`#ws-${part}`).scrollIntoView({ block: "start" });
+  // (Under Personalize every choice is saved as it's made.)
+  const at = part ?? parts[0], moved = location.hash !== shown; shown = location.hash;
+  if (moved && gk !== "personalize" && $maybe(`.wsec#ws-${at}`) && $$<Box>("#wz input, #wz select, #wz textarea").some(typedIn)) {
+    closeFound(); if (part && params.f) showField(part, params.f); else if (part) $(`#ws-${part}`).scrollIntoView({ block: "start" });
     return;
   }
   const here = onPage("settings");
@@ -179,22 +195,22 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
   if (!here()) return;
-  const multi = parts.length > 1, saves = !["appearance", "backups", "security", "people", "menu", "pages"].includes(gk);
+  const multi = parts.length > 1, saves = !["personalize", "backups", "security", "people"].includes(gk);
   const own = $$<Box>(OWN).filter(typedIn);        // the same page again, after Save: what that didn't send stays typed
   view().innerHTML = `<div class="setwrap">
     <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
-      ${SET_GROUPS.map(([k, l]) => `<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
+      ${SET_GROUPS.map(([k, l, , h], i) => `${h !== SET_GROUPS[i - 1]?.[3] ? `<div class="setnav-g">${h}</div>` : ""}<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
       <div class="setnav-v">OneNAS v${esc(S.st?.version ?? "")}</div></nav>
     <div class="setmain">${searchBoxHTML()}<h2>${label}</h2><p class="muted setsub">${GROUP_SUB[gk]}</p>
-      ${multi ? `<div class="setjump">${parts.map(p => `<a href="#/settings/${p}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
+      ${multi ? `<div class="setjump">${parts.map(p => `<a href="#/settings/${p}${params.account ? `?account=${encodeURIComponent(params.account)}` : ""}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
       <div class="wz" id="wz">${parts.map(p => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
       ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
   for (const was of own) { const now = $maybe<Box>(`#${was.id}`); if (now) now.value = was.value; }
   const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
   if (parts.includes("menu")) wireDrag();
   tuck(); wireSearch();
-  if (jump && params.f) showField(jump, params.f);
-  else if (jump) { const sec = $(`#ws-${jump}`); if (sec) setTimeout(() => sec.scrollIntoView({ block: "start" }), 30); }
+  if (part && params.f) showField(part, params.f);
+  else if (part && part !== parts[0]) { const sec = $maybe(`#ws-${part}`); if (sec) setTimeout(() => sec.scrollIntoView({ block: "start" }), 30); }
   if (parts.includes("ai")) smartDraw();
   if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
     if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); watchSystem(); }
@@ -236,26 +252,29 @@ export const WZ: Record<string, () => string> = {
   ai: () => `<p class="muted small">These run on the NAS itself, on any processor, while nobody's using OneNAS. Nothing leaves your network.</p>
     <div class="list" id="smart"><div class="muted small">Looking…</div></div>
     <div class="field" style="margin-top:14px"><label>Find faces in photos and group them by person (People, in the menu)</label><select data-k="faces" data-bool="1"><option value="true" ${V("faces") !== false ? "selected" : ""}>On</option><option value="false" ${V("faces") === false ? "selected" : ""}>Off</option></select></div>
-    ${hasAddon("ai") ? `<div class="field"><label>Check photos and videos for nudity (so accounts can blur or hide them, in Photos' options)</label><select data-k="sensitive_check" data-bool="1"><option value="true" ${V("sensitive_check") !== false ? "selected" : ""}>On: the AI looks at each one once</option><option value="false" ${V("sensitive_check") === false ? "selected" : ""}>Off</option></select></div>` : ""}
-    <div class="field"><label>Photo folders (not read as documents)</label><input data-k="photo_folders" value="${esc((V("photo_folders") || []).join(", "))}"></div>
-    <div class="note small">${hasAddon("ai") ? `The AI add-on writes summaries, reads hard scans and answers questions in Ask. <a href="#/ai">Its settings</a>` : `OneNAS reads common bills, receipts and statements by rules. For summaries, messy scans, better filing and <b>Ask</b> (questions answered from your files), add the <a href="#/addons">AI add-on</a>: it runs on this NAS or on another computer.`}</div>`,
-  immich: () => svcStep("immich", "immich_url", "immich_public_url", "immich_api_key", "API key", "In Immich: profile icon → Account Settings → API Keys → New API Key.", 2283)
-    + `<h3>Photos and videos</h3><div class="field"><label>Show them as</label><select data-k="media_tabs">
-        <option value="separate" ${V("media_tabs") !== "together" ? "selected" : ""}>Separate Photos and Videos tabs</option>
-        <option value="together" ${V("media_tabs") === "together" ? "selected" : ""}>One Photos tab with both (filter with All / Photos / Videos)</option></select></div>`,
+    ${hasAddon("ai") ? `<div class="field"><label>Check photos and videos for nudity (so accounts can blur or hide them, in Photos' options)</label><select data-k="sensitive_check" data-bool="1"><option value="true" ${V("sensitive_check") !== false ? "selected" : ""}>On: the AI looks at each one once</option><option value="false" ${V("sensitive_check") === false ? "selected" : ""}>Off</option></select></div>` : ""}`,
+  aipage: () => hasAddon("ai") ? `<p class="small">The AI add-on writes summaries, reads hard scans and answers questions in Ask.</p><a class="btn sm" href="#/ai">Open the AI add-on's page</a>`
+    : `<p class="small">OneNAS reads common bills, receipts and statements by rules. For summaries, messy scans, better filing and <b>Ask</b> (questions answered from your files), add the AI add-on: it runs on this NAS or on another computer.</p><a class="btn sm" href="#/addons">Add it</a>`,
+  remotepage: () => hasAddon("remote") ? `<p class="small">Tailscale, Cloudflare Tunnel or Pangolin, set up in a container of its own.</p><a class="btn sm" href="#/remote">Open Remote access</a>`
+    : `<p class="small">The Remote access add-on sets up Tailscale, Cloudflare Tunnel or Pangolin for you.</p><a class="btn sm" href="#/addons">Add it</a>`,
+  immich: () => svcStep("immich", "immich_url", "immich_public_url", "immich_api_key", "API key", "In Immich: profile icon → Account Settings → API Keys → New API Key.", 2283),
   organize: () => `<div class="field"><label>Categories (one per line)</label><textarea data-k="categories" data-list="lines" rows="8">${esc((V("categories") || []).join("\n"))}</textarea></div>
     <div class="field"><label>Only suggest moves when it's at least <b id="confv">${Math.round(V("suggest_min_confidence") * 100)}%</b> sure</label>
       <input type="range" min="0.5" max="0.98" step="0.01" data-k="suggest_min_confidence" data-num="1" value="${V("suggest_min_confidence")}" oninput="document.getElementById('confv').textContent=Math.round(this.value*100)+'%'"></div>
-    <div class="field"><label>Skip files and folders with these names, wherever they are (comma separated, * wildcards ok)</label><textarea data-k="exclude_patterns" id="excl" rows="3">${esc((V("exclude_patterns") || []).join(", "))}</textarea>
-      <div class="small muted" style="margin-top:4px">To leave out one particular folder, or a whole drive, use <a href="#/settings/drives">Drives & folders</a>.</div></div>
+    <div class="field"><label>Tidy names</label><select data-k="tidy_names" data-bool="1"><option value="true" ${V("tidy_names") !== false ? "selected" : ""}>Suggest names like “2026-03 Duke Energy bill.pdf” for scan0001.pdf and the like</option><option value="false" ${V("tidy_names") === false ? "selected" : ""}>Leave names alone</option></select></div>
+    <p class="small muted" style="margin-top:-4px">New names go to Review like moves: nothing is renamed until you approve it.</p>`,
+  scanning: () => `<div class="field"><label>Skip files and folders with these names, wherever they are (comma separated, * wildcards ok)</label><textarea data-k="exclude_patterns" id="excl" rows="3">${esc((V("exclude_patterns") || []).join(", "))}</textarea>
+      <div class="small muted" style="margin-top:4px">To leave out one particular folder, or a whole drive, use <a href="#/settings/drives">Volumes and folders</a>.</div></div>
     <p class="small muted" data-adv style="margin:-4px 0 14px">Always left alone, as one piece: app libraries such as Lightroom catalogs and their previews, Apple Photos and Final Cut libraries, Capture One catalogs, <code>.git</code> and <code>node_modules</code> folders, and Time Machine backups. Moving a file inside one would break the app.</p>
     <div class="grid2"><div class="field"><label>Look for new files every (minutes)</label><input type="number" min="5" data-k="scan_interval_min" data-num="1" value="${V("scan_interval_min")}"></div>
       <div class="field"><label>Files to read at once</label><input type="number" min="1" max="16" data-k="extract_workers" data-num="1" value="${V("extract_workers")}"></div></div>
-    <div class="field" data-adv><label>The document reader (Tika) while there's nothing to read</label><select data-k="reader_rests" data-bool="1"><option value="true" ${V("reader_rests") !== false ? "selected" : ""}>Stops, and starts again when a file needs it (saves memory; the first file waits half a minute)</option><option value="false" ${V("reader_rests") === false ? "selected" : ""}>Always running</option></select></div>
-    <div class="field"><label>Empty the Trash of things older than (days; 0 keeps everything)</label><input type="number" min="0" max="3650" data-k="trash_days" data-num="1" value="${V("trash_days") ?? 30}" style="max-width:140px"></div>
-    <div class="grid2"><div class="field"><label>Tidy names</label><select data-k="tidy_names" data-bool="1"><option value="true" ${V("tidy_names") !== false ? "selected" : ""}>Suggest names like “2026-03 Duke Energy bill.pdf” for scan0001.pdf and the like</option><option value="false" ${V("tidy_names") === false ? "selected" : ""}>Leave names alone</option></select></div>
-      <div class="field"><label>Words in photos</label><select data-k="photo_text" data-bool="1"><option value="true" ${V("photo_text") !== false ? "selected" : ""}>Read them, so search finds receipts and signs you photographed</option><option value="false" ${V("photo_text") === false ? "selected" : ""}>Don't</option></select></div></div>
-    <p class="small muted" style="margin-top:-4px">New names go to Review like moves: nothing is renamed until you approve it.</p>`,
+    <div class="field" data-adv><label>The document reader (Tika) while there's nothing to read</label><select data-k="reader_rests" data-bool="1"><option value="true" ${V("reader_rests") !== false ? "selected" : ""}>Stops, and starts again when a file needs it (saves memory; the first file waits half a minute)</option><option value="false" ${V("reader_rests") === false ? "selected" : ""}>Always running</option></select></div>`,
+  trashdays: () => `<div class="field"><label>Empty the Trash of things older than (days; 0 keeps everything)</label><input type="number" min="0" max="3650" data-k="trash_days" data-num="1" value="${V("trash_days") ?? 30}" style="max-width:140px"></div>`,
+  photoset: () => `<div class="field"><label>Photo folders (not read as documents)</label><input data-k="photo_folders" value="${esc((V("photo_folders") || []).join(", "))}"></div>
+    <div class="grid2"><div class="field"><label>Words in photos</label><select data-k="photo_text" data-bool="1"><option value="true" ${V("photo_text") !== false ? "selected" : ""}>Read them, so search finds receipts and signs you photographed</option><option value="false" ${V("photo_text") === false ? "selected" : ""}>Don't</option></select></div>
+      <div class="field"><label>Show them as</label><select data-k="media_tabs">
+        <option value="separate" ${V("media_tabs") !== "together" ? "selected" : ""}>Separate Photos and Videos tabs</option>
+        <option value="together" ${V("media_tabs") === "together" ? "selected" : ""}>One Photos tab with both (filter with All / Photos / Videos)</option></select></div></div>`,
   inbox: () => inboxHTML(),
   alerts: () => alertsHTML(),
   connect: () => connectHTML(),
@@ -271,7 +290,7 @@ export const WZ: Record<string, () => string> = {
   },
   library: () => {
     const f = (k: "movie_folders" | "tv_folders" | "book_folders" | "audiobook_folders", label: string, usual: string) => `<div class="field"><label>${label}</label><input data-k="${k}" data-list="1" value="${esc((V(k) || []).join(", "))}" list="folderlist" placeholder="Any folder named ${usual}"></div>`;
-    return `<div class="field" style="max-width:420px"><label>Library page</label>${yesNo("library_menu", "Show the Library in the menu", "Hide it")}</div>
+    return `<div class="field" style="max-width:420px"><label>Movies & books page</label>${yesNo("library_menu", "Show Movies & books in the menu", "Hide it")}</div>
       <div class="grid2">${f("movie_folders", "Movies", "Movies or Films")}${f("tv_folders", "TV shows", "TV Shows, TV or Series")}${f("book_folders", "Books and comics (PDFs count only in here)", "Books or Comics")}${f("audiobook_folders", "Audiobooks", "Audiobooks")}</div>
       <p class="small muted" style="margin-top:-6px">Leave these empty to find folders by their usual names. Separate several with commas. Nothing is moved.</p>
       <div class="field" style="max-width:420px"><label>TMDB key, for posters and descriptions (optional)</label><input type="password" data-k="tmdb_key" autocomplete="off" placeholder="${isSet("tmdb_key") ? "Saved. Leave blank to keep it" : "API key from themoviedb.org"}"></div>

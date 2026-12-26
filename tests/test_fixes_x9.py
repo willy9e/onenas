@@ -635,7 +635,7 @@ def test_a_scan_has_the_look_the_options_say_now(cl):
 
 # ---------------------------------------------------------------- "in Settings", said to whom
 def test_only_the_owner_is_sent_to_settings(cl):
-    """The Trash and Duplicates told an editor to "change it in Settings → Rules", which only the owner can open. So did
+    """The Trash and Duplicates told an editor to "change it in Settings", which only the owner can open. So did
     Photos and People, the first-time tip on Coming up, a saved search's alerts, and the boxes that make a link."""
     who = _people(cl)
     for name in ("Vera", "Ed", "Lim"):

@@ -701,6 +701,10 @@ def _moves_before_the_lock(cl):
     assert cl.post("/api/fs/rename", json={"item_id": ids["Docs/Vault/old.txt"], "name": "new.txt"}).status_code == 200
     assert cl.post("/api/fs/trash", json={"item_ids": [ids["Docs/Vault/back.txt"], ids["Docs/Vault/gone.txt"]]}).json()["trashed"] == 2
     assert cl.post("/api/trash/restore", json={"paths": ["_to_delete/Docs/Vault/back.txt"]}).status_code == 200
+    # one that went there by way of a link is recorded where that leads to by now. An older OneNAS wrote down the way
+    from onenas import db
+    with db.connect() as c:
+        assert c.execute("UPDATE moves SET to_path = 'In/Short/bill.txt' WHERE to_path = 'Docs/Vault/bill.txt'").rowcount == 1
     return [("In/tax.txt", "Docs/Vault/tax.txt"), ("In/bill.txt", "In/Short/bill.txt"), ("Docs/Vault/letter.txt", "Bills/letter.txt"),
             ("Docs/Vault/old.txt", "Docs/Vault/new.txt"), ("_to_delete/Docs/Vault/back.txt", "Docs/Vault/back.txt")]
 

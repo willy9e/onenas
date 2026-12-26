@@ -37,7 +37,7 @@ notification service.
   sensors, Google Drive / Dropbox / OneDrive copied onto the NAS, and speech-to-text.
 - **Updates from the web page**, eight themes with light and dark modes, and it works on a phone.
 
-**Add-ons** add pages for particular jobs, only if you want them (**Add-ons** in the menu, or
+**Add-ons** add pages for particular jobs, only if you want them (**Manage add-ons** in the menu, or
 during setup): Rentals, Taxes, Household, Vehicles, Subscriptions, Small business, Family & pets,
 Recipes, Emergency binder, Travel, Resumes, Shipping, Remote access and AI. See [Add-ons](#add-ons).
 
@@ -135,7 +135,7 @@ docker compose up -d --build
 
 ## Recognizing and reading, with and without AI
 
-**Built in, on any NAS** (Settings → General → Smart features; each is a one-time download):
+**Built in, on any NAS** (Settings → AI → Smart features; each is a one-time download):
 
 - **Details by rules**: the kind of paper, who it's from, its date, amount and due date, for common
   bills, receipts, statements, policies and forms. Rules leave a detail empty when they aren't sure.
@@ -194,10 +194,10 @@ read-only access to your files), `intake` (inbox, email, searchable PDFs, cloud 
   a scan searchable (the original goes to `_originals`). A file going to another drive is copied, read
   back and compared before the original is removed. Moves of files can be undone from History.
 - **What gets deleted:** what you delete goes to the Trash (`_to_delete`) first. The Trash deletes for
-  good what has been in it for 30 days (Settings → Rules; 0 keeps everything), and it waits while the
+  good what has been in it for 30 days (Settings → Drives & folders; 0 keeps everything), and it waits while the
   alarm about many files changing at once is on. The owner can also empty it by hand. Nothing in the
   Trash can be brought back once it's emptied, so keep a backup.
-- **Photos** in your photo folders (Settings → General) are left to Immich and never sent to the AI.
+- **Photos** in your photo folders (Settings → Photos & media) are left to Immich and never sent to the AI.
 
 ## Updates
 
@@ -329,7 +329,7 @@ because of a rule. The owner sees everything, as for every folder. Renaming an a
 ## Add-ons
 
 OneNAS's core is what everyone needs. Add-ons add pages for particular jobs; add them from
-**Add-ons** in the menu (or during setup) and remove them the same way.
+**Manage add-ons** in the menu (or during setup) and remove them the same way.
 
 | Add-on | What it adds |
 | --- | --- |
@@ -364,7 +364,7 @@ reaches the core's modules as `@core/...`), and `about.json`. After changing one
 
 Movies, TV shows, books and audiobooks get their own page. Files count when they're in a folder named
 `Movies` (or Films), `TV Shows` (TV, Shows, Series), `Books` (Comics) or `Audiobooks`; choose other
-folders in Settings → Rules → Library. `.epub`, `.cbz` and `.m4b` files count anywhere, PDFs only in
+folders in Settings → Photos & media → Movies & books. `.epub`, `.cbz` and `.m4b` files count anywhere, PDFs only in
 the book folders. Nothing is moved.
 
 - **Names** like `Movie (2010).mkv`, `Show/Season 1/Show S01E02.mkv` and `Author - Title/01.mp3` are
@@ -436,18 +436,18 @@ Settings in `.env` (folders, ports, extra drives) belong to each NAS and don't c
 Each account has its own interface options; the owner can set another account's too (Settings →
 People & sharing → Menu & options) and lock menu items off, or the sensitive-photo setting, for it.
 
-- **Settings → Menu**: show, hide and reorder the menu (drag, or the arrows); put it under headings
-  (Main, Library, Organize, System, Add-ons) that fold away; let related pages share one menu item,
-  as tabs (Photos + Videos + Map, Duplicates + Similar photos + Free up space, History + Trash,
-  Status + Apps + Analytics, Review + Rules); choose the phone's four tabs, the start page, which
+- **Settings → Personalize → Menu**: show, hide and reorder the menu (drag, or the arrows); put it under headings
+  (Files, Media, Add-ons) that fold away; let related pages share one menu item,
+  as tabs (Photos + Videos + Map, Duplicates + Similar photos + Free up space + Trash + Recycle bin,
+  History + What changed, Status + Tasks + Apps + Analytics, Review + Rules + Automations); choose the phone's four tabs, the start page, which
   counts show, where saved searches go, the storage card, and an icons-only sidebar.
-- **Settings → Pages**, and each page's **Options** button: Home's cards, Search's sort, layout,
+- **Settings → Personalize → Pages**, and each page's **Options** button: Home's cards, Search's sort, layout,
   results per page, suggestions while typing and kinds to leave out, Ask's scope and answer length,
   Browse's start folder and what a click does, Scan's folder, name and look, Photos' grouping,
   source, screenshots and sensitive photos, the map's style, Music's tab, Coming up's range, view
   and reminder times, Review's grouping and batch size, which copy Duplicates keeps, History's
   range, Status' and Analytics' cards, and Apps' pins.
-- **Settings → Appearance → Everywhere**: spacing, text size, date and time style, the week's first
+- **Settings → Personalize → Everywhere**: spacing, text size, date and time style, the week's first
   day, currency, when to ask “are you sure?”, animations, message length and keyboard shortcuts.
 
 **Search suggestions**: as you type in the search bar, the best few files show (fewer when only a
@@ -457,7 +457,7 @@ few match well), with matching folders, categories and senders; Enter searches e
 Immich's previews) for nudity or sexual content. Each account shows them, blurs them until tapped,
 or hides them everywhere; hidden ones are also refused by the API (thumbnails and files), so a lock
 on a child's account holds. Mark any photo yourself from its details; that always wins. It's a
-filter, not a guarantee. `SENSITIVE_CHECK=false` (Settings → General → Smart features) turns it off. It needs the AI add-on.
+filter, not a guarantee. `SENSITIVE_CHECK=false` (Settings → AI → Smart features) turns it off. It needs the AI add-on.
 
 **Pictures and thumbnails**: AVIF, JPEG XL, JFIF, JPEG 2000, APNG, QOI, TGA and ICO are pictures
 like any other. Word, Excel, PowerPoint and OpenDocument files show their first page (their own

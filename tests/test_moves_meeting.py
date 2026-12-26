@@ -948,7 +948,7 @@ def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch, s
     """The files are where they were. What was copied by then is on that drive, hidden, and in the way of nobody but whoever wonders
     what the drive is full of: it goes when the drive is back. Not what a move that's still going on is copying there. (When the disk said
     that the folder it was copying to isn't there, OneNAS made it once more, underneath, and copied all of it there.)"""
-    from onenas import organize
+    from onenas import db, files, organize
     ids = _box("C/Box")
     known = {i: _about(i) for i in ids}
     os.makedirs(_full(f"{DISK}/To"))

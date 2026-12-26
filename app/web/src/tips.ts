@@ -1,5 +1,5 @@
 // One line the first time a page is opened, about what's easy to miss there. Shown for that visit,
-// then never again (tips.seen, per account). Settings → Appearance turns them off or starts them over.
+// then never again (tips.seen, per account). Settings → Personalize turns them off or starts them over.
 import type { Actions } from "./types";
 import type { PrefValues } from "./prefs-types";
 import { canManage } from "./browse";

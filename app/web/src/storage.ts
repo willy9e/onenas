@@ -1,6 +1,7 @@
 // Drives & folders (Settings and the setup wizard): every volume on the NAS and whether OneNAS
 // indexes it, folders to leave out, the drives and the RAID arrays and pools they're in. The pools
 // also have a card on Status.
+import { drawPart } from "./settings";
 import type { Actions, DriveChoice, Storage, StoragePool } from "./types";
 import { $, $$, $maybe, api, copyText, esc, fmtBytes, fmtDateTime, guard, icon, toast } from "./dom";
 import { S } from "./state";
@@ -89,7 +90,7 @@ export function drivesHTML() {
     <div class="field"><label>Folders OneNAS doesn't index (one per line, from the top of the main folder or a drive, like <code>Backups/Old laptop</code>)</label>
       <textarea data-k="exclude_folders" data-list="lines" id="exclf" rows="4" placeholder="Downloads&#10;Backups/Old laptop">${esc(out.join("\n"))}</textarea>
       ${(S.st?.top_folders || []).length ? `<div class="small muted" style="margin:6px 0 4px">Tap a folder to leave it out:</div><div class="chips">${(S.st?.top_folders ?? []).filter(f => !out.includes(f)).map(f => `<button class="chip" data-act="drvExclude" data-v="${esc(f)}">+ ${esc(f)}</button>`).join("")}</div>` : ""}</div>
-    <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use Settings → Rules → Organizing.</p>${appFilesHTML()}`;
+    <p class="small muted" style="margin-top:-4px">Files already indexed in a folder you leave out drop out of search and Browse at the next scan. Nothing on the disk changes. To skip names wherever they are (like <code>node_modules</code>), use Scanning, further down.</p>${appFilesHTML()}`;
   if (!st || !st.available) return `<p class="small muted">${st && !st.available ? "The list of drives comes from OneNAS's drive health service, which hasn't reported yet (or is turned off with DRIVE_HEALTH=off). If you just installed or updated, give it a minute. If it's still empty, run install.sh on the NAS once to add the service." : "Couldn't load the drives."} ${st ? '<button class="sm" data-act="drvRefresh">Check again</button>' : ""}</p>
     ${st?.main ? `<p class="small">The main folder is <code>${esc(st.main)}</code>.</p>` : ""}${exclField}`;
   const sys = st.volumes.filter(v => v.system), showSys = !!S._drvSys;
@@ -149,11 +150,11 @@ const typed = () => { const t = $maybe<HTMLTextAreaElement>("#exclf"); return !!
 
 /** The page drawn again where it is, if it's still the one that's open. What was changed on it and isn't on the NAS yet stays as it was put. */
 function redraw() {
-  const was = $maybe<HTMLTextAreaElement>("#exclf"), box = was?.closest("#ws-drives, #wz");
-  if (!was || !box) return;
+  const was = $maybe<HTMLTextAreaElement>("#exclf");
+  if (!was) return;
   const keep = was.value !== was.defaultValue, mine = touched(), here = document.activeElement;
   const twin = (i: HTMLInputElement) => i.dataset.drv ? tickBox(i.dataset.drv) : nameBox(i.dataset.drvname);      // the same box, if its row is still there
-  box.innerHTML = drivesHTML();
+  drawPart("drives", drivesHTML);
   if (keep) $("#exclf").replaceWith(was);
   for (const i of mine) {
     const now = twin(i);

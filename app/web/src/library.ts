@@ -44,7 +44,7 @@ export async function viewLibrary(params: Params, rest?: string) {
   const tab = TABS.find(x => x[0] === t)?.[0];
   if (tab && Number(id)) return viewOne(tab, Number(id));
   const here = onPage("library");
-  const head = (right = "") => `<div class="toolbar"><h2 style="margin:0">Library</h2><span class="right row">${right}</span></div>`;
+  const head = (right = "") => `<div class="toolbar"><h2 style="margin:0">Movies &amp; books</h2><span class="right row">${right}</span></div>`;
   if (!tab) {
     const d = await api<Library>("/api/library");
     if (!here()) return;

@@ -82,7 +82,7 @@ export interface State {
   offNights?: string[];
   hl?: DriveHealth | null;
   stor?: Storage | null;
-  /** Settings → Menu or Pages when the owner is editing another account's */
+  /** Settings → Personalize when the owner is editing another account's */
   prefTarget?: { id: number; name: string; prefs: PrefValues; locked: Record<string, unknown> } | null;
   apps?: Apps | null;
   imp?: ImportState | null;
