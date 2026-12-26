@@ -667,10 +667,9 @@ def reachable_sql(conn, at: str = "") -> str:
 
 
 def moved_on(conn, row) -> bool:
-    """A job couldn't open the file `row` that it had taken up a moment ago. Has that been moved since, or is it out of reach by now? Then
-    nothing is written down about it: it has its turn again, where it is by then."""
-    return not os.path.lexists(os.path.join(config.DATA_ROOT, row["path"])) and not conn.execute(
-        f"SELECT 1 FROM items WHERE id = %s AND path = %s{reachable_sql(conn)}", (row["id"], row["path"])).fetchone()
+    """A job took up the file `row` a while ago and has looked at what's at its place. Has it been moved since, or is it out of reach by now?
+    Then there was nothing, or the next scan.jpg, and that isn't written down about this one: it has its turn again, where it is by then."""
+    return not conn.execute(f"SELECT 1 FROM items WHERE id = %s AND path = %s{reachable_sql(conn)}", (row["id"], row["path"])).fetchone()
 
 
 def still_shut(conn, met=()) -> set[str]:

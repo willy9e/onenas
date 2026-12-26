@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import shutil
+import sys
 import threading
 import time
 
@@ -592,33 +593,43 @@ def test_what_has_just_gone_elsewhere_isnt_taken_for_deleted(nas, other, monkeyp
     assert _at(now) == i and _knows(i)[1] == known
 
 
-@pytest.mark.parametrize("when", ["moved", "on its way"])
+@pytest.mark.parametrize("when", ["moved", "on its way", "the next one is there"])
 def test_its_moved_as_a_job_gets_to_it(nas, monkeypatch, when):
-    """The jobs that look into photos and recordings take up some at a time. One that was filed before it had its turn isn't there any more:
-    for good it was a photo with nobody in it, without words, with nothing to hide, and a recording that can't be read."""
-    from onenas import db, organize, tasks
+    """The jobs that look into files take up some at a time. One that was filed before it had its turn isn't there any more: for good it was
+    a photo with nobody in it, without words, with nothing to hide, and a scan or a recording that can't be read. Or the next one of its
+    name was there by then, and what's in that was said of this one."""
+    from onenas import db, extract, organize, reading, tasks
     go = _all_jobs(monkeypatch)
-    ids = {n: _file(f"In/{n}", holds) for n, holds in (("p.jpg", EXPLICIT), ("memo.m4a", b"call the plumber"))}
-    real, times = tasks.note, []
+    holds = {"p.jpg": EXPLICIT, "memo.m4a": b"call the plumber", "letter.pdf": b"The party is on Saturday"}
+    ids = {n: _file(f"In/{n}", b, status="new") for n, b in holds.items()}
+    times, note, work, one = [], tasks.note, extract._work, threading.Lock()
 
-    def note(path, *a, **k):
+    def moved(path, job):
         name = os.path.basename(path)
-        if name in ids and path == _rows("SELECT path FROM items WHERE id = %s", ids[name])[0]["path"] and len(times) < 20 and not _rows("SELECT 1 FROM moving WHERE item_id = %s", ids[name]):
-            times.append(name)
-            with db.connect() as c, monkeypatch.context() as m:
-                if when != "moved":
+        if name in ids and path == _rows("SELECT path FROM items WHERE id = %s", ids[name])[0]["path"] and times.count((name, job)) < 2 and not _rows(
+                "SELECT 1 FROM moving WHERE item_id = %s", ids[name]):
+            times.append((name, job))
+            with one, db.connect() as c, monkeypatch.context() as m:
+                if when == "on its way":
                     m.setattr(organize, "_record_surely", lambda *a: False)
                 organize.move(c, path, f"To/{len(times)}/{name}", item_id=ids[name])
-        return real(path, *a, **k)
-    monkeypatch.setattr(tasks, "note", note)
-    for _ in range(60):
-        did = go()
+            if when == "the next one is there":
+                _write(path, b"something else")
+    monkeypatch.setattr(tasks, "note", lambda path, *a, **k: (moved(path, sys._getframe(1).f_globals["__name__"].split(".")[-1]), note(path, *a, **k))[1])
+    monkeypatch.setattr(extract, "_work", lambda row: (moved(row["path"], "work"), work(row))[1])
+    monkeypatch.setattr(reading, "_needs_vision", lambda item: item["ext"] == ".pdf")
+    for _ in range(90):
+        with db.connect() as c:
+            did = reading.process_batch(c, [])
+        did = go() or did
         with db.connect() as c:
             if not organize.recover(c) and not did:
                 break
-    found = _found()
-    assert set(times) == set(ids) and not did and found["memo.m4a"]["said"] == "done"
-    assert found["p.jpg"] == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1, "faces_checked": True}
+    assert not did and {j for n, j in times} >= {"work", "extract", "reading", "sensitive", "faces", "photo_text", "similar", "pictures", "media_text"}
+    text = {r["name"]: (r["text_content"].strip(), r["status"], r["path"][:3]) for r in _rows("SELECT name, text_content, status, path FROM items WHERE id = ANY(%s)", list(ids.values()))}
+    assert text == {"p.jpg": ("a sign that says beach", "done", "To/"), "memo.m4a": ("Transcript:\ncall the plumber", "done", "To/"),
+                    "letter.pdf": ("The party is on Saturday", "done", "To/")}
+    assert _found()["p.jpg"] == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1, "faces_checked": True}
 
 
 # ---------------------------------------------------------------- another way to the same place

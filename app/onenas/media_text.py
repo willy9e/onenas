@@ -102,6 +102,8 @@ def transcribe_next(conn):
             conn.execute("UPDATE items SET transcript_state='skipped' WHERE id=%s", (it["id"],))   # family videos (Immich)
             continue
         tasks.note(it["path"])
+        if scanner.moved_on(conn, it):
+            continue
         try:
             text = transcribe_file(os.path.join(config.DATA_ROOT, it["path"]))
         except (TranscribeError, OSError, subprocess.TimeoutExpired) as e:

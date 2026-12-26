@@ -212,7 +212,8 @@ def process_batch(conn, folders, limit: int = 5) -> int:
     if hasattr(a, "before_reading"):
         a.before_reading(conn)
     rows = conn.execute(
-        f"SELECT {cols} FROM items WHERE (status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}) "
+        f"SELECT {cols} FROM items WHERE ((status = 'extracted' AND {worth}) OR (status = 'done' AND read_by = 'rules' AND kind = ANY(%s) AND {worth}))"
+        f"{scanner.reachable_sql(conn)} "
         "ORDER BY (status = 'extracted') DESC, vision_requested DESC, mtime DESC NULLS LAST LIMIT %s",
         [*args, list(tidy.KINDS), *args, limit]).fetchall()
     return n + _batch(conn, rows, folders, a)
@@ -258,6 +259,8 @@ def waiting_sql() -> tuple[str, list[Any]]:
 
 def _failed(conn, item, e) -> None:
     log.warning("couldn't read %s: %s", item["path"], e)
+    if _needs_vision(item) and scanner.moved_on(conn, item):
+        return
     conn.execute("UPDATE items SET status='error', error=%s, vision_requested=false, updated_at=now() WHERE id=%s",
                  (f"ai: {e}"[:1000], item["id"]))
 
@@ -354,6 +357,8 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
     locked = False
     if a and _needs_vision(item):
         looked = asked if asked is not None else _look(item, a)
+        if scanner.moved_on(conn, item):
+            return
         text, locked = looked["vision"], looked["locked"]
         if text and len(text) > len(item.get("text_content") or ""):
             item["text_content"] = text

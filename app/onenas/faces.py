@@ -150,7 +150,7 @@ def next_batch(conn, n: int = BATCH) -> int:
     for r in rows:
         tasks.note(r["path"])
         img = _open(os.path.join(config.DATA_ROOT, r["path"]))
-        if img is None and scanner.moved_on(conn, r):
+        if scanner.moved_on(conn, r):
             continue
         found, looked = [], False
         if img is not None:
