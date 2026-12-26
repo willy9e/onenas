@@ -125,6 +125,7 @@ def suggestion_groups(by: str = "to", min_conf: float = Query(0, ge=0, le=1), ma
         where, params = _group_filter(c, "", None, min_conf, {"max_conf": max_conf, "kind": kind, "src": src, "q": q})
         groups = c.execute(
             f"""SELECT {GROUP_BY[by]} AS key, count(*) AS n, round(avg(s.confidence)::numeric, 2)::float AS avg_conf,
+                       count(*) FILTER (WHERE {GROUP_BY["to"]} = {GROUP_BY["from"]}) AS renames,
                        (array_agg(regexp_replace(s.from_path, '^.*/', '') ORDER BY s.confidence DESC))[1:3] AS examples
                 FROM suggestions s JOIN items i ON i.id = s.item_id
                 WHERE {where}

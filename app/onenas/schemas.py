@@ -299,6 +299,7 @@ class SuggestionGroup(TypedDict):
     key: str | None
     n: int
     avg_conf: float
+    renames: int        # of them, how many stay in their folder and only get another name
     examples: list[str]
 
 

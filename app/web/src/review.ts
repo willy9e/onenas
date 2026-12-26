@@ -222,12 +222,12 @@ export async function viewReview() {
       <input type="search" data-act="rvSrc" placeholder="In folder…" value="${esc(S.rv.src)}" maxlength="200" aria-label="Only files in a folder">
       <input type="search" data-act="rvQ" placeholder="Name contains…" value="${esc(S.rv.q)}" maxlength="200" aria-label="Only names containing"></div>
     <div class="toolbar" id="rvn">${rvWaiting(g)}</div>
-    ${g.groups.length ? `<div class="card rvgroups"><table>${g.groups.map(rvGroupHTML).join("")}</table>
+    ${g.groups.length ? `<div class="card rvgroups"><table>${g.groups.map(x => rvGroupHTML(x) + (x.key === S.rv.key ? rvPeekHTML(x, rows) : "")).join("")}</table>
       ${g.groups.length >= 200 ? '<div class="muted small">Showing the 200 biggest groups.</div>' : ""}</div>` : ""}
-    <div class="toolbar"><b>${S.rv.key !== null ? `${esc(rvKeyLabel(S.rv.key))} <a class="small" href="javascript:void 0" data-act="rvShow" data-k="__all__">show all</a>` : `Most confident first${g.total > rows.length ? ` (top ${rows.length})` : ""}`}</b>
+    <div class="toolbar" id="rvlist"><b>${S.rv.key !== null ? `${esc(rvKeyLabel(S.rv.key))} <a class="small" href="javascript:void 0" data-act="rvShow" data-k="__all__">show all</a>` : `Most confident first${g.total > rows.length ? ` (top ${rows.length})` : ""}`}</b>
       <button class="sm" data-act="rvAll">Select all</button><button class="sm primary" data-act="rvBulk" data-v="approve">Approve selected</button><button class="sm" data-act="rvBulk" data-v="reject">Reject selected</button></div>
     <div class="list">${rows.length ? rows.map(s => `
-      <div class="it" data-sid="${s.id}" data-g="${esc(rvKey(s, asked.by))}">
+      <div class="it" data-sid="${s.id}" data-g="${esc(rvKey(s, asked.by))}" data-stays="${rvFolder(s.from_path) === rvFolder(s.to_path) ? 1 : 0}">
         <input type="checkbox" class="ck rvck" value="${s.id}">
         <div class="tn" data-act="open" data-id="${s.item_id}">${thumbHTML({ id: s.item_id, kind: s.kind, ext: s.ext, sensitive: s.sensitive })}</div>
         <div class="grow"><div class="name"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc(s.from_path.split("/").pop())}</a></div>
@@ -253,21 +253,50 @@ function rvWaiting(g: SuggestionGroups) {
       ${fit ? `<button class="sm right" data-act="rvEverything" data-n="${fit}">Approve ${rvAllOf(fit)}</button>` : ""}`;
 }
 
-const rvGroupHTML = (x: SuggestionGroup) => `<tr class="${x.key === S.rv.key ? "on" : ""}">
-        <td><a href="javascript:void 0" data-act="rvShow" data-k="${esc(x.key ?? "")}"><b>${esc(rvKeyLabel(x.key))}</b></a><div class="muted small">${esc((x.examples || []).join(", "))}</div></td>
+const rvFolder = (p: string) => p.replace(/\/?[^/]*$/, ""), rvName = (p: string) => p.split("/").pop() ?? "";
+const rvFiles = (n: number) => `${n.toLocaleString()} file${n === 1 ? "" : "s"}`;
+
+/** What a group's Approve would do, in a line. Files that only get another name are often in the group of the folder they're in */
+function rvPlan(x: SuggestionGroup) {
+  const moves = x.n - x.renames, into = S.rv.by === "to" ? "into this folder" : "to another folder";
+  return [moves > 0 && `Move ${rvFiles(moves)} ${into}`, x.renames > 0 && `${moves > 0 ? "rename" : "Rename"} ${rvFiles(x.renames)} where ${x.renames === 1 ? "it is" : "they are"}`].filter(Boolean).join(", ");
+}
+
+/** How many files a group shows when it's opened. All of them are in the list under the groups, to change or decide one by one */
+const RV_PEEK = 20;
+/** An opened group: what would happen to its files, right under it. The list under the groups shows them too, but with many
+ *  groups that's far down the page, and a click seemed to do nothing */
+function rvPeekHTML(x: SuggestionGroup, rows: QueueRow[]) {
+  const from = new Map<string, number>();
+  for (const s of rows) from.set(rvFolder(s.from_path), (from.get(rvFolder(s.from_path)) ?? 0) + 1);
+  const places = [...from].sort((a, b) => b[1] - a[1]), all = rows.length >= x.n;
+  return `<tr class="rvpeek"><td colspan="3">
+      ${S.rv.by !== "from" && places.length ? `<div class="small"><b>${all ? "They're now in" : `The ${rows.length.toLocaleString()} surest are now in`}</b> ${places.slice(0, 5).map(([f, n]) => `${esc(f || "(top folder)")} (${n.toLocaleString()})`).join(", ")}${places.length > 5 ? ` and ${(places.length - 5).toLocaleString()} more folder${places.length === 6 ? "" : "s"}` : ""}</div>` : ""}
+      ${rows.slice(0, RV_PEEK).map(s => {
+        const a = rvFolder(s.from_path), b = rvFolder(s.to_path), was = rvName(s.from_path), will = rvName(s.to_path);
+        return `<div class="rvpk" data-peek="${s.id}"><a href="javascript:void 0" data-act="open" data-id="${s.item_id}">${esc(was)}</a>
+          ${a !== b ? `<div class="small"><span class="muted">Move from</span> ${esc(a || "(top folder)")} <span class="muted">to</span> ${esc(b || "(top folder)")}</div>` : ""}
+          ${was !== will ? `<div class="small"><span class="muted">Rename to</span> ${esc(will)}</div>` : ""}
+          ${rvWhy(s)}</div>`;
+      }).join("")}
+      <button class="sm" data-act="rvToList">${x.n > RV_PEEK ? `See ${all ? `all ${x.n.toLocaleString()}` : `the ${rows.length.toLocaleString()} surest`}, or change` : "Change"} where they go</button></td></tr>`;
+}
+
+const rvGroupHTML = (x: SuggestionGroup) => `<tr class="rvg ${x.key === S.rv.key ? "on" : ""}">
+        <td><a href="javascript:void 0" data-act="rvShow" data-k="${esc(x.key ?? "")}" aria-expanded="${x.key === S.rv.key}"><b>${esc(rvKeyLabel(x.key))}</b></a>${x.n ? `<div class="small">${rvPlan(x)}</div>` : ""}<div class="muted small">${esc((x.examples || []).join(", "))}</div></td>
         <td class="small">${x.n.toLocaleString()} file${x.n === 1 ? "" : "s"}${x.n ? `<div class="muted">${Math.round(x.avg_conf * 100)}% sure</div>` : ""}</td>
         <td class="rvact">${x.n ? `<div class="row" style="justify-content:flex-end"><button class="sm primary" data-act="rvGroup" data-v="approve" data-k="${esc(x.key)}" data-n="${x.n}">Approve ${Math.min(x.n, RV_MOST).toLocaleString()}</button><button class="sm" data-act="rvGroup" data-v="reject" data-k="${esc(x.key)}" data-n="${x.n}">Reject</button></div>` : ""}</td></tr>`;
 
 /** A file was decided by itself: the numbers above the list go down with it, and so do those that "Approve all" and its
  *  group's buttons say they take. A group that's done with keeps its line until the page is drawn again, so that nothing
  *  moves under a mouse on its way to the next file's Approve */
-function rvLess(key: string) {
+function rvLess(key: string, renamed: boolean) {
   const g = rvCounts; if (!g) return;
   g.total--; g.matching--;
-  const i = g.groups.findIndex(x => (x.key ?? "") === key), x = g.groups[i], tr = $$(".rvgroups tr")[i], badge = $maybe(".rvtabs .badge"), head = $maybe("#rvn");
+  const i = g.groups.findIndex(x => (x.key ?? "") === key), x = g.groups[i], tr = $$(".rvgroups tr.rvg")[i], badge = $maybe(".rvtabs .badge"), head = $maybe("#rvn");
   if (badge) badge.textContent = g.total.toLocaleString();
   if (head) head.innerHTML = rvWaiting(g);
-  if (x && tr) { x.n--; tr.outerHTML = rvGroupHTML(x); }
+  if (x && tr) { x.n--; if (renamed) x.renames--; tr.outerHTML = rvGroupHTML(x); }
 }
 
 /** A decided file's row goes. After the last one on the page the next ones come, or the word that nothing waits */
@@ -477,6 +506,7 @@ export const actions = {
     viewReview();
   }),
   rvShow: el => { const k = el.dataset.k ?? ""; S.rv.key = k === "__all__" || S.rv.key === k ? null : k; return guard(viewReview); },
+  rvToList: () => $("#rvlist").scrollIntoView({ behavior: "smooth", block: "start" }),
   rvGroup: async el => {
     const v = el.dataset.v, n = Number(el.dataset.n), k = el.dataset.k ?? "";
     const what = `${rvSome(n)} file${n === 1 ? "" : "s"} in "${rvKeyLabel(k)}"${rvFiltered() ? " (matching your filters)" : ""}`;
@@ -507,7 +537,7 @@ export const actions = {
       S.pending = Math.max(0, (S.pending || 0) - 1); renderNav("review");
       toast(v === "approve" ? "Moved" : "Rejected");
       const row = $maybe(`[data-sid="${id}"]`);
-      if (row) rvLess(row.dataset.g ?? "");
+      if (row) { rvLess(row.dataset.g ?? "", row.dataset.stays === "1"); $maybe(`[data-peek="${id}"]`)?.remove(); }
       // a corrected folder: offer to make it a rule, so the next ones go there by themselves
       if (v === "approve" && runsIt() && dir(went) !== dir(to.dataset.orig ?? "")) await rvRulePrompt(id, { folder: dir(went) }, row, true);
       else if (row) await rvGone(row);

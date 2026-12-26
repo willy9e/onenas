@@ -176,12 +176,12 @@ def test_a_file_decided_by_itself_counts_in_all_the_numbers_on_the_page():
     more files than a press would take."""
     js = _page("review.ts")
     one = _between(js, "  rvOne: ", "\n  rvRule: ")
-    assert "if (row) rvLess(row.dataset.g ?? \"\");" in one, "only the number in the menu went along"
+    assert "if (row) { rvLess(row.dataset.g ?? \"\", row.dataset.stays === \"1\");" in one, "only the number in the menu went along"
     less = _between(js, "function rvLess(", "\n}\n")
     for part in ("g.total--", "g.matching--", "x.n--", "rvWaiting(g)", "rvGroupHTML(x)", ".rvtabs .badge"):
         assert part in less, part
     draw = _between(js, "export async function viewReview()", "\n}\n")
-    assert "rvCounts = g;" in draw and '<div class="toolbar" id="rvn">${rvWaiting(g)}</div>' in draw and "g.groups.map(rvGroupHTML)" in draw
+    assert "rvCounts = g;" in draw and '<div class="toolbar" id="rvn">${rvWaiting(g)}</div>' in draw and "g.groups.map(x => rvGroupHTML(x)" in draw
     # after the last one on the page the next ones come, or "Nothing waiting for review.", but not over another page
     gone = _between(js, "function rvGone(", "\n}\n")
     assert "if (!row.isConnected) return;" in gone and 'if ($maybe("[data-sid]")) return;' in gone and "viewReview();" in gone

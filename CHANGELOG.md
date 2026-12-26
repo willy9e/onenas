@@ -5,6 +5,18 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+### Added
+- **Files that say little themselves get a tag and a category** by their name. Nearly 1,200 endings are known: disk images (`iso`),
+  installers, fonts, `temporary` files (.tmp and unfinished downloads), `xml`, `log`, `database`, `app data`, CAD, music and
+  video projects, backups and many more. They were Uncategorized. The files you have already are tagged after the
+  update, except those you changed by hand. Your own filing rules still go first, and so does what's in the file.
+- Photos, videos, music, PDFs and office documents get no such tag: File type finds those.
+
+### Changed
+- **Review says what a group would do.** Each group says how many files it would move and how many it would only rename.
+  Click it, and its files open right under it: where each is now, where it would go, its new name and why. Before,
+  they showed only in the list below all the groups, so a click seemed to do nothing.
+
 ## 0.27.0 - 2026-12-26
 New menus, and about 600 repairs after a read through the whole of OneNAS, the web app and the server behind it.
 What matters most comes first, then the rest by page. The Updates page doesn't show all of it.

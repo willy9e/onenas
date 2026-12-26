@@ -321,6 +321,7 @@ export interface SuggestionGroup {
   key: string | null;
   n: number;
   avg_conf: number;
+  renames: number;
   examples: string[];
 }
 

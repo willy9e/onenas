@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import accounts, addon_kit, addons, automations, config, db, facts, locked, meaning, organize, rules, scanner, shipping, tasks, tidy
+from . import accounts, addon_kit, addons, automations, config, db, facts, filetypes, locked, meaning, organize, rules, scanner, shipping, tasks, tidy
 
 log = logging.getLogger("onenas.reading")
 DETAIL_FIELDS = ("title", "doc_type", "correspondent", "amount", "doc_date", "expires")
@@ -388,6 +388,7 @@ def _read(conn, item: dict[str, Any], folders, a, asked: dict[str, Any] | None =
         result["category"] = item["category"]           # what its reader said (a RAW photo is Media)
     if not a:
         result["tags"] = list(dict.fromkeys([*(item["tags"] or []), *result["tags"]]))[:12]
+    filetypes.fill(item["name"], result)
     rule = rules.first_match(conn, item)
     if rule:
         result = rules.apply_result(rule, result)
