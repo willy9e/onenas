@@ -199,6 +199,21 @@ def test_an_older_apps_form(owner):
     r = owner.put(f"/api/accounts/{r['id']}", json={"level": "contributor", "rights": ["add"]}).json()
     again = owner.put(f"/api/accounts/{r['id']}", json={"name": "Old", "role": r["role"], "folders": []}).json()
     assert (again["level"], again["rights"]) == ("contributor", ["add"])
+    # its viewers have what they had there
+    seer = owner.post("/api/accounts", json={"name": "Seer", "password": PW, "role": "viewer", "folders": []}).json()
+    assert (seer["level"], sorted(seer["rights"])) == ("viewer", ["addons", "ask"])
+    # it says of one that's kept to some folders that it can only look
+    lim = owner.post("/api/accounts", json={"name": "Lim", "password": PW, "role": "editor", "folders": ["Docs"]}).json()
+    assert (lim["level"], lim["rights"]) == ("viewer", [])
+    kept = owner.put(f"/api/accounts/{r['id']}", json={"name": "Old", "role": again["role"], "folders": ["Docs"]}).json()
+    assert (kept["level"], kept["rights"]) == ("viewer", [])
+    # but one that was given more here keeps it, whatever else is changed there
+    owner.put(f"/api/accounts/{lim['id']}", json={"level": "contributor", "rights": ["add"]})
+    named = owner.put(f"/api/accounts/{lim['id']}", json={"name": "Limo", "role": "viewer", "folders": ["Docs", "Bills"]}).json()
+    assert (named["level"], named["rights"]) == ("contributor", ["add"])
+    boss = owner.post("/api/accounts", json={"name": "Boss", "password": PW, "level": "admin", "everything": True}).json()
+    assert owner.put(f"/api/accounts/{boss['id']}", json={"name": "Boss", "role": boss["role"], "folders": ["Docs"]}).status_code == 400
+    assert next(a["level"] for a in owner.get("/api/accounts").json() if a["name"] == "Boss") == "admin"
 
 
 def test_what_was_shared_and_by_whom_has_the_persons_name(owner, monkeypatch, tmp_path):

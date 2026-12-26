@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterator
 import psycopg
 from psycopg import OperationalError
 
-from . import accounts, config, db, memo
+from . import accounts, config, db, memo, own
 
 log = logging.getLogger("onenas.organize")
 
@@ -340,6 +340,8 @@ def make_dirs(full, exist_ok=True, like=None, made=None):
     SMB. One that was there stays whose it is. (Those in the Trash stay OneNAS's: things are put back or deleted here, and
     keep_shut sees to who may look into them.) `like` is another folder whose files go there: then it's that one's, and
     so on upwards. `made` is a list that gets each one made, those above first."""
+    if own.within(full):                        # whoever asks for it, and whatever a rule or a setting says: this is how all that's new gets its folder
+        raise PermissionError(errno.EPERM, own.SAID)
     if exist_ok and os.path.isdir(full):
         return
     above = os.path.dirname(full)
@@ -1004,6 +1006,8 @@ def _go(conn, m: dict[str, Any], to: str | Callable[[], str], unique: bool = Tru
     """The move itself. Something else may take the name at the last moment: then it's the next one that's free."""
     from . import storage
     src = _full(m["from_path"])
+    if own.within(src) or own.within(_full(m["to_path"])) or own.holds(conn, m["from_path"]):
+        raise MoveError(own.SAID)
 
     def sure() -> MoveError | None:             # it was pulled out right then: this is in the folder underneath
         with suppress(psycopg.Error):

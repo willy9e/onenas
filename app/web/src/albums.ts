@@ -3,7 +3,7 @@
 import type { Actions, AlbumCard, AlbumPage, Item, SharedPage } from "./types";
 import { $maybe, api, errText, esc, fmtDate, guard, icon, tgtEl, toast } from "./dom";
 import { pref } from "./prefs";
-import { parseHash } from "./router";
+import { parseHash, runsIt } from "./router";
 import { S, onPage, sameAddress, view } from "./state";
 
 const browseLink = (p: string) => `#/browse/${p.split("/").map(encodeURIComponent).join("/")}`;
@@ -122,7 +122,7 @@ function pickUsers(title: string, chosen: number[], note: string): Promise<numbe
   return users().then(us => !here() ? null : new Promise(done => {
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><p class="muted small">${note}</p>
-      ${us.length ? us.map(u => `<label class="row"><input type="checkbox" value="${u.id}" ${chosen.includes(u.id) ? "checked" : ""}> ${esc(u.name)}</label>`).join("") : `<p>There are no other accounts on this NAS yet. Whoever runs OneNAS adds them in Settings → Accounts.</p>`}
+      ${us.length ? us.map(u => `<label class="row"><input type="checkbox" value="${u.id}" ${chosen.includes(u.id) ? "checked" : ""}> ${esc(u.name)}</label>`).join("") : `<p>There are no other accounts on this NAS yet. ${runsIt() ? 'Add them in <a href="#/settings/accounts">Settings → Accounts</a>.' : "The owner adds them."}</p>`}
       <div class="actions" style="justify-content:flex-end"><button data-m="cancel">Cancel</button>${us.length ? `<button class="primary" data-m="ok">Save</button>` : ""}</div></div>`;
     bg.onclick = e => {
       const m = tgtEl(e).dataset.m;

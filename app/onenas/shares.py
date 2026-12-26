@@ -43,9 +43,10 @@ def say_stopped(conn, rows, at, making):
     off = {u["name"]: not u["live"] for u in conn.execute(f"SELECT name, {accounts.live_sql()} AS live FROM users")}
     for r in rows:
         name = r["created_by"]
-        if not r["live"] or (makers[name] and accounts.in_scope(r[at], makers[name])):
+        maker = makers[name] if r["live"] else None
+        if not r["live"] or (maker and accounts.link_reaches(maker, r[at], making)):
             continue
-        r["stopped"] = (f"Nobody can use it while {name}'s account can't open what it points to." if makers[name] else
+        r["stopped"] = (f"Nobody can use it while {name}'s account can't {'add files to' if making == '/api/upload-links' and accounts.in_scope(r[at], maker) else 'open'} what it points to." if maker else
                         f"Nobody can use it: no account is called “{name}” any more. Turn it off and make a new one." if name not in off else
                         f"Nobody can use it while {name}'s account {'is turned off' if off[name] else 'may not make links'}.")
 

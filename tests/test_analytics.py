@@ -137,7 +137,7 @@ def test_recycle_page_lists_largest_and_oldest_for_the_owner(monkeypatch):
     assert [f["path"] for f in cl.get("/api/analytics/recycle").json()["bin"]["folders"][0]["largest"]] == ["Docs/old.txt"]
 
     assert "folders" in cl.get("/api/analytics").json()["volume"] and "big.mkv" not in cl.get("/api/analytics").text
-    monkeypatch.setattr(accounts, "is_owner", lambda: False)
+    monkeypatch.setattr(accounts, "runs_it", lambda *a: False)
     assert cl.get("/api/analytics/recycle").status_code == 403
 
 
@@ -198,7 +198,7 @@ def test_recycle_folders_can_be_looked_through_and_opened_but_nothing_else(monke
     assert cl.post("/api/recycle/file", params={"folder": main, "path": "Docs/note.txt"}).status_code in (404, 405)
     assert cl.delete("/api/recycle/file", params={"folder": main, "path": "Docs/note.txt"}).status_code in (404, 405)
 
-    monkeypatch.setattr(accounts, "is_owner", lambda: False)
+    monkeypatch.setattr(accounts, "runs_it", lambda *a: False)
     assert ls(main).status_code == 403 and get(main, "Docs/note.txt").status_code == 403
     assert not accounts.allowed({"role": "editor", "folders": []}, "GET", "/api/recycle/list")
     assert not accounts.allowed({"role": "viewer", "folders": []}, "GET", "/api/recycle/file")

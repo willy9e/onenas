@@ -81,7 +81,7 @@ def list_activity(request: Request, kind: str = Query("", max_length=40), q: str
         shut = ["% " + locked._like(f) for f in locked.closed(c, request)]
         if not accounts.is_owner():
             # An Admin isn't told that there are any: without the lines about them, by whatever name one had
-            names = [r"\m" + re.escape(f) + r"\M" for f in locked.folders(c)]
+            names = [r"(?<!\w)" + re.escape(f) + r"(?!\w)" for f in locked.folders(c)]
             w += " AND NOT detail ~* ANY(%s::text[])"
             params.append([*names, "^Locked .* [(]forgot", "^Stopped locking ", "locked folder", "[(]locked[)]$"])
         lines = "(SELECT id, at, kind, CASE WHEN detail LIKE ANY(%s::text[]) THEN %s ELSE detail END AS detail, ip, agent, who FROM activity) AS lines"

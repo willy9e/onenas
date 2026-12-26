@@ -56,7 +56,8 @@ def init():
                          "WHERE key = %s ON CONFLICT (key) DO NOTHING", (new, old))
             conn.execute("DELETE FROM settings WHERE key = %s", (old,))
         from . import accounts
-        conn.row_factory = dict_row
+        rows: Any = dict_row                # (the type of a connection says which rows it was made for)
+        conn.row_factory = rows
         accounts.reconcile(conn)            # what an older OneNAS made or changed of the accounts
 
 

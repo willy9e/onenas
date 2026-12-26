@@ -474,6 +474,7 @@ def test_a_folder_goes_out_of_sight_of_who_shared_it(cl):
     _folder("Archive"), _file("Users/Vic/Camera/a.jpg")
     kid = _account(cl, "Kid", "viewer", folders=["Kids"])
     vid = _account(cl, "Vic", "viewer", folders=["Family", "Attic"])
+    assert cl.put(f"/api/accounts/{vid}", json={"level": "viewer", "rights": ["share"]}).status_code == 200
     vic, kids = _signin("Vic"), _signin("Kid")
     for f in ("Family/Trips", "Attic/Songs"):
         assert vic.post("/api/shared/folders", json={"path": f, "users": [kid]}).status_code == 200
@@ -848,7 +849,7 @@ def test_the_main_folder_in_a_volume_is_no_way_into_private_and_locked_folders(c
         assert ed.post("/api/fs/trash", json={"folders": [at]}).json()["trashed"] == 0
     # nor right in the folder of the private folders, nor where OneNAS keeps its own
     for folder in ("Users", "_to_delete", "_originals", "_originals/Users"):
-        assert all(r.status_code in (400, 404) or r.json().get("moved") == 0 for r in _ways_in(ed, f"{road}/{folder}", page, doc, pdf).values()), folder
+        assert all(r.status_code in (400, 403, 404) or r.json().get("moved") == 0 for r in _ways_in(ed, f"{road}/{folder}", page, doc, pdf).values()), folder
     assert _all_there() == was
     # nor does Browse say what's in there, though no scan has met that place yet: not to an account that's kept to the volume either
     _account(cl, "Kid", folders=["Volume2"])
@@ -1077,7 +1078,7 @@ def test_a_private_folder_keeps_its_place_and_its_accounts_name(cl):
     uid = _account(cl, "Ed")
     diary, ed = _file("Users/Ed/Notes/diary.txt"), _signin("Ed")
     _file("Users/For all/x.txt"), _folder("Family")
-    said = "That's Ed's private folder, called after the account, so it stays where it is. Give the account another name (Settings → People & sharing) and the folder gets it too"
+    said = "That's Ed's private folder, called after the account, so it stays where it is. Give the account another name (Settings → Accounts) and the folder gets it too"
 
     def stays(who, why, path="Users/Ed"):
         r = who.post("/api/fs/rename", json={"path": path, "name": "Mine"})

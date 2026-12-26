@@ -27,7 +27,7 @@ from typing import Any, Iterable, Iterator
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from psycopg import OperationalError
 
-from . import accounts, activity, config, db, livephoto, locked, organize, scanner, sensitive, tasks
+from . import accounts, activity, config, db, livephoto, locked, organize, own, scanner, sensitive, tasks
 from .routes.common import _id, _ids
 
 router = APIRouter()
@@ -111,6 +111,8 @@ def _whole(conn, rel: str) -> None:
         accounts.check_whole(at)
         if any(accounts._in(f, [at]) for f in scanner.main_twice(conn)):        # on a volume that has the main folder inside, everything would go along
             raise HTTPException(400, "Your main folder or another drive is inside that one, so it stays where it is")
+        if own.holds(conn, at):
+            raise HTTPException(400, "OneNAS's own folder is in that one, so it stays where it is")
         if at == accounts.home_of():
             raise HTTPException(400, "That's your own folder: it stays where it is")
         if inside := [f for f in shut if accounts._in(f, [at]) and not _gone(f)]:
@@ -253,6 +255,8 @@ def _not_the_nas(conn, rel: str, folder: bool = False) -> None:
 def _guard(conn, rel, locks=True):
     shut = locked.folders(conn) if locks else []
     for at in (rel, _leads(rel, shut, conn=conn)):
+        if own.has(at):
+            raise HTTPException(400, own.SAID)
         if config.in_library(at):
             raise HTTPException(400, "That's part of an app library (like a Lightroom catalog); changing it would break the app")
         if locked.is_locked(conn, at, shut):
@@ -425,7 +429,8 @@ def move(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         _guard(c, to)
         _not_the_nas(c, posixpath.join(to, "x"))        # before the next answer, as in rename
-        accounts.need("organize", posixpath.join(to, "x"))
+        if _leads(to) != config.HOMES_FOLDER:                   # right in there is nobody's place, which _not_ours says of each below
+            accounts.need("organize", posixpath.join(to, "x"))
         if not os.path.isdir(to_full):
             raise HTTPException(400, "Move into an existing folder")
         seen, kept = accounts.sight(c), sensitive.made_to_hide(c)

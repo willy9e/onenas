@@ -198,11 +198,11 @@ def test_home_has_a_card_only_for_whoever_can_open_its_page(cl):
     assert cl.get("/api/drives").status_code == cl.get("/api/integrity").status_code == 200
 
     # which page each card leads to, and who has it (router.ts)
-    prefs, nav = _src("prefs.ts"), _part(_src("router.ts"), "export const ROLE_NAV: ", "};")
+    prefs, router = _src("prefs.ts"), _src("router.ts")
     assert 'export const HOME_LEADS: Record<string, string> = { review: "review", due: "deadlines", storage: "status" };' in prefs
-    pages = {role: re.findall(r'"(\w+)"', nav[nav.index(f"{role}: ["):].split("]")[0]) for role in ("viewer", "editor")}
-    assert "status" not in pages["viewer"] + pages["editor"] and "review" in pages["editor"] and "review" not in pages["viewer"]
-    assert "deadlines" in pages["viewer"] and "deadlines" in pages["editor"]
+    full = re.findall(r'"(\w+)"', _part(router, "const FULL_PAGES = [", "];"))
+    assert "deadlines" in full and "status" not in full and "review" not in full and "status" not in _part(router, "const PAGES = [", "];")
+    assert 'review: ["organize"]' in _part(router, "const SWITCHED: ", "};") and "status" not in _part(router, "const SWITCHED: ", "};")
 
     home = _part(_src("home.ts"), "export async function viewHome()", "\n}\n")
     assert "const mine = (c: string) => !HOME_LEADS[c] || mayOpen(HOME_LEADS[c]);" in home
@@ -217,7 +217,7 @@ def test_home_has_a_card_only_for_whoever_can_open_its_page(cl):
     # Options: the boxes that hide a card are the cards that account has, whoever's form it is (its own, or the owner's for it)
     assert "choices: () => HOME_CARDS.filter(([c]) => !HOME_LEADS[c] || formOpens(HOME_LEADS[c]))" in prefs
     assert "export const setFormOpens = (fn: typeof formOpens) => { formOpens = fn; };" in prefs
-    assert "setFormOpens(page => opens(formRole(), page));" in _src("menu-settings.ts")
+    assert "setFormOpens(page => opens(formWho(), page));" in _src("menu-settings.ts")
 
 
 def test_an_addons_card_isnt_asked_for_by_an_account_that_cant_use_the_addon():
@@ -232,9 +232,9 @@ def test_an_addons_card_isnt_asked_for_by_an_account_that_cant_use_the_addon():
         index = f.read()
     assert "home: subscriptionsHome," in index and "roles:" not in index       # a card, and no page for anyone but the owner
     # the cards go by the rule the add-ons' buttons in a file's details go by: for whoever can open the add-on's pages
-    assert "addonHome(pref(\"addons.home_hidden\"), meRole())" in _part(_src("home.ts"), "export async function viewHome()", "\n}\n")
+    assert "addonHome(pref(\"addons.home_hidden\"), addonRole())" in _part(_src("home.ts"), "export async function viewHome()", "\n}\n")
     cards = _part(_src("addons.ts"), "export async function addonHome(", "\n}\n")
-    assert "ADDONS.filter(x => !hidden.includes(x.id) && (role === \"owner\" || (role !== \"limited\" && x.roles?.[role]?.length)))" in cards
+    assert "ADDONS.filter(x => !hidden.includes(x.id) && (role === \"owner\" || (role && x.roles?.[role]?.length)))" in cards
 
 
 # ---------------------------------------------------------------- the owner's locks on an account's pages
@@ -318,20 +318,19 @@ def test_a_start_page_the_account_cant_open_is_marked_as_a_tab_is(cl):
     assert _signin("Kid").get("/api/prefs").json()["prefs"]["menu.start"] == "home"            # what it comes with, never chosen
     assert cl.get(f"/api/accounts/{kid['id']}/prefs").json()["prefs"]["menu.start"] == "home"   # and what the owner's form is given
     router = _src("router.ts")
-    nav = _part(router, "export const ROLE_NAV: ", "};")
-    assert "home" not in re.findall(r'"(\w+)"', nav[nav.index("limited: ["):].split("]")[0])
+    assert "home" not in re.findall(r'"(\w+)"', _part(router, "const PAGES = [", "];")) and '"home"' in _part(router, "const FULL_PAGES = [", "];")
     # where such an account lands, and any other whose start page isn't one of its own
-    assert 'if (!["me", "search"].includes(route) && !mayOpen(route)) { location.hash = meRole() === "limited" ? "#/browse" : "#/home"; return; }' in router
+    assert 'if (!["me", "search"].includes(route) && !mayOpen(route)) { location.hash = limited() ? "#/browse" : "#/home"; return; }' in router
 
     form = _part(_src("menu-settings.ts"), "export function menuHTML() {", "\n}\n")
     # the saved page stays a choice until another is picked (n29), under a name that says it isn't theirs
     assert '(has(a[0]) || a[0] === start)).map((a): [string, string] => [a[0], has(a[0]) ? a[1] : away(a[0])]);' in form
     assert form.index("const away = (r: string) =>") < form.index("const start = cur(\"menu.start\")")
     # and the page it opens on in its place is said beside it, by the router's own rule
-    assert 'lands = role === "limited" ? "browse" : "home"' in form
+    assert 'lands = limited(formWho()) ? "browse" : "home"' in form
     assert 'F({ k: "menu.start", label: "Open OneNAS on", opts: starts, help: has(start) ? "" : `OneNAS opens on ${there.find(n => n[0] === lands)?.[1] ?? lands} instead.` })' in form
     # the owner's own form has every page: nothing is marked there
-    assert 'export const opens = (role: ReturnType<typeof meRole>, r: string) => role === "owner" || ' in router
+    assert "export const opens = (who: Who, r: string): boolean => {\n  if (who.admin) return true;" in router
 
 
 def test_someone_elses_menu_shows_each_item_in_the_group_it_is_in_for_them(cl):
@@ -511,7 +510,7 @@ def test_what_was_typed_stays_when_the_whole_page_of_settings_would_be_drawn_aga
     # after Save the page is drawn with what's saved, and the forms that have a button of their own keep what that hasn't sent
     assert 'const OWN = "#cdName, #cdType, #cdFolder, #cdDest, #cdTok, #rsEmail, #rsCode";' in st
     kept, back = "const own = $$<Box>(OWN).filter(typedIn);", "for (const was of own) { const now = $maybe<Box>(`#${was.id}`); if (now) now.value = was.value; }"
-    assert page.index("if (!here()) return;") < page.index(kept) < page.index("view().innerHTML = `") < page.index(back)
+    assert page.index("if (!here()) return;") < page.index(kept) < page.index("view().innerHTML = `", page.index(kept)) < page.index(back)
     save = _part(_src("security.ts"), "  wzSave: el => guard(async () => {", "\n  }),")
     assert "if (!el.dataset.next) viewSettings({}, S.step);" in save                     # the same address: drawn again
     assert not cl.get("/api/connections").json()["cloud"]                               # none of those boxes is a setting: Save has never added a drive

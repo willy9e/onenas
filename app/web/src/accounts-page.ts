@@ -10,7 +10,7 @@ import { go, isOwner, runsIt } from "./router";
 import { askPassword, passkeysHTML, showCodes } from "./security";
 import { SET_SUB, STEP_LABEL, WZ } from "./settings";
 import { nameFor } from "./signin-name";
-import { S, onPage, view } from "./state";
+import { S, onPage, sameAddress, view } from "./state";
 
 type Right = Me["rights"][number];
 type Level = Account["level"];
@@ -246,10 +246,11 @@ export const actions = {
     if (d.id && d.level === "admin" && person?.level !== "admin" && !confirm(`Make ${shown(need(person))} an Admin? They'll see everything, private folders included, and run OneNAS with you.`)) return;
     const body = { level: d.level, rights: d.rights, folders: d.all ? [] : d.folders, everything: d.all, ends_on: d.ends || null };
     el.disabled = true;
+    const here = sameAddress();
     try {
       if (d.id) { await api(`/api/accounts/${d.id}`, { method: "PUT", body }); toast("Saved"); await again(); return; }
       const made = await api<Account>("/api/accounts", { method: "POST", body: { ...body, name: d.name.trim(), display: d.display.trim() === d.name.trim() ? "" : d.display, password: d.p1 } });
-      toast(`Account made. ${shown(made)} signs in as ${made.name}.`, 5000); draft = null; go("settings", {}, "accounts");
+      toast(`Account made. ${shown(made)} signs in as ${made.name}.`, 5000); draft = null; if (here()) go("settings", {}, "accounts");
     } catch (e) { say(errText(e)); el.disabled = false; }
   }),
   acName: () => { const u = need(person); ask(`${esc(shown(u))}'s names`, `<div class="field"><label>Name shown</label><input name="display" maxlength="60" autocomplete="off" value="${esc(shown(u))}"></div>
@@ -261,5 +262,5 @@ export const actions = {
   acOff: () => guard(async () => { const u = need(person); if (!u.disabled && !confirm(`Turn off ${shown(u)}'s account? They're signed out, and links they made stop working until you turn it on again. Nothing is deleted.`)) return;
     await change({ disabled: !u.disabled }, u.disabled ? "Turned on" : "Turned off"); }),
   acDelete: () => guard(async () => { const u = need(person); if (!confirm(`Delete ${shown(u)}'s account? They're signed out everywhere, and the links they made stop working. Their files stay on the NAS.`)) return;
-    await api(`/api/accounts/${u.id}`, { method: "DELETE" }); toast("Account deleted"); go("settings", {}, "accounts"); }),
+    const here = sameAddress(); await api(`/api/accounts/${u.id}`, { method: "DELETE" }); toast("Account deleted"); if (here()) go("settings", {}, "accounts"); }),
 } satisfies Actions;

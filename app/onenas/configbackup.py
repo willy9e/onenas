@@ -184,7 +184,8 @@ def export(request: Request, body: dict = Body(default={})):
             raise HTTPException(400, "That passphrase has half a character in it (an emoji cut in two, say). Type it again.")
         _need_password(request, body.get("password"))
     with db.connect() as c:
-        out = build(c, phrase, body.get("browser"))
+        from . import locked
+        out = locked.unsaid(c, build(c, phrase, body.get("browser")))
     activity.log("settings", "Downloaded a settings file" + (" with passwords and keys" if phrase else ""), request)
     name = f"onenas-settings-{datetime.now().strftime('%Y-%m-%d')}.json"
     return Response(json.dumps(out, indent=1, default=str), media_type="application/json",

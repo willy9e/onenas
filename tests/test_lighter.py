@@ -200,7 +200,7 @@ def test_download_diagnostics(cl, tmp_path, monkeypatch):
             assert str(r0["value"]).strip('"') not in t
     assert diagnostics.scrub("api_key: sk-123 and passwd=x") == "api_key: *** and passwd=***"
     from onenas import accounts
-    monkeypatch.setattr(accounts, "is_owner", lambda: False)
+    monkeypatch.setattr(accounts, "runs_it", lambda *a: False)
     assert cl.get("/api/diagnostics").status_code == 403
 
 

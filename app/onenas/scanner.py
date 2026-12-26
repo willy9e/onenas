@@ -4,13 +4,14 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
 import stat
 import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
 
-from . import appfiles, config, tasks
+from . import appfiles, config, own, tasks
 
 log = logging.getLogger("onenas.scanner")
 
@@ -91,7 +92,9 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), le
     left: a set that is given where something of OneNAS's own is that isn't finished (UNFINISHED). Nor is that among the files.
     sorter: takes out programs' own folders and files (appfiles.py)."""
     base = config.DATA_ROOT
-    pseudo = pseudo_mounts()
+    if own.within(root):
+        return
+    pseudo, ours = pseudo_mounts(), {"state", posixpath.basename(os.path.normpath(config.env("BACKUP_DIR", "backups")))}
     first = _firsts(volumes, closed, skip_paths)
 
     def again(rel: str) -> bool:
@@ -123,6 +126,12 @@ def walk(root, skip_paths=(), volumes=(), twice=None, unread=None, closed=(), le
     for dirpath, dirnames, filenames in os.walk(root, onerror=missed):
         tasks.beat()                        # a long first scan is still work getting done
         there = set(dirnames)
+        # OneNAS's own folder, whatever is left out in Settings (own.py). Asked of the few that can be it, by a folder it has
+        if not ours.isdisjoint(there):
+            if "state" in there and own.within(os.path.join(dirpath, "state")):
+                dirnames[:] = []
+                continue
+            dirnames[:] = [d for d in dirnames if d not in ours or not own.within(os.path.join(dirpath, d))]
         if skip_paths:                      # first of all: a volume that's locked or unplugged is left out for that, not for being met again
             rel = os.path.relpath(dirpath, base)
             dirnames[:] = [d for d in dirnames if os.path.normpath(os.path.join(rel, d)).replace(os.sep, "/") not in skip_paths]
@@ -336,6 +345,8 @@ def index_one(conn, rel: str) -> int | None:
     """Add (or refresh) one file in the index right away, without waiting for the next scan;
     the worker reads and files it as usual. Its id, or None if it isn't there."""
     full = os.path.join(config.DATA_ROOT, rel)
+    if own.within(full):
+        return None
     try:
         st = os.stat(full)
     except OSError:

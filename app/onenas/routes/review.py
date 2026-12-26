@@ -596,7 +596,7 @@ def undo(mid: int):
         m = c.execute("SELECT from_path, to_path FROM moves WHERE id=%s", (mid,)).fetchone()
         sees = bool(m) and accounts.in_view(c, m["from_path"], m["to_path"])
         if sees:
-            accounts.need(accounts.undoing(m["from_path"], m["to_path"]), m["from_path"], m["to_path"])
+            accounts.need(*accounts.undoing(m["from_path"], m["to_path"]))
         try:
             # one this account may not see gets the answer of one that isn't there, which is what number 0 is
             return {"path": organize.undo(c, mid if sees else 0)}

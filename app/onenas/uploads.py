@@ -47,6 +47,7 @@ def make(request: Request, body: dict = Body(...)):
     # Before anything is said of whether it's there: that alone would give away what's in somebody's private folder.
     # The /x: Users itself may be seen by all, what's right in it may not
     files._abs(posixpath.join(folder, "x"))
+    accounts.need("add", posixpath.join(folder, "x"))
     try:
         days, mb = int(body.get("days") or 14), int(body.get("max_mb") or 5120)
     except (TypeError, ValueError):
@@ -106,7 +107,7 @@ button.btn{padding:9px 18px;border-radius:9px;border:0;background:#4b4bc8;color:
 def page(token: str):
     with db.connect() as c:
         link = _live(c, token)
-    if not link or not accounts.in_scope(link["folder"], link["maker"]):
+    if not link or not _reaches(link["maker"], link["folder"]):
         return shares._page("Link ended", shares.GONE, 404)
     left = max(0, link["max_bytes"] - link["bytes"])
     note = f'<div class="sub">{html.escape(link["note"])}</div>' if link["note"] else ""
@@ -137,8 +138,8 @@ def _theirs(folder: str, who: str) -> str:
 
 def _reaches(maker, rel: str) -> bool:
     """Whether the account that made a link may itself put files into this folder: not into somebody else's private
-    one. A link into a folder that was shared with the account ends when that does."""
-    return all(accounts.in_scope(posixpath.join(at, "x"), maker) for at in (rel, files._leads(rel, who=maker)))
+    one, nor into any once it may add none there. A link into a folder that was shared with the account ends when that does."""
+    return all(accounts.link_reaches(maker, at, "/api/upload-links") for at in (rel, files._leads(rel, who=maker)))
 
 
 @router.put("/u/{token}/file")

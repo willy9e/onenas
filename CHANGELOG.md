@@ -19,6 +19,9 @@ to setup or data, MINOR for new features, PATCH for fixes.
 ### Changed
 - Accounts you already made keep what they could do. "Can look and file" is now Editor and "Can look" is Viewer. If you
   go back to an older OneNAS, no account can do more there than here; one it can't limit that way is turned off there.
+- If the folder you organize has OneNAS's own folder or its backups in it, nothing goes in or out of those from the app
+  any more, whoever is signed in, and they aren't listed. Over the network they're where they were.
+- An upload link needs "Add files" for the folder it leads to, and stops when its maker can't add files there any more.
 - People & sharing in Settings is now two pages, Accounts and Sharing. Old links still work.
 - **Tidier menus.** Home, Ask, Coming up and Review come first, then Files (Browse, Scan, Clean up, History), Media
   (Photos, Music, Movies & books) and your add-ons together under Add-ons. System is at the bottom. Trash and the

@@ -881,20 +881,22 @@ def test_and_while_its_maker_may_not_make_one(cl, kits):
     """That's so for a while, and it works again after it."""
     change = lambda **to: cl.put(f"/api/accounts/{kits.id}", json=to).status_code
     for to, back, why in (({"disabled": True}, {"disabled": False}, "is turned off"), ({"role": "viewer"}, {"role": "editor"}, "may not make links"),
-                          ({"folders": ["Trip"]}, {"folders": []}, "may not make links")):
+                          ({"rights": ["add", "organize"]}, {"level": "editor"}, "may not make links")):
         assert change(**to) == 200 and _work(kits) == [404] * 3 and _said(cl) == [[(True, f"Nobody can use it while Kit's account {why}.")]] * 2
         assert change(**back) == 200 and _work(kits) == [200] * 3 and _said(cl) == [[(True, None)]] * 2
+    assert change(folders=["Trip"]) == 200 and _work(kits) == [200] * 3          # it's in there that it may
 
 
-def test_and_when_what_it_points_to_isnt_shared_with_its_maker_any_more(cl, kits):
+def test_and_when_its_maker_cant_open_what_it_points_to_any_more(cl, kits):
     """The third thing a link stops by without having ended."""
-    _file("Users/Ann/Trip/a.txt")
+    _file("Attic/a.txt"), _file("Users/Ann/Trip/a.txt")
     _rows("INSERT INTO folder_shares (path, user_id, from_who) VALUES ('Users/Ann/Trip', %s, 'owner') RETURNING 1", kits.id)
     assert cl.post("/api/accounts", json={"name": "Ann", "password": "An0ther-word-of-his", "role": "viewer"}).status_code == 200
-    into = _link(kits.kit, "Users/Ann/Trip")
+    assert kits.kit.post("/api/upload-links", json={"folder": "Users/Ann/Trip"}).status_code == 403         # that's shared with Kit to look at
+    into = _link(kits.kit, "Attic")
     send = lambda: _anon().put(into, params={"name": "b.txt"}, content=b"b").status_code
     assert send() == 200 and _said(cl) == [[(True, None)] * 2, [(True, None)]]
-    _rows("DELETE FROM folder_shares RETURNING 1")
+    assert cl.put(f"/api/accounts/{kits.id}", json={"folders": ["Trip"]}).status_code == 200
     assert send() == 409 and _said(cl) == [[(True, "Nobody can use it while Kit's account can't open what it points to."), (True, None)], [(True, None)]]
 
 

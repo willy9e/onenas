@@ -338,7 +338,10 @@ def list_automations():
         for a in rows:
             a["recent"] = c.execute("""SELECT r.at, r.said, i.id, i.name FROM automation_runs r JOIN items i ON i.id = r.item_id
                                        WHERE r.automation_id = %s AND r.matched ORDER BY r.at DESC LIMIT 5""", (a["id"],)).fetchall()
-    return rows
+        # An Admin isn't told of a locked folder: without the whole automation that names one. With the folder left empty it
+        # would be about every file, once it's saved again
+        shut = locked.folders(c)
+        return [a for a in rows if all(a[k] == locked.unsaid(c, a[k], shut) for k in ("name", "match", "actions"))]
 
 
 @router.post("/api/automations")

@@ -315,14 +315,14 @@ def test_duplicates_tells_only_the_owner_to_empty_the_trash():
     from onenas import files
     import inspect
     assert 'raise HTTPException(403, "Only the owner can empty the Trash")' in inspect.getsource(files.delete_forever)
-    assert 'meRole() === "owner" ? `<button class="sm" data-act="trDelSel" disabled>Delete for good</button><button class="sm" data-act="trEmpty">Empty Trash</button>` : ""' in _page("trash.ts")
+    assert 'runsIt() ? `<button class="sm" data-act="trDelSel" disabled>Delete for good</button><button class="sm" data-act="trEmpty">Empty Trash</button>` : ""' in _page("trash.ts")
     top = _between(_page("review.ts"), "export async function viewDupes() {", "<div id=\"dgroups\">")
     # asked first: a Trash that's never emptied by itself, and somebody who can't empty it
-    said = re.search(r'\$\{!d\.trash_days && meRole\(\) !== "owner" \? "Nothing is deleted until the owner empties the Trash\." : d\.trash_days \? `', top)
+    said = re.search(r'\$\{!d\.trash_days && !runsIt\(\) \? "Nothing is deleted until the owner empties the Trash\." : d\.trash_days \? `', top)
     assert said, "an editor is told to empty the Trash"
     # the owner's words are as they were (test_fixes_w3: test_duplicates_page_says_the_copies_go_to_the_trash), and so is the
     # sentence for a Trash that is emptied by its date, which already told the owner alone where to change that
-    assert '${meRole() === "owner" ? " (change it in Settings → Drives & folders)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>' in top[said.end():]
+    assert '${runsIt() ? " (change it in Settings → Drives & folders)" : ""}.` : "Nothing is deleted until you empty the Trash."}</div></div>' in top[said.end():]
     assert _page("review.ts").count("until you empty the Trash") == 1
     # and a drive of its own, which can't be moved or deleted like a folder: the owner is named there too
     assert "That's a drive of its own. The owner can change or remove it in Settings → Drives & folders" in inspect.getsource(files._not_drive)
@@ -333,9 +333,9 @@ def test_history_offers_what_changed_only_to_who_can_open_it():
     """History's button "What changed on the NAS" was there for an editor too. That page is the owner's in the web app, so
     the press took the editor to Home, without a word."""
     router = _page("router.ts")
-    pages = re.search(r'export const ROLE_NAV: [^\n]*\n\s*editor: \[([^\]]*)\]', router)[1]
+    pages = re.search(r'const FULL_PAGES = \[([^\]]*)\]', router)[1]
     assert '"history"' in pages and '"changes"' not in pages                    # an editor has History, and not What changed
-    assert "export const mayOpen = (r: string) => opens(meRole(), r);" in router
+    assert "export const mayOpen = (r: string) => opens(S.cfg.me ?? EVERYTHING, r);" in router
     hist = _page("status.ts")
     button = '<a class="btn sm" href="#/changes">What changed on the NAS</a>'
     assert hist.count(button) == 1
@@ -348,8 +348,8 @@ def test_history_offers_what_changed_only_to_who_can_open_it():
 def test_an_editor_isnt_led_to_the_rules_page_or_to_the_updates():
     """Two more ways to pages of the owner's that took anybody else back to Home, without a word: in Review the name of the rule
     behind a suggestion (a link to Rules), and "Update 1.2" in the top bar of every page, which leads to Settings."""
-    opens = re.search(r"export const ROLE_NAV: [^\n]*\n[^\n]*", _page("router.ts"))[0]
-    assert '"rules"' not in opens and '"settings"' not in opens and '"review"' in opens
+    opens = "".join(re.search(rf"const {k}[^\n]*", _page("router.ts"))[0] for k in ("PAGES = ", "FULL_PAGES = ", "SWITCHED: "))
+    assert '"rules"' not in opens and '"settings"' not in opens and 'review: ["organize"]' in opens
     # the rule's name is said to an editor too, and is a link for who can open the page
     why = _between(_page("review.ts"), "export function rvWhy(", "\n}\n")
     assert '`Matched rule ${mayOpen("rules") ? `<a href="#/rules">${name}</a>` : `<b>${name}</b>`}`' in why and why.count("#/rules") == 1

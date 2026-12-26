@@ -177,7 +177,7 @@ def undo_batch(batch: str) -> dict[str, Any]:
         moves = c.execute(f"SELECT id, from_path, to_path FROM moves WHERE batch=%s AND undone_at IS NULL{sc} ORDER BY id DESC", (batch, *sp)).fetchall()
         with _one_at_a_time(c, batch) as free:
             for m in moves:
-                if why := accounts.why_not(accounts.undoing(m["from_path"], m["to_path"]), m["from_path"], m["to_path"]):
+                if why := accounts.why_not(*accounts.undoing(m["from_path"], m["to_path"])):
                     skipped.append({"id": m["id"], "reason": why})
                     continue
                 try:

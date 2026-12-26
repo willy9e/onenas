@@ -406,11 +406,11 @@ def test_undo_in_history_takes_no_folder_along_that_browse_wouldnt(cl):
     (_, papers), (gone, homes), (hers_gone, hers), (_, trip) = (there_and_back(p) for p in ("Apart/Papers", "Users", "Users/Ann", "Apart/Trip"))
     _file(kept[3])
     assert cl.post("/api/locked", json={"path": "Apart/Papers/IDs"}).status_code == 200
-    assert [undo(who, m) for who, m in ((bob, papers), (cl, papers), (ann, homes), (bob, homes), (bob, hers), (ann, hers))] == [409] * 6 and there(*kept)
+    assert [undo(who, m) for who, m in ((bob, papers), (cl, papers), (ann, homes), (bob, homes), (bob, hers), (ann, hers))] == [409, 409, 403, 403, 409, 409] and there(*kept)
     assert undo(bob, trip) == 200 and there("_to_delete/Apart/Trip/map.txt")            # that one may go
     # and out of the Trash: everybody's by the owner alone, somebody's own by themselves too
     assert undo(cl, homes) == 200 and not there("Users")
-    assert undo(bob, gone) == 409 and undo(cl, gone) == 200 and there(*kept)
+    assert undo(bob, gone) == 403 and undo(cl, gone) == 200 and there(*kept)
     assert undo(cl, hers) == 200 and undo(bob, hers_gone) == 409 and undo(ann, hers_gone) == 200 and there(*kept)
 
 

@@ -81,7 +81,7 @@ def reconcile(conn) -> None:
             else:
                 was = "editor" if set(on) == set(rights.RIGHTS) else "viewer"
                 if r["role"] != was:                       # the owner gave it another one there
-                    level, on = rights.adopt(r["role"], ())
+                    level, on = rights.adopt(r["role"], r["folders"])
                 elif level == "admin" and r["folders"]:
                     level = "editor"                       # kept to some folders there, which no Admin is
                 if r["disabled"] != rights.legacy(r["level"], r["rights"], r["folders"], r["ends_on"], off)[1]:
@@ -182,7 +182,7 @@ def shown_name(name: Any) -> str:
 def clean_profile(body: dict[str, Any], had: dict[str, str]) -> dict[str, str]:
     """The owner's details with what's sent of them, checked."""
     from .reset import EMAIL
-    p = {k: shown_name(body[k]) if k == "name" else str(body[k] or "").strip() if k in body else had[k] for k in PROFILE if k in body or k in had}
+    p = {k: had[k] if k not in body else shown_name(body[k]) if k == "name" else str(body[k] or "").strip() for k in PROFILE}
     if not p["name"]:
         raise HTTPException(400, "Fill in your name")
     if not NAME_OK.match(p["login"]):
@@ -361,10 +361,15 @@ def link_maker(conn, made_by: str, making: str) -> dict[str, Any] | None:
     return u if u and allowed(u, "POST", making) else None
 
 
+def link_reaches(maker: dict[str, Any], path: str, making: str) -> bool:
+    """Whether the account that made a link may do with this file or folder what the link lets others do."""
+    return in_scope(path, maker) and (making != "/api/upload-links" or may("add", posixpath.join(path, "x"), maker))
+
+
 def link_stands(conn, made_by: str, path: str, making: str) -> bool:
     """Whether a link still holds: whoever made it could make it today."""
     u = link_maker(conn, made_by, making)
-    return u is not None and in_scope(path, u)
+    return u is not None and link_reaches(u, path, making)
 
 
 def shut_to(u) -> list[str]:
@@ -442,9 +447,12 @@ def need(right: str, *paths: str) -> None:
         raise HTTPException(403, why)
 
 
-def undoing(was: str, now: str) -> str:
-    """What still has to be allowed to take a move back: what came from the Trash or went into it is about deleting."""
-    return "delete" if any(p.startswith("_to_delete/") for p in (was, now)) else "organize"
+def undoing(was: str, now: str) -> tuple[str, ...]:
+    """What still has to be allowed to take back a move that this account sees (in_view), for why_not: what came from the Trash or
+    went into it is about deleting, where it is outside of it. Whose a place in the Trash is goes by who put it there (in_view),
+    and not by its path: that can have the name of somebody else's private folder by now."""
+    live = [p for p in (was, now) if not p.startswith("_to_delete/")]
+    return ("organize", *live) if len(live) == 2 else ("delete", *(live or (was, now)))
 
 
 def scope_items() -> tuple[str, list]:
@@ -492,7 +500,12 @@ def seen(conn, ids) -> list[int]:
 def put_away(path: str) -> bool:
     """In a folder that scans leave out and Browse never lists, for all but the owner: the Trash, the originals of scans,
     earlier versions, the NAS's recycle bin, the main folder where a volume has it inside. What's in there is, or was,
-    in some folder that this account may not see."""
+    in some folder that this account may not see. And OneNAS's own folder: a backup in there is everybody's (own.py)."""
+    from . import own
+    if is_owner():
+        return False
+    if own.has(path):
+        return True
     if runs_it():
         return False
     from . import scanner, storage, versions
@@ -820,7 +833,7 @@ def _clean(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[str,
         if old is None or role != old["role"]:
             if old and old["level"] == "admin":
                 raise HTTPException(400, "This account is an Admin. Change that on OneNAS's own Accounts page")
-            out["level"], out["rights"] = role, rights.ordered(rights.LEVELS[role])
+            out["level"], out["rights"] = rights.adopt(role, ())             # what it says they are: its viewers opened the add-ons' pages
     if "rights" in body and out.get("level", old and old["level"]) != "admin":        # an Admin has them all
         on = body["rights"]
         if not isinstance(on, list) or not all(isinstance(r, str) and r in rights.RIGHTS for r in on):
@@ -847,6 +860,10 @@ def _clean(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[str,
         out["folders"] = folders
         if new and "level" in body and not folders and body.get("everything") is not True:
             raise HTTPException(400, "Say what the account may see: everything, or some folders")
+    admin = old is not None and old["level"] == "admin"             # who can't be kept to any, as is said below
+    if "level" not in body and "role" in body and not admin and out.get("folders", kept) and ("level" in out or not kept):
+        # that app says of an account that's kept to some folders that it can only look, and there it could (rights.adopt)
+        out["level"], out["rights"] = "viewer", []
     if out.get("level", old and old["level"]) == "admin":
         if out.get("folders"):
             raise HTTPException(400, "An Admin sees everything, so it can't be kept to some folders")

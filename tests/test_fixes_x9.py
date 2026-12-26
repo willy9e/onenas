@@ -104,8 +104,8 @@ def test_an_account_kept_to_folders_only_reads_in_the_document_editor(tmp_path, 
     assert who["Edlim"].post(f"/api/docedit/convert/{doc}").status_code == 403
     # The web: an add-on's buttons are for whoever can open its pages, which nobody kept to folders can (mayOpen)
     drawer = _part(_src("addons.ts"), "export const addonDrawer = ", ".join(\"\");")
-    assert 'role === "owner" || (role !== "limited" && x.roles?.[role]?.length)' in drawer
-    assert "${addonDrawer(it, meRole())}" in _src("preview.ts")
+    assert 'role === "owner" || (role && x.roles?.[role]?.length)' in drawer
+    assert "${addonDrawer(it, addonRole())}" in _src("preview.ts")
 
 
 # ---------------------------------------------------------------- Settings → Menu and Settings → Pages
@@ -419,22 +419,22 @@ def test_someone_elses_menu_offers_only_what_their_account_can_open(cl):
     """The owner setting up a viewer's menu was offered every page there is: Review or Settings' own pages as a phone tab,
     Status as the page to start on. The tab then didn't show for that account, and the start page landed it on Home."""
     people = _people(cl)
-    # what the form goes by: each account's kind, and the folders one is kept to, as the list of accounts says
-    kinds = {a["name"]: ("limited" if a["folders"] else a["role"]) for a in cl.get("/api/accounts").json()}
-    assert kinds == {"Vera": "viewer", "Ed": "editor", "Lim": "limited", "Edlim": "limited"}
+    # what the form goes by: each account's switches, and the folders one is kept to, as the list of accounts says
+    kinds = {a["name"]: (a["level"], "organize" in a["rights"], a["folders"]) for a in cl.get("/api/accounts").json()}
+    assert kinds == {"Vera": ("viewer", False, []), "Ed": ("editor", True, []), "Lim": ("viewer", False, ["Docs"]), "Edlim": ("viewer", False, ["Docs"])}
     assert people["Vera"].get("/api/tasks").status_code == 403 and people["Lim"].get("/api/deadlines").status_code == 403
     web, form = _src("router.ts"), _src("menu-settings.ts")
     # one rule for what a kind of account can open, asked for whoever is signed in and for the account being set up
-    rule = _part(web, "export const opens = ", ";\n")
-    assert 'role === "owner" || ROLE_NAV[role].includes(r) || (role !== "limited" && addonRoles(role).includes(r))' in rule
-    assert "export const mayOpen = (r: string) => opens(meRole(), r);" in web
-    kind = _part(form, "const formRole = () => {", "\n};")
-    assert "if (!t) return meRole();" in kind and 'a.folders.length ? "limited" : a.role' in kind
-    assert "navAll().filter(n => opens(role, n[0]))" in _part(form, "const pages = () =>", "\n")
+    rule = _part(web, "export const opens = ", "\n};")
+    assert "if (SWITCHED[r]) return SWITCHED[r].every(x => who.rights.includes(x))" in rule and "(limited(who) ? PAGES : FULL_PAGES).includes(r)" in rule
+    assert "export const mayOpen = (r: string) => opens(S.cfg.me ?? EVERYTHING, r);" in web
+    kind = _part(form, "const formWho = (): Who => {", "\n};")
+    assert "(S.accts ?? []).find(x => x.id === t.id) : S.cfg.me;" in kind and "rights: a.rights, folders: a.folders" in kind
+    assert "navAll().filter(n => opens(who, n[0]))" in _part(form, "const pages = () =>", "\n")
     assert "S.prefTarget ? navAll()" not in form
     # and what means nothing to such an account is left out of the form, whoever looks at it
     menu = _part(form, "export function menuHTML() {", "\n}\n")
-    assert 'role = formRole(), less = role !== "owner"' in menu and "meRole()" not in menu
+    assert "less = !formWho().admin" in menu and "runsIt()" not in menu
     # a tab or a start page that's already saved and isn't theirs is still shown for what it is, until another is picked
     assert "(has(a[0]) || a[0] === start)" in menu and '"not for this account"' in menu
 
@@ -453,14 +453,14 @@ def test_saving_a_search_is_offered_only_to_whoever_the_nas_lets(cl):
         assert who[name].post("/api/saved", json={"name": "Mine", "params": {"q": "x"}}).status_code == 403
         assert who[name].put(one + "/watch", json={"on": True}).status_code == 403 and who[name].delete(one).status_code == 403
     assert who["Lim"].get("/api/saved").status_code == who["Edlim"].get("/api/saved").status_code == 403
-    assert 'export const canManage = () => ["owner", "editor"].includes(meRole());' in _src("browse.ts")          # (meRole says "limited" for both kept to folders)
+    assert "export const canAll = (right: Right) => can(right) && !limited();" in _src("router.ts")
     # the results page's Save
-    assert '${canManage() ? `<button class="sm" data-act="saveSearch">' in _src("search.ts")
+    assert '${canAll("organize") ? `<button class="sm" data-act="saveSearch">' in _src("search.ts")
     # the menu's list: run by everyone who can read it, changed by who may
     saved = _part(_src("router.ts"), "export function renderSaved() {", "\n}\n")
-    assert 'off = where === "hide" || meRole() === "limited"' in saved and saved.count('classList.toggle("hidden", off)') == 2
+    assert 'off = where === "hide" || limited()' in saved and saved.count('classList.toggle("hidden", off)') == 2
     row = next(x for x in saved.splitlines() if 'data-act="runSaved"' in x)
-    assert row.index("${canManage() ? `<button") < row.index('data-act="watchSaved"') < row.index('data-act="delSaved"')
+    assert row.index('${can("organize") ? `<button') < row.index('data-act="watchSaved"') < row.index('data-act="delSaved"')
     assert 'where = S.saved.length ? pref("menu.saved") : "hide"' in saved       # with none there's no heading over nothing
     # and More on a phone, which isn't there for an account with nothing in it (all its pages have a tab, and it has no saved searches)
     assert '${S.saved.length ? `<h3>Saved searches</h3>' in _part(_src("events.ts"), "  moreMenu: () => {", "\n  },")
@@ -478,21 +478,21 @@ def test_commands_and_buttons_are_only_offered_to_whom_the_nas_lets(cl):
         assert t.post("/api/music/playlists", json={"name": "Mine"}).status_code == (200 if name == "Ed" else 403)
     pal = _src("palette.ts")
     acts = _part(pal, "export const ACTIONS: ", "\n];")
-    assert 'const owner = () => meRole() === "owner";' in pal
-    for start, when in (('["Back up OneNAS now"', "owner"), ('["Look for new files now"', "owner"), ('["Drives & folders"', "owner"), ('["Rename files in bulk', "() => canManage()"),
+    owner = "() => runsIt()"
+    for start, when in (('["Back up OneNAS now"', owner), ('["Look for new files now"', owner), ('["Drives & folders"', owner), ('["Rename files in bulk', '() => can("organize")'),
                         ('["Review history (undo)"', '() => mayOpen("review")'), ('["Clean up: free space"', '() => mayOpen("cleanup")'), ('["Import from ', '() => mayOpen("import")'),
                         ('["Apps: ', '() => mayOpen("apps")'), ('["What changed', '() => mayOpen("changes")')):
         line = next(x.strip() for x in acts.splitlines() if x.strip().startswith(start))
         assert line.endswith(f", {when}],"), line
-    assert _part(acts, '["Check for updates"', '["Look for').strip().endswith(", owner],")
+    assert _part(acts, '["Check for updates"', '["Look for').strip().endswith(f", {owner}],")
     items = _part(pal, "export function paletteItems(", "\n}\n")
-    assert "if (owner()) SET_GROUPS.forEach(" in items and "if (canManage()) addonPalette().forEach(" in items      # an add-on's commands all make something
+    assert "if (runsIt()) groups().forEach(" in items and 'if (["owner", "editor"].includes(addonRole() ?? "")) addonPalette().forEach(' in items      # an add-on's commands all make something
     assert 'if (hasAddon("ai") && mayOpen("ask"))' in items
     due, music = _src("deadlines.ts"), _src("music.ts")
-    assert '${meRole() === "owner" ? `<button class="sm right" data-act="calSub">' in due and due.count('data-act="calSub"') == 1
-    assert '${meRole() === "owner" ? `<button class="sm" data-act="muOrganize"' in music and music.count('data-act="muOrganize"') == 1
-    for a, asks in (("plRename", "${canManage() ? `"), ("plDelete", "${canManage() ? `"), ("plNew", "${canManage() ? `"),
-                    ("plMove", '${!canManage() ? "" : inPl ? `'), ("plRemove", '${!canManage() ? "" : inPl ? `'), ("plAdd", '${!canManage() ? "" : inPl ? `')):
+    assert '${runsIt() ? `<button class="sm right" data-act="calSub">' in due and due.count('data-act="calSub"') == 1
+    assert '${runsIt() ? `<button class="sm" data-act="muOrganize"' in music and music.count('data-act="muOrganize"') == 1
+    for a, asks in (("plRename", '${canAll("organize") ? `'), ("plDelete", '${canAll("organize") ? `'), ("plNew", '${canAll("organize") ? `'),
+                    ("plMove", '${!canAll("organize") ? "" : inPl ? `'), ("plRemove", '${!canAll("organize") ? "" : inPl ? `'), ("plAdd", '${!canAll("organize") ? "" : inPl ? `')):
         at = music.index(f'data-act="{a}"')
         assert 0 < at - music.rindex(asks, 0, at) < 700 and "` : \"\"}" not in music[music.rindex(asks, 0, at):at], a
 
@@ -505,8 +505,8 @@ def test_a_rule_is_only_offered_to_the_owner(cl):
     for t in who.values():
         assert t.post("/api/suggestions/1/rule", json={}).status_code == 403
     review, tips = _src("review.ts"), _src("tips.ts")
-    assert '${meRole() === "owner" ? `<button class="sm ghost" data-act="rvRule"' in review and review.count('data-act="rvRule"') == 1
-    assert 'if (v === "approve" && meRole() === "owner" && dir(went) !== dir(to.dataset.orig ?? ""))' in review
+    assert '${runsIt() ? `<button class="sm ghost" data-act="rvRule"' in review and review.count('data-act="rvRule"') == 1
+    assert 'if (v === "approve" && runsIt() && dir(went) !== dir(to.dataset.orig ?? ""))' in review
     # and the line on top of the page, the first time, only tells the owner of it
     assert "make a rule" not in _part(tips, "const TIPS: ", "\n};") and "OneNAS offers to make a rule" in _part(tips, "const OWNER_TIPS: ", " };\n")
 
@@ -583,26 +583,28 @@ def test_a_files_details_are_boxes_only_for_whoever_may_change_them(cl, tmp_path
         may = 200 if name == "Ed" else 403
         assert t.patch(f"/api/items/{fid}", json={"title": "Policy"}).status_code == may
         assert t.post("/api/items/bulk", json={"ids": [fid], "add_tags": ["home"]}).status_code == may
-        assert t.post("/api/rename/preview", json={"ids": [fid], "pattern": "{title}"}).status_code == may
+        row = t.post("/api/rename/preview", json={"ids": [fid], "pattern": "{title} x"}).json()["rows"][0]      # nothing is renamed by looking
+        assert bool(row["error"]) == (name != "Ed")
         assert (t.post(f"/api/items/{fid}/versions/1/restore").status_code == 403) == (name != "Ed")
         for path in (f"items/{fid}/vision", f"items/{fid}/searchable", "conversions/1/restore"):
             assert t.post("/api/" + path).status_code == 403
     pv = _part(_src("preview.ts"), "export async function openPreview(", "\n}\n")
-    boxes = _part(pv, '${canManage() ? `<div class="details">', '` : it.summary ? `<p class="small">${esc(it.summary)}</p>` : ""}')
+    assert 'const edit = can("organize", it.path);' in pv
+    boxes = _part(pv, '${edit ? `<div class="details">', '` : it.summary ? `<p class="small">${esc(it.summary)}</p>` : ""}')
     for box in ('data-d="title"', 'data-d="doc_type"', 'data-d="correspondent"', 'data-d="amount"', 'data-d="doc_date"', 'data-d="expires"',
                 'id="pvrem"', 'id="pvsum"', 'id="pvcat"', 'id="pvtag"', 'data-act="rmTag"'):
         assert box in boxes and pv.count(box) == 1, box
-    assert '<div class="kv">\n        ${canManage() ? "" : knownRows(it)}' in pv      # everyone else reads the same things
-    assert pv.index("if (!canManage()) return;") < min(pv.index(x) for x in ('$("#pvcat").onchange', '$("#pvsum")', '$("#pvtag").onkeydown'))
+    assert '<div class="kv">\n        ${edit ? "" : knownRows(it)}' in pv      # everyone else reads the same things
+    assert pv.index("if (!edit) return;") < min(pv.index(x) for x in ('$("#pvcat").onchange', '$("#pvsum")', '$("#pvtag").onkeydown'))
     known = _part(_src("preview.ts"), "const knownRows = ", '.join("");')
     assert all(f"it.{k}" in known for k in ("title", "doc_type", "correspondent", "amount", "doc_date", "expires", "category", "tags"))
     for act in ("vision", "searchable", "restoreOrig"):
         line = next(x for x in pv.splitlines() if f'data-act="{act}"' in x)
-        assert 'meRole() === "owner" ' in line[:line.index(f'data-act="{act}"')], act
+        assert "${runsIt() " in line[:line.index(f'data-act="{act}"')], act
     # and the bar over files that were ticked, and an earlier version's Put back
     bar = _part(_src("items.ts"), "export function updateBulk() {", "\n}\n")
-    assert bar.index("${canManage() ? `<button") < min(bar.index(f'data-act="{a}"') for a in ("bulkAddTag", "bulkRmTag", "bulkCat", "bulkRename"))
-    assert '${canManage() ? `<button class="sm" data-act="verRestore"' in _src("safety.ts")
+    assert bar.index("${edit ? `<button") < min(bar.index(f'data-act="{a}"') for a in ("bulkAddTag", "bulkRmTag", "bulkCat", "bulkRename"))
+    assert '${can("organize", S.current?.path) ? `<button class="sm" data-act="verRestore"' in _src("safety.ts")
     # what is read there now can be a long title: it goes on at a word, and only what has no spaces is cut where the line ends
     css = open(os.path.join(ROOT, "app", "onenas", "static", "app.css")).read()
     assert "\n.kv div{overflow-wrap:anywhere}\n" in css and ".kv div{word-break" not in css
@@ -648,7 +650,7 @@ def test_only_the_owner_is_sent_to_settings(cl):
     # Settings itself, and the pages that are only in the owner's menu
     owners = {"analytics.ts", "apps.ts", "changes.ts", "connections.ts", "menu-settings.ts", "movein.ts", "offfiles.ts", "palette.ts", "recycle.ts",
               "safety.ts", "settings.ts", "settings-search.ts", "status.ts", "storage.ts", "updates.ts"}
-    asks = re.compile(r'meRole\(\) === "owner"|accounts_owner\(\)|\.owner\b|ownerHelp: |OWNER_TIPS|The owner')
+    asks = re.compile(r'runsIt\(\)|isOwner\(\)|accounts_owner\(\)|\.owner\b|ownerHelp: |OWNER_TIPS|The owner')
     said = []
     for name in sorted(os.listdir(os.path.join(ROOT, "app", "web", "src"))):
         if not name.endswith(".ts") or name in owners:
@@ -660,11 +662,11 @@ def test_only_the_owner_is_sent_to_settings(cl):
     assert said == []
     # a damaged file's "See Status" is a link for whoever can open Status, and a tip is about what the account can do
     assert """${mayOpen("status") ? ' <a href="#/status">See Status</a>.' : ""}""" in _src("safety.ts")
-    assert '!canManage() && ["ask", "browse", "people"].includes(route)' in _src("tips.ts")
+    assert '!can("organize") && ["ask", "browse", "people"].includes(route)' in _src("tips.ts")
     # links there, too: in the pop-up with the colors, which every account can open, and in the words about passkeys on "Your account"
-    assert """${meRole() === "owner" ? '<a href="#/settings/appearance">More in Settings</a>' : '<a href="#/me">More in your account</a>'}""" in _src("appearance.ts")
+    assert """${runsIt() ? '<a href="#/settings/appearance">More in Settings</a>' : '<a href="#/me">More in your account</a>'}""" in _src("appearance.ts")
     keys = next(x for x in _src("security.ts").splitlines() if "Passkeys need OneNAS on an <b>https</b> address" in x)
-    assert keys.index("""${meRole() === "owner" ? '""") < keys.index('<a href="#/addons">') < keys.index(''' : "The owner can give it one ''')
+    assert keys.index("""${runsIt() ? '""") < keys.index('<a href="#/addons">') < keys.index(''' : "The owner can give it one ''')
 
 
 def test_a_drive_is_said_to_be_the_owners_to_change(cl, tmp_path, monkeypatch):

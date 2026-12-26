@@ -156,18 +156,18 @@ def test_viewers_and_editors_can_open_the_add_on_pages_their_menu_shows():
     from onenas import accounts
     reset_db()
     client(addons=("recipes",))
-    viewer = {"id": 1, "name": "v", "role": "viewer", "folders": []}
+    viewer = {"id": 1, "name": "v", "role": "viewer", "rights": frozenset(["addons"]), "folders": []}
     assert accounts.allowed(viewer, "GET", "/api/recipes")             # the NAS lets a viewer read it,
     with open(os.path.join(ROOT, "addons", "recipes", "web", "index.ts")) as f:
         assert 'roles: { viewer: ["recipes"], editor: ["recipes"] }' in f.read()      # and the add-on tells the web so
     web = _src("router.ts")
-    assert "export const mayOpen = (r: string) => opens(meRole(), r);" in web
-    may = _part(web, "export const opens = ", "\n")
-    assert "ROLE_NAV[role].includes(r)" in may and 'role !== "limited" && addonRoles(role).includes(r)' in may
+    assert "export const mayOpen = (r: string) => opens(S.cfg.me ?? EVERYTHING, r);" in web
+    may = _part(web, "export const opens = ", "\n};")
+    assert "(limited(who) ? PAGES : FULL_PAGES).includes(r)" in may and 'role !== null && role !== "owner" && addonRoles(role).includes(r)' in may
     # the menu and the check before a page opens ask the same question, so they can't come apart again
     assert "navListed().filter(([r]) => mayOpen(r))" in web
-    gate = next(line for line in web.splitlines() if 'location.hash = meRole() === "limited" ? "#/browse" : "#/home"' in line)
-    assert "!mayOpen(route)" in gate and "ROLE_NAV" not in gate
+    gate = next(line for line in web.splitlines() if 'location.hash = limited() ? "#/browse" : "#/home"' in line)
+    assert "!mayOpen(route)" in gate and "PAGES" not in gate
 
 
 def _signin(name):
@@ -196,16 +196,16 @@ def test_everyone_gets_to_their_own_menu_and_the_options_for_everywhere(cl):
         assert (got["menu.order"], got["menu.start"], got["ui.text"], got["menu.merge_files"]) == (["browse", "search"], "browse", "large", False), name
         assert who.get("/api/settings").status_code == 403         # and still keeps Settings itself the owner's
     # Their account page (the gear) now has the two
-    me = _part(_src("security.ts"), "export async function viewMe(", "\n}")
+    me = _part(_src("accounts-page.ts"), "export async function viewMe(", "\n}")
     assert '<div id="ws-menu">${need(WZ["menu"])()}</div>' in me and 'need(WZ["uiopts"])()' in me and "wireDrag();" in me
-    assert "me.owner ?" in me                                      # the owner's are in Settings, as before
+    assert 'if (runsIt()) { location.replace("#/settings/accounts"); return; }' in me                                      # the owner's are in Settings, as before
     # The menu form lists what the account can open, and leaves out what means nothing to it
     form = _src("menu-settings.ts")
-    assert "const pages = () => { const role = formRole(); return navAll().filter(n => opens(role, n[0])); };" in form
-    assert "const listed = () => { const role = formRole(); return navListed().filter(n => opens(role, n[0])); };" in form
+    assert "const pages = () => { const who = formWho(); return navAll().filter(n => opens(who, n[0])); };" in form
+    assert "const listed = () => { const who = formWho(); return navListed().filter(n => opens(who, n[0])); };" in form
     # the list of items is made from the one, and every choice from the other
     assert form.count("all = listed()") == form.count("all = pages()") == 1 and "all = navAll()" not in form and "all = navListed()" not in form
-    for k, gate in (('"menu.badge_review"', 'has("review")'), ('"menu.badge_due"', 'has("deadlines")'), ('"menu.foot"', "!less"), ('"menu.saved"', 'role !== "limited"')):
+    for k, gate in (('"menu.badge_review"', 'has("review")'), ('"menu.badge_due"', 'has("deadlines")'), ('"menu.foot"', "!less"), ('"menu.saved"', "!limited(formWho())")):
         line = next(x for x in form.splitlines() if f"F({{ k: {k}," in x)
         assert gate in line, (k, line)
     # A tick box says yes or no. It said "on", which the NAS refuses, so the pages that share a menu item couldn't be changed
