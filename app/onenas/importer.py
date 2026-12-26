@@ -106,6 +106,20 @@ class Entry:
         self.path, self.size, self.when, self.open = path, size, when, opener
 
 
+def _text(name: str) -> str:
+    """A path in an export, as text. A name from an old computer can hold bytes that aren't ("café" as Windows used to write
+    it). Neither the database nor a page takes such a name, and a single one ended the whole import. It's read as Windows
+    meant it."""
+    out = []
+    for n in name.split("/"):
+        raw = n.encode("utf-8", "surrogateescape")
+        try:
+            out.append(raw.decode())
+        except UnicodeDecodeError:
+            out.append(raw.decode("cp1252", "replace"))
+    return "/".join(out)
+
+
 def _plain(entries: list[Entry]) -> list[Entry]:
     """An archive that somebody made themselves, of what they had unpacked, can have more before the paths of the export: the
     folder it was in ("My export/Takeout/Drive/…"), the number a Mac gave it ("Takeout 2/…"), the "./" that tar writes.
@@ -205,7 +219,8 @@ def _tar(full: str) -> tuple[list[Entry], Callable[[], None]]:
     out = []
     for m in sorted(those, key=lambda m: not m.isfile()):       # the file itself first, and then what else it's called
         to = m if m.isfile() else _led(posixpath.normpath(m.name), links[posixpath.normpath(m.name)], files, links)
-        out.append(Entry(m.name, to.size, when(to), opener(to)) if to else _refused(m.name, when(m), AWAY))
+        name = _text(m.name)
+        out.append(Entry(name, to.size, when(to), opener(to)) if to else _refused(name, when(m), AWAY))
     return _plain(out), t.close
 
 
@@ -275,7 +290,7 @@ def _folder(full: str, shut: Collection[str] = ()) -> tuple[list[Entry], Callabl
 
     def inside(p: str) -> str:
         """The path of a file or a folder in the export."""
-        return os.path.normpath(os.path.join(top, os.path.relpath(p, full)))
+        return _text(os.path.normpath(os.path.join(top, os.path.relpath(p, full))))
 
     def itself(p: str) -> str:
         """Where the contents of one of these are: its own place, or for a link another file of this export's. A link can lead
@@ -599,6 +614,11 @@ def _record_of(by_name: Collection[str], path: str) -> str | None:
     return None
 
 
+def _lent(record: str, path: str) -> bool:
+    """Is a record that was found for this photo or clip (_record_of) another one's: the photo's, for the clip of a Live Photo?"""
+    return posixpath.splitext(path)[1].lower() in CLIP and posixpath.splitext(record)[1].lower() in STILL
+
+
 def _join(records: dict[str, float], more: dict[str, float]) -> dict[str, float]:
     """Adds the records of another part of an export to those of the first. Two photos of one name get neither's date (0.0)."""
     for name, at in more.items():
@@ -825,7 +845,10 @@ class _Unsure:
                 met.setdefault((r["size"], r["at"]), []).append(os.path.join(config.DATA_ROOT, r["path"]))
             batch.clear()
         for full, st in scanner.walk(config.DATA_ROOT, shut, [d["name"] for d in storage.configured(conn)]):
-            batch.append((os.path.relpath(full, config.DATA_ROOT), st.st_size, int(st.st_mtime)))
+            rel = os.path.relpath(full, config.DATA_ROOT)
+            if _text(rel) != rel:       # the list has none of those
+                continue
+            batch.append((rel, st.st_size, int(st.st_mtime)))
             if len(batch) >= 5000:
                 put()
         if batch:
@@ -899,6 +922,9 @@ def _to_month(conn, item_id: int | None, rel: str, given: float | None, to: str,
     was wrong. None when there was nothing to put right."""
     if not _untouched(rel, given, tmp):
         return None
+    shut = locked.folders(conn)         # one can have been locked while an import wrote down where its photos went
+    if locked.is_locked(None, rel, shut) or locked.is_locked(None, to, shut):
+        return None
     root = config.DATA_ROOT
     old = os.path.join(root, rel)
     at, size = os.path.getmtime(old), os.path.getsize(old)
@@ -923,61 +949,74 @@ def _to_month(conn, item_id: int | None, rel: str, given: float | None, to: str,
     return rel, final
 
 
-def _put_right(conn, export: str, kind: str, batch: str, stopped: Callable[[], bool]) -> Iterator[tuple[str, str, str]]:
+def _put_right(conn, export: str, kind: str, batch: str, stopped: Callable[[], bool], more: dict[str, float]) -> Iterator[tuple[str, str, str]]:
     """The photos of this export that came without a date, when their records have come without them (_keep): they get their
     dates, and go to their own months (_to_month). Nothing else would ever do that when the parts of an export are imported
     one after another, each deleted when it's done: the photos stayed in the month of the download, and nothing said so. Gives
-    each one's path in the export, where it was and where it is now."""
+    each one's path in the export, where it was and where it is now.
+
+    `more`: the records this import has of that very export. The clip of a Live Photo goes by its photo's, and that wasn't kept
+    when the photo was with it. (A photo whose own record is there was in this import too, and has been seen to: _redate.)
+
+    One that somebody has moved or dated since stays written down where it was, and so does one that couldn't go yet: the
+    next import tries again."""
     here = conn.execute("""SELECT l.path, l.dest, l.given, i.id FROM import_left l LEFT JOIN items i ON i.path = l.dest
                            WHERE l.export = %s AND l.dest IS NOT NULL ORDER BY l.path""", (export,)).fetchall()
     dates = _kept(conn, export) if here else {}
-    for n, r in enumerate(here if dates else []):
+    for n, r in enumerate(here if dates or more else []):
         if n % 50 == 49 and stopped():
             return
         when = _recorded(r["path"], kind, dates, {})
+        if not when and (its := _record_of(more, r["path"])) and _lent(its, r["path"]):
+            when = more[its]
         if not when:
             continue
         to = "/".join([*r["dest"].split("/")[:3], _month(when), posixpath.basename(r["path"])])
         try:
             went = _to_month(conn, r["id"], r["dest"], r["given"], to, when, batch)
-        except (organize.MoveError, OSError) as ex:         # the next import tries again
+        except (organize.MoveError, OSError) as ex:
             log.info("couldn't put %s in its own month: %s", r["dest"], ex)
             continue
-        _note(conn, export, r["path"])
         if went:
+            _settled(conn, r["dest"])
             yield r["path"], *went
 
 
-def _note(conn, export: str, path: str, dest: str | None = None) -> None:
-    """Writes down where a photo is that came without a date (_put_right, _redate). Without a place: that's settled."""
-    if dest:
-        conn.execute("""INSERT INTO import_left (export, path, dest, given) VALUES (%s, %s, %s, %s)
-                        ON CONFLICT (export, path) DO UPDATE SET at = now(), dest = excluded.dest, given = excluded.given""",
-                     (export, path, dest, os.path.getmtime(os.path.join(config.DATA_ROOT, dest))))
-    else:
-        conn.execute("UPDATE import_left SET dest = NULL, given = NULL WHERE export = %s AND path = %s", (export, path))
-        conn.execute("DELETE FROM import_left WHERE export = %s AND path = %s AND taken IS NULL", (export, path))
+def _note(conn, export: str, path: str, dest: str) -> None:
+    """Writes down where a photo is that came without a date (_put_right, _redate)."""
+    conn.execute("""INSERT INTO import_left (export, path, dest, given) VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (export, path) DO UPDATE SET at = now(), dest = excluded.dest, given = excluded.given""",
+                 (export, path, dest, os.path.getmtime(os.path.join(config.DATA_ROOT, dest))))
+
+
+def _settled(conn, dest: str) -> None:
+    """The photo that waited for its date there isn't there any more. All that was written down about it goes: a photo can be in
+    an export more than once, in its year and in albums. The next one of its name may get this very place."""
+    conn.execute("DELETE FROM import_left WHERE dest = %s AND taken IS NULL", (dest,))
+    conn.execute("UPDATE import_left SET dest = NULL, given = NULL WHERE dest = %s", (dest,))
 
 
 def _where(conn, e: Entry, kind: str, named: Collection[str], h: str) -> list[dict[str, Any]]:
     """The places where an earlier import may have put this photo for want of its date: under the month of the download.
 
     Which those were is written down (import_left). So it's found before any scan has met it, and also with an export that was
-    asked for anew: that has other dates, in another month. From before it was, it's the file in the folder this archive's
-    date gives, under the name it gets there: not one that somebody has renamed or that was put back there in History, and
-    nothing outside Photos/Imported. Also one the worker hasn't read yet, which the list has without a checksum: who gets the
-    part again at once and imports it had each of those a second time, in its own month."""
+    asked for anew: that has other dates, in another month. By its name alone, as it can come again in an album (they're
+    compared: _untouched). From before it was, it's the file in the folder this archive's date gives, under the name it gets
+    there: not one that somebody has renamed or that was put back there in History, and nothing outside Photos/Imported. Also
+    one the worker hasn't read yet, which the list has without a checksum: who gets the part again at once and imports it had
+    each of those a second time, in its own month."""
     was = _place(e.path, kind, e.when, named)
     if not was.startswith("Photos/Imported/"):
         return []
     folder, (stem, ext) = posixpath.dirname(was), posixpath.splitext(posixpath.basename(was))
     names = [was, *(f"{folder}/{stem} ({n}){ext}" for n in range(2, 10))]
     its = re.compile(rf"{re.escape(folder)}/{re.escape(stem)}( \(\d+\))?{re.escape(ext)}")       # or the numbered name it got where its own was taken
-    noted = conn.execute("""SELECT i.id, l.dest AS path, l.given, l.export FROM import_left l LEFT JOIN items i ON i.path = l.dest
-                            WHERE l.dest IS NOT NULL AND l.path = %s""", (e.path,)).fetchall()
+    noted = conn.execute("""SELECT i.id, l.dest AS path, l.given FROM import_left l LEFT JOIN items i ON i.path = l.dest
+                            WHERE l.dest IS NOT NULL AND regexp_replace(l.path, '^.*/', '') = %s ORDER BY l.path <> %s, l.path""",
+                         (posixpath.basename(e.path), e.path)).fetchall()
     listed = conn.execute("SELECT id, path FROM items WHERE hash = %s AND starts_with(path, %s) OR hash IS NULL AND path = ANY(%s) ORDER BY path",
                           (h, f"{folder}/", names)).fetchall()
-    return [*noted, *({**r, "given": e.when, "export": ""} for r in listed if its.fullmatch(r["path"]))]
+    return [*noted, *({**r, "given": e.when} for r in listed if its.fullmatch(r["path"]))]
 
 
 def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp: str, h: str, batch: str) -> tuple[str, str] | None:
@@ -986,13 +1025,14 @@ def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp:
     photo itself doesn't say. Importing that part later left it where it was, being "already on the NAS". It gets its
     date now and goes to its own month (_to_month)."""
     for r in _where(conn, e, kind, named, h):
+        to = "/".join([*r["path"].split("/")[:3], _month(when), posixpath.basename(e.path)])
         try:
-            went = _to_month(conn, r["id"], r["path"], r["given"], _place(e.path, kind, when, named), when, batch, tmp, h)
+            went = _to_month(conn, r["id"], r["path"], r["given"], to, when, batch, tmp, h)
         except (organize.MoveError, OSError) as ex:
             log.info("couldn't put %s in its own month: %s", r["path"], ex)
             return None
         if went:
-            _note(conn, r["export"], e.path)
+            _settled(conn, r["path"])
             return went
     return None
 
@@ -1235,7 +1275,9 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                                 os.utime(dest, (e.when, e.when))
                             if undated and not when and kind != "other":
                                 dateless.setdefault(which, set()).add(e.path)
-                                _note(conn, which, e.path, os.path.relpath(dest, root))
+                                at = _rel(dest)
+                                _settled(conn, at)          # one that was here once
+                                _note(conn, which, e.path, at)
                             st["imported"] += 1
                             st["bytes"] += e.size
                             folders.add(dest_rel.split("/")[0] + "/" + dest_rel.split("/")[1] if "/" in dest_rel else dest_rel)
@@ -1244,7 +1286,8 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         elif not elsewhere:
                             big.setdefault(h, []).append(dest)
                         if media and (kind == "google" or kind == "icloud" and plain.startswith("Photos/Imported/")):
-                            met.setdefault(which, set()).update(x for some in (dates, others, last) if (x := _record_of(some, its)) is not None)
+                            met.setdefault(which, set()).update(x for some in (dates, others, last)
+                                                                if (x := _record_of(some, its)) is not None and not _lent(x, its))
                     except Exception as ex:
                         if tmp and os.path.exists(tmp):
                             os.unlink(tmp)
@@ -1254,9 +1297,10 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                     st["done"] += 1
             finally:
                 close()
+        its_own = {key: some for key, some in records.items() if STAMP.fullmatch(key)}
         _keep(conn, records, met)
         for key, kind in kinds.items():
-            for path, was, now in _put_right(conn, key, kind, batch, stopped):
+            for path, was, now in _put_right(conn, key, kind, batch, stopped, its_own.get(key, {})):
                 st["dated"] += 1
                 redated += was != now
                 folders.add("Photos/Imported")

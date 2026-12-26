@@ -1,5 +1,6 @@
 """The last faults of importing a Google or Apple export (importer.py): links, whose export it is, the parts of one
 imported one after another, and what an import leaves behind. Each test failed before its fix."""
+import contextlib
 import io
 import json
 import os
@@ -493,6 +494,73 @@ def test_what_belongs_to_the_next_export_of_that_name_isnt_taken_for_this_ones(i
     assert _tree("Photos") == sorted([f"{G}/2019/07/IMG_1.jpg", f"{G}/2015/02/IMG_1.jpg", f"{G}/2015/02/IMG_4.jpg", f"{G}/2019/07/IMG_2.jpg"]), (st, _tree("Photos"))
 
 
+@pytest.mark.parametrize("first", ["the photo", "its clip"])
+def test_the_two_halves_of_a_live_photo_in_two_parts(imp, first):
+    """They have one record, the photo's. The clip that came with it went by it, and then it counted as used: the photo, in the
+    other part, stayed in the month of the download, apart from its clip."""
+    photo = _pack(ONE, {f"{YEAR}/IMG_7.HEIC": b"a photo nothing can read"})
+    clip = _pack(TWO, {f"{YEAR}/IMG_7.MOV": b"its clip", f"{YEAR}/IMG_7.HEIC.json": _record()})
+    for part in (photo, clip) if first == "the photo" else (clip, photo):
+        st = _run(imp, [part])
+    assert _tree("Photos") == [f"{G}/2019/07/IMG_7.HEIC", f"{G}/2019/07/IMG_7.MOV"], (st, _tree("Photos"))
+    # the record was with the photo, and the clip comes by itself: with the photo's part once more it's put right
+    _rm("Photos")
+    photo, clip = _pack("takeout-20261202T000000Z-001.zip", {f"{YEAR}/IMG_8.HEIC": b"another one", f"{YEAR}/IMG_8.HEIC.json": _record()}), \
+        _pack("takeout-20261202T000000Z-002.zip", {f"{YEAR}/IMG_8.MOV": b"the other one's clip"})
+    for part in (photo, clip, photo):
+        st = _run(imp, [part])
+    assert _tree("Photos") == [f"{G}/2019/07/IMG_8.HEIC", f"{G}/2019/07/IMG_8.MOV"] and st["dated"] == 1, (st, _tree("Photos"))
+
+
+def test_a_photo_thats_in_an_album_too_is_put_right_by_that_ones_record(imp):
+    """Google gives a photo once more for each album it's in. The next part's came as a second copy, in the right month, and the first
+    stayed in the month of the download."""
+    trip = "Takeout/Google Photos/Trip"
+    _run(imp, [_pack(ONE, {f"{YEAR}/IMG_1.jpg": _jpeg(), f"{trip}/IMG_2.jpg": _jpeg((2, 2, 2)), f"{YEAR}/IMG_2.jpg": _jpeg((2, 2, 2))})])
+    assert _tree("Photos") == [f"{G}/{NOW}/IMG_{n}.jpg" for n in (1, 2)]
+    st = _run(imp, [_pack(TWO, {f"{trip}/IMG_1.jpg": _jpeg(), f"{trip}/IMG_1.jpg.json": _record(), f"{trip}/IMG_2.jpg.json": _record()})])
+    assert _tree("Photos") == [f"{G}/2019/07/IMG_{n}.jpg" for n in (1, 2)] and (st["imported"], st["dated"]) == (0, 2), (st, _tree("Photos"))
+    # nothing is written down about where they were: the next one of that name can get that place
+    assert not [r for r in _left() if r["dest"]], _left()
+
+
+def test_one_that_couldnt_go_yet_is_tried_again(imp):
+    """The list still had something by the name it would get, and then it was never tried again."""
+    was = _put(f"{G}/2019/07/IMG_1.jpg", _jpeg((7, 7, 7)))
+    _read()
+    _run(imp, [_pack(ONE, {f"{YEAR}/IMG_1.jpg": _jpeg()})])
+    os.unlink(was)
+    two = _pack(TWO, {f"{YEAR}/IMG_1.jpg.json": _record()})
+    _run(imp, [two])
+    assert _tree("Photos") == [f"{G}/{NOW}/IMG_1.jpg"], _tree("Photos")
+    _read()
+    st = _run(imp, [two])
+    assert _tree("Photos") == [f"{G}/2019/07/IMG_1.jpg"] and st["dated"] == 1, (st, _tree("Photos"))
+
+
+def test_a_name_that_isnt_text(imp):
+    """From an old computer. A photo's ended the whole import, "surrogates not allowed", and a record's did since they're kept."""
+    names = {f"{YEAR}/Caf\xe9 1.jpg": _jpeg(), f"{YEAR}/Caf\xe9 1.jpg.json": _record().encode(), f"{YEAR}/Caf\xe9 2.jpg.json": _record().encode(),
+             "Takeout/Drive/caf\xe9/men\xfa.txt": b"soup"}
+    with tarfile.open(os.path.join(NAS, "Y2", ONE.replace(".zip", ".tgz")), "w:gz", encoding="latin-1", format=tarfile.GNU_FORMAT) as t:
+        for path, body in names.items():
+            i = tarfile.TarInfo(path)
+            i.size, i.mtime = len(body), int(AT.timestamp())
+            t.addfile(i, io.BytesIO(body))
+    st = _run(imp, ["Y2/" + ONE.replace(".zip", ".tgz")])
+    assert (st["state"], st["imported"], st["failed"]) == ("done", 2, 0), st
+    assert _tree("Imports", "Photos") == ["Imports/Google Drive/café/menú.txt", f"{G}/2019/07/Café 1.jpg"], _tree("Imports", "Photos")
+    assert [r["path"] for r in _left()] == [f"{YEAR}/Café 2.jpg"]
+    _read()                                                         # and the list takes them
+    # in a folder, where the disk takes such a name
+    drive = os.path.join(NAS, _unpack("Takeout", {"Drive/a.txt": "a"}), "Drive")
+    with contextlib.suppress(OSError):
+        with open(os.fsencode(drive) + b"/na\xefve.txt", "w") as f:
+            f.write("b")
+        st = _run(imp, ["Y2/Takeout"])
+        assert st["imported"] == 2 and "Imports/Google Drive/naïve.txt" in _tree("Imports"), (st, _tree("Imports"))
+
+
 def test_apples_list_in_a_later_part_puts_them_right(imp):
     details = lambda *rows: "imgName,fileChecksum,favorite,hidden,deleted,originalCreationDate,viewCount,importDate\n" + "".join(
         f'{n},x,no,no,no,"{at:%A %B %d,%Y %I:%M %p} GMT",1,"{at:%A %B %d,%Y %I:%M %p} GMT"\n' for n, at in rows)
@@ -528,6 +596,18 @@ def test_a_folder_that_gets_locked_is_forgotten_there_too(imp):
     assert _left() == []
     st = _run(imp, [_pack(TWO, {f"{YEAR}/IMG_1.jpg.json": _record()})])
     assert _tree("Photos") == [f"{G}/{NOW}/IMG_1.jpg"] and st["dated"] == 0, "nothing in a locked folder is moved"
+    # and when it was locked in the middle of that import: what came after was written down again. Nor does one go into a locked folder
+    for shut, name in (("Photos/Imported", "IMG_7"), (f"{G}/2019", "IMG_8")):
+        _lock()
+        _run(imp, [_pack("takeout-20261203T000000Z-001.zip", {f"{YEAR}/{name}.jpg": _jpeg((7, 7, 7)) + name.encode()})])
+        _lock(shut)
+        st = _run(imp, [_pack("takeout-20261203T000000Z-002.zip", {f"{YEAR}/{name}.jpg.json": _record()})])
+        assert f"{G}/{NOW}/{name}.jpg" in _tree("Photos") and st["dated"] == 0, (st, _tree("Photos"))
+    # also when it's the export itself that's locked
+    _run(imp, [_unpack("Theirs/Takeout", {"Google Photos/Photos from 2019/IMG_6.jpg.json": _record()})])
+    assert [r["export"] for r in _left() if r["export"].startswith("Y2/")] == ["Y2/Theirs/Takeout"]
+    assert imp.post("/api/locked", json={"path": "Y2/Theirs/Takeout", "password": TEST_PASSWORD}).status_code == 200
+    assert not [r for r in _left() if r["export"].startswith("Y2/")], _left()
 
 
 # ---------------------------------------------------------------- when a video was taken

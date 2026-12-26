@@ -827,7 +827,8 @@ CREATE TABLE IF NOT EXISTS import_left (
     at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (export, path)
 );
-CREATE INDEX IF NOT EXISTS import_left_dest_idx ON import_left (path) WHERE dest IS NOT NULL;
+CREATE INDEX IF NOT EXISTS import_left_name_idx ON import_left ((regexp_replace(path, '^.*/', ''))) WHERE dest IS NOT NULL;
+CREATE INDEX IF NOT EXISTS import_left_place_idx ON import_left (dest) WHERE dest IS NOT NULL;
 
 -- 0.23.18: who put a file in an album (empty: the album's owner), so it leaves when they may no longer see it
 ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;
