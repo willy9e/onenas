@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 
 import pytest
-from conftest import client, reset_db
+from conftest import client, look_at_trash, reset_db
 
 
 @pytest.fixture()
@@ -1292,6 +1292,7 @@ def test_what_waited_for_its_turn_is_emptied_by_the_day_it_came_in(cl, monkeypat
     before, now = {i: _knows(i) for i in (a, b)}, time.time()
     # as the disk has it: a file was last touched years ago, a folder has changed just now
     monkeypatch.setattr(files, "_when", lambda full: now - (1000 * 86400 if os.path.isfile(full) else 0))
+    assert look_at_trash(monkeypatch, -31) == 0                           # when it had just come
     with monkeypatch.context() as m:
         began = _after_a_wait(m, "_to_delete/T1/Box/a.jpg",
                               lambda: cl.post("/api/trash/delete", json={"paths": ["_to_delete/T1/Box/a.jpg"]}), lambda: _trash(cl, folders=["T1/Box"]))

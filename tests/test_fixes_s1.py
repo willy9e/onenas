@@ -780,6 +780,7 @@ def test_a_folder_put_into_the_trash_by_hand_keeps_its_days_whatever_was_there_b
         went = {r["to_path"]: r["id"] for r in c.execute("SELECT id, to_path FROM moves WHERE to_path LIKE '%%to_delete/%%'")}
     assert cl.post(f"/api/moves/{went['_to_delete/N/undone.txt']}/undo").json() == {"path": "N/undone.txt"}
     _in_the_trash(monkeypatch, {"_to_delete/N/sub": 1000})                # the date of that one is from when it was put back
+    assert look_at_trash(monkeypatch) == 0
     assert look_at_trash(monkeypatch, 31) == 1 and not _here("_to_delete/N")                  # its days were over
     _write("N/emptied.txt", b"another one, of three years ago")
 
