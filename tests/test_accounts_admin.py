@@ -224,8 +224,9 @@ def test_two_steps_for_an_admin(nas):
     asks = nas.signin("Boss")
     assert asks.status_code == 401 and asks.json()["needs_code"]
     assert nas.signin("Boss", code="123").status_code == 401
-    assert nas.signin("Boss", code=_code(secret)).get("/api/me").status_code == 200
-    assert nas.signin("Boss", code=_code(secret)).status_code == 401         # once
+    code = _code(secret)                                                     # the same one twice, also when its 30 seconds are over
+    assert nas.signin("Boss", code=code).get("/api/me").status_code == 200
+    assert nas.signin("Boss", code=code).status_code == 401                  # once
     assert nas.signin("Boss", code=codes[0]).get("/api/me").status_code == 200
     assert nas.signin("Boss", code=codes[0]).status_code == 401
     assert nas.signin("Kim").get("/api/me").status_code == 200
