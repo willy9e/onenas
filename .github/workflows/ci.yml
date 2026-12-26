@@ -33,8 +33,13 @@ jobs:
       - name: The add-ons' web.js in the repo is what their source builds (a NAS downloads that file)
         run: git diff --exit-code -- ../../addons
 
-  test:
+  tests:
+    # Shared out over four machines by file (--part, tests/conftest.py): one after another they take the better part of an hour
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     services:
       db:
         image: pgvector/pgvector:pg16
@@ -68,9 +73,11 @@ jobs:
       - name: Python packages
         run: pip install -r app/requirements.txt -c app/constraints.txt pytest httpx2 reportlab mypy==2.5.0
       - name: Python type check
+        if: matrix.part == 1
         working-directory: app
         run: mypy
       - name: Syntax checks
+        if: matrix.part == 1
         run: |
           python -m compileall -q app
           for f in install.sh scripts/*.sh; do bash -n "$f"; done
@@ -78,18 +85,28 @@ jobs:
           sh -n backup/backup.sh
           sh -n health/health.sh
       - name: The add-ons' lists (addon.json, index.json) match their files
+        if: matrix.part == 1
         run: python scripts/build_addons.py --check
       - name: Tests
         env:
           DATABASE_URL: postgresql://onenas:onenas@localhost:5432/onenas
           ONENAS_TESTS: "1"            # yes, this database may be wiped
-        run: pytest -q tests
+        run: pytest -q tests --part=${{ matrix.part }}/4
       - name: Speed check (the busiest pages with 20,000 files; fails a page that got far slower)
+        if: matrix.part == 1
         env:
           DATABASE_URL: postgresql://onenas:onenas@localhost:5432/onenas
           ONENAS_TESTS: "1"
           DATA_ROOT: /tmp/bench-nas
         run: mkdir -p /tmp/bench-nas && python tests/bench.py 20000 --check
+
+  test:
+    # The name that main's rules ask for: all parts of the tests have passed
+    if: always()
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.tests.result }}" = success
 
   docker:
     runs-on: ubuntu-latest

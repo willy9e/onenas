@@ -1,5 +1,5 @@
 """Shared test setup: environment, fake Tika/Ollama/Immich servers, clean database."""
-import json, os, sys, threading
+import json, os, sys, threading, zlib
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -17,6 +17,18 @@ os.environ.update(
     ADDONS_DIR="/tmp/onenas-addons", ONENAS_ADDONS_SRC=os.path.join(ROOT, "addons"),   # add-ons from this checkout
 )
 sys.path.insert(0, os.path.join(ROOT, "app"))
+
+
+def pytest_addoption(parser):
+    parser.addoption("--part", metavar="N/ALL", help="only the test files of one part: 2/4 is the second of four. CI runs them side by side")
+
+
+def pytest_ignore_collect(collection_path, config):
+    """--part: a file's name alone says which part it's in. So none is left out, and a new one doesn't move the others."""
+    part, name = config.getoption("--part"), collection_path.stem
+    if part and name.startswith("test_") and collection_path.suffix == ".py":
+        n, of = map(int, part.split("/"))
+        return zlib.crc32(name.removeprefix("test_").encode()) % of != n - 1 or None
 
 
 def pytest_configure(config):
