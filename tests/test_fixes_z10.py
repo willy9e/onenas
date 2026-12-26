@@ -6,6 +6,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.parse
@@ -141,6 +142,25 @@ def test_what_was_made_of_a_private_document_follows_its_folders_new_name(ad):
     uid = next(a["id"] for a in _ok(ad.get("/api/accounts")) if a["name"] == "Dad")
     _ok(ad.put(f"/api/accounts/{uid}", json={"name": "Papa"}))
     assert _shown(_account(ad, "Papa"), trip) == ALL and _shown(_account(ad, "Dad"), trip) == []
+
+
+def test_what_was_made_of_a_private_document_stays_private_when_folders_changed_names_in_a_restore(ad):
+    """On the new NAS B is C and A is B. B's files leave for a stand-in place first, and those that C has too are forgotten there."""
+    from onenas import db, scanner
+    dad, kid = _account(ad, "Dad"), _account(ad, "Kid")
+    doc, rec, trip = _made_of(dad, "Users/Dad/B")
+    for r in _rows("SELECT name FROM items WHERE id = ANY(%s)", [doc, rec]):
+        _file(f"Users/Dad/C/{r['name']}", b"the one that's in C already")
+    _file("Users/Dad/A/else.txt")
+    with db.connect() as c:
+        scanner.scan(c)
+        shutil.rmtree(_full("Users/Dad/B"))
+        os.rename(_full("Users/Dad/A"), _full("Users/Dad/B"))
+        db.set_state(c, "move_waiting", "1")
+    _ok(ad.post("/api/move/folder", json={"pairs": [{"from": "Users/Dad/A", "to": "Users/Dad/B"}, {"from": "Users/Dad/B", "to": "Users/Dad/C"}]}))
+    assert _rows("SELECT id FROM items WHERE id = ANY(%s)", [doc, rec]) == []
+    assert {r["path"] for r in _rows("SELECT path FROM gone_files")} == {"Users/Dad/B/Clinic Berlin admission.pdf", "Users/Dad/B/Diet for ulcers.txt"}
+    assert (_shown(dad, trip), _shown(ad, trip), _shown(kid, trip)) == (ALL, ALL, [])
 
 
 def test_documents_that_went_before_the_update_are_known_as_far_as_the_trash_knows_them(ad):

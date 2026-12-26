@@ -444,6 +444,8 @@ def folder(request: Request, body: dict = Body(...)):
             for old, new in pairs:
                 was = away.get(old, old)
                 c.execute("DELETE FROM items WHERE id = ANY(%s)", (_in_the_way(c, was, new),))
+                if was != old:          # a booking or a recipe that was made of one is for those who could see it in its folder: that place says nobody's
+                    c.execute("UPDATE gone_files SET path = %s || substr(path, %s) WHERE starts_with(path, %s)", (old, len(was) + 1, was + "/"))
                 back += organize.move_rows(c, was, new)
             # What's locked in there, linked to, shared or sent to is there now, too. (What was in the new place already is here as well)
             accounts.folder_moved(c, dict(pairs), fresh=False)
