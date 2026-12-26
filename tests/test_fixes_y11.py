@@ -888,3 +888,29 @@ def test_an_alert_and_home_assistant_dont_name_a_backup_in_a_locked_folder(cl, m
         assert sorted(a[0] for a in notify.alerts(c)) == ["Backup overdue: Old Mac", "Backup overdue: one in a locked folder"]
         ha = connections.summary(c)
     assert (ha["backups_overdue"], sorted(ha["backups_overdue_names"])) == (2, ["Old Mac", "one in a locked folder"])
+
+
+def test_two_locks_changed_at_the_same_moment_both_hold(cl, monkeypatch):
+    """Each read the list, and wrote it down with its own change: whoever was last took the other's lock off, and the next scan
+    read that folder in for everybody. So too when one is put on just as another ends."""
+    from onenas import db, locked
+    for rel in ("A/a.txt", "B/b.txt", "C/c.txt"):
+        _write(rel)
+    _lock(cl, "C")
+    read, both = locked.folders, threading.Barrier(2)
+
+    def read_together(conn):
+        lst = read(conn)
+        try:
+            both.wait(1)                        # the other one has read it as well by now
+        except threading.BrokenBarrierError:
+            pass
+        return lst
+    said = []
+    ask = lambda url, body: threading.Thread(target=lambda: said.append(cl.post(url, json=body).status_code))
+    monkeypatch.setattr(locked, "folders", read_together)
+    two = [ask("/api/locked", {"path": "A"}), ask("/api/locked/remove", {"path": "C", "password": TEST_PASSWORD})]
+    [t.start() for t in two], [t.join() for t in two]
+    monkeypatch.setattr(locked, "folders", read)
+    with db.connect() as c:
+        assert said == [200, 200] and locked.folders(c) == ["A"]

@@ -97,7 +97,7 @@ def volumes_chosen(conn, was: list[dict[str, str]], now: list[dict[str, str]]) -
         return [f[len(v["name"]):] for f in lst if f"{f}/".startswith(f"{v['name']}/")]
     new = {d["name"] + f for v in known for d in now if same(v, d) for f in shut(v)} - set(lst)
     if new:
-        db.set_state(conn, "locked_folders", json.dumps(sorted([*lst, *new])))
+        _change(conn, lambda held: {*held, *new})
     db.set_state(conn, "locked_volumes", json.dumps([v for v in known if shut(v) and not any(same(v, d) for d in now)]))
 
 
@@ -106,7 +106,8 @@ def _like(f):
 
 
 def _change(conn, new) -> None:
-    """Changes the list of locked folders by what it is at that moment."""
+    """Changes the list of locked folders by what it is at that moment: two folders may be locked at once, or one while another
+    is unlocked, on the phone and on the computer. Whoever wrote down last what they had read before took the other's lock off."""
     with conn.transaction():
         conn.execute("INSERT INTO state(key, value) VALUES ('locked_folders', '[]') ON CONFLICT (key) DO NOTHING")
         conn.execute("SELECT 1 FROM state WHERE key = 'locked_folders' FOR UPDATE")
@@ -229,9 +230,8 @@ def lock(request: Request, body: dict = Body(...)):
             lst = folders(c)
             if any(rel == f or rel.startswith(f + "/") for f in lst):          # to the letter, as scans go by it
                 return {"folders": lst}
-            lst = [f for f in lst if not accounts._in(f, [rel])] + [rel]
-            db.set_state(c, "locked_folders", json.dumps(sorted(lst)))
-            n = forget(c, rel)
+            _change(c, lambda held: [f for f in held if not accounts._in(f, [rel])] + [rel])
+            n, lst = forget(c, rel), folders(c)
     except organize.MoveError as e:
         raise HTTPException(409, str(e)) from None
     activity.log("security", f"Locked {rel} (forgot {n} indexed file{'s' if n != 1 else ''})", request)
@@ -245,9 +245,9 @@ def unlock_for_good(request: Request, body: dict = Body(...)):
     rel = str(body.get("path") or "").strip("/")
     at = _meant(rel)                    # the same folder by the address of a link to it, or in other capitals
     with db.connect() as c:
-        lst = [f for f in folders(c) if f != rel and (at is None or _meant(f) != at)]
-        db.set_state(c, "locked_folders", json.dumps(lst))
+        _change(c, lambda held: [f for f in held if f != rel and (at is None or _meant(f) != at)])
         db.set_state(c, "scan_requested", "1")
+        lst = folders(c)
     activity.log("security", f"Stopped locking {at or rel}; OneNAS will index it again", request)
     return {"folders": lst}
 
