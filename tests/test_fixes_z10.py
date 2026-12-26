@@ -415,7 +415,8 @@ def test_a_page_from_before_this_was_noted_is_kept_once_without_a_word(bd):
 
 
 # ---------------------------------------------------------------- the document editor, Activity and downloads
-def test_a_copy_the_editor_made_but_cant_hand_over_is_said_in_words(tmp_path, monkeypatch):
+@pytest.mark.parametrize("how", ["gone", "an error page"])
+def test_a_copy_the_editor_made_but_cant_hand_over_is_said_in_words(tmp_path, monkeypatch, how):
     import requests
     from fastapi.testclient import TestClient
     from onenas import api
@@ -426,10 +427,14 @@ def test_a_copy_the_editor_made_but_cant_hand_over_is_said_in_words(tmp_path, mo
         def json(self):
             return {"fileUrl": "http://x/office/cache/files/out.docx", "endConvert": True}
 
-    def gone(*a, **k):
-        raise requests.ConnectionError("the editor's server went away")
+    def fetched(*a, **k):
+        if how == "gone":
+            raise requests.ConnectionError("the editor's server went away")
+        r = requests.Response()
+        r.status_code, r._content = 404, b"<h1>Not found</h1>"
+        return r
     monkeypatch.setattr(docedit.requests, "post", lambda *a, **k: Said())
-    monkeypatch.setattr(docedit.requests, "get", gone)
+    monkeypatch.setattr(docedit.requests, "get", fetched)
     quiet = TestClient(api.app, raise_server_exceptions=False)
     quiet.cookies.update(cl.cookies)
     r = quiet.post(f"/api/docedit/convert/{_file('Docs/old.doc', b'an old document')}")
