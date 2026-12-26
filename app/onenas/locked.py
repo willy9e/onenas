@@ -119,7 +119,9 @@ def as_there(conn, place: str, to: str) -> list[str]:
     in `to` as well, before anything of it comes, or it would lie open beside the locked one, be read and turn up in searches.
     Gives back what was locked for it, for not_there() once all has come."""
     lst = folders(conn)
-    here = [to] if is_locked(conn, place, lst) else [os.path.join(to, *f.split("/")[place.count("/") + 1:]) for f in lst if accounts._in(f, [place])]
+    here = [os.path.join(to, *f.split("/")[place.count("/") + 1:]) for f in lst if accounts._in(f, [place])]
+    if to not in here and is_locked(conn, place, lst):
+        here.append(to)
     if here:
         _change(conn, lambda now: {*now, *here})
     return here
@@ -230,7 +232,9 @@ def lock(request: Request, body: dict = Body(...)):
             lst = folders(c)
             if any(rel == f or rel.startswith(f + "/") for f in lst):          # to the letter, as scans go by it
                 return {"folders": lst}
-            _change(c, lambda held: [f for f in held if not accounts._in(f, [rel])] + [rel])
+            # Only the same folder by another spelling goes off the list. One that's locked inside it stays on: it had its lock
+            # before this one, and would be open to all when this one isn't to be locked any more
+            _change(c, lambda held: [f for f in held if f.count("/") > rel.count("/") or not accounts._in(f, [rel])] + [rel])
             n, lst = forget(c, rel), folders(c)
     except organize.MoveError as e:
         raise HTTPException(409, str(e)) from None

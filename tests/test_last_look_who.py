@@ -1,0 +1,97 @@
+"""The last look before 0.27: who may see and do what. Accounts, locked folders, links, what's shared, signing in, and
+every page that names files. Each test here failed before its fix."""
+import os
+
+import pytest
+
+from conftest import TEST_PASSWORD, client, reset_db
+
+SECRET = "Another-Strong-Pass-88"
+
+
+@pytest.fixture()
+def cl(tmp_path, monkeypatch):
+    """Signed in as the owner, with a NAS folder of its own."""
+    from onenas import config, memo
+    reset_db()
+    t = client(addons=())
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(config, "TRASH_DAYS", 30)
+    memo.forget()
+    yield t
+    memo.forget()
+
+
+def _full(rel):
+    from onenas import config
+    return os.path.join(config.DATA_ROOT, rel)
+
+
+def _write(rel, body=b"x"):
+    os.makedirs(os.path.dirname(_full(rel)), exist_ok=True)
+    with open(_full(rel), "wb") as f:
+        f.write(body)
+
+
+def _file(rel, body=b"x"):
+    """A file on the disk that OneNAS knows, as after a scan a minute ago. Its number."""
+    from onenas import db, scanner
+    _write(rel, body)
+    with db.connect() as c:
+        i = scanner.index_one(c, rel)
+        c.execute("UPDATE items SET status = 'done', seen_at = now() - interval '1 minute' WHERE id = %s", (i,))
+    return i
+
+
+def _rows(sql, *a):
+    from onenas import db
+    with db.connect() as c:
+        return c.execute(sql, a).fetchall()
+
+
+def _scan():
+    from onenas import db, scanner
+    with db.connect() as c:
+        return scanner.scan(c)
+
+
+def _listed():
+    return sorted(r["path"] for r in _rows("SELECT path FROM items"))
+
+
+def _account(cl, name, role="editor", **more):
+    """Another account, signed in."""
+    from fastapi.testclient import TestClient
+    from onenas import api, auth
+    assert cl.post("/api/accounts", json={"name": name, "password": SECRET, "role": role, **more}).status_code == 200
+    auth.reset_limits()
+    t = TestClient(api.app)
+    assert t.post("/api/login", json={"name": name, "password": SECRET}).status_code == 200
+    return t
+
+
+# ---------------------------------------------------------------- locked folders
+def test_a_folder_thats_locked_inside_another_keeps_its_own_lock(cl):
+    """Locking the one around it took it off the list. When that one wasn't to be locked any more, the passports in the
+    folder that had been locked long before were read in with all the rest, for every account's search."""
+    from onenas import db, locked
+    ed = _account(cl, "Ed")
+    _file("Papers/IDs/passport.txt"), _file("Papers/may.txt")
+    assert cl.post("/api/locked", json={"path": "Papers/IDs"}).json() == {"folders": ["Papers/IDs"], "forgot": 1}
+    assert cl.post("/api/locked", json={"path": "Papers"}).json() == {"folders": ["Papers", "Papers/IDs"], "forgot": 1}
+    _scan()
+    assert _listed() == [] and [f["name"] for f in ed.get("/api/browse").json()["folders"]] == ["Users"]
+    # what comes back from a copy is locked as what it was copied from is, both of them
+    os.makedirs(_full("Back/IDs"))
+    with db.connect() as c:
+        assert sorted(locked.as_there(c, "Papers", "Back")) == ["Back", "Back/IDs"]
+        locked._change(c, lambda now: {f for f in now if not f.startswith("Back")})
+    assert cl.post("/api/locked/remove", json={"path": "Papers", "password": TEST_PASSWORD}).json() == {"folders": ["Papers/IDs"]}
+    _scan()
+    assert _listed() == ["Papers/may.txt"]
+    shown = lambda who: [(f["name"], f["locked"]) for f in who.get("/api/browse", params={"path": "Papers"}).json()["folders"]]
+    assert shown(cl) == [("IDs", True)] and shown(ed) == []
+    # until that one isn't to be locked either
+    assert cl.post("/api/locked/remove", json={"path": "Papers/IDs", "password": TEST_PASSWORD}).json() == {"folders": []}
+    _scan()
+    assert _listed() == ["Papers/IDs/passport.txt", "Papers/may.txt"]
