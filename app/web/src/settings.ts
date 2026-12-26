@@ -359,7 +359,9 @@ export function wzCollect() {
     if (!el.matches("input, select, textarea, [data-list]")) return;
     const raw = el.value;
     let v: string | number | boolean | string[] = raw;
-    if (el.dataset.list === "lines") v = raw.split("\n").map(x => x.trim()).filter(Boolean);
+    // A box to tick holds "on", ticked or not: every Save under Connections turned the weekly email on, and none could turn it off
+    if (el.type === "checkbox") v = el.checked;
+    else if (el.dataset.list === "lines") v = raw.split("\n").map(x => x.trim()).filter(Boolean);
     else if (el.dataset.list === "checks") v = [...el.querySelectorAll<HTMLInputElement>("input:checked")].map(i => i.value);
     else if (el.dataset.num) v = Number(raw);
     else if (el.dataset.bool) v = raw === "true";

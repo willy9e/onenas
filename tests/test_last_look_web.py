@@ -3,7 +3,7 @@ browser runs is pinned here by reading its source (as test_fixes_w2.py does), an
 import os
 import re
 
-from conftest import ROOT
+from conftest import ROOT, client, reset_db
 
 
 def _src(name):
@@ -68,3 +68,18 @@ def test_read_pressed_twice_opens_one_reader():
     its buttons did anything, not even the one that closes it: only loading OneNAS anew helped."""
     shell = _part(_src("reader.ts"), "function shell(", "\nfunction closeReader()")
     assert "closeReader();" in shell and shell.index("closeReader();") < shell.index('createElement("div")')
+
+
+# ---------------------------------------------------------------- Settings
+def test_the_weekly_email_is_sent_to_whoever_ticked_it():
+    """Save sends what every box on the page holds, and a box to tick holds “on”, ticked or not: any Save under Connections, and the
+    setup's step with the alerts, turned the weekly email on, and taking the tick out and saving never turned it off."""
+    boxes = [t for name in ("connections.ts", "settings.ts", "security.ts", "storage.ts", "offfiles.ts", "people.ts")
+             for t in re.findall(r"<input[^>]*>", _src(name)) if 'type="checkbox"' in t and "data-k=" in t]
+    assert ["weekly_email" in b for b in boxes] == [True]                        # the only one that Save sends
+    collect = _part(_src("settings.ts"), "export function wzCollect()", "\n}\n")
+    assert 'if (el.type === "checkbox") v = el.checked;' in collect
+    reset_db()
+    with client(addons=()) as c:
+        for on in (True, False):
+            assert c.put("/api/settings", json={"weekly_email": on}).json()["values"]["weekly_email"] is on
