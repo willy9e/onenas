@@ -695,6 +695,28 @@ def test_after_a_restore_the_files_are_looked_at_before_anything_is_copied(cl, t
     assert len(there.has("files:versions")) == (20 if what == "older letters" else 0)
 
 
+def test_the_hold_of_a_restore_ends_when_the_files_are_said_to_be_here_and_not_before(cl, there, monkeypatch):
+    """A page that was open since before the restore still had the button for the hold of that time, "These changes were mine: carry on".
+    That let go of this one, and what hadn't been put back yet went from the copy the same night."""
+    from onenas import changes, db
+    old, waits = _restored(cl, there, monkeypatch, "nobody says"), "On hold until you've said your files are here, after the restore: press Finish the move on Home."
+    for i in range(292, 300):
+        os.rename(f"{NAS}/X15/Photos/{i}.jpg", f"{NAS}/X15/{i}.jpg on its way")
+    r = cl.post("/api/changes/hold", json={"on": False})
+    assert r.status_code == 409 and r.json()["detail"] == waits
+    went, page = _night(cl)
+    assert not went and page["status"]["message"] == waits and there.has("files:current") == old and there.has("files:versions") == []
+    for i in range(292, 300):
+        os.rename(f"{NAS}/X15/{i}.jpg on its way", f"{NAS}/X15/Photos/{i}.jpg")
+    assert cl.post("/api/move/ready", json={"anyway": True}).status_code == 200
+    assert _night(cl)[0] and there.has("files:current") == old
+    # any other hold is the owner's to take off, as ever; and so is this one if it's still there when nothing waits any more
+    for by in ("owner", "changes", "main", "move"):
+        with db.connect() as c:
+            changes.hold(c, "something", by=by)
+        assert cl.post("/api/changes/hold", json={"on": False}).json() == {"hold": None}
+
+
 def test_after_a_restore_its_written_down_before_the_copies_can_go_on(cl, there, monkeypatch):
     """The hold is what they wait for, and one can begin the moment it's lifted. And what the backup knew of a copy that's kept stays, whatever
     folders were chosen on the new NAS before the restore."""

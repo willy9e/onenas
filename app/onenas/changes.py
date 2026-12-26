@@ -181,6 +181,9 @@ def set_hold(request: Request, body: dict = Body(...)):
         if body.get("on"):
             hold(c, "You put it on hold.", by="owner")
         else:
+            h = held(c)
+            if h and h.get("by") == "move" and db.get_state(c, "move_waiting") == "1":      # asked by a page from before the restore: the files may not all be here yet
+                raise HTTPException(409, waits(h))
             release(c)
             activity.log("system", "Took off-site copies and clean-ups off hold", request)
         on = held(c)
