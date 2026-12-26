@@ -141,17 +141,14 @@ class Later(Exception):
     folder, or the one it's to go into, is on its way elsewhere, which can take hours."""
 
 
-def _make_way(conn, it: dict[str, Any], target: str) -> None:
-    """Take away what waits in Review for a file, for the automation's own move. Each under the suggestion's own lock
-    (organize._deciding): one that somebody is approving at this moment, a long copy to another drive, was taken away
-    under them. Their approval ended in a server error although the file had moved, with no line in History to undo it."""
-    moving = organize.noted(conn)
-    if moving(it["path"]) or moving(posixpath.join(target, it["name"])):
-        raise Later()
+def _make_way(conn, it: dict[str, Any], taken: list[dict[str, Any]]) -> None:
+    """Take away what waits in Review for a file, for the automation's own move: into `taken`. Each under the suggestion's
+    own lock (organize._deciding): one that somebody is approving at this moment, a long copy to another drive, was taken
+    away under them. Their approval ended in a server error although the file had moved, with no line in History to undo it."""
     for s in conn.execute("SELECT id FROM suggestions WHERE item_id = %s AND status = 'pending'", (it["id"],)).fetchall():
         try:
             with organize._deciding(conn, s["id"]):
-                conn.execute("DELETE FROM suggestions WHERE id = %s AND status = 'pending'", (s["id"],))
+                taken += conn.execute("DELETE FROM suggestions WHERE id = %s AND status = 'pending' RETURNING *", (s["id"],)).fetchall()
         except organize.MoveError:                # it is being approved or rejected right now
             raise Later() from None
     # A round reads up to two hundred files at its start. One that was approved while it was at those before it isn't where it
@@ -160,12 +157,42 @@ def _make_way(conn, it: dict[str, Any], target: str) -> None:
         raise Later()
 
 
+def _why_not(conn, act: dict[str, Any], it: dict[str, Any], target: str, to: str | None) -> str:
+    """What stood in the way of a move that organize.propose didn't suggest."""
+    if why := organize.missing(target):
+        return why
+    if not to:                                    # what it lies in has gone since: a folder in there would be made, that one isn't
+        return organize.not_there(target.split("/")[0])
+    if act.get("review") and locked.is_locked(conn, target):
+        return "that folder is locked, and Review can't put anything there"
+    if why := organize.refused(conn, posixpath.join(target, it["name"]), itself=True):
+        return why
+    if config.in_library(it["path"]):
+        return "that's part of an app library (like a Lightroom catalog); moving it would break the app"
+    if not organize.allowed(conn, it["path"], f"{target}/x", by_rule=True, itself=True):
+        return "a file in somebody's private folder stays in there"
+    return "that was rejected in Review before"
+
+
 def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
     act, said = a["actions"], []
     d = it["doc_date"] or it["added_at"] or datetime.now()
     target = (act.get("folder") or "").replace("{year}", f"{d:%Y}").replace("{month}", f"{d:%m}")
-    if target:
-        _make_way(conn, it, target)               # first of all: when the file has to wait, nothing has been done to it yet
+    taken: list[dict[str, Any]] = []              # what waited in Review for it
+    sid = None
+    if target:                                    # first of all: when the file has to wait, nothing has been done to it yet
+        moving = organize.noted(conn)
+        if moving(it["path"]) or moving(posixpath.join(target, it["name"])):
+            raise Later()
+        wants: dict[str, Any] = {"confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}",
+                                 "by_rule": True, "itself": not act.get("review")}
+        to = organize.build_target(it, wants)
+        if to == it["path"]:
+            _make_way(conn, it, taken)            # it's where it belongs, and isn't asked to go elsewhere
+        else:
+            sid = organize.propose(conn, it, wants, make_way=lambda: _make_way(conn, it, taken))
+            if not sid:                           # what waits in Review for it goes on waiting. Said first: after_ai goes by it
+                said.append(f"no move: {_why_not(conn, act, it, target, to)}")
     if act.get("category") or act.get("add_tags"):
         conn.execute("""UPDATE items SET category = coalesce(%s, category), tags = (SELECT array(SELECT DISTINCT unnest(tags || %s::text[]))),
                         updated_at = now() WHERE id = %s""", (act.get("category"), act.get("add_tags") or [], it["id"]))
@@ -179,22 +206,14 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
         on = date.today() + timedelta(days=act["remind_after"])
         conn.execute("INSERT INTO reminders (item_id, text, on_date) VALUES (%s, %s, %s)", (it["id"], note, on))
         said.append(f"a reminder on {on:%b %-d, %Y}")
-    if target:
-        sid = organize.propose(conn, it, {"confidence": 1.0, "suggested_folder": target, "suggested_name": "", "tags": [], "reason": f"Automation: {a['name']}",
-                                          "by_rule": True, "itself": not act.get("review")})
-        if sid and not act.get("review"):
-            final = organize.approve(conn, sid)
-            said.append(f"moved to {final.rsplit('/', 1)[0]}")
-        elif sid:
-            said.append("a move waiting in Review")
-        elif why := organize.missing(target):
-            said.append(f"no move: {why}")
-        elif act.get("review") and locked.is_locked(conn, target):
-            said.append("no move: that folder is locked, and Review can't put anything there")
-        elif why := organize.refused(conn, posixpath.join(target, it["name"]), itself=True):
-            said.append(f"no move: {why}")
-        elif not organize.allowed(conn, it["path"], f"{target}/x", by_rule=True, itself=True):
-            said.append("no move: a file in somebody's private folder stays in there")
+    if sid and not act.get("review"):
+        try:
+            said.append(f"moved to {organize.approve(conn, sid).rsplit('/', 1)[0]}")
+        except Exception:                         # a full disk, say: what waited in Review for it waits there again
+            _back_in_review(conn, taken)
+            raise
+    elif sid:
+        said.append("a move waiting in Review")
     if act.get("notify"):
         from . import notify
         if notify.enabled():
@@ -206,16 +225,28 @@ def perform(conn, a: dict[str, Any], it: dict[str, Any]) -> str:
     return text[:300]
 
 
+def _back_in_review(conn, taken: list[dict[str, Any]]) -> None:
+    for s in taken:
+        conn.execute("""INSERT INTO suggestions (id, item_id, from_path, to_path, reason, confidence, created_at)
+                        SELECT %(id)s, %(item_id)s, %(from_path)s, %(to_path)s, %(reason)s, %(confidence)s, %(created_at)s
+                        WHERE EXISTS (SELECT 1 FROM items WHERE id = %(item_id)s AND path = %(from_path)s)
+                          AND NOT EXISTS (SELECT 1 FROM suggestions WHERE item_id = %(item_id)s AND status = 'pending')""", s)
+
+
+# How `said` begins for a file that an automation didn't get to its folder: it couldn't, or something went wrong
+NOT_FILED = ("no move: ", "Didn't work: ")
+
+
 def after_ai(conn, item_id: int, result: dict[str, Any]) -> dict[str, Any]:
     """The AI finished a file an automation already handled: what the automation set stays, and a
-    file it moved isn't suggested somewhere else."""
-    for r in conn.execute("""SELECT a.actions FROM automation_runs r JOIN automations a ON a.id = r.automation_id
+    file it moved isn't suggested somewhere else. One that it couldn't move still is."""
+    for r in conn.execute("""SELECT a.actions, r.said FROM automation_runs r JOIN automations a ON a.id = r.automation_id
                              WHERE r.item_id = %s AND r.matched""", (item_id,)):
         act = r["actions"]
         if act.get("category"):
             result["category"] = act["category"]
         result["tags"] = list(dict.fromkeys([*(act.get("add_tags") or []), *(result.get("tags") or [])]))[:12]
-        if act.get("folder"):
+        if act.get("folder") and not (r["said"] or "").startswith(NOT_FILED):
             result["confidence"] = 0.0
     return result
 

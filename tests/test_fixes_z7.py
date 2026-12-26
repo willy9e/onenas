@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from test_fixes_y5 import HVAC, MAY, _ask, _bills, _dirs, _file, _hear, _hvac, _ok, _plan, _rows, _Says, _tested, _total, ai  # noqa: F401
+from test_fixes_y5 import HVAC, MAY, _ask, _bills, _dirs, _file, _full, _hear, _hvac, _nas, _ok, _plan, _rows, _Says, _tested, _total, ai  # noqa: F401
 
 FIRST = HVAC[0]                         # "before May" begins with the first bill there is
 
@@ -441,3 +441,121 @@ def test_ask_finds_what_is_in_the_folder_although_much_elsewhere_is_nearer(ai, m
     assert sources(ai, folder="Trip") == trip                           # it was nothing
     assert sources(_signin("Mom")) == trip                              # all she may see
     assert sources(ai) == [f"f{n}.txt" for n in range(1, 7)]            # and the owner is still shown the nearest of all
+
+
+# ---------------------------------------------------------------- an automation, and what waits in Review for a file
+@pytest.fixture()
+def cl(tmp_path, monkeypatch):
+    """Signed in as the owner, without add-ons, on a NAS of its own."""
+    return _nas(tmp_path, monkeypatch)
+
+
+def _robot(cl, name, waits=None, **does):
+    """An automation called Bills for files with "bill" in their names, and one such file: with a suggestion that waits in
+    Review when `waits` says where to. The file's number."""
+    r = cl.post("/api/automations", json={"name": "Bills", "match": {"field": "name", "pattern": "bill"}, "actions": does})
+    assert r.status_code == 200, r.text
+    item = _file(name)
+    if waits:
+        _rows("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) VALUES (%s, %s, %s, 'AI', 0.9) RETURNING id", item, name, waits)
+    return item
+
+
+def _round():
+    """The automations' turn: what's written down for each file."""
+    from onenas import automations, db
+    with db.connect() as c:
+        automations.next_batch(c)
+    return [r["said"] for r in _rows("SELECT said FROM automation_runs ORDER BY item_id")]
+
+
+def _waiting():
+    return {r["from_path"]: (r["to_path"], r["reason"]) for r in _rows("SELECT from_path, to_path, reason FROM suggestions WHERE status = 'pending'")}
+
+
+def _suggests(item, folder, confidence=0.9):
+    """The AI is through with a file, and would put it there: as the worker goes on from that."""
+    from onenas import automations, db, organize
+    with db.connect() as c:
+        it = c.execute("SELECT * FROM items WHERE id = %s", (item,)).fetchone()
+        return organize.propose(c, it, automations.after_ai(c, item, {"confidence": confidence, "suggested_folder": folder, "suggested_name": "", "tags": [], "reason": "AI"}))
+
+
+def _no_folder(c):
+    import shutil
+    shutil.rmtree(_full("Filed"))
+
+
+def _lock(c):
+    from onenas import db
+    db.set_state(c, "locked_folders", json.dumps(["Filed"]))
+
+
+def _said_no(c):
+    c.execute("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence, status) SELECT id, path, 'Filed/' || name, 'Automation: Bills', 1, 'rejected' FROM items")
+
+
+PRIVATE, OPEN = "Users/Dad/In/bill.pdf", "In/bill.pdf"
+CANT = {"a private file": (PRIVATE, "Users/Dad/Paid/bill.pdf", None, {}, "a file in somebody's private folder stays in there"),
+        "a private file, asking in Review": (PRIVATE, "Users/Dad/Paid/bill.pdf", None, {"review": True}, "a file in somebody's private folder stays in there"),
+        "a folder that's locked": (OPEN, "Paid/bill.pdf", _lock, {"review": True}, "that folder is locked, and Review can't put anything there"),
+        "a folder that's gone": (OPEN, "Paid/bill.pdf", _no_folder, {}, "There's no folder called “Filed” right now. Its drive may be unplugged, or it was renamed."),
+        "a move that was turned down": (OPEN, "Paid/bill.pdf", _said_no, {"review": True}, "that was rejected in Review before"),
+        "a file of an app's": ("In/Work.photoslibrary/bill.pdf", "Paid/bill.pdf", None, {}, "that's part of an app library (like a Lightroom catalog); moving it would break the app")}
+
+
+@pytest.mark.parametrize("path, waits, first, does, why", CANT.values(), ids=CANT)
+def test_a_move_that_cant_be_made_leaves_what_waits_in_review(cl, monkeypatch, path, waits, first, does, why):
+    """The automation took the suggestion away for its own move, then couldn't make that one. The file had lost its place in
+    Review, and since the AI makes no other for a file an automation has had, it stayed where it was, unsorted for good.
+    For three of these it wasn't told either: "nothing left to do"."""
+    from onenas import db
+    if "Users/" in path:
+        from test_fixes_x5 import _accounts
+        _accounts(cl, "Mom", "Dad")
+    _dirs("Filed", "Paid", "Users/Dad/Paid", "In")
+    item = _robot(cl, path, waits, folder="Filed", add_tags=["bill"], **does)
+    if first:
+        with db.connect() as c:
+            first(c)
+    said = _round()
+    assert _waiting() == {path: (waits, "AI")} and _rows("SELECT path, tags FROM items") == [{"path": path, "tags": ["bill"]}]
+    assert said == [f"no move: {why}; tags #bill"]
+    # and when the AI is through with the file only now, what it suggests comes to Review
+    _rows("DELETE FROM suggestions WHERE status = 'pending' RETURNING id")
+    made = _suggests(item, waits.rsplit("/", 1)[0])
+    assert (_waiting() == {path: (waits, "AI")}) if "photoslibrary" not in path else made is None
+
+
+def test_a_move_that_goes_wrong_puts_back_what_waited(cl, monkeypatch):
+    """A full disk, or a drive that went away at that moment."""
+    from onenas import organize
+    _dirs("Filed", "Paid", "In")
+    item = _robot(cl, OPEN, "Paid/bill.pdf", folder="Filed")
+    was = _rows("SELECT id, from_path, to_path, reason, created_at FROM suggestions")
+
+    def full(*a, **k):
+        raise organize.MoveError("No space left on device")
+    monkeypatch.setattr(organize, "move", full)
+    assert _round() == ["Didn't work: No space left on device"]
+    assert _rows("SELECT id, from_path, to_path, reason, created_at FROM suggestions WHERE status = 'pending'") == was
+    assert _rows("SELECT to_path, error FROM suggestions WHERE status = 'failed'") == [{"to_path": "Filed/bill.pdf", "error": "No space left on device"}]
+    _rows("DELETE FROM suggestions RETURNING id")
+    assert _suggests(item, "Paid") and _waiting() == {OPEN: ("Paid/bill.pdf", "AI")}
+
+
+def test_a_move_that_can_be_made_still_comes_before_the_ais(cl):
+    _dirs("Filed", "Paid", "In")
+    item = _robot(cl, OPEN, "Paid/bill.pdf", folder="Filed", remind_after=3)
+    assert [s.split(" on ")[0] for s in _round()] == ["a reminder"] and _waiting() == {}            # each thing that was done, in the order it was
+    assert _rows("SELECT said FROM automation_runs")[0]["said"].endswith("; moved to Filed")
+    assert _rows("SELECT path FROM items") == [{"path": "Filed/bill.pdf"}] and _suggests(item, "Paid") is None
+    # one that asks in Review
+    _rows("DELETE FROM automations RETURNING id")
+    item = _robot(cl, "In/bill 2.pdf", "Paid/bill 2.pdf", folder="Filed", review=True)
+    assert "a move waiting in Review" in _round() and _waiting() == {"In/bill 2.pdf": ("Filed/bill 2.pdf", "Automation: Bills")}
+    assert _suggests(item, "Paid") is None
+    # and one that finds the file where it belongs: it isn't asked to go elsewhere
+    _rows("DELETE FROM automations RETURNING id")
+    item = _robot(cl, "Filed/bill 3.pdf", "Paid/bill 3.pdf", folder="Filed")
+    assert "nothing left to do" in _round() and "Filed/bill 3.pdf" not in _waiting() and _suggests(item, "Paid") is None

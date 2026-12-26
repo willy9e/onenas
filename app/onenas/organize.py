@@ -103,6 +103,10 @@ def missing(folder):
         return p and p.translate(UNSEEN)
     if plain(picked(folder)) in (plain(safe_rel(folder, exact=True)), plain(safe_rel((folder or "").replace("\\", "/"), exact=True))):
         return ""
+    return not_there(folder)
+
+
+def not_there(folder):
     return f"There's no folder called “{folder}” right now. Its drive may be unplugged, or it was renamed."
 
 
@@ -181,11 +185,13 @@ def allowed(conn, was, to, by_rule=False, itself=False):
     return not accounts.has_homes(conn)         # without accounts, Users is a folder like the others
 
 
-def propose(conn, item, result):
+def propose(conn, item, result, make_way=None):
     """Add a suggestion to Review. Returns its id, or None. In `result`, a rule or an automation of the owner's says that
     the folder is theirs (`by_rule`), and an automation that moves the file itself says so too (`itself`): it goes where it
     was told, also into a locked folder. Never into the Trash or another folder of OneNAS's or the NAS's own (`refused`):
-    a file that a rule or an automation put there was emptied with it, or dropped out of every list at the next scan."""
+    a file that a rule or an automation put there was emptied with it, or dropped out of every list at the next scan.
+    One that waits for the file already stays, unless the caller can `make_way` for its own: that's called when nothing
+    else stands in the way of this one, so that no suggestion is taken away for one that isn't made."""
     if result["confidence"] < config.SUGGEST_MIN_CONFIDENCE or config.in_library(item["path"]):
         return None
     target = build_target(item, result)
@@ -202,8 +208,10 @@ def propose(conn, item, result):
         "SELECT 1 FROM suggestions WHERE item_id=%s AND to_path=%s AND status='rejected'",
         (item["id"], target),
     ).fetchone()
-    if exists or rejected or not allowed(conn, item["path"], target, result.get("by_rule"), result.get("itself")):
+    if (exists and not make_way) or rejected or not allowed(conn, item["path"], target, result.get("by_rule"), result.get("itself")):
         return None
+    if make_way:
+        make_way()
     row = conn.execute(
         "INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) "
         "VALUES (%s, %s, %s, %s, %s) RETURNING id",

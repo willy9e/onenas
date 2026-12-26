@@ -877,10 +877,10 @@ def test_an_automation_looks_again_for_a_file_that_was_approved_meanwhile(cl, mo
     _rows("UPDATE items SET added_at = now() RETURNING id")                    # both came after the automation was made
     real, met = organize.propose, []
 
-    def meanwhile(conn, it, result):
+    def meanwhile(conn, it, result, **how):
         if not met:
             met.append(_quiet(cl).post(f"/api/suggestions/{sid}/approve", json={}).json())
-        return real(conn, it, result)
+        return real(conn, it, result, **how)
     monkeypatch.setattr(organize, "propose", meanwhile)
     assert _batch() == 1 and met == [{"to_path": "Y4/Bills/duke 2.pdf"}]
     assert "Y4/In/duke 2.pdf" not in _in_review() and _rows("SELECT item_id FROM automation_runs") == [{"item_id": one}]
