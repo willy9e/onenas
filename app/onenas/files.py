@@ -14,6 +14,7 @@ import logging
 import os
 import posixpath
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -473,16 +474,23 @@ def _trash_root():
 
 
 def _when(full):
+    """The date the disk has for it: a rename sets ctime, so that's when it went in. A link went by the date of what it leads to
+    before, and still does when that's the later one: nothing is to be emptied sooner than it was."""
     try:
-        return os.lstat(full).st_ctime                # a rename sets ctime: when it went in
+        own = os.lstat(full)
     except OSError:
         return time.time()
+    if stat.S_ISLNK(own.st_mode):
+        with contextlib.suppress(OSError):              # (it may lead nowhere)
+            return max(own.st_ctime, os.stat(full).st_ctime)
+    return own.st_ctime
 
 
 def _came(full):
     """The date the disk has for something in the Trash. A folder's is the last time that anything came into it, however deep:
-    somebody may have moved another folder of that name in since, over the network, and what's in it lies in this one now."""
-    return max([_when(full), *(_when(d) for d, _, _ in os.walk(full))])
+    somebody may have moved another folder of that name in since, over the network, and what's in it lies in this one now.
+    A link to a folder isn't gone into: what's in that isn't in here."""
+    return max([_when(full), *(_when(d) for d, _, _ in (() if os.path.islink(full) else os.walk(full)))])
 
 
 def _came_singly(rel: str, moved: dict[str, Any]) -> bool:
@@ -801,9 +809,22 @@ def _gone(rel: str) -> bool:
     return False
 
 
-def _delete(conn, full):
+def _delete(conn, full, what_it_can=False):
+    """Delete something in the Trash for good. In a folder it stops at the first thing that the disk won't let go. With `what_it_can`
+    that doesn't keep the others: they go, and then it's an error that names the first of those that couldn't."""
     if os.path.isdir(full) and not os.path.islink(full):
-        shutil.rmtree(full)
+        stuck: list[OSError] = []
+
+        def on(_, path, e):
+            e.filename = path                       # (as rmtree has it, it's only the name)
+            if isinstance(e, FileNotFoundError):    # somebody else took it away meanwhile
+                return
+            if e.errno not in (*organize.REFUSED, errno.ENOTEMPTY, errno.EEXIST):       # the disk's trouble, not that one file's: no use going on
+                raise e
+            stuck.append(e)
+        shutil.rmtree(full, onexc=on if what_it_can else None)
+        if stuck:
+            raise stuck[0]
     else:
         os.unlink(full)
     _drop_empty(conn, full)
@@ -822,7 +843,8 @@ def _size(full) -> int:
 @router.post("/api/trash/delete")
 def delete_forever(request: Request, body: dict = Body(...)):
     """Delete for good: {"paths": [...]} or {"all": true}. Owner only; the page asks first. One that can't be deleted doesn't
-    stop the others: it's named in "errors", as in what's put back. Only when nothing could be is the answer why not."""
+    stop the others: it's named in "errors", as in what's put back, or what in it couldn't be, when it's a folder. Only when
+    none of them went is the answer why not."""
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can empty the Trash")
     before = organize.arrivals()
@@ -830,7 +852,7 @@ def delete_forever(request: Request, body: dict = Body(...)):
         paths = [e["path"] for e in trash_entries()]
     else:
         paths = [str(p) for p in (body.get("paths") or [])][:5000]
-    n, size = 0, 0
+    n = parts = size = 0
     errors: list[str] = []
     first: OSError | None = None
     with db.connect() as c:
@@ -843,19 +865,28 @@ def delete_forever(request: Request, body: dict = Body(...)):
                     if organize.came_since(before, rel) or organize.noted(c)(rel):
                         continue
                     takes = _size(full)
-                    _delete(c, full)
+                    try:
+                        _delete(c, full, what_it_can=True)
+                    except OSError:
+                        if (left := _size(full)) < takes:           # of a folder, what could go has gone
+                            parts, size = parts + 1, size + takes - left
+                        raise
                     organize.forget_kept(c, rel)
             except HTTPException:                                   # it isn't in there any more
                 continue
-            except (organize.MoveError, OSError) as e:
-                first = first or (e if isinstance(e, OSError) else None)
-                errors.append(f"{_shown(p)}: {getattr(e, 'strerror', None) or e}")
+            except organize.MoveError as e:
+                errors.append(f"{_shown(p)}: {e}")
+                continue
+            except OSError as e:
+                first = first or e
+                errors.append(f"{_shown(os.path.relpath(e.filename, _root()) if e.filename else p)}: {e.strerror or e}")
                 continue
             n, size = n + 1, size + takes
-    if n:
-        activity.log("delete", f"Deleted {n} item{'s' if n != 1 else ''} from the Trash for good ({size / 1e6:.1f} MB)", request)
-    elif first:
-        raise HTTPException(500, f"The NAS couldn't delete that ({first.strerror or first}).")
+    if n or parts:
+        went = [f"{n} item{'s' if n != 1 else ''}"] * bool(n) + [f"part of {parts} folder{'s' if parts != 1 else ''}"] * bool(parts)
+        activity.log("delete", f"Deleted {' and '.join(went)} from the Trash for good ({size / 1e6:.1f} MB)", request)
+    if first and not n:
+        raise HTTPException(500, f"The NAS couldn't delete {'all of ' if parts else ''}that ({first.strerror or first}).")
     return {"deleted": n, "bytes": size, "errors": errors[:20]}
 
 

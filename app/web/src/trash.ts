@@ -29,10 +29,11 @@ export function trButtons() { const n = S.trashSel.size; $$<HTMLButtonElement>('
 
 /** Deletes some of it for good, or all, and says what went and what couldn't (and why the first of that couldn't) */
 async function forGood(body: { paths: string[] } | { all: true }) {
-  const r = await api<DeletedForGood>("/api/trash/delete", { method: "POST", body }), n = r.errors.length;
-  toast(!n && "all" in body ? `Emptied: ${fmtBytes(r.bytes)} freed`
-    : `Deleted ${r.deleted} (${fmtBytes(r.bytes)})${n ? `; ${n < 20 ? n : "20 or more"} couldn't be deleted: ${pathText(r.errors[0])}` : ""}`, n ? 6000 : undefined);
-  viewTrash();
+  try {
+    const r = await api<DeletedForGood>("/api/trash/delete", { method: "POST", body }), n = r.errors.length;
+    toast(!n && "all" in body ? `Emptied: ${fmtBytes(r.bytes)} freed`
+      : `Deleted ${r.deleted} (${fmtBytes(r.bytes)})${n ? `; ${n < 20 ? n : "20 or more"} couldn't be deleted: ${pathText(r.errors[0])}` : ""}`, n ? 6000 : undefined);
+  } finally { await viewTrash(); }        // also when it's a no: of a folder, what could go has gone
 }
 
 // What this page's buttons and links do (see events.ts)

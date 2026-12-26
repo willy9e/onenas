@@ -443,15 +443,15 @@ def _stuck(monkeypatch, *names):
     from onenas import files
     delete = files._delete
 
-    def _delete(*a):
+    def _delete(*a, **k):
         if os.path.basename(a[-1]) in names:
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), a[-1])
-        delete(*a)
+        delete(*a, **k)
     monkeypatch.setattr(files, "_delete", _delete)
 
 
-def _said():
-    return [r["detail"] for r in _rows("SELECT detail FROM activity WHERE kind = 'delete' AND detail LIKE %s ORDER BY id", "Deleted%")]
+def _said(what="Deleted"):
+    return [r["detail"] for r in _rows("SELECT detail FROM activity WHERE kind = 'delete' AND detail LIKE %s ORDER BY id", what + "%")]
 
 
 def test_one_thing_that_cant_be_deleted_doesnt_keep_the_rest_in_the_trash(cl, monkeypatch):
@@ -529,6 +529,92 @@ def test_a_link_to_a_folder_takes_no_more_room_than_a_link(cl):
     _trash(cl, folders=["Shortcut"])
     assert _listed(cl) == [("_to_delete/Shortcut", "Shortcut", False)] and cl.get("/api/trash").json()["bytes"] < 100
     assert cl.post("/api/trash/delete", json={"all": True}).json()["bytes"] < 100 and _here("Films/long.mkv")
+
+
+def _stuck_inside(monkeypatch, why=errno.EACCES):
+    """A folder with twelve others in it. The disk says no to the file in every fourth of them. What it was asked to delete."""
+    for k in range(12):
+        _file(f"Big/{k}/{'stuck' if k % 4 == 3 else 'a'}.txt", b"123")
+    unlink, asked = os.unlink, []
+
+    def refused(path, *a, **k):
+        asked.append(os.path.basename(path))
+        if asked[-1] == "stuck.txt":
+            raise OSError(why, os.strerror(why), path)
+        unlink(path, *a, **k)
+    monkeypatch.setattr(os, "unlink", refused)
+    return asked
+
+
+def _files_in(rel):
+    return sorted(os.path.relpath(os.path.join(d, f), _full(rel)) for d, _, fs in os.walk(_full(rel)) for f in fs)
+
+
+STUCK = ["11/stuck.txt", "3/stuck.txt", "7/stuck.txt"]
+
+
+def test_one_thing_that_cant_be_deleted_doesnt_keep_the_rest_of_its_folder(cl, monkeypatch):
+    """Single files lie in folders of OneNAS's own in there, which it can always delete from. What it can't is in a folder that went
+    in whole, and all that came after it in that folder stayed as well, at every new try: a film library, for one file."""
+    _stuck_inside(monkeypatch)
+    _trash(cl, _file("a.txt", b"12345"), folders=["Big"])
+    r = cl.post("/api/trash/delete", json={"all": True})
+    (said,) = r.json().pop("errors")
+    assert r.status_code == 200 and {k: v for k, v in r.json().items() if k != "errors"} == {"deleted": 1, "bytes": 5 + 9 * 3}
+    assert said in [f"_to_delete/Big/{f}: Permission denied" for f in STUCK]                    # and it says which file it is
+    assert _files_in("_to_delete") == [f"Big/{f}" for f in STUCK] and _said() == ["Deleted 1 item and part of 1 folder from the Trash for good (0.0 MB)"]
+    assert [(e["from"], e["files"]) for e in cl.get("/api/trash").json()["items"]] == [("Big", 3)]
+    # nothing more goes then, and nothing more is said to have gone
+    r = cl.post("/api/trash/delete", json={"paths": ["_to_delete/Big"]})
+    assert (r.status_code, r.json()) == (500, {"detail": "The NAS couldn't delete that (Permission denied)."}) and len(_said()) == 1
+    # with the folder alone, it's still a no, and the list of what was done has what went
+    _file("Big/b.txt")
+    _by_hand("Big/b.txt")
+    r = cl.post("/api/trash/delete", json={"paths": ["_to_delete/Big"]})
+    assert (r.status_code, r.json()) == (500, {"detail": "The NAS couldn't delete all of that (Permission denied)."})
+    assert _said()[1:] == ["Deleted part of 1 folder from the Trash for good (0.0 MB)"]
+    monkeypatch.undo()
+
+
+def test_the_emptying_by_days_stops_in_a_folder_where_it_did(cl, days, monkeypatch):
+    """Going on is for what somebody asks to have deleted. What nobody asks for takes no more than it ever has."""
+    asked = _stuck_inside(monkeypatch)
+    _trash(cl, folders=["Big"])
+    assert days.look(0) == days.look(29) == 0 and len(_files_in("_to_delete/Big")) == 12
+    del asked[:]
+    assert days.look(31) == 0 and asked.count("stuck.txt") == 1 and asked[-1] == "stuck.txt"
+
+
+def test_a_disk_in_trouble_isnt_asked_for_every_file(cl, monkeypatch):
+    """A network drive that has stopped answering says so after a while, to each question. That's not about one file."""
+    asked = _stuck_inside(monkeypatch, errno.EIO)
+    _trash(cl, folders=["Big"])
+    del asked[:]
+    r = cl.post("/api/trash/delete", json={"all": True})
+    assert r.status_code == 500 and asked.count("stuck.txt") == 1 and asked[-1] == "stuck.txt"
+
+
+def test_a_link_goes_on_the_day_the_page_says(cl, days):
+    """One to a folder was listed with that day, and stayed: when anything had gone on in there, however deep, it wasn't the same any
+    more. As ever, it's put off by what comes right into the folder it leads to, or by a change to the file. The page knows of that."""
+    def empties():
+        return {e["path"]: round((datetime.fromisoformat(e["empties"]).timestamp() - days.began[0][0] - time.time()) / DAY) for e in cl.get("/api/trash").json()["items"]}
+    _file("Films/2025/long.mkv")
+    _file("Music/a.mp3")
+    for name, to in (("to films", "Films"), ("to music", "Music"), ("to a song", "Music/a.mp3"), ("to nowhere", "gone")):
+        os.symlink(_full(to), _full(name))
+    _trash(cl, folders=["to films", "to music"])
+    _by_hand("to a song")
+    _by_hand("to nowhere")
+    assert days.look(0) == 0 and empties() == {f"_to_delete/{n}": 30 for n in ("to films", "to music", "to a song", "to nowhere")}
+    days.on(10)
+    _file("Films/2025/new.mkv")
+    _file("Music/a.mp3", b"another")
+    _file("Music/b.mp3")
+    assert days.look(11) == 0 and empties() == {"_to_delete/to films": 30, "_to_delete/to nowhere": 30, "_to_delete/to music": 41, "_to_delete/to a song": 41}
+    assert days.look(29) == 0 and days.look(31) == 2 and sorted(empties()) == ["_to_delete/to a song", "_to_delete/to music"]
+    assert days.look(40) == 0 and days.look(42) == 2 and os.listdir(_full("_to_delete")) == []
+    assert _files_in("Films") == ["2025/long.mkv", "2025/new.mkv"] and _files_in("Music") == ["a.mp3", "b.mp3"]
 
 
 # ---------------------------------------------------------------- a name that isn't text
