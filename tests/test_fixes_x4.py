@@ -825,35 +825,34 @@ def test_an_upload_link_reaches_no_further_than_who_made_it(cl):
     _moved_there("Users")
     assert (send(link, "a.txt", "Ann").status_code, send(link, "a.txt", "Ann").json()) == gone and _names("Users/Ann") == ["Trip"]
     assert send(link, "a.txt", "Ed").status_code == 200 and _names("Users/Ed") == ["a.txt"]
-    # a folder Ann shared with Ed takes files through Ed's link, for as long as she shares it
+    # a folder Ann shared with Ed is his to look at: no link of his takes files there, one from before that rule neither
     me = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Ed")
     assert ann.post("/api/shared/folders", json={"path": "Users/Ann/Trip", "users": [me]}).status_code == 200
-    trip = _link(ed, "Users/Ann/Trip")
-    assert send(trip, "b.txt").status_code == 200 and _names("Users/Ann/Trip") == ["b.txt"]
-    assert ann.delete(f"/api/shared/folders/{ann.get('/api/shared').json()['mine'][0]['id']}").status_code == 200
-    assert (send(trip, "c.txt").status_code, send(trip, "c.txt").json()) == gone and _names("Users/Ann/Trip") == ["b.txt"]
+    assert ed.post("/api/upload-links", json={"folder": "Users/Ann/Trip"}).status_code == 403
+    trip = _link(ed)
+    _moved_there("Users/Ann/Trip")
+    assert (send(trip, "c.txt").status_code, send(trip, "c.txt").json()) == gone and _names("Users/Ann/Trip") == []
     # the owner's goes wherever the owner says
-    assert send(_link(cl, "Users/Ann/Trip"), "d.txt").status_code == 200 and _names("Users/Ann/Trip") == ["b.txt", "d.txt"]
+    assert send(_link(cl, "Users/Ann/Trip"), "d.txt").status_code == 200 and _names("Users/Ann/Trip") == ["d.txt"]
 
 
 def test_an_upload_link_is_still_its_makers_when_the_account_gets_another_name(cl):
-    """A link knows who made it by the name: by that it's known what is shared with the account, which private folder
+    """A link knows who made it by the name: by that it's known what the account may do, which private folder
     is its own, and whether it was turned off. Under the old name the link would stop, or go on when it shouldn't."""
-    ed, ann = _account(cl, "Ed"), _account(cl, "Ann")
-    os.makedirs(_full("Users/Ann/Trip"))
+    ed = _account(cl, "Ed")
+    os.makedirs(_full("Trip"))
     os.makedirs(_full("Users/Ed/Post"))
     me = next(a["id"] for a in cl.get("/api/accounts").json() if a["name"] == "Ed")
-    assert ann.post("/api/shared/folders", json={"path": "Users/Ann/Trip", "users": [me]}).status_code == 200
-    trip, post = _link(ed, "Users/Ann/Trip"), _link(ed, "Users/Ed/Post")
+    trip, post = _link(ed, "Trip"), _link(ed, "Users/Ed/Post")
     send = lambda name: [_anon().put(link, params={"name": name}, content=b"x").status_code for link in (trip, post)]
     assert send("a.txt") == [200, 200]
     for n, name in enumerate(("Eddie", "eddie")):         # a disk that doesn't tell these two apart has one folder for both
         assert cl.put(f"/api/accounts/{me}", json={"name": name}).status_code == 200
         assert send(f"{n}.txt") == [200, 200]
-        assert sorted(r["folder"] for r in ed.get("/api/upload-links").json()) == ["Users/Ann/Trip", f"Users/{name}/Post"]    # his to end
-    assert _names("Users/Ann/Trip") == _names("Users/eddie/Post") == ["0.txt", "1.txt", "a.txt"]
+        assert sorted(r["folder"] for r in ed.get("/api/upload-links").json()) == ["Trip", f"Users/{name}/Post"]    # his to end
+    assert _names("Trip") == _names("Users/eddie/Post") == ["0.txt", "1.txt", "a.txt"]
     assert cl.put(f"/api/accounts/{me}", json={"disabled": True}).status_code == 200
-    assert send("late.txt") == [404, 404] and _names("Users/Ann/Trip") == ["0.txt", "1.txt", "a.txt"]
+    assert send("late.txt") == [404, 404] and _names("Trip") == ["0.txt", "1.txt", "a.txt"]
 
 
 # ---------------------------------------------------------------- whose it is
