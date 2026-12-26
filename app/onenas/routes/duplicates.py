@@ -276,6 +276,9 @@ def resolve_duplicates(request: Request, body: dict = Body(...)):
             if not r or r["hash"] != k["hash"]:
                 failed.append({"id": rid, "error": "not a copy of the kept file"})
                 continue
+            if why := accounts.why_not("delete", r["path"]):
+                failed.append({"id": rid, "error": why})
+                continue
             try:
                 moved.append(aside.move(r, [k]))
             except (organize.MoveError, OSError) as e:
@@ -342,6 +345,9 @@ def resolve_folder(request: Request, body: dict = Body(...)):
             goes.setdefault(r["id"], (r, []))[1].append({"hash": r["hash"], **{x: r["k_" + x] for x in ("id", "path", "size", "mtime")}})
         aside = Aside(c)
         for r, kept in goes.values():
+            if why := accounts.why_not("delete", r["path"]):
+                failed.append({"id": r["id"], "error": why})
+                continue
             try:
                 moved.append(aside.move(r, kept))
             except (organize.MoveError, OSError) as e:

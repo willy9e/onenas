@@ -231,6 +231,9 @@ def save(request: Request, body: dict = Body(...)):
         folder = organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else "Scans"
     if not folder:
         folder = "Scans"
+    if not asked and not accounts.may("add", posixpath.join(folder, "x")):
+        folder = accounts.home_of() or folder           # an account that adds no files elsewhere keeps its scans in its own folder
+    accounts.need("add", posixpath.join(folder, "x"))
     name = _name(body.get("name"))
     # A scan goes only where an upload could: not into a locked folder or an app's library. That holds
     # for the inbox and Scans as much as for a folder the request names

@@ -180,7 +180,7 @@ def status():
 @router.post("/api/meaning/setup")
 def setup():
     """Turn it on: download the model (once); new files and searches use it from then on, older files follow."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can turn this on")
     with _starting:
         if _get["running"]:

@@ -922,13 +922,15 @@ def _shown(conn) -> tuple[dict | None, list[dict], list[dict]]:
 # ---------------------------------------------------------------- Settings → Backups
 @router.get("/api/offsite/files")
 def get_files():
+    from . import locked
     with db.connect() as c:
         st, putting, put_back = _shown(c)
         kept = _kept(c)
+        shut = locked.folders(c)
     there = folders()
-    return {"configured": configured(), "destination_ready": offsite.configured(), "folders": config.FILES_OFFSITE,
+    return locked.unsaid(None, {"configured": configured(), "destination_ready": offsite.configured(), "folders": config.FILES_OFFSITE,
             "missing": [f for f in config.FILES_OFFSITE if f not in there], "days": config.FILES_OFFSITE_DAYS,
-            "status": st, "putting_back": putting, "put_back": put_back, "other_disk": kept}
+            "status": st, "putting_back": putting, "put_back": put_back, "other_disk": kept}, shut)
 
 
 @router.get("/api/offsite/files/versions")

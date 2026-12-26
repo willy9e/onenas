@@ -248,6 +248,7 @@ def mark(item_id: int, request: Request, body: dict = Body(...)):
         if not r:
             raise HTTPException(404, "No such file")
         accounts.check_path(r["path"])
+        accounts.need("organize", r["path"])
         if not on:
             _may_unmark(c, bool(r["sensitive"]))
         # A Live Photo's video with it: only the still was marked, and its video stayed in Browse and in Search and
@@ -281,7 +282,7 @@ def mark_asset(asset_id: str, body: dict = Body(...)):
 @router.get("/api/sensitive")
 def status():
     """How far the checking has got (Photos' options)."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403)
     with db.connect() as c:
         r = c.execute(f"""SELECT count(*) FILTER (WHERE NOT {TODO}) AS checked, count(*) AS total, count(*) FILTER (WHERE sensitive) AS flagged

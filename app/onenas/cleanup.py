@@ -160,7 +160,7 @@ def trash(request: Request, body: dict = Body(...)):
     which of them were ticked under Similar photos, where a better shot of the same is what stays. For the others only
     another copy will do then. (An older iPhone app doesn't say which: there either does.)"""
     from .routes.duplicates import Aside, as_known, damaged
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can clear space")
     ids, alike = _ids(body, "ids"), _ids(body, "similar", None)
     n, freed, errors = 0, 0, []

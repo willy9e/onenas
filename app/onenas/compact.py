@@ -127,7 +127,7 @@ def run(conn) -> None:
 
 
 def _owner() -> None:
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
 
 

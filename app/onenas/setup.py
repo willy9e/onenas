@@ -108,7 +108,7 @@ def login(request: Request, response: Response, body: dict = Body(...)):
     pw = body.get("password")
     name = str(body.get("name") or "").strip()
     if name and name.lower() != "owner":
-        return _login_user(request, response, addr, name, pw)
+        return _login_user(request, response, addr, name, pw, str(body.get("code") or "").strip())
     if not auth.has_password() or not auth.check_password(pw, config.AUTH["hash"]):
         auth.failed(addr)
         activity.log("signin_failed", "wrong password", request)
@@ -138,7 +138,7 @@ def login(request: Request, response: Response, body: dict = Body(...)):
     return {"ok": True}
 
 
-def _login_user(request, response, addr, name, pw):
+def _login_user(request, response, addr, name, pw, code):
     from . import accounts
     with db.connect() as c:
         u = accounts.find_user(c, name)
@@ -149,6 +149,11 @@ def _login_user(request, response, addr, name, pw):
             auth.failed(addr)
             activity.log("signin_failed", "wrong name or password", request, conn=c, who=name[:40])
             raise HTTPException(401, "Wrong name or password")
+        if wrong := accounts.second_step(c, u["id"], code):
+            if code:
+                auth.failed(addr)
+                activity.log("signin_failed", "wrong two-step code", request, conn=c, who=u["name"])
+            return JSONResponse({"detail": wrong, "needs_code": True}, status_code=401)
         auth.succeeded(addr)
         ip, ag = activity.client(request)
         token = auth.new_session(c, ip, ag, u["id"])
@@ -179,6 +184,10 @@ def _reload(conn):
     config.refresh(conn, max_age=0)
 
 
+# Through these accounts go the owner's password reset codes, and what is sent there is everybody's: they're the owner's to set
+OWNER_KEYS = frozenset(k for k in config.SETTINGS if k.startswith(("mail_", "smtp_", "offsite_")))
+
+
 def effective():
     out = {}
     for key, (attr, _, secret) in config.SETTINGS.items():
@@ -189,12 +198,14 @@ def effective():
 
 @router.get("/api/settings")
 def get_settings():
+    from . import locked
     with db.connect() as c:
         _reload(c)
+        values, tops = locked.unsaid(c, [effective(), {"list": scanner.list_folders(depth=1, limit=200)}])
     return {
-        "values": effective(), "setup_done": config.SETUP_DONE, "has_password": bool(config.AUTH["hash"]),
+        "values": values, "setup_done": config.SETUP_DONE, "has_password": bool(config.AUTH["hash"]),
         "version": __version__, "data_root": config.DATA_ROOT, "embed_dim": config.EMBED_DIM,
-        "doc_types": config.DOC_TYPES, "top_folders": scanner.list_folders(depth=1, limit=200),
+        "doc_types": config.DOC_TYPES, "top_folders": tops["list"],
     }
 
 
@@ -268,8 +279,19 @@ def _on_line(conn, key, line):
     return apart(one)
 
 
+def _with_unsaid(conn, key, value):
+    """A list as an Admin saves it, with what of it they weren't shown (locked.unsaid): it goes on being there."""
+    from . import locked
+    now = config.current(key)
+    if not isinstance(now, list) or not (kept := [x for x in now if x not in locked.unsaid(conn, now)]):
+        return value
+    new = config.SETTINGS[key][1](value)
+    return [*(x for x in kept if x not in new), *new]
+
+
 @router.put("/api/settings")
 def put_settings(request: Request, body: dict = Body(...)):
+    from . import accounts
     # Every field is checked before any is saved, and then they're saved together. A page sends its
     # fields in one request, and when one of them was refused the ones before it were saved already
     # (and in force) while the page showed an error, and the ones after it weren't.
@@ -289,11 +311,15 @@ def put_settings(request: Request, body: dict = Body(...)):
         if cant_be(key, new):
             raise HTTPException(400, "%s isn't one OneNAS can use. It should look like %s" % ADDRESSES[key])
         if key == "homes_folder":
-            from . import accounts
             if (there := accounts.spelled(new)) != new:
                 value = there                   # the disk takes USERS for Users, and that's what the folder is called
+        if key in OWNER_KEYS and not accounts.is_owner():
+            if secret or new != config.current(key):
+                raise HTTPException(403, "Only the owner can change the email accounts OneNAS uses, and where off-site copies go")
+            continue                      # a page sends all of its fields
         changes.append((key, value))
     with db.connect() as c:
+        changes = [(key, _with_unsaid(c, key, value)) for key, value in changes]
         lines = [n for n, (key, value) in enumerate(changes) if key in FOLDER_LINES and isinstance(value, str) and "," in value]
         if lines:
             _reload(c)                    # by what is saved now
@@ -305,7 +331,6 @@ def put_settings(request: Request, body: dict = Body(...)):
         _reload(c)
         activity.log("settings", "Changed " + ", ".join(sorted(body))[:300], request, conn=c)
     if "homes_folder" in body:
-        from . import accounts
         accounts.ensure_homes()           # everybody's is there right away, and what accounts share of that folder ends
     return get_settings()
 
@@ -476,7 +501,10 @@ def _get(url, **kw):
 
 @router.post("/api/setup/test")
 def test(body: dict = Body(...)):
+    from . import accounts
     svc = body.get("service")
+    if svc == "mail" and not accounts.is_owner():
+        raise HTTPException(403, "Only the owner can change the email accounts OneNAS uses")
     url = config._url(body.get("url"))
     try:
         targets.check(body.get("host") if svc == "mail" else url)

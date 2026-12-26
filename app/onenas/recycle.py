@@ -55,7 +55,7 @@ def page(conn):
 
 def _find(conn, folder: str, path: str) -> str:
     """The real place of `path` inside the recycle folder `folder`, or 404."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can see the recycle bin")
     st = _state(conn)
     parts = path.split("/") if path else []

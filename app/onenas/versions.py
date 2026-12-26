@@ -328,7 +328,7 @@ def open_version(item_id: int, vid: int, request: Request):
 def restore(item_id: int, vid: int, request: Request):
     """Put this version back. The file as it is now is kept as a version too, so this can be undone."""
     with db.connect() as c:
-        _item(c, item_id)
+        accounts.need("organize", _item(c, item_id)["path"])
         path = restore_version(c, item_id, vid)
     activity.log("move", f"Put back an earlier version of {path}", request)
     return {"ok": True, "path": path}

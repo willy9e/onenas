@@ -84,7 +84,7 @@ def get_analytics(request: Request):
 @router.get("/api/analytics/recycle")
 def get_recycle():
     """What's in the NAS's own recycle folders, as last measured. Owner only: they hold what anyone deleted."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can see the recycle bin")
     with conn() as c:
         return {"bin": recycle.page(c), "running": _measuring(c)}
@@ -141,7 +141,7 @@ def get_config():
     try:
         with conn() as c:
             latest = db.get_state(c, "update_latest") or ""
-            waiting, held = (movein.waiting(c), changes.held(c)) if accounts.is_owner() else (False, None)
+            waiting, held = (movein.waiting(c), changes.held(c)) if accounts.runs_it() else (False, None)
             from .. import setup
             setup.settled(c)
     except Exception:
@@ -216,8 +216,8 @@ def stats():
         # These are named, so a sensitive photo that the account is kept from isn't among them either
         errors = c.execute(f"{only}SELECT path, error FROM items WHERE status='error'{sensitive.sql()} "
                            "ORDER BY updated_at DESC LIMIT 20", sp).fetchall()
-        if accounts.is_owner():         # and the folders the last scan couldn't list: their names aren't for everybody
-            errors = scanner.not_read(c) + errors
+        if accounts.runs_it():          # and the folders the last scan couldn't list: their names aren't for everybody
+            errors = locked.unsaid(c, scanner.not_read(c)) + errors
         st = {k: db.get_state(c, k) for k in ("last_scan", "scan_running", "ai_ok")}
         dues = c.execute(only + """SELECT count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 30) AS month,
                                    count(*) FILTER (WHERE expires BETWEEN current_date AND current_date + 7) AS week,

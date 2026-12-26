@@ -171,6 +171,9 @@ def export(request: Request, body: dict = Body(default={})):
     """The file itself. Including passwords and keys needs the OneNAS password and a passphrase."""
     phrase = body.get("passphrase") or None
     if phrase is not None:
+        from . import accounts
+        if not accounts.is_owner():
+            raise HTTPException(403, "Only the owner can have the passwords and keys in the file")
         if not isinstance(phrase, str) or len(phrase) < 8:
             raise HTTPException(400, "Use a passphrase of at least 8 characters")
         if len(phrase) > 256:

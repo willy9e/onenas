@@ -91,6 +91,7 @@ def edit_item(item_id: int, body: dict = Body(...)):
         if not row:
             raise HTTPException(404)
         accounts.check_path(row["path"])
+        accounts.need("organize", row["path"])
         sensitive.check_details(c, item_id)
         c.execute(f"UPDATE items SET {', '.join(sets)}, locked=true, updated_at=now() WHERE id=%s",
                   [*params, item_id])
@@ -108,7 +109,10 @@ def bulk_edit(body: dict = Body(...)):
     if cat and cat not in config.CATEGORIES:
         raise HTTPException(400, "unknown category")          # before the tags are saved, not after
     with conn() as c:
-        ids = accounts.seen(c, ids)
+        at = {r["id"]: r["path"] for r in c.execute("SELECT id, path FROM items WHERE id = ANY(%s)", (accounts.seen(c, ids),))}
+        ids = [i for i, path in at.items() if accounts.may("organize", path)]
+        if at and not ids:
+            accounts.need("organize", *at.values())
         if add or remove:
             c.execute("UPDATE items SET tags = (SELECT coalesce(array_agg(DISTINCT t ORDER BY t), '{}') "
                       "FROM unnest(tags || %s::text[]) t WHERE NOT t = ANY(%s::text[])), "
@@ -166,14 +170,14 @@ def restore_conversion(cid: int):
 def intake_status():
     with conn() as c:
         st = {k: db.get_state(c, k) for k in ("intake_alive", "mail_last")}
-        st["mail_error"] = mail.problem(c, accounts.is_owner())         # which emails can't be read is said to the owner alone
+        st["mail_error"] = mail.problem(c, accounts.runs_it())         # which emails can't be read is said to the owner alone
         own, op = accounts.scope_items()
         q = {r["ocr_state"]: r["n"] for r in c.execute(
             f"{own}SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1", op)}
         unchecked = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE ext='.pdf' "
                               "AND ocr_state IS NULL", op).fetchone()["n"]
         # who wrote to the owner and what about is the owner's alone, as the connection to the mailbox is
-        recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall() if accounts.is_owner() else []
+        recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall() if accounts.runs_it() else []
         mail_total = c.execute("SELECT count(*) AS n, coalesce(sum(jsonb_array_length(files)),0) AS files "
                                "FROM mail_imports").fetchone()
         # Why the ones that couldn't be made searchable couldn't. A locked PDF you've since typed the password of

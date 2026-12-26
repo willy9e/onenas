@@ -8,7 +8,7 @@
   "files": {
     "addon_subscriptions/__init__.py": "1abcb29c3471e3389bbf842f9220a80d996b13436bff1dee42a72b309f40f110",
     "addon_subscriptions/schema.sql": "326bb7deffae040cb4e523e1ef554ac97feca43f1f2bfccaa048e4133e098568",
-    "addon_subscriptions/subscriptions.py": "aebf8ce5d9bd8bb38c6bf521bb1f8bca5ccae11678bf83a774c1489a911e7646",
+    "addon_subscriptions/subscriptions.py": "65655cc5a670e2d1825ed052e461c30bcc464c52d503603e10e9e4022878bb11",
     "web.js": "1456aae49d2e3e52d2347c87a961c5d4cffd3487aa26e06ffed8d2c090cf9fc8"
   }
 }

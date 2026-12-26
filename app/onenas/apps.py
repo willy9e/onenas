@@ -129,7 +129,7 @@ WAIT = 10.0                        # seconds a request waits for the updater to 
 
 
 def _ask(action: str, name: str) -> None:
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
     if not NAME.fullmatch(name):
         raise HTTPException(400, "bad name")
@@ -196,7 +196,7 @@ def ask_logs(name: str):
 
 @router.get("/api/apps/{name}/logs")
 def get_logs(name: str):
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can read logs")
     if not NAME.fullmatch(name):
         raise HTTPException(400, "bad name")

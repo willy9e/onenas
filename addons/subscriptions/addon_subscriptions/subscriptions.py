@@ -47,7 +47,7 @@ def charges(conn) -> list[dict[str, Any]]:
                                 AND path NOT LIKE '\\_to\\_delete/%%'{sc}""", sp):
         out.append({"key": key_of(r["correspondent"]), "name": r["correspondent"], "day": r["d"], "amount": float(r["amount"]),
                     "source": "documents", "item_id": r["id"]})
-    if accounts.is_owner() and _table(conn, "bank_txns"):          # bank data is the owner's
+    if accounts.runs_it() and _table(conn, "bank_txns"):          # bank data is the owner's
         for r in conn.execute("SELECT payee, amount, posted FROM bank_txns WHERE amount < 0 AND coalesce(line, '') <> 'transfer'"):
             out.append({"key": key_of(r["payee"]), "name": r["payee"], "day": r["posted"], "amount": -float(r["amount"]),
                         "source": "bank", "item_id": None})

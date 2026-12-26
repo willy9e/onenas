@@ -217,6 +217,9 @@ def keep(request: Request, body: dict = Body(...)):
                 continue
             if config.in_library(row["path"]):
                 continue
+            if why := accounts.why_not("delete", row["path"]):
+                failed.append({"id": i, "error": why})
+                continue
             try:
                 aside.move(row, [k])
                 n += 1

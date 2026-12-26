@@ -233,6 +233,7 @@ def _target(c, kind: str, target: str, whole: str = "") -> str:
             raise HTTPException(400, f"There's no folder called “{folder.split('/')[0]}” at the top of the NAS. Use a folder that's there, like Documents/{folder}.")
         if not accounts.in_scope(folder + "/x"):
             raise HTTPException(403, "Your account can't put files there")
+        accounts.need("organize", folder + "/x")
         _open_to_moves(c, folder)
         return folder
     if kind == "category":
@@ -274,6 +275,14 @@ def _left_alone(c, kind: str, target: str, ids: set[int]) -> list[str]:
     return [f"{x['path']}: changed since the list was made, so it was left as it is" for x in _preview(kind, target, rows)] + [GONE] * (len(ids) - len(rows))
 
 
+def _yours(changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Of the files a change is about, those this account may change. When that's none of them, it's told why."""
+    left = [x for x in changes if accounts.may("organize", x["path"])]
+    if changes and not left:
+        accounts.need("organize", *(x["path"] for x in changes))
+    return left
+
+
 def _files(n: int) -> str:
     return f"{n:,} file{'' if n == 1 else 's'}"
 
@@ -304,7 +313,7 @@ def plan(body: dict = Body(...)):
         today = date.today()
         rows = _match(c, p["what"], p["kind"], target, today, folder)
     more = len(rows) > LIMIT
-    changes = _preview(p["kind"], target, rows[:LIMIT])
+    changes = _yours(_preview(p["kind"], target, rows[:LIMIT]))
     return {"action": {"kind": p["kind"], "what": p["what"], "target": target, "folder": folder, "day": today.isoformat(), "count": len(changes),
                        "too_many": more, "ids": [x["id"] for x in changes], "items": changes[:SHOW]}}
 
@@ -323,6 +332,7 @@ def apply(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         target = _target(c, p["kind"], p["target"], p["whole"])
         changes = _preview(p["kind"], target, _match(c, p["what"], p["kind"], target, _said_on(body), folder, want))
+        changes = _yours(changes)
         errors = _left_alone(c, p["kind"], target, want - {x["id"] for x in changes})
         done, before = 0, []
         batch = None
@@ -419,7 +429,7 @@ def undo(aid: int, request: Request):
             # In somebody's private folder, or a sensitive picture that the account is made to hide. Who hides those by an option
             # of their own, the owner too, takes back all of it: they can have them shown again, and are offered the Undo once
             kept = sensitive.made_to_hide(c)
-            hidden = {r["id"] for r in there} - {r["id"] for r in accounts.visible(there) if not (kept and r["sensitive"])}
+            hidden = {r["id"] for r in there} - {r["id"] for r in accounts.visible(there) if not (kept and r["sensitive"]) and accounts.may("organize", r["path"])}
             left = bool(hidden)
             rest, items = [x for x in items if x["id"] in hidden], [x for x in items if x["id"] not in hidden]
             for x in items:

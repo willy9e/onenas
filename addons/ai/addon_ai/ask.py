@@ -209,7 +209,7 @@ def find_photos(c, ask, folder=None):
         if rows:
             return rows, f"{_so_many(rows, kind)} of {what}{there}, newest first."
     if not config.PICTURE_SEARCH or not pictures.ready():
-        own = "Turn it on at the top of the Photos page" if accounts.is_owner() else "The owner of this NAS can turn it on from the Photos page"
+        own = "Turn it on at the top of the Photos page" if accounts.runs_it() else "The owner of this NAS can turn it on from the Photos page"
         return [], f"I can't look for things in {kind} yet: search by what's in the picture is off. {own}, then ask again."
     rows = pictures.search(c, what, MOST_PHOTOS, kind, where, args)
     left = pictures.state(c)["left"] or 0
@@ -266,7 +266,7 @@ def ask(body: dict = Body(...)):
     folder = organize.picked(str(body.get("folder") or ""))
     # Use the conversation so follow-ups ("and the year before?") still retrieve well
     search_q = " ".join(m["content"] for m in msgs if m["role"] == "user")[-600:]
-    owner = accounts.is_owner()         # who is told where to set the AI up (asked here: gen() runs after this has returned)
+    owner = accounts.runs_it()         # who is told where to set the AI up (asked here: gen() runs after this has returned)
 
     wanted = photo_question(q)
 

@@ -398,6 +398,7 @@ def replace(c, it: dict[str, Any], data: bytes) -> None:
     from . import extract, versions
     files._guard(c, it["path"])
     accounts.check_path(it["path"])
+    accounts.need("organize", it["path"])
     if it["ext"] != ".pdf":
         raise HTTPException(400, "Only a PDF can be replaced; save a new file instead")
     _still(it)
@@ -425,6 +426,7 @@ def save_new(c, folder: str, name: str, data: bytes) -> str:
     """A new PDF in that folder, never over another file. Returns its path. Its name is made from another file's as a rule,
     and what nobody sees in that one becomes a space here: it isn't refused for it, as a name that's typed is."""
     rel_dir, full_dir = files._abs(folder)
+    accounts.need("add", organize.posixpath.join(rel_dir, "x"))
     files._guard(c, organize.posixpath.join(rel_dir, "x"))
     files._not_ours(organize.posixpath.join(rel_dir, "x"))
     if not os.path.isdir(full_dir):
@@ -479,6 +481,7 @@ def split(request: Request, body: dict = Body(...)):
         if any(len(p) > MAX_PAGES for p in parts):     # said now, not after the parts before it are written
             raise HTTPException(400, f"A PDF made here can have {MAX_PAGES:,} pages at most. Put fewer pages in each file")
         rel_dir, full_dir = files._abs(organize.posixpath.dirname(it["path"]))
+        accounts.need("add", organize.posixpath.join(rel_dir, "x"))
         files._guard(c, it["path"])
         stem, made = os.path.splitext(it["name"])[0].translate(organize.UNSEEN), []         # as in save_new
         for i, p in enumerate(parts, 1):

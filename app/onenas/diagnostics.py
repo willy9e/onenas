@@ -65,6 +65,7 @@ def _error_kind(e: str | None) -> str:
 
 
 def build() -> str:
+    from . import locked
     out: list[str] = []
 
     def section(title: str, *lines: Any) -> None:
@@ -212,12 +213,13 @@ def build() -> str:
         logs = keeplog.recent(c)
         for p in ("worker", "intake", "web"):
             section(f"last warnings: {p}", *([scrub(x) for x in logs.get(p, [])] or ["(none)"]))
-    return "\n".join(out)[:900000] + "\n"
+        lines = locked.unsaid(c, "\n".join(out).split("\n"))
+    return "\n".join(lines)[:900000] + "\n"
 
 
 @router.get("/api/diagnostics")
 def download():
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
     name = f"onenas-diagnostics-{datetime.now().strftime('%Y-%m-%d-%H%M')}.txt"
     return PlainTextResponse(build(), headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})

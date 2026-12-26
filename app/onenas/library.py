@@ -526,8 +526,8 @@ def front():
                                                           WHERE l.grp <> '' {sc} GROUP BY l.kind""", sp)}
         going = _continue(c)
         new = {k: _cards(c, v, sort="added", limit=14) for k, v in KIND.items() if counts.get(v)}
-        waiting_ = left(c) if accounts.is_owner() else 0
-        why = said(c) if accounts.is_owner() else None      # the key is the owner's to put right
+        waiting_ = left(c) if accounts.runs_it() else 0
+        why = said(c) if accounts.runs_it() else None      # the key is the owner's to put right
     return {"counts": {k: int(counts.get(v, 0)) for k, v in KIND.items()}, "going": going, "recent": new, "waiting": waiting_, "tmdb": bool(config.TMDB_KEY),
             **({"tmdb_said": why} if why else {})}
 

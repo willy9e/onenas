@@ -88,6 +88,8 @@ TABLE: list[tuple[str, str, Need]] = [
     ("GET", r"/api/immich/(asset|thumb|video)/[^/]+", _FULL),
     ("GET", r"/api/music/(albums|artists|continue|recent|tracks|playlists(/\d+)?|position/\d+)", _FULL),
     # an account's own things
+    ("POST", r"/api/me/2fa/(start|confirm)", _ADMIN),
+    ("POST", r"/api/me/2fa/(recovery|disable)", _ALL),       # it goes on being asked for when somebody is no Admin any more
     ("POST", r"/api/(logout|me/password|library/seen|albums|shared/folders|phone)", _ALL),
     ("POST", r"/api/passkeys/register/(start|finish)", _ALL),
     ("POST", r"/api/play/(\d+/start|s/[^/]+)", _ALL),

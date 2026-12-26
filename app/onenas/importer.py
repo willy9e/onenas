@@ -1335,7 +1335,7 @@ def get_import():
 
 @router.post("/api/import")
 def start(request: Request, body: dict = Body(...)):
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can import")
     paths = body.get("paths")
     if not isinstance(paths, list):

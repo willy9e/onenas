@@ -144,7 +144,7 @@ def get_changes(request: Request, days: int = Query(7, ge=1, le=KEEP_DAYS), kind
                              ORDER BY at DESC""", (since, *eargs, since, *margs)).fetchall()
         alert = db.get_state(c, "changes_alert")
         on_hold = held(c)
-        shut = locked.closed(c, request) if accounts.is_owner() else None
+        shut = locked.closed(c, request) if accounts.runs_it() else None
     if folder:
         f = folder.strip("/") + "/"
         rows = [r for r in rows if r["path"].startswith(f) or (r["to_path"] or "").startswith(f)]
@@ -175,11 +175,12 @@ def get_changes(request: Request, days: int = Query(7, ge=1, le=KEEP_DAYS), kind
 @router.post("/api/changes/hold")
 def set_hold(request: Request, body: dict = Body(...)):
     """The owner says it's fine (on: false), or puts things on hold by hand (on: true)."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
     with db.connect() as c:
         if body.get("on"):
-            hold(c, "You put it on hold.", by="owner")
+            me = accounts.current()
+            hold(c, "You put it on hold.", by="owner") if accounts.is_owner() else hold(c, f"{me['display'] or me['name']} put it on hold.", by=f"user:{me['id']}")
         else:
             h = held(c)
             if h and h.get("by") == "move" and db.get_state(c, "move_waiting") == "1":      # asked by a page from before the restore: the files may not all be here yet

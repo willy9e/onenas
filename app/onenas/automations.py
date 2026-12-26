@@ -306,6 +306,7 @@ def add_reminder(item_id: int, body: dict = Body(...)):
         raise HTTPException(400, "Pick a day")
     with db.connect() as c:
         it = _item(c, item_id)
+        accounts.need("organize", it["path"])
         if on_d is None and (before_n is None or not it["expires"]):
             raise HTTPException(400, "Pick a day" if before_n is None else "This file has no end date yet; set one, or pick a day")
         c.execute("INSERT INTO reminders (item_id, text, on_date, before_days) VALUES (%s, %s, %s, %s)", (item_id, str(body.get("text") or "").strip()[:200], on_d, before_n))
@@ -317,14 +318,14 @@ def drop_reminder(rid: int):
     with db.connect() as c:
         r = c.execute("SELECT item_id FROM reminders WHERE id = %s", (rid,)).fetchone()
         if r:
-            _item(c, r["item_id"])
+            accounts.need("organize", _item(c, r["item_id"])["path"])
             c.execute("UPDATE reminders SET dismissed = true WHERE id = %s", (rid,))
     return {"ok": True}
 
 
 # ---------------------------------------------------------------- the Automations page
 def _owner() -> None:
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
 
 

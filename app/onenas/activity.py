@@ -64,7 +64,7 @@ def log(kind, detail="", request=None, conn=None, dedupe=0, who=None):
 @router.get("/api/activity")
 def list_activity(request: Request, kind: str = Query("", max_length=40), q: str = Query("", max_length=200),
                   limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=1_000_000)):
-    from . import locked
+    from . import accounts, locked
     where: list[str] = ["true"]
     params: list[Any] = []
     if kind:
@@ -79,6 +79,11 @@ def list_activity(request: Request, kind: str = Query("", max_length=40), q: str
         # Much of this is about files, by name, also those in a folder that's locked by now. While that's closed the lines
         # stay, as this is where one looks after a break-in, but not what they say, nor can it be found out by a search.
         shut = ["% " + locked._like(f) for f in locked.closed(c, request)]
+        if not accounts.is_owner():
+            # An Admin isn't told that there are any: without the lines about them, by whatever name one had
+            names = [r"\m" + re.escape(f) + r"\M" for f in locked.folders(c)]
+            w += " AND NOT detail ~* ANY(%s::text[])"
+            params.append([*names, "^Locked .* [(]forgot", "^Stopped locking ", "locked folder", "[(]locked[)]$"])
         lines = "(SELECT id, at, kind, CASE WHEN detail LIKE ANY(%s::text[]) THEN %s ELSE detail END AS detail, ip, agent, who FROM activity) AS lines"
         rows = c.execute(f"SELECT * FROM {lines} WHERE {w} ORDER BY at DESC, id DESC LIMIT %s OFFSET %s",
                          (shut, IN_LOCKED, *params, limit, offset)).fetchall()

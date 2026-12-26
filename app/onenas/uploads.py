@@ -74,7 +74,7 @@ def list_links(request: Request):
                                    files, bytes, last_used,
                                    (revoked_at IS NULL AND expires_at > now()) AS live
                             FROM upload_links WHERE %s OR created_by = %s ORDER BY live DESC, created_at DESC LIMIT 300""",
-                         (u["role"] == "owner", u["name"])).fetchall()
+                         (accounts.runs_it(u), u["name"])).fetchall()
         rows = locked.named(c, request, rows, "folder")
         shares.say_stopped(c, rows, "folder", "/api/upload-links")
     base = shares._base(request)
@@ -89,7 +89,7 @@ def end(lid: int, request: Request):
     u = accounts.current()
     with db.connect() as c:
         r = c.execute("UPDATE upload_links SET revoked_at = now() WHERE id = %s AND revoked_at IS NULL AND (%s OR created_by = %s) RETURNING folder",
-                      (lid, u["role"] == "owner", u["name"])).fetchone()
+                      (lid, accounts.runs_it(u), u["name"])).fetchone()
     if r:
         activity.log("security", f"Turned off an upload link into {r['folder']}", request)
     return {"ok": True}

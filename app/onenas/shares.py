@@ -102,7 +102,7 @@ def list_shares(request: Request, path: str = Query("", max_length=4000)):
                                    (revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())) AS live
                             FROM shares WHERE (%s OR created_by = %s) AND (%s = '' OR path = %s)
                             ORDER BY live DESC, created_at DESC LIMIT 500""",
-                         (u["role"] == "owner", u["name"], path, path)).fetchall()
+                         (accounts.runs_it(u), u["name"], path, path)).fetchall()
         rows = locked.named(c, request, rows)
         say_stopped(c, rows, "path", "/api/shares")
     base = _base(request)
@@ -117,7 +117,7 @@ def end(sid: int, request: Request):
     u = accounts.current()
     with db.connect() as c:
         r = c.execute("UPDATE shares SET revoked_at = now() WHERE id = %s AND revoked_at IS NULL AND (%s OR created_by = %s) RETURNING path",
-                      (sid, u["role"] == "owner", u["name"])).fetchone()
+                      (sid, accounts.runs_it(u), u["name"])).fetchone()
     if r:
         activity.log("security", f"Turned off a share link to {r['path']}", request)
     return {"ok": True}

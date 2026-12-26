@@ -49,9 +49,8 @@ def _who() -> str:
 
 
 def _default_folder(u: dict[str, Any]) -> str:
-    if u["role"] in ("owner", "editor") and not u.get("folders"):
-        return (organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else None) or "Inbox"
-    return accounts.home_of(u) or "Inbox"
+    inbox = (organize.safe_rel(config.INBOX_FOLDER) if config.INBOX_FOLDER else None) or "Inbox"
+    return inbox if accounts.sends_into(u, inbox) else accounts.home_of(u) or inbox
 
 
 def _is_another(asked: str, folder: str) -> bool:
@@ -87,7 +86,7 @@ def add(request: Request, body: dict = Body(...)):
     if u["role"] != "owner":
         files._abs(folder)
         if not accounts.sends_into(u, folder):
-            raise HTTPException(403, "Your account can send into your own folder")
+            raise HTTPException(403, accounts.why_not("add", folder + "/x"))
     if _is_another(asked.strip("/"), folder):
         raise HTTPException(400, "Files can't go into a folder whose name begins or ends with a space, or has a \\ in it. Pick another, or rename it in your NAS's own file manager first.")
     with db.connect() as c:
@@ -232,6 +231,7 @@ async def send(request: Request, name: str = ""):
             try:
                 if u["role"] != "owner":
                     files._abs(d["folder"])
+                    accounts.need("add", d["folder"] + "/x")
                 full = files._comes_into(c, d["folder"])
             finally:
                 accounts.CURRENT.reset(tok)

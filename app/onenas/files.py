@@ -85,6 +85,11 @@ def check_shared(conn, rel: str) -> None:
         raise HTTPException(400, "Locked folders can't be shared")
 
 
+def _refusal(e: Exception) -> HTTPException | None:
+    """That the account may not do this, out of what went wrong: the answer, when it's so for all that was asked for."""
+    return e if isinstance(e, HTTPException) and e.status_code == 403 else None
+
+
 def _locked_inside(inside: list[str], done: str) -> HTTPException:
     """Why a folder stays where it is that has these locked ones in it. The owner is told which they are, and what to do.
     To anybody else a locked folder isn't there: that it can't be `done` from their account is all they're told."""
@@ -336,6 +341,7 @@ def new_folder(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         _guard(c, posixpath.join(rel, name))
         _not_the_nas(c, posixpath.join(rel, name), folder=True)
+    accounts.need("add", posixpath.join(rel, name))
     if body.get("there") and not os.path.isdir(full):
         raise HTTPException(*AWAY)
     dest = os.path.join(full, name)
@@ -380,6 +386,7 @@ def rename(request: Request, body: dict = Body(...)):
             rel, _ = _abs(it["path"])
             sensitive.check_details(c, it["id"])        # the answer says which folder it's in
             _guard(c, rel)
+            accounts.need("organize", rel)
             dst = posixpath.join(posixpath.dirname(rel), name)
             _not_ours(dst)
             here, there = os.path.join(_root(), rel), os.path.join(_root(), dst)
@@ -392,6 +399,7 @@ def rename(request: Request, body: dict = Body(...)):
                 raise HTTPException(400, "Pick a folder")
             _guard(c, rel)          # these two first: the next answer says whether the folder is there
             _whole(c, rel)
+            accounts.need("organize", rel)
             if not os.path.isdir(full):
                 raise HTTPException(400, "Pick a folder")
             final = posixpath.join(posixpath.dirname(rel), name)
@@ -413,9 +421,11 @@ def move(request: Request, body: dict = Body(...)):
     folders = [str(f) for f in (body.get("folders") or [])][:200]
     done, missing, errors = 0, 0, []
     gone: list[str] = []
+    refused: HTTPException | None = None
     with db.connect() as c:
         _guard(c, to)
         _not_the_nas(c, posixpath.join(to, "x"))        # before the next answer, as in rename
+        accounts.need("organize", posixpath.join(to, "x"))
         if not os.path.isdir(to_full):
             raise HTTPException(400, "Move into an existing folder")
         seen, kept = accounts.sight(c), sensitive.made_to_hide(c)
@@ -436,6 +446,7 @@ def move(request: Request, body: dict = Body(...)):
             try:
                 rel, _ = _abs(it["path"])
                 _guard(c, rel)
+                accounts.need("organize", rel)
                 if organize._same_file(posixpath.dirname(rel), to):
                     continue
                 dest = posixpath.join(to, posixpath.basename(rel))
@@ -449,6 +460,7 @@ def move(request: Request, body: dict = Body(...)):
                     landed[stem] = posixpath.splitext(dest)[0]
                 done += 1
             except (HTTPException, organize.MoveError, OSError) as e:
+                refused = refused or _refusal(e)
                 if isinstance(e, organize.Gone):
                     gone.append(it["path"])
                 errors.append(f"{it['path']}: {getattr(e, 'detail', e)}")
@@ -459,6 +471,7 @@ def move(request: Request, body: dict = Body(...)):
                     continue
                 _guard(c, rel)
                 _whole(c, rel)
+                accounts.need("organize", rel)
                 if not os.path.isdir(full):
                     missing += 1
                     gone.append(rel)
@@ -476,10 +489,13 @@ def move(request: Request, body: dict = Body(...)):
             except organize.Gone:                       # while this waited for its turn
                 missing += 1
             except (HTTPException, organize.MoveError, OSError) as e:
+                refused = refused or _refusal(e)
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
         # What isn't there but still listed was renamed or deleted over the network: Browse shows it until the next scan
         if done or any(_listed(c, rel) for rel in gone):
             _rescan(c)
+    if refused and not done:
+        raise refused
     if done:
         activity.log("move", f"Moved {done} item{'s' if done != 1 else ''} to {to or 'the top'}", request)
     return {"moved": done, "errors": errors[:20], **({"missing": missing} if missing else {})}
@@ -491,6 +507,7 @@ def to_trash(request: Request, body: dict = Body(...)):
     ids = _ids(body, "item_ids")
     folders = [str(f) for f in (body.get("folders") or [])][:200]
     done, missing, errors = 0, 0, []
+    refused: HTTPException | None = None
     with db.connect() as c:
         seen, kept = accounts.sight(c), sensitive.made_to_hide(c)
         for i in ids:
@@ -501,9 +518,11 @@ def to_trash(request: Request, body: dict = Body(...)):
             try:
                 rel, _ = _abs(it["path"])
                 _guard(c, rel)
+                accounts.need("delete", rel)
                 organize.quarantine(c, i)
                 done += 1
             except (HTTPException, organize.MoveError, OSError) as e:
+                refused = refused or _refusal(e)
                 errors.append(f"{it['path']}: {getattr(e, 'detail', e)}")
         for f in folders:
             try:
@@ -513,6 +532,7 @@ def to_trash(request: Request, body: dict = Body(...)):
                 # Before its turn, as in rename and move: `full` is where the path led a moment ago (_abs). And once more in it
                 _guard(c, rel)
                 _whole(c, rel)
+                accounts.need("delete", rel)
                 if not os.path.isdir(full):
                     missing += 1
                     continue
@@ -522,7 +542,10 @@ def to_trash(request: Request, body: dict = Body(...)):
             except organize.Gone:                       # not there any more, as this had to wait for somebody else
                 missing += 1
             except (HTTPException, organize.MoveError, OSError) as e:
+                refused = refused or _refusal(e)
                 errors.append(f"{f}: {getattr(e, 'detail', e)}")
+    if refused and not done:
+        raise refused
     if done:
         activity.log("delete", f"Moved {done} item{'s' if done != 1 else ''} to the Trash", request)
     return {"trashed": done, "errors": errors[:20], **({"missing": missing} if missing else {})}
@@ -544,6 +567,7 @@ async def upload(request: Request, path: str = Query("", max_length=4000), name:
         with db.connect() as c:
             _guard(c, posixpath.join(rel, fname))
             _not_the_nas(c, posixpath.join(rel, fname))
+            accounts.need("add", posixpath.join(rel, fname))
             _its_there(c, full)
         if not os.path.isdir(full):
             raise HTTPException(400, "Upload into an existing folder")
@@ -843,6 +867,7 @@ def _was_seen(rel: str) -> None:
         if shut:
             raise _locked_inside(shut, "put back")
     accounts.check_whole(was)
+    accounts.need("delete", was, *inside)
 
 
 def _in_trash(rel):
@@ -1006,7 +1031,7 @@ def delete_forever(request: Request, body: dict = Body(...)):
     """Delete for good: {"paths": [...]} or {"all": true}. Owner only; the page asks first. One that can't be deleted doesn't
     stop the others: it's named in "errors", as in what's put back, or what in it couldn't be, when it's a folder. Only when
     none of them went is the answer why not."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can empty the Trash")
     before = organize.arrivals()
     if body.get("all"):

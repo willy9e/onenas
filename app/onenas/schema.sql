@@ -368,6 +368,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS level TEXT;                          
 ALTER TABLE users ADD COLUMN IF NOT EXISTS rights TEXT[] NOT NULL DEFAULT '{}';        -- rights.RIGHTS
 ALTER TABLE users ADD COLUMN IF NOT EXISTS ends_on DATE;                               -- its last day
 ALTER TABLE users ADD COLUMN IF NOT EXISTS turned_off BOOLEAN NOT NULL DEFAULT false;
+-- An Admin's two-step sign-in (twofa.py); the owner's is among the settings
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_recovery TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last BIGINT NOT NULL DEFAULT 0;        -- the last code that was used
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES users(id) ON DELETE CASCADE;
 ALTER TABLE activity ADD COLUMN IF NOT EXISTS who TEXT NOT NULL DEFAULT '';
 

@@ -9,6 +9,7 @@ import json
 import mimetypes
 import os
 import posixpath
+import re
 import time
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
@@ -199,6 +200,31 @@ def named(conn, request, rows, key="path"):
     comes back to the owner once it's opened in this browser; the folder itself is known to the owner, and not there for others."""
     shut, at = closed(conn, request), posixpath.dirname if accounts.is_owner() else str
     return [r for r in rows if not is_locked(conn, at(r[key]), shut)]
+
+
+def unsaid(conn, v, shut: list[str] | None = None):
+    """What an Admin is told in place of `v` (a text, or lists and such of them): not the name of a locked folder, nor that
+    there is one. A text that says so is left out of a list, and empty elsewhere. The owner gets it all."""
+    if accounts.is_owner():
+        return v
+    if shut is None:
+        shut = folders(conn)
+    if not shut:
+        return v
+    names = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(f) for f in shut) + r")(?!\w)|\blocked folder|\bwhich is locked", re.IGNORECASE)
+
+    def go(x):
+        if isinstance(x, str):
+            return "" if names.search(x) else x
+        if isinstance(x, dict):
+            return {k: go(y) for k, y in x.items() if not names.search(str(k))}
+        if isinstance(x, (list, tuple)):
+            return [go(y) for y in x if not says(y)]
+        return x
+
+    def says(x) -> bool:
+        return bool(names.search(x)) if isinstance(x, str) else isinstance(x, dict) and any(isinstance(y, str) and names.search(y) for y in x.values())
+    return go(v)
 
 
 def _owner():

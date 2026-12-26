@@ -51,9 +51,9 @@ def _album(c, aid: int, write: bool = False) -> dict[str, Any]:
     if not mine:
         uid = my_id()
         shared = uid is not None and c.execute("SELECT 1 FROM album_shares WHERE album_id = %s AND user_id = %s", (aid, uid)).fetchone()
-        if not shared and not accounts.is_owner():
+        if not shared and not accounts.runs_it():
             raise HTTPException(404, "not found")
-        if write and not (shared and a["others_add"]) and not accounts.is_owner():
+        if write and not (shared and a["others_add"]) and not accounts.runs_it():
             raise HTTPException(403, "Only its owner can change this album")
     return dict(a)
 
@@ -202,8 +202,17 @@ def create_album(body: dict = Body(...)):
     return {"ok": True, "id": aid}
 
 
+def _paths(c, ids: list[int]) -> list[str]:
+    """Where the files are that others would see of these. What was only shared with this account they don't (_open_to), so
+    it takes no switch."""
+    u = accounts.without_shares(accounts.current())
+    return [r["path"] for r in c.execute("SELECT path FROM items WHERE id = ANY(%s)", (ids,)) if accounts.in_scope(r["path"], u)]
+
+
 def _add(c, aid: int, ids: list[int]) -> int:
     ok = accounts.seen(c, ids)
+    if ok and c.execute("SELECT 1 FROM albums a WHERE id = %s AND (owner <> %s OR EXISTS (SELECT 1 FROM album_shares WHERE album_id = a.id))", (aid, me())).fetchone():
+        accounts.need("share", *_paths(c, ok))          # others see it there
     for i in ok:
         c.execute("INSERT INTO album_items (album_id, item_id, added_by) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (aid, i, me()))
     return len(ok)
@@ -265,7 +274,7 @@ def _cover(c, a: dict[str, Any], cover: Any) -> int | None:
 def edit_album(aid: int, body: dict = Body(...)):
     with db.connect() as c:
         a = _album(c, aid, write=True)
-        mine = a["owner"] == me() or accounts.is_owner()
+        mine = a["owner"] == me() or accounts.runs_it()
         # The rule and the cover are checked before anything is changed: each statement is saved as it runs,
         # so a request refused after its new name was saved would leave the album half changed
         smart = _rule(body["smart"]) if "smart" in body and mine and a["smart"] is not None and isinstance(body["smart"], dict) else {}
@@ -297,7 +306,7 @@ def edit_album(aid: int, body: dict = Body(...)):
 def delete_album(aid: int):
     with db.connect() as c:
         a = _album(c, aid)
-        if a["owner"] != me() and not accounts.is_owner():
+        if a["owner"] != me() and not accounts.runs_it():
             raise HTTPException(403, "Only its owner can delete this album")
         c.execute("DELETE FROM albums WHERE id = %s", (aid,))
     return {"ok": True}
@@ -308,12 +317,17 @@ def share_album(aid: int, body: dict = Body(...)):
     """Who (besides its owner) sees this album: {"users": [ids]}."""
     with db.connect() as c:
         a = _album(c, aid)
-        if a["owner"] != me() and not accounts.is_owner():
+        if a["owner"] != me() and not accounts.runs_it():
             raise HTTPException(403, "Only its owner can share this album")
         want = set(_ids(body, "users", what="account numbers"))
         valid = {r["id"] for r in c.execute(f"SELECT id FROM users WHERE id = ANY(%s) AND {accounts.live_sql()}", (list(want),))}
         uid = my_id()
         valid.discard(uid if uid is not None else -1)
+        had = {r["user_id"] for r in c.execute("SELECT user_id FROM album_shares WHERE album_id = %s", (aid,))}
+        if valid - had:                     # to stop sharing one needs no switch, nor to go on
+            if a["smart"] is not None and "share" not in accounts.current()["rights"]:
+                raise HTTPException(403, "Your account can't share. Ask the owner")
+            accounts.need("share", *_paths(c, [r["item_id"] for r in c.execute("SELECT item_id FROM album_items WHERE album_id = %s AND added_by = %s", (aid, me()))]))
         with c.transaction():
             c.execute("DELETE FROM album_shares WHERE album_id = %s", (aid,))
             for u in sorted(valid):
@@ -391,6 +405,7 @@ def share_folder(body: dict = Body(...)):
         raise HTTPException(400, "Pick a folder")
     accounts.check_whole(path)
     accounts.check_own(path)
+    accounts.need("share", path)
     users = set(_ids(body, "users", what="account numbers"))
     uid = my_id()
     with db.connect() as c:
@@ -412,7 +427,7 @@ def unshare_folder(sid: int):
         if not r:
             raise HTTPException(404, "not found")
         uid = my_id()
-        if r["from_who"] != me() and not accounts.is_owner() and r["user_id"] != uid:
+        if r["from_who"] != me() and not accounts.runs_it() and r["user_id"] != uid:
             raise HTTPException(403, "Only who shared it can stop sharing it")
         c.execute("DELETE FROM folder_shares WHERE id = %s", (sid,))
         # and what that account had passed on of it, back when it could

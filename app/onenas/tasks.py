@@ -550,7 +550,7 @@ def _photos_left(conn) -> dict[str, int]:
 
 
 def _owner() -> None:
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can see this")
 
 

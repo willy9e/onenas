@@ -103,20 +103,6 @@ def _user_handle(user):
     return b"owner" if user["id"] is None else f"u{user['id']}".encode()
 
 
-def _check_password(request, user, pw):
-    addr = request.client.host if request.client else "?"
-    if auth.locked_for(addr):
-        raise HTTPException(429, "Too many wrong passwords. Try again later.")
-    if user["id"] is None:
-        stored = config.AUTH["hash"]
-    else:
-        with db.connect() as c:
-            stored = (c.execute("SELECT pw_hash FROM users WHERE id = %s", (user["id"],)).fetchone() or {}).get("pw_hash")
-    if not auth.check_password(pw, stored):
-        auth.failed(addr)
-        raise HTTPException(403, "Your password isn't right")
-
-
 # ---------------------------------------------------------------- your passkeys
 @router.get("/api/passkeys")
 def mine(request: Request):
@@ -131,7 +117,7 @@ def mine(request: Request):
 def register_start(request: Request, body: dict = Body(...)):
     _need(request)
     u = accounts.current()
-    _check_password(request, u, body.get("password"))
+    accounts.confirm_password(request, body.get("password"))
     with db.connect() as c:
         have = c.execute("SELECT cred_id FROM passkeys WHERE user_id IS NOT DISTINCT FROM %s AND rp_id = %s",
                          (u["id"], rp_id(request))).fetchall()

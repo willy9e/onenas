@@ -477,7 +477,7 @@ def chip_model() -> None:
 @router.get("/api/pictures/chip")
 def chip_state():
     """Photo search on the graphics chip: whether there's one, whether it was asked for, and what the test said."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can see this")
     try:
         with open(os.path.join(STATE_DIR, "chip-status")) as f:
@@ -502,7 +502,7 @@ def chip_state():
 @router.post("/api/pictures/chip")
 def chip_ask(body: dict = Body(...)):
     """Ask the updater to build the worker with (or without) support for the graphics chip."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can change this")
     from . import activity, updates
     on = bool(body.get("on"))
@@ -531,7 +531,7 @@ def chip_ask(body: dict = Body(...)):
 @router.post("/api/pictures/setup")
 def setup():
     """Turn it on: download the model (once), then the worker starts on the photos."""
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can turn this on")
     with _starting:
         if _get["running"]:

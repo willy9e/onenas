@@ -66,7 +66,10 @@ def _number(c, sid):
     """The number of a suggestion, or 0, which none ever has, when this account may not see it: whatever is
     asked of it then gets the answer it would get if there were no such suggestion."""
     s = c.execute("SELECT s.from_path, s.to_path, i.path AS now FROM suggestions s JOIN items i ON i.id = s.item_id WHERE s.id=%s", (sid,)).fetchone()
-    return sid if s and accounts.in_view(c, s["from_path"], s["to_path"], s["now"]) else 0
+    if not s or not accounts.in_view(c, s["from_path"], s["to_path"], s["now"]):
+        return 0
+    accounts.need("organize", s["from_path"], s["to_path"], s["now"])
+    return sid
 
 
 def _group_filter(c, by, key, min_conf, extra=None):
@@ -380,6 +383,7 @@ def _destination(c, sid, to_path=None):
     files._not_ours(rel)        # also what's on the card itself: a rule from before may still name one of OneNAS's own folders
     files._not_the_nas(c, rel)
     files._guard(c, rel)
+    accounts.need("organize", rel)
     if other:               # after the lock was looked at: what's in a locked folder isn't told to anyone
         _makeable(rel, s["to_path"])
     return rel if typed else None
@@ -515,7 +519,7 @@ def undo_decisions(request: Request, body: dict = Body(...)):
         now, np = accounts.view_sql(c, "i.path")          # nor of a file that has gone where this account can't see it
         # `away`: its file is where the yes put it, going by its last move, as organize.reopen does. All in one go: looked up for
         # one after the other, that's every move there ever was, once for each that was rejected
-        order = c.execute(f"""SELECT s.id, m.id IS NOT NULL AND m.undone_at IS NULL AS away
+        order = c.execute(f"""SELECT s.id, s.from_path, s.to_path, i.path AS now, m.id IS NOT NULL AND m.undone_at IS NULL AS away
                               FROM suggestions s JOIN items i ON i.id = s.item_id
                               LEFT JOIN (SELECT DISTINCT ON (suggestion_id) suggestion_id, id, undone_at FROM moves
                                          WHERE suggestion_id IS NOT NULL ORDER BY suggestion_id, id DESC) m ON m.suggestion_id = s.id
@@ -524,6 +528,9 @@ def undo_decisions(request: Request, body: dict = Body(...)):
         done = moved = theirs = 0
         skipped = []
         for r in order:
+            if why := accounts.why_not("organize", r["from_path"], r["to_path"], r["now"]):
+                skipped.append({"id": r["id"], "reason": why})
+                continue
             try:
                 # By turns for each: a file is back a moment before that's written down, and would be in the other's way
                 with rename._one_at_a_time(c, f"review {r['id']}") as free:
@@ -587,8 +594,11 @@ def moves(request: Request, limit: int = Query(300, ge=1, le=2000), days: int = 
 def undo(mid: int):
     with conn() as c:
         m = c.execute("SELECT from_path, to_path FROM moves WHERE id=%s", (mid,)).fetchone()
+        sees = bool(m) and accounts.in_view(c, m["from_path"], m["to_path"])
+        if sees:
+            accounts.need(accounts.undoing(m["from_path"], m["to_path"]), m["from_path"], m["to_path"])
         try:
             # one this account may not see gets the answer of one that isn't there, which is what number 0 is
-            return {"path": organize.undo(c, mid if m and accounts.in_view(c, m["from_path"], m["to_path"]) else 0)}
+            return {"path": organize.undo(c, mid if sees else 0)}
         except (organize.MoveError, OSError) as e:
             raise HTTPException(409, str(e))

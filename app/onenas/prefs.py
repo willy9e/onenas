@@ -343,7 +343,7 @@ def reset_prefs(section: str = ""):
 
 
 def _account(c, uid: int) -> dict[str, Any]:
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can do that")
     r = c.execute(f"SELECT {accounts.WHAT} FROM users WHERE id = %s", (uid,)).fetchone()
     if not r:
@@ -371,6 +371,7 @@ def put_account_prefs(uid: int, body: dict = Body(...)):
     had read: from two devices in the same moment, the later one took the other's page off again."""
     with db.connect() as c:
         u = _account(c, uid)
+        accounts.not_an_admin(u["level"])
         for part in ("prefs", "locked"):
             if body.get(part) is not None and not isinstance(body[part], dict):
                 raise HTTPException(400, f"“{part}” is a list of options and values")

@@ -797,12 +797,13 @@ def request_apply(drives: list[dict[str, str]]) -> None:
 
 # ---------------------------------------------------------------- API
 def _owner():
-    if not accounts.is_owner():
+    if not accounts.runs_it():
         raise HTTPException(403, "Only the owner can change drives")
 
 
 @router.get("/api/storage")
 def get_storage():
+    from . import locked
     with db.connect() as c:
         info = overview(c)
         drives = configured(c)
@@ -811,7 +812,7 @@ def get_storage():
         info["pending"] = bool(drives or os.path.exists(os.path.join(STATE_DIR, "drives.json"))) and applied() != _digest(drives) or unsure(drives)
         info["error"] = why_not() if info["pending"] else None
         info["offline"] = offline(c) if not info["pending"] else []
-        info["exclude_folders"] = list(config.EXCLUDE_FOLDERS)
+        info["exclude_folders"] = locked.unsaid(c, list(config.EXCLUDE_FOLDERS))
         info["app_files"] = json.loads(db.get_state(c, "app_files") or "null")
         info["updater"] = _updater()
         return info

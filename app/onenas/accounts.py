@@ -14,6 +14,7 @@ import logging
 import os
 import posixpath
 import re
+import time
 import unicodedata
 from collections.abc import Iterable
 from datetime import date
@@ -122,8 +123,7 @@ def home_of(u=None) -> str | None:
 
 def sends_into(u: dict[str, Any], folder: str) -> bool:
     """Whether an account's phone may put files into this folder. One that adds none anywhere else sends into its own."""
-    home = home_of(u)
-    return home is None or u["role"] == "editor" and not u.get("folders") or folder == home or folder.startswith(home + "/")
+    return may("add", folder + "/x", u)
 
 
 def ensure_home(name: str) -> None:
@@ -248,7 +248,7 @@ def _others_home(path: str, u) -> bool:
     """Inside another account's home folder, or in what was put back from off-site (and not a folder of it shared with this one)? That can
     be from any folder, somebody's private one too, and lies where nothing tells whose it is: it's the owner's to give."""
     path = before_moved(path)
-    if u["role"] == "owner" or _in(path, shared_with(u)):
+    if runs_it(u) or _in(path, shared_with(u)):
         return False
     if _in(path, [RESTORED]):
         return not _in(path, u["folders"])
@@ -330,7 +330,7 @@ def shut_to(u) -> list[str]:
 def scope_sql(col="path", u=None):
     """SQL (and parameters) that keeps an account to what it may see: its folders if it's limited to
     some, and never another account's home folder, what was put back from off-site, nor a locked drive.
-    Empty for the owner."""
+    Empty for the owner; an Admin sees all but the locked drive."""
     u = u or CURRENT.get()
     if u["role"] == "owner":
         return "", []
@@ -339,6 +339,11 @@ def scope_sql(col="path", u=None):
     if f:
         sql += " AND (" + " OR ".join(f"{col} LIKE %s" for _ in f) + ")"
         args += [_esc(x) + "/%" for x in f]
+    if runs_it(u):
+        for x in shut_to(u):
+            sql += f" AND {col} NOT LIKE %s"
+            args.append(_esc(x) + "/%")
+        return sql, args
     given = shared_with(u) + [x for x in u["folders"] if _in(x, [RESTORED])]
     sql += f" AND (NOT ({col} LIKE %s AND {col} NOT LIKE %s) AND {col} NOT LIKE %s" + "".join(f" OR {col} LIKE %s" for _ in given) + ")"
     args += [_esc(config.HOMES_FOLDER) + "/_%", _esc(home_of(u) or "") + "/%", _esc(RESTORED) + "/%"] + [_esc(x) + "/%" for x in given]
@@ -354,6 +359,46 @@ def in_scope(path, u=None):
         return False
     f = my_folders(u)
     return not f or any(path == x or path.startswith(x + "/") for x in f)
+
+
+# ---------------------------------------------------------------- what an account may do with a file
+WORDS = {"add": "add files", "organize": "change or move files", "delete": "delete files", "share": "share files", "ask": "use Ask", "addons": "open add-on pages"}
+
+
+def why_not(right: str, *paths: str, u: dict[str, Any] | None = None) -> str:
+    """What stands in the way of an account doing this to these files or folders, in words; "" when nothing does. For
+    something that's to be put into a folder: the folder's path with a name after it. In its own private folder an account
+    needs no switch. What somebody shared with it from theirs is for looking at, whatever its switches."""
+    u = u or CURRENT.get()
+    if runs_it(u):
+        return ""
+    for path in paths:
+        was = before_moved(path)
+        if in_scope(was, u) and _in(was, [home_of(u) or ""]):
+            continue
+        if not in_scope(was, u):
+            return "Your account can't open that folder"
+        if _in(was, [config.HOMES_FOLDER]):
+            return "That's in somebody's private folder. It was shared with you to look at"
+        if right not in u["rights"]:
+            return f"Your account can't {WORDS[right]} there. Ask the owner"
+    return ""
+
+
+def may(right: str, path: str, u: dict[str, Any] | None = None) -> bool:
+    return not why_not(right, path, u=u)
+
+
+def need(right: str, *paths: str) -> None:
+    """Refuse what the signed-in account may not do to these files (why_not). Every address that rights.TABLE calls "file"
+    comes through here, or through may or why_not."""
+    if why := why_not(right, *paths):
+        raise HTTPException(403, why)
+
+
+def undoing(was: str, now: str) -> str:
+    """What still has to be allowed to take a move back: what came from the Trash or went into it is about deleting."""
+    return "delete" if any(p.startswith("_to_delete/") for p in (was, now)) else "organize"
 
 
 def scope_items() -> tuple[str, list]:
@@ -402,7 +447,7 @@ def put_away(path: str) -> bool:
     """In a folder that scans leave out and Browse never lists, for all but the owner: the Trash, the originals of scans,
     earlier versions, the NAS's recycle bin, the main folder where a volume has it inside. What's in there is, or was,
     in some folder that this account may not see."""
-    if is_owner():
+    if runs_it():
         return False
     from . import scanner, storage, versions
     with db.connect() as c:
@@ -425,7 +470,7 @@ def check_whole(path):
     check_path(path)
     if put_away(path):
         raise HTTPException(404, "not found")
-    if not is_owner() and (not path or _in(config.HOMES_FOLDER, [path])):
+    if not runs_it() and (not path or _in(config.HOMES_FOLDER, [path])):
         real = "/".join(config.HOMES_FOLDER.split("/")[:path.count("/") + 1])      # as it's spelled, however it was asked for
         raise HTTPException(400, f"Everybody's private folders are in {real}, so only the owner can do that")
 
@@ -672,8 +717,29 @@ def _past_follows(conn, old: str, new: str) -> None:
 
 # ---------------------------------------------------------------- the owner manages accounts
 def _owner_only():
-    if not is_owner():
+    if not runs_it():
         raise HTTPException(403, "Only the owner can do that")
+
+
+def not_an_admin(level: str | None) -> None:
+    """Whoever runs OneNAS looks after the accounts, but Admins are the owner's to make, change and turn off, their own too."""
+    if level == "admin" and not is_owner():
+        raise HTTPException(403, "Only the owner can make an Admin, or change one")
+
+
+def confirm_password(request: Request, pw: Any) -> None:
+    """Asks whoever is signed in for their own password once more."""
+    u, addr = CURRENT.get(), request.client.host if request.client else "?"
+    if auth.locked_for(addr):
+        raise HTTPException(429, "Too many wrong passwords. Try again later.")
+    if u["id"] is None:
+        stored = config.AUTH["hash"]
+    else:
+        with db.connect() as c:
+            stored = (c.execute("SELECT pw_hash FROM users WHERE id = %s", (u["id"],)).fetchone() or {}).get("pw_hash")
+    if not auth.check_password(pw, stored):
+        auth.failed(addr)
+        raise HTTPException(403, "Your password isn't right")
 
 
 def _on_line(line: str, kept) -> list[str]:
@@ -744,6 +810,8 @@ def _clean(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[str,
             out["folders"] = []
     if "disabled" in body:
         out["turned_off"] = bool(body["disabled"])
+    if not new and body.get("twofa") is False:       # their phone is lost, and the recovery codes too
+        out["totp_secret"], out["totp_recovery"] = "", []
     if new or body.get("password"):
         pw = body.get("password")
         try:
@@ -754,7 +822,7 @@ def _clean(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[str,
     return out
 
 
-COLS = WHAT + ", created_at, last_login"
+COLS = WHAT + ", created_at, last_login, totp_secret <> '' AS twofa"
 
 
 def _in_step(row: dict[str, Any]) -> dict[str, Any]:
@@ -790,6 +858,7 @@ def list_accounts():
 def add_account(request: Request, body: dict = Body(...)):
     _owner_only()
     v = _clean(body)
+    not_an_admin(v["level"])
     v.update(_in_step(v))
     with db.connect() as c:
         if c.execute("SELECT count(*) AS n FROM users").fetchone()["n"] >= 50:
@@ -817,13 +886,16 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
         if had["level"] is None:
             reconcile(c)
             had = c.execute(f"SELECT {COLS} FROM users WHERE id = %s", (uid,)).fetchone()
+    not_an_admin(had["level"])
     v = _clean(body, had)
+    not_an_admin(v.get("level"))
     if not v and "role" not in body:
         raise HTTPException(400, "nothing to change")
     links: dict[str, list[int]] = {}
     left: str | None = None
     with db.connect() as c, contextlib.ExitStack() as turn:
         old = c.execute("SELECT * FROM users WHERE id = %s", (uid,)).fetchone()
+        not_an_admin(old and old["level"])               # it can have become one since
         what, v = [k for k in v if not old or v[k] != old[k]], {**v, **_in_step({**(old or had), **v})}
         r: dict[str, Any] = {}
         was = now = ""
@@ -890,7 +962,7 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
         if "pw_hash" in v or v.get("turned_off") or not same:
             c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
     words = {"pw_hash": "password", "turned_off": "turned " + ("off" if v.get("turned_off") else "on"), "level": f"now {v.get('level')}", "rights": "what it may do",
-             "ends_on": f"last day {v['ends_on']}" if v.get("ends_on") else "no last day", "display": "name shown"}
+             "ends_on": f"last day {v['ends_on']}" if v.get("ends_on") else "no last day", "display": "name shown", "totp_secret": "two-step sign-in off", "totp_recovery": "its recovery codes gone"}
     if what:
         activity.log("security", f"Changed the account {r['name']} ({', '.join(words.get(k, k) for k in what)})", request)
     if left:
@@ -902,6 +974,7 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
 def delete_account(uid: int, request: Request):
     _owner_only()
     with db.connect() as c:
+        not_an_admin((c.execute("SELECT level FROM users WHERE id = %s", (uid,)).fetchone() or {}).get("level"))
         r = c.execute("DELETE FROM users WHERE id = %s RETURNING name", (uid,)).fetchone()
         for t in ("shares", "upload_links") if r else ():      # so a new account with this name doesn't bring them back
             c.execute(f"UPDATE {t} SET revoked_at = now() WHERE created_by = %s AND revoked_at IS NULL", (r["name"],))
@@ -941,6 +1014,91 @@ def my_password(request: Request, body: dict = Body(...)):
         c.execute("DELETE FROM sessions WHERE user_id = %s AND token_hash <> %s", (u["id"], auth._digest(token)))
     activity.log("security", "Changed their password", request)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- two-step sign-in, for Admins as for the owner
+def _own_two_steps() -> int | None:
+    """The account whose two-step sign-in this is about; None for the owner, whose own is in setup.py."""
+    return CURRENT.get()["id"]
+
+
+@router.post("/api/me/2fa/start", dependencies=[Depends(auth.one_try)])
+def twofa_start(request: Request, body: dict = Body(...)):
+    """Step 1 of turning it on: a new secret to scan (not active until confirmed)."""
+    from . import setup, twofa
+    if (uid := _own_two_steps()) is None:
+        return setup.twofa_start(request, body)
+    confirm_password(request, body.get("password"))
+    secret = twofa.new_secret()
+    with db.connect() as c:
+        db.set_state(c, f"totp_pending:{uid}", json.dumps({"secret": secret, "at": time.time()}))
+    u = twofa.uri(secret, CURRENT.get()["name"])
+    return {"secret": secret, "uri": u, "qr": twofa.qr_svg(u)}
+
+
+@router.post("/api/me/2fa/confirm")
+def twofa_confirm(request: Request, body: dict = Body(...)):
+    """Step 2: a code from the app proves it's set up. Returns the recovery codes, shown once."""
+    from . import setup, twofa
+    if (uid := _own_two_steps()) is None:
+        return setup.twofa_confirm(request, body)
+    with db.connect() as c:
+        p = json.loads(db.get_state(c, f"totp_pending:{uid}") or "null")
+        if not p or time.time() - p["at"] > 900:
+            raise HTTPException(409, "Start again: that setup expired")
+        step = twofa.step_of(p["secret"], body.get("code"), 0)
+        if step is None:
+            raise HTTPException(400, "That code isn't right. Check the time on your phone is set automatically, and try the newest code")
+        codes, hashes = twofa.new_recovery_codes()
+        c.execute("UPDATE users SET totp_secret = %s, totp_recovery = %s, totp_last = %s WHERE id = %s", (p["secret"], hashes, step, uid))
+        db.set_state(c, f"totp_pending:{uid}", None)
+    activity.log("security", "Two-step sign-in turned on", request)
+    return {"ok": True, "recovery_codes": codes}
+
+
+@router.post("/api/me/2fa/recovery", dependencies=[Depends(auth.one_try)])
+def twofa_recovery(request: Request, body: dict = Body(...)):
+    from . import setup, twofa
+    if (uid := _own_two_steps()) is None:
+        return setup.twofa_new_recovery(request, body)
+    confirm_password(request, body.get("password"))
+    codes, hashes = twofa.new_recovery_codes()
+    with db.connect() as c:
+        if not c.execute("UPDATE users SET totp_recovery = %s WHERE id = %s AND totp_secret <> ''", (hashes, uid)).rowcount:
+            raise HTTPException(409, "Two-step sign-in is off")
+    activity.log("security", "New recovery codes made; the old ones stopped working", request)
+    return {"recovery_codes": codes}
+
+
+@router.post("/api/me/2fa/disable", dependencies=[Depends(auth.one_try)])
+def twofa_disable(request: Request, body: dict = Body(...)):
+    from . import setup
+    if (uid := _own_two_steps()) is None:
+        return setup.twofa_disable(request, body)
+    confirm_password(request, body.get("password"))
+    with db.connect() as c:
+        c.execute("UPDATE users SET totp_secret = '', totp_recovery = '{}' WHERE id = %s", (uid,))
+    activity.log("security", "Two-step sign-in turned off", request)
+    return {"ok": True}
+
+
+def second_step(conn, uid: int, code: Any) -> str:
+    """The second step of an account's sign-in: "" when it's right (it's used up then) or not asked for, else what's wrong."""
+    from . import twofa
+    with conn.transaction():                    # two sign-ins with the one code: the second waits here, and finds it used
+        r = conn.execute("SELECT totp_secret, totp_recovery, totp_last FROM users WHERE id = %s FOR UPDATE", (uid,)).fetchone()
+        if not r or not r["totp_secret"]:
+            return ""
+        code = str(code or "").strip()
+        if not code:
+            return "Enter the code from your authenticator app"
+        if (step := twofa.step_of(r["totp_secret"], code, r["totp_last"])) is not None:
+            conn.execute("UPDATE users SET totp_last = %s WHERE id = %s", (step, uid))
+            return ""
+        if (left := twofa.without(r["totp_recovery"], code)) is not None:
+            conn.execute("UPDATE users SET totp_recovery = %s WHERE id = %s", (left, uid))
+            return ""
+    return "That code isn't right. Check your authenticator app's time is correct, or use a recovery code."
 
 
 def find_user(conn, name):
