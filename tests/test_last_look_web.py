@@ -60,3 +60,11 @@ def test_a_recent_search_can_be_pressed_on_home_on_an_iphone():
     phone = _part(css, "/* phone */", "@media (min-width:821px){.tabbar")
     button = ".top.greets .q:has(input:placeholder-shown):not(:focus-within)"
     assert button + "{width:36px" in phone and button + " .sugbox{display:none}" in phone
+
+
+# ---------------------------------------------------------------- Movies & books
+def test_read_pressed_twice_opens_one_reader():
+    """Both presses waited for the book, and both opened a reader. The second lay over the first with nothing in it, and none of
+    its buttons did anything, not even the one that closes it: only loading OneNAS anew helped."""
+    shell = _part(_src("reader.ts"), "function shell(", "\nfunction closeReader()")
+    assert "closeReader();" in shell and shell.index("closeReader();") < shell.index('createElement("div")')
