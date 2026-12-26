@@ -311,7 +311,7 @@ def share_album(aid: int, body: dict = Body(...)):
         if a["owner"] != me() and not accounts.is_owner():
             raise HTTPException(403, "Only its owner can share this album")
         want = set(_ids(body, "users", what="account numbers"))
-        valid = {r["id"] for r in c.execute("SELECT id FROM users WHERE id = ANY(%s) AND NOT disabled", (list(want),))}
+        valid = {r["id"] for r in c.execute(f"SELECT id FROM users WHERE id = ANY(%s) AND {accounts.live_sql()}", (list(want),))}
         uid = my_id()
         valid.discard(uid if uid is not None else -1)
         with c.transaction():
@@ -375,7 +375,7 @@ def shared(request: Request):
             """SELECT f.id, f.path, f.created_at, u.id AS user_id, u.name AS user_name FROM folder_shares f JOIN users u ON u.id = f.user_id
                WHERE f.from_who = %s ORDER BY f.path, u.name""", (me(),))]
         to_me, mine = locked.named(c, request, to_me), locked.named(c, request, mine)
-        users = [dict(r) for r in c.execute("SELECT id, name FROM users WHERE NOT disabled ORDER BY name")
+        users = [dict(r) for r in c.execute(f"SELECT id, name FROM users WHERE {accounts.live_sql()} ORDER BY name")
                  if r["id"] != uid]
     for r in to_me:
         r["shared_by"] = names.get(r.pop("from_who"), "Someone")
@@ -397,7 +397,7 @@ def share_folder(body: dict = Body(...)):
         if locked.is_locked(c, path):
             raise HTTPException(400, "Locked folders can't be shared")
         files.check_shared(c, path)
-        valid = {r["id"] for r in c.execute("SELECT id FROM users WHERE id = ANY(%s) AND NOT disabled", (list(users),))}
+        valid = {r["id"] for r in c.execute(f"SELECT id FROM users WHERE id = ANY(%s) AND {accounts.live_sql()}", (list(users),))}
         valid.discard(uid if uid is not None else -1)
         for u in valid:
             c.execute("""INSERT INTO folder_shares (path, user_id, from_who) VALUES (%s, %s, %s)

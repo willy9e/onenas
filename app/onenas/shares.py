@@ -40,7 +40,7 @@ def say_stopped(conn, rows, at, making):
     One from before links went along with an account's new name has the old one still. Which account that was is kept
     nowhere, so it goes on being refused."""
     makers = {n: accounts.link_maker(conn, n, making) for n in {r["created_by"] for r in rows if r["live"]}}
-    off = {u["name"]: u["disabled"] for u in conn.execute("SELECT name, disabled FROM users")}
+    off = {u["name"]: not u["live"] for u in conn.execute(f"SELECT name, {accounts.live_sql()} AS live FROM users")}
     for r in rows:
         name = r["created_by"]
         if not r["live"] or (makers[name] and accounts.in_scope(r[at], makers[name])):
@@ -168,7 +168,7 @@ def _sub(share, p):
 def _hide(conn, share) -> str:
     """SQL that leaves out sensitive files when the owner made the account whose link this is hide them: it can open
     its own link, and would see them there. And what's on a locked drive, whosever link it is: nothing locked is shared."""
-    who = conn.execute("SELECT id, role FROM users WHERE name = %s", (share["created_by"],)).fetchone()
+    who = accounts.by_name(conn, share["created_by"]) if share["created_by"] else None
     return scanner.unlocked_sql("path") + (" AND NOT coalesce(sensitive, false)" if who and sensitive.made_to_hide(conn, who) else "")
 
 

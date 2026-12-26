@@ -345,10 +345,10 @@ def reset_prefs(section: str = ""):
 def _account(c, uid: int) -> dict[str, Any]:
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can do that")
-    r = c.execute("SELECT id, name, role, folders FROM users WHERE id = %s", (uid,)).fetchone()
+    r = c.execute(f"SELECT {accounts.WHAT} FROM users WHERE id = %s", (uid,)).fetchone()
     if not r:
         raise HTTPException(404, "No such account")
-    return {"id": r["id"], "name": r["name"], "role": r["role"], "folders": r["folders"]}
+    return accounts.as_account(r)
 
 
 @router.get("/api/accounts/{uid}/prefs")

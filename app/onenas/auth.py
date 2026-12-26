@@ -114,7 +114,7 @@ def new_session(conn, ip=None, agent=None, user_id=None):
 
 
 def session_user(conn, token):
-    """Who a session cookie belongs to ({"id", "name", "role", "folders"}), or None."""
+    """Who a session cookie belongs to (accounts.as_account), or None."""
     if not token or len(token) > 200:
         return None
     digest = _digest(token)
@@ -125,12 +125,10 @@ def session_user(conn, token):
     if row["stale"]:      # a write at most every 5 minutes per session, not on every request
         conn.execute("UPDATE sessions SET last_seen = now(), expires_at = now() + %s * interval '1 day' "
                      "WHERE token_hash = %s", (SESSION_DAYS, digest))
-    from . import accounts, scanner
+    from . import accounts
     if row["user_id"] is None:
         return accounts.OWNER
-    u = conn.execute("SELECT id, name, role, folders, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared "
-                     "FROM users WHERE id = %s AND NOT disabled", (row["user_id"],)).fetchone()
-    return {**u, "shut": sorted(scanner.locked_roads(conn))} if u else None
+    return accounts.by_key(conn, f"user:{row['user_id']}")
 
 
 def valid_session(conn, token):

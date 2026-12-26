@@ -37,7 +37,7 @@ import requests
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import FileResponse
 
-from . import __version__, accounts, config, db
+from . import __version__, accounts, config, db, rights
 
 log = logging.getLogger("onenas.addons")
 router = APIRouter()
@@ -65,7 +65,7 @@ class Addon:
     tables: list[str] = field(default_factory=list)  # dropped by "Remove and delete its data"
     read: list[str] = field(default_factory=list)    # paths viewers and editors may read (accounts.py)
     edit: list[str] = field(default_factory=list)    # changes editors may make
-    limited: list[str] = field(default_factory=list)  # reads a folder-limited account may make
+    limited: list[str] = field(default_factory=list)  # not used since 0.28 (rights.TABLE); add-ons made for older versions give it
     activity: list[tuple[str, str, str, str]] = field(default_factory=list)   # (method, path regex, kind, text) for History
     routes: dict[tuple[str, str], Any] = field(default_factory=dict)          # reply shapes (schemas.ROUTES)
     hooks: dict[str, Callable[..., Any]] = field(default_factory=dict)
@@ -128,7 +128,7 @@ def active() -> list[Addon]:
 
 def hooks(name: str) -> list[Callable[..., Any]]:
     # What's due in an add-on whose pages only the owner opens (Business, Family) is the owner's too
-    return [x.hooks[name] for x in active() if name in x.hooks and (name != "coming_up" or x.read or accounts.is_owner())]
+    return [x.hooks[name] for x in active() if name in x.hooks and (name != "coming_up" or (x.read and "addons" in accounts.current()["rights"]) or accounts.runs_it())]
 
 
 def call_all(name: str, *args: Any) -> list[Any]:
@@ -217,7 +217,7 @@ def make_tables(x: Addon, conn=None) -> None:
 
 def _register(x: Addon) -> None:
     from . import schemas
-    accounts.add_paths(read=x.read, edit=x.edit, limited=x.limited)
+    rights.addon_paths(x.id, x.read, x.edit, [getattr(r, "path", "") for router in x.routers for r in router.routes])
     if x.activity:
         from . import api
         api.add_activity(x.activity)

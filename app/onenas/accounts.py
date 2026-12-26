@@ -1,13 +1,11 @@
 """More people on one OneNAS: the owner (the first password) plus accounts the owner makes.
 
-  editor   sees everything and can file things (Review, moves, renames, playlists, and what add-ons allow)
-  viewer   sees everything, changes nothing
-  folders  either role can be limited to some folders; then only search, browse and opening
-           files work, and only inside those folders
+  switches  what an account may do (rights.py): add files, organize, delete, share, use Ask, open add-on pages
+  level     where its switches started: viewer, contributor, editor, or an Admin, who runs OneNAS along with the owner
+  folders   an account can be kept to some folders; then what works on files from everywhere is closed to it
 
-Settings, accounts, security, updates, backups, connections and the activity log stay the owner's.
-What each account may call is an allowlist: anything not listed is refused, so a new route is
-closed to other accounts until it is added here."""
+What each account may call is an allowlist (rights.TABLE): anything not listed is refused, so a new route is
+closed to other accounts until it is added there."""
 import contextlib
 import contextvars
 import functools
@@ -18,82 +16,88 @@ import posixpath
 import re
 import unicodedata
 from collections.abc import Iterable
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from . import activity, auth, config, db, organize
+from . import activity, auth, config, db, organize, rights
 
 router = APIRouter()
 log = logging.getLogger("onenas.accounts")
 
-OWNER: dict[str, Any] = {"id": None, "name": "", "role": "owner", "folders": []}
+OWNER: dict[str, Any] = {"id": None, "name": "", "role": "owner", "level": "owner", "rights": frozenset(rights.RIGHTS), "folders": []}
 CURRENT = contextvars.ContextVar("onenas_user", default=OWNER)
 ROLES = ("viewer", "editor")
 NAME_OK = re.compile(r"^[\w .'-]{1,40}$", re.UNICODE)
 RESTORED = "_restored"          # where folders are put back to from off-site (offsite_files.restore)
 
-# Reads every signed-in account may make (unless limited to folders)
-READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analytics|intake|addons|changes|suggest)$",
-        r"/api/(search|browse|photos|photos/timeline|photos/nas|duplicates|moves|suggestions|suggestions/groups|suggestions/history)$",
-        r"/api/(items|file|thumb)/\d+$", r"/api/immich/(asset|thumb|video)/[\w-]+$",
-        r"/api/music/.*", r"/api/saved$", r"/api/review/views$",
-        r"/api/rules$", r"/api/suggestions/\d+/rule$", r"/api/me$", r"/api/auth/state$", r"/api/shares$", r"/api/passkeys$",
-        r"/api/trash$", r"/api/similar$", r"/api/items/\d+/versions(/\d+/file)?$", r"/api/prefs$",
-        r"/api/(people|albums|shared|storage/forecast|duplicates/folders)$", r"/api/people/\d+$", r"/api/items/\d+/faces$",
-        r"/api/faces/\d+/thumb$", r"/api/albums/\d+$", r"/api/albums/\d+/(thumb|file)/\d+$",
-        *(LIB := [r"/api/library$", r"/api/library/(movies|shows|books|audiobooks)/(list|one)$", r"/api/library/cover/\d+$", r"/api/library/(epub|comic)/.*",
-                  r"/api/play/\d+$", r"/api/play/\d+/subs/\w+$", r"/api/play/s/.*", r"/api/pictures/search$", r"/api/phone$"]),
-        r"/api/pictures$", r"/api/upload-links$", r"/api/items/\d+/reminders$", r"/api/pdf/\d+(/page/\d+|/form)?$", r"/api/locked-pdfs$"]
-# Changes every account may make: their own place in a movie or book, and keys for their own phone
-MINE = [r"/api/library/progress/\d+$", r"/api/library/seen$", r"/api/play/\d+/start$", r"/api/play/s/[\w-]+$", r"/api/phone(/\d+)?$"]
-ALWAYS = [*MINE, r"/api/albums(/\d+(/share)?)?$", r"/api/shared/folders(/\d+)?$", r"/api/prefs$", r"/api/ask$", r"/api/logout$", r"/api/me/password$", r"/api/music/position/\d+$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
-# Changes an editor may make
-EDIT = [r"/api/suggestions/(\d+/)?(approve|reject|undo|bulk)$", r"/api/suggestions/undo$", r"/api/moves/\d+/undo$",
-        r"/api/moves/batch/[\w-]+/undo$", r"/api/items/bulk$", r"/api/items/\d+$", r"/api/rename/(preview|apply)$",
-        r"/api/duplicates/resolve$", r"/api/music/playlists(/\d+(/add)?)?$", r"/api/saved(/\d+(/watch)?)?$",
-        r"/api/review/views$", r"/api/capture(/.*)?$", r"/api/shares$", r"/api/shares/\d+/(end)$",
-        r"/api/fs/(folder|rename|move|trash|upload)$", r"/api/trash/restore$", r"/api/similar/keep$",
-        r"/api/ask/(plan|apply)$", r"/api/items/\d+/sensitive$", r"/api/immich/asset/[\w-]+/sensitive$", r"/api/ask/actions/\d+/undo$", r"/api/items/\d+/versions/\d+/restore$",
-        r"/api/people/\d+(/merge)?$", r"/api/faces/\d+$", r"/api/duplicates/folders/resolve$",
-        r"/api/upload-links(/\d+/end)?$", r"/api/items/\d+/reminders$", r"/api/reminders/\d+$", r"/api/pdf/(save|split|fill)$", r"/api/items/\d+/pdf-password$", r"/api/locked-pdfs/skip$"]
-# All a folder-limited account can do
-LIMITED = [r"/api/(config|me|auth/state|search|browse|passkeys|prefs|suggest)$", r"/api/(items|file|thumb)/\d+$", r"/api/items/\d+/versions(/\d+/file)?$",
-           r"/api/(people|albums|shared)$", r"/api/people/\d+$", r"/api/items/\d+/faces$", r"/api/faces/\d+/thumb$",
-           r"/api/albums/\d+$", r"/api/albums/\d+/(thumb|file)/\d+$", *LIB]
-LIMITED_WRITE = [*MINE, r"/api/albums(/\d+(/share)?)?$", r"/api/shared/folders(/\d+)?$", r"/api/prefs$", r"/api/logout$", r"/api/me/password$", r"/api/passkeys/register/(start|finish)$", r"/api/passkeys/\d+$"]
-
-_rx = lambda pats: re.compile("|".join(f"(?:{p})" for p in pats))
-R_READ, R_ALWAYS, R_EDIT, R_LIMITED, R_LIMITED_W = map(_rx, (READ, ALWAYS, EDIT, LIMITED, LIMITED_WRITE))
-
-
-def add_paths(read=(), edit=(), limited=()):
-    """An add-on's own paths (addons.py): what viewers may read and editors may change."""
-    global R_READ, R_EDIT, R_LIMITED
-    for lst, add in ((READ, read), (EDIT, edit), (LIMITED, limited)):
-        lst.extend(p for p in add if p not in lst)
-    R_READ, R_EDIT, R_LIMITED = _rx(READ), _rx(EDIT), _rx(LIMITED)
-
 
 def allowed(user, method, path):
+    """Whether an account may call this address (rights.TABLE). For one that's about files, whether it may at all: which
+    files, and with which switch, is asked where they're known (need)."""
     if user["role"] == "owner":
         return True
-    reading = method in ("GET", "HEAD")
-    if user["folders"]:
-        return bool((R_LIMITED if reading else R_LIMITED_W).fullmatch(path))
-    if reading:
-        return bool(R_READ.fullmatch(path))
-    if R_ALWAYS.fullmatch(path):
+    need = rights.need_for(method, path)
+    if need is None or need.kind == "owner":
+        return False
+    if user["role"] == "admin":
         return True
-    return user["role"] == "editor" and bool(R_EDIT.fullmatch(path))
+    on = user["rights"] if "rights" in user else rights.LEVELS[user["role"]]
+    return need.kind != "admin" and need.rights <= on and (need.limited or not user["folders"])
 
 
 def current():
     return CURRENT.get()
 
 
+# ---------------------------------------------------------------- what's kept of an account, and what it comes to
+WHAT = "id, name, display, role, level, rights, folders, disabled, turned_off, ends_on"      # what as_account goes by
+
+
+def live_sql(alias: str = "") -> str:
+    """SQL that's true of an account that may be used now: not turned off, and its last day isn't over. The day is the
+    NAS's own, where these programs run: the database's can be another."""
+    t = f"{alias}." if alias else ""
+    return f"(NOT CASE WHEN {t}level IS NULL THEN {t}disabled ELSE {t}turned_off END AND ({t}ends_on IS NULL OR {t}ends_on >= '{date.today().isoformat()}'))"
+
+
+def as_account(r: dict[str, Any]) -> dict[str, Any]:
+    """An account as the rest goes by it, from its row (WHAT). One that an older OneNAS made may do what it could there."""
+    level, on = (r["level"], r["rights"]) if r["level"] in rights.LEVELS else rights.adopt(r["role"], r["folders"])
+    return {"id": r["id"], "name": r["name"], "display": r["display"], "level": level, "rights": frozenset(on) & frozenset(rights.RIGHTS), "folders": r["folders"],
+            "role": level if level in ("admin", "editor") else "viewer"}
+
+
+def reconcile(conn) -> None:
+    """At every start: accounts that an older OneNAS made get a level and switches, and what the owner changed there after
+    going back to one counts here too."""
+    with conn.transaction():
+        for r in conn.execute(f"SELECT {WHAT} FROM users ORDER BY id FOR UPDATE").fetchall():
+            level, on, off = r["level"], r["rights"], r["turned_off"]
+            if level not in rights.LEVELS:
+                (level, on), off = rights.adopt(r["role"], r["folders"]), r["disabled"]
+            else:
+                was = "editor" if set(on) == set(rights.RIGHTS) else "viewer"
+                if r["role"] != was:                       # the owner gave it another one there
+                    level, on = rights.adopt(r["role"], ())
+                elif level == "admin" and r["folders"]:
+                    level = "editor"                       # kept to some folders there, which no Admin is
+                if r["disabled"] != rights.legacy(r["level"], r["rights"], r["folders"], r["ends_on"], off)[1]:
+                    off = r["disabled"]                    # turned off there, or on again
+            role, disabled = rights.legacy(level, on, r["folders"], r["ends_on"], off)
+            now = {"level": level, "rights": rights.ordered(on), "turned_off": off, "role": role, "disabled": disabled}
+            if any(r[k] != v for k, v in now.items()):
+                conn.execute(f"UPDATE users SET {', '.join(f'{k} = %s' for k in now)} WHERE id = %s", (*now.values(), r["id"]))
+
+
 def is_owner():
     return CURRENT.get()["role"] == "owner"
+
+
+def runs_it(u: dict[str, Any] | None = None) -> bool:
+    """The owner or an Admin: whoever runs OneNAS, and sees everybody's files."""
+    return (u or CURRENT.get())["role"] in ("owner", "admin")
 
 
 # ---------------------------------------------------------------- folders an account is limited to
@@ -295,9 +299,9 @@ def by_name(conn, name: str) -> dict[str, Any] | None:
 
 def _with_shares(conn, where: str, v) -> dict[str, Any] | None:
     from . import scanner
-    r = conn.execute(f"""SELECT id, name, role, folders, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared
-                         FROM users WHERE {where} AND NOT disabled""", (v,)).fetchone()
-    return {**r, "shut": sorted(scanner.locked_roads(conn))} if r else None
+    r = conn.execute(f"""SELECT {WHAT}, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared
+                         FROM users WHERE {where} AND {live_sql()}""", (v,)).fetchone()
+    return {**as_account(r), "shared": r["shared"], "shut": sorted(scanner.locked_roads(conn))} if r else None
 
 
 def without_shares(u: dict[str, Any]) -> dict[str, Any]:
@@ -483,7 +487,7 @@ def _at(went: dict[str, str], path: str, typed: bool = False) -> str | None:
 def _makers(conn) -> dict[str, dict[str, Any]]:
     """Every account, one that's turned off too: by its name, as links keep it, and by its number, as the rest does. Without
     what others shared with it (without_shares)."""
-    users = conn.execute("SELECT id, name, role, folders FROM users").fetchall()
+    users = [as_account(r) for r in conn.execute(f"SELECT {WHAT} FROM users").fetchall()]
     return {**{r["name"]: r for r in users}, **{f"user:{r['id']}": r for r in users}, "": OWNER, "owner": OWNER}
 
 
@@ -680,7 +684,9 @@ def _on_line(line: str, kept) -> list[str]:
     return [line] if rel and (rel in kept or os.path.isdir(os.path.join(config.DATA_ROOT, rel))) else line.split(",")
 
 
-def _clean(body, new, kept=()):        # kept: the folders the account has already
+def _clean(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What's sent of an account, checked, as columns: what's new in it. `old` is its row; None for one that's being made."""
+    new, kept = old is None, old["folders"] if old else ()         # kept: the folders the account has already
     out: dict[str, Any] = {}
     if new or "name" in body:
         name = str(body.get("name") or "").strip()
@@ -689,10 +695,32 @@ def _clean(body, new, kept=()):        # kept: the folders the account has alrea
         if name.lower() == "owner":       # signing in takes that name for the owner (setup.login), so such an account never got in
             raise HTTPException(400, "Owner means the NAS's owner when signing in, so an account can't have that name. Pick another.")
         out["name"] = name
-    if new or "role" in body:
-        if body.get("role", "viewer") not in ROLES:
+    if "display" in body:
+        out["display"] = " ".join(str(body["display"] or "").split())
+        if len(out["display"]) > 60:
+            raise HTTPException(400, "Use a name of up to 60 characters")
+    if "level" in body:
+        if body["level"] not in rights.LEVELS:
+            raise HTTPException(400, "level is viewer, contributor, editor or admin")
+        out["level"], out["rights"] = body["level"], rights.ordered(rights.LEVELS[body["level"]])
+    elif new or "role" in body:                  # an app from before there were switches: it knows these two, and sends the one it was given with every change
+        role = body.get("role", "viewer")
+        if role not in ROLES:
             raise HTTPException(400, "role is viewer or editor")
-        out["role"] = body.get("role", "viewer")
+        if old is None or role != old["role"]:
+            if old and old["level"] == "admin":
+                raise HTTPException(400, "This account is an Admin. Change that on OneNAS's own Accounts page")
+            out["level"], out["rights"] = role, rights.ordered(rights.LEVELS[role])
+    if "rights" in body and out.get("level", old and old["level"]) != "admin":        # an Admin has them all
+        on = body["rights"]
+        if not isinstance(on, list) or not all(isinstance(r, str) and r in rights.RIGHTS for r in on):
+            raise HTTPException(400, "rights are " + ", ".join(rights.RIGHTS))
+        out["rights"] = rights.ordered(on)
+    if "ends_on" in body:
+        try:
+            out["ends_on"] = date.fromisoformat(body["ends_on"]) if body["ends_on"] else None
+        except (TypeError, ValueError):
+            raise HTTPException(400, "The last day is a date, like 2027-01-31")
     if new or "folders" in body:
         from . import organize
         raw = body.get("folders") or []
@@ -707,8 +735,15 @@ def _clean(body, new, kept=()):        # kept: the folders the account has alrea
                 raise HTTPException(400, f"not a folder in OneNAS: {x}")
             folders.append(rel)
         out["folders"] = folders
+        if new and "level" in body and not folders and body.get("everything") is not True:
+            raise HTTPException(400, "Say what the account may see: everything, or some folders")
+    if out.get("level", old and old["level"]) == "admin":
+        if out.get("folders"):
+            raise HTTPException(400, "An Admin sees everything, so it can't be kept to some folders")
+        if old and old["folders"]:
+            out["folders"] = []
     if "disabled" in body:
-        out["disabled"] = bool(body["disabled"])
+        out["turned_off"] = bool(body["disabled"])
     if new or body.get("password"):
         pw = body.get("password")
         try:
@@ -719,7 +754,19 @@ def _clean(body, new, kept=()):        # kept: the folders the account has alrea
     return out
 
 
-COLS = "id, name, role, folders, disabled, created_at, last_login"
+COLS = WHAT + ", created_at, last_login"
+
+
+def _in_step(row: dict[str, Any]) -> dict[str, Any]:
+    """What an older OneNAS is to see of an account that's kept like this."""
+    role, disabled = rights.legacy(row["level"], row["rights"], row["folders"], row.get("ends_on"), row.get("turned_off", False))
+    return {"role": role, "disabled": disabled}
+
+
+def _shown(r: dict[str, Any]) -> dict[str, Any]:
+    """An account as the pages get it. `role` is there for apps from before there were switches."""
+    ended = bool(r["ends_on"] and r["ends_on"] < date.today())
+    return {**{k: v for k, v in r.items() if k != "turned_off"}, "disabled": r["turned_off"], "ended": ended}
 
 
 @router.get("/api/accounts")
@@ -736,42 +783,48 @@ def list_accounts():
             # their folders for one: on most, each has its own)
             if same := [n for n in _same_home(c, r["name"], r["id"]) if organize._same_file(home(n), home(r["name"]))]:
                 r["same_folder"] = same
-    return rows
+    return [_shown(r) for r in rows]
 
 
 @router.post("/api/accounts")
 def add_account(request: Request, body: dict = Body(...)):
     _owner_only()
-    v = _clean(body, True)
+    v = _clean(body)
+    v.update(_in_step(v))
     with db.connect() as c:
         if c.execute("SELECT count(*) AS n FROM users").fetchone()["n"] >= 50:
             raise HTTPException(400, "That's the most accounts OneNAS keeps (50)")
         _home_free(c, v["name"])
         _end_old_links(c, v["name"])
         try:
-            r = c.execute(f"INSERT INTO users (name, role, folders, pw_hash) VALUES (%s, %s, %s, %s) RETURNING {COLS}",
-                          (v["name"], v["role"], v["folders"], v["pw_hash"])).fetchone()
+            r = c.execute(f"INSERT INTO users ({', '.join(v)}) VALUES ({', '.join(['%s'] * len(v))}) RETURNING {COLS}", list(v.values())).fetchone()
         except Exception as e:
             if "users_name_key" in str(e):
                 raise HTTPException(409, "There's already an account with that name")
             raise
     ensure_home(v["name"])
-    activity.log("security", f"Made an account for {v['name']} ({v['role']}" + (", some folders" if v["folders"] else "") + ")", request)
-    return r
+    activity.log("security", f"Made an account for {v['name']} ({v['level']}" + (", some folders" if v["folders"] else "") + ")", request)
+    return _shown(r)
 
 
 @router.put("/api/accounts/{uid}")
 def edit_account(uid: int, request: Request, body: dict = Body(...)):
     _owner_only()
     with db.connect() as c:
-        had = c.execute("SELECT folders FROM users WHERE id = %s", (uid,)).fetchone()
-    v = _clean(body, False, had["folders"] if had else ())
-    if not v:
+        had = c.execute(f"SELECT {COLS} FROM users WHERE id = %s", (uid,)).fetchone()
+        if not had:
+            raise HTTPException(404, "no such account")
+        if had["level"] is None:
+            reconcile(c)
+            had = c.execute(f"SELECT {COLS} FROM users WHERE id = %s", (uid,)).fetchone()
+    v = _clean(body, had)
+    if not v and "role" not in body:
         raise HTTPException(400, "nothing to change")
     links: dict[str, list[int]] = {}
     left: str | None = None
     with db.connect() as c, contextlib.ExitStack() as turn:
-        old = c.execute("SELECT name, role, folders, disabled, pw_hash FROM users WHERE id = %s", (uid,)).fetchone()
+        old = c.execute("SELECT * FROM users WHERE id = %s", (uid,)).fetchone()
+        what, v = [k for k in v if not old or v[k] != old[k]], {**v, **_in_step({**(old or had), **v})}
         r: dict[str, Any] = {}
         was = now = ""
         if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):
@@ -788,7 +841,7 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
         sets = ", ".join(f"{k} = %s" for k in v)
         # The forms send what the account can do and its folders with every Save, so being sent isn't
         # being changed: a new name alone, or nothing new at all, leaves the person signed in.
-        same = bool(old) and v.get("role", old["role"]) == old["role"] and set(v.get("folders", old["folders"])) == set(old["folders"])
+        same = bool(old) and all(v.get(k, old[k]) == old[k] for k in ("level", "rights")) and set(v.get("folders", old["folders"])) == set(old["folders"])
 
         def save():
             with c.transaction():
@@ -834,13 +887,15 @@ def edit_account(uid: int, request: Request, body: dict = Body(...)):
             save()
         if was and not left:
             ensure_home(v["name"])
-        if "pw_hash" in v or v.get("disabled") or not same:
+        if "pw_hash" in v or v.get("turned_off") or not same:
             c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
-    what = ", ".join({"pw_hash": "password", "disabled": "turned " + ("off" if v.get("disabled") else "on")}.get(k, k) for k in v)
-    activity.log("security", f"Changed the account {r['name']} ({what})", request)
+    words = {"pw_hash": "password", "turned_off": "turned " + ("off" if v.get("turned_off") else "on"), "level": f"now {v.get('level')}", "rights": "what it may do",
+             "ends_on": f"last day {v['ends_on']}" if v.get("ends_on") else "no last day", "display": "name shown"}
+    if what:
+        activity.log("security", f"Changed the account {r['name']} ({', '.join(words.get(k, k) for k in what)})", request)
     if left:
         raise HTTPException(409, left)
-    return r
+    return _shown(r)
 
 
 @router.delete("/api/accounts/{uid}")
@@ -889,13 +944,13 @@ def my_password(request: Request, body: dict = Body(...)):
 
 
 def find_user(conn, name):
-    """The account with this name (any case), or None."""
-    return conn.execute("SELECT id, name, role, folders, disabled, pw_hash FROM users WHERE lower(name) = lower(%s)",
+    """The account with this name (any case), or None. `live`: whether it may be used now."""
+    return conn.execute(f"SELECT id, name, pw_hash, {live_sql()} AS live FROM users WHERE lower(name) = lower(%s)",
                         (str(name or "").strip()[:40],)).fetchone()
 
 
 def has_accounts(conn):
-    return bool(conn.execute("SELECT 1 FROM users WHERE NOT disabled LIMIT 1").fetchone())
+    return bool(conn.execute(f"SELECT 1 FROM users WHERE {live_sql()} LIMIT 1").fetchone())
 
 
 def has_homes(conn) -> bool:
@@ -939,7 +994,7 @@ def ensure_homes() -> None:
             config.refresh(c, max_age=0)        # where they are is a setting, and none has been read yet at that moment
             follow_homes(c)
             _unshare_homes(c)
-            for r in c.execute("SELECT name FROM users WHERE NOT disabled"):
+            for r in c.execute(f"SELECT name FROM users WHERE {live_sql()}"):
                 ensure_home(r["name"])
     except Exception as e:
         log.warning("home folders: %s", e)

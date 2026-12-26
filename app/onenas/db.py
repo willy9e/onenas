@@ -55,6 +55,9 @@ def init():
             conn.execute("INSERT INTO settings (key, value, updated_at) SELECT %s, value, updated_at FROM settings "
                          "WHERE key = %s ON CONFLICT (key) DO NOTHING", (new, old))
             conn.execute("DELETE FROM settings WHERE key = %s", (old,))
+        from . import accounts
+        conn.row_factory = dict_row
+        accounts.reconcile(conn)            # what an older OneNAS made or changed of the accounts
 
 
 def delete_many(conn, table: str, where: str, params: tuple | list = (), size: int = 5000) -> int:

@@ -362,6 +362,12 @@ CREATE TABLE IF NOT EXISTS users (
     last_login  TIMESTAMPTZ
 );
 CREATE UNIQUE INDEX IF NOT EXISTS users_name_key ON users (lower(name));
+-- What counts since 0.28 (rights.py). `role` and `disabled` above are what an older OneNAS goes by, kept in step (accounts.reconcile)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS display TEXT NOT NULL DEFAULT '';           -- shown for the name one signs in with, when there is one
+ALTER TABLE users ADD COLUMN IF NOT EXISTS level TEXT;                                 -- viewer | contributor | editor | admin; NULL: made by an older OneNAS
+ALTER TABLE users ADD COLUMN IF NOT EXISTS rights TEXT[] NOT NULL DEFAULT '{}';        -- rights.RIGHTS
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ends_on DATE;                               -- its last day
+ALTER TABLE users ADD COLUMN IF NOT EXISTS turned_off BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES users(id) ON DELETE CASCADE;
 ALTER TABLE activity ADD COLUMN IF NOT EXISTS who TEXT NOT NULL DEFAULT '';
 

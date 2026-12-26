@@ -197,9 +197,9 @@ def login_finish(request: Request, response: Response, body: dict = Body(...)):
     cid = cred.get("id") if isinstance(cred, dict) else None
     with db.connect() as c:
         d = _take(c, body.get("handle"), "auth")
-        row = c.execute("SELECT p.*, u.name AS uname, u.disabled FROM passkeys p LEFT JOIN users u ON u.id = p.user_id "
+        row = c.execute(f"SELECT p.*, u.name AS uname, u.id IS NOT NULL AND NOT {accounts.live_sql('u')} AS shut FROM passkeys p LEFT JOIN users u ON u.id = p.user_id "
                         "WHERE p.cred_id = %s AND p.rp_id = %s", (str(cid or "")[:400], d["rp"])).fetchone()
-        if not row or row["disabled"] or (row["user_id"] is None and not auth.has_password()):
+        if not row or row["shut"] or (row["user_id"] is None and not auth.has_password()):
             auth.failed(addr)
             activity.log("signin_failed", "unknown passkey", request, conn=c, who="")
             raise HTTPException(401, "OneNAS doesn't know that passkey")

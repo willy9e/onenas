@@ -142,7 +142,7 @@ def _login_user(request, response, addr, name, pw):
     from . import accounts
     with db.connect() as c:
         u = accounts.find_user(c, name)
-        ok = bool(u) and not u["disabled"] and auth.check_password(pw, u["pw_hash"])
+        ok = bool(u) and u["live"] and auth.check_password(pw, u["pw_hash"])
         if not u:
             auth.check_password(pw, config.AUTH["hash"] or "")       # same time whether or not the name exists
         if not ok:
