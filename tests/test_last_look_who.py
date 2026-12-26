@@ -121,3 +121,19 @@ def test_a_phones_key_ends_where_its_accounts_own_right_does(cl):
     # and it's good again when the account may put files there again
     assert cl.put(f"/api/accounts/{uid}", json={"role": "editor", "folders": []}).status_code == 200
     assert (send("Letters"), send("Users/Ann")) == (200, 200)
+
+
+def test_what_the_owner_shared_stays_the_owners_when_somebody_shares_the_same(cl):
+    """The later one to share a folder with somebody took it over: it was off the owner's list of what's shared, and ended for
+    everybody it was for when the other account was deleted."""
+    ed, vera = _account(cl, "Ed"), _account(cl, "Vera", role="viewer", folders=["Shared"])
+    num = {a["name"]: a["id"] for a in cl.get("/api/accounts").json()}
+    _file("Letters/a.txt"), _file("Plans/b.txt"), _file("Shared/c.txt")
+    mine = lambda who: [(s["path"], s["user_name"]) for s in who.get("/api/shared").json()["mine"]]
+    share = lambda who, path: who.post("/api/shared/folders", json={"path": path, "users": [num["Vera"]]}).json()
+    # whoever of the two was first
+    assert share(cl, "Letters") == share(ed, "Letters") == share(ed, "Plans") == share(cl, "Plans") == {"ok": True, "shared_with": [num["Vera"]]}
+    assert mine(cl) == [("Letters", "Vera"), ("Plans", "Vera")] and mine(ed) == []
+    assert cl.delete(f"/api/accounts/{num['Ed']}").status_code == 200
+    seen = [f["name"] for f in vera.get("/api/browse").json()["folders"]]
+    assert "Letters" in seen and "Plans" in seen and len(mine(cl)) == 2
