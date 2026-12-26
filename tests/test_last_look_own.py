@@ -16,3 +16,11 @@ def test_locking_a_folder_says_what_is_gone_for_good():
     sql = (APP / "onenas/schema.sql").read_text()
     for table in ("album_items", "reminders", "file_versions"):
         assert re.search(rf"CREATE TABLE IF NOT EXISTS {table} \((?:(?!\n\);).)*REFERENCES items\(id\) ON DELETE CASCADE", sql, re.S), table
+
+
+def test_leaving_a_folder_out_says_so_too():
+    js = (APP / "web/src/storage.ts").read_text()
+    note = js[js.index("Files already indexed in a folder you leave out"):]
+    note = note[:note.index("</p>")]
+    for word in ("tags", "reminders", "albums", "gone for good"):
+        assert word in note, word
