@@ -228,7 +228,7 @@ html[data-mode="dark"] .bulkbar button{border-color:rgba(0,0,0,.25)}
   .top.greets:has(.q:focus-within,.q input:not(:placeholder-shown)) .hello{display:none}
   .top.greets .q{max-width:none}
   /* and a new version is a mark on the gear: its name would push the greeting aside */
-  .top.greets .updpill:not(.hidden){position:absolute;right:-3px;top:-5px;z-index:1;display:grid;place-items:center;width:18px;height:18px;margin:0;padding:0;border-radius:50%;font-size:0}
+  .top.greets .updpill:not(.hidden){position:absolute;right:41px;top:-5px;z-index:1;display:grid;place-items:center;width:18px;height:18px;margin:0;padding:0;border-radius:50%;font-size:0}
   .top.greets .updpill::after{content:"\2191";font-size:12px;line-height:1}
   .content{padding:12px 14px 96px}
   .card,.hcard,.hrecent{padding:16px 18px}
@@ -965,7 +965,9 @@ label.acrow{cursor:pointer;flex-wrap:nowrap}label.acrow select,label.acrow input
 input.switch{appearance:none;-webkit-appearance:none;flex:none;width:42px;height:25px;padding:0;margin:0;border:0;border-radius:99px;background:var(--line);position:relative;cursor:pointer;transition:background .15s}
 input.switch::after{content:"";position:absolute;top:3px;left:3px;width:19px;height:19px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:transform .15s}
 input.switch:checked{background:var(--fill)}input.switch:checked::after{transform:translateX(17px)}
-.sfme{display:flex;align-items:center;gap:10px;padding:8px 6px;margin-top:4px;border-radius:12px;color:inherit;font-size:13.5px}.sfme:hover{background:var(--soft)}.sfme .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sfme .av{width:28px;height:28px;font-size:12.5px}
+.mebtn{background:var(--chip);color:var(--accent);border-color:transparent;font-weight:600;font-size:14.5px;text-decoration:none}.mebtn:hover,.mebtn.on{background:var(--fill);color:var(--accent-ink)}
+.hello h2{overflow:hidden;text-overflow:ellipsis;max-width:420px}
+/* a phone: four round buttons and a name leave no room for the squid, and a long name goes on a line of its own */
+@media (max-width:520px){.hello .logo{display:none}.top.greets{grid-template-columns:36px minmax(0,1fr) max-content}.hello h2{white-space:normal;text-wrap:balance;overflow-wrap:anywhere}}
 .door{max-width:440px;margin:6vh auto;padding:28px}.door h2{margin:0 0 4px}
 body.alone .side,body.alone .top,body.alone .tabbar,body.alone .mergetabs,body.alone .tip{display:none}body.alone .app{display:block}

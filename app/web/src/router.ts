@@ -1,5 +1,5 @@
 import type { Me, Params, Sidebar } from "./types";
-import { footNameHTML, viewMe } from "./accounts-page";
+import { drawMe, viewMe } from "./accounts-page";
 import { viewAnalytics } from "./analytics";
 import { viewAsk } from "./ask";
 import { viewBrowse } from "./browse";
@@ -212,12 +212,12 @@ export const sidebarData = () => sideNow ??= api<Sidebar>("/api/sidebar").catch(
 export async function renderSideFoot() {
   const el = $("#sidefoot"); if (!el) return;
   if (!runsIt()) {
-    el.innerHTML = `<div class="sfstat"><span class="dot"></span><span class="muted">Online</span><a class="right small" href="javascript:void 0" data-act="signOut">Sign out</a></div>${footNameHTML()}`;
+    el.innerHTML = `<div class="sfstat"><span class="dot"></span><span class="muted">Online</span><a class="right small" href="javascript:void 0" data-act="signOut">Sign out</a></div>`;
     return;
   }
   const d = await sidebarData();
-  if (!pref("menu.foot") && d) { el.innerHTML = `<div class="sfcard">${tasksRowHTML()}</div><div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>${footNameHTML()}`; return; }
-  if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>${footNameHTML()}`; return; }
+  if (!pref("menu.foot") && d) { el.innerHTML = `<div class="sfcard">${tasksRowHTML()}</div><div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`; return; }
+  if (!d) { el.innerHTML = `<div class="sfstat"><span class="dot off"></span>Can't reach OneNAS</div>`; return; }
   const b = d.backup, bad = b.state === "off" || b.state === "failed";
   const ago = b.day ? (() => { const h = (Date.now() - new Date(`${b.day}T${b.time}`).getTime()) / 36e5;
     return h < 1 ? "just now" : h < 24 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`; })() : "";
@@ -229,7 +229,7 @@ export async function renderSideFoot() {
       <a class="sfbk ${bad || stale ? "warn" : ""}" href="#/status">${icon(bad || stale ? "cloudoff" : "cloud")}<span>${esc(b.label)}${ago ? ` <span class="muted">${ago}</span>` : ""}</span>${bad ? '<span class="sfgo">Set up ›</span>' : ""}</a>
       ${tasksRowHTML()}
     </div>` : ""}
-    <div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>${footNameHTML()}`;
+    <div class="sfstat"><span class="dot ${d.ai_ok ? "" : "warn"}"></span>${d.ai_ok ? "Online" : "Online · AI offline"}<span class="right muted">v${esc(d.version)}</span></div>`;
 }
 
 /** Where a menu item goes (Browse opens in its start folder) */
@@ -287,9 +287,9 @@ export function renderNav(route: string) {
   fold.setAttribute("aria-label", fold.title); fold.setAttribute("aria-expanded", String(!small));
   $("#themeBtn").innerHTML = icon("palette");
   $("#setBtn").innerHTML = icon("gear");
-  $("#setBtn").classList.toggle("on", ["settings", "setup", "me", ...SETUP_PAGES].includes(route));
-  $("#setBtn").setAttribute("href", runsIt() ? "#/settings" : "#/me");
-  $("#setBtn").setAttribute("title", runsIt() ? "Settings" : "Your account");
+  $("#setBtn").classList.toggle("on", ["settings", "setup", ...SETUP_PAGES].includes(route));
+  $("#setBtn").classList.toggle("hidden", !runsIt());         // everybody else's own options are on "Your account"
+  drawMe(route);
   refreshUpdatePill();
   $("#filterBtn").classList.toggle("hidden", route !== "search");
   renderHello(route);
@@ -299,8 +299,9 @@ export function renderNav(route: string) {
     stands beside it there (its arms' colors go by an id: a second drawing in the page needs its own). */
 function renderHello(route: string) {
   const on = route === "home" && pref("home.greeting"), el = $("#hello"), now = new Date(), h = now.getHours();
+  const me = S.cfg.me, name = me && !me.needs_profile ? me.name.trim().split(/\s+/)[0] : "";
   $(".top").classList.toggle("greets", on); el.classList.toggle("hidden", !on);
-  el.innerHTML = on ? `${$(".brand .logo").outerHTML.replace(/\barm(?=\d[")])/g, "hello-arm")}<div><h2>${h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 18 ? "Good afternoon" : "Good evening"}</h2>
+  el.innerHTML = on ? `${$(".brand .logo").outerHTML.replace(/\barm(?=\d[")])/g, "hello-arm")}<div><h2>${h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 18 ? "Good afternoon" : "Good evening"}${name ? `, <span>${esc(name)}</span>` : ""}</h2>
     <span class="muted">${now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span></div>` : "";
 }
 

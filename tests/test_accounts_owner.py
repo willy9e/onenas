@@ -225,3 +225,19 @@ def test_what_was_shared_and_by_whom_has_the_persons_name(owner, monkeypatch, tm
     assert owner.post("/api/shared/folders", json={"path": "Trip", "users": [ann["id"]]}).status_code == 200
     assert signin("Ann").get("/api/shared").json()["folders"][0]["shared_by"] == "Maria"
     assert owner.get("/api/shared").json()["mine"][0]["user_name"] == "Ann Lee"
+
+
+def test_your_account_is_a_round_button_at_the_top_and_home_greets_by_name():
+    import re
+
+    from conftest import ROOT
+    src = lambda n: open(f"{ROOT}/app/web/src/{n}", encoding="utf-8").read()
+    page = open(f"{ROOT}/app/onenas/static/index.html", encoding="utf-8").read()
+    bar = page[page.index('class="top-actions"'):page.index('id="mergetabs"')]
+    assert re.findall(r'id="(\w+)"', bar) == ["updPill", "themeBtn", "setBtn", "meBtn"]
+    router, own = src("router.ts"), src("accounts-page.ts")
+    assert "footNameHTML" not in router + own and "sfme" not in own             # nor at the foot of the side menu as well
+    foot = router[router.index("export async function renderSideFoot"):router.index("/** Where a menu item goes")]
+    assert "S.cfg.me" not in foot
+    hello = router[router.index("function renderHello"):router.index("/** Each page's")]
+    assert "esc(" in hello and "needs_profile" in hello                         # a name is typed by people, and an owner may not have one yet

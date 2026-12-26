@@ -27,7 +27,8 @@ const same = (a: Right[], b: Right[]) => a.length === b.length && a.every(r => b
 /** A person's role in words: "Editor", or "Editor, changed" when a switch isn't as the role sets it */
 const levelName = (u: Pick<Account, "level" | "rights">) => LEVEL[u.level] + (u.level !== "admin" && !same(u.rights, STARTS[u.level]) ? ", changed" : "");
 const shown = (u: Pick<Account, "name" | "display">) => u.display || u.name;
-const face = (name: string, big = false) => `<span class="av ${big ? "big" : ""}" aria-hidden="true">${esc([...name.trim()][0]?.toUpperCase() ?? "?")}</span>`;
+const letter = (name: string) => [...name.trim()][0]?.toUpperCase() ?? "?";
+const face = (name: string, big = false) => `<span class="av ${big ? "big" : ""}" aria-hidden="true">${esc(letter(name))}</span>`;
 const row = (main: string, sub: string, side: string) => `<div class="acrow"><div class="grow">${main}${sub ? `<div class="small muted">${sub}</div>` : ""}</div>${side}</div>`;
 
 // ---------------------------------------------------------------- you
@@ -76,15 +77,20 @@ export async function viewMe() {
   wireDrag();
 }
 
-/** After a change of one's own details: the card, and the name in the menu */
+/** After a change of one's own details: the card, and the letter at the top */
 async function mineAgain() {
   await loadMine(); if (S.cfg.me && mine) S.cfg.me = mine.me;
   const b = $maybe("#youbox"); if (b) b.outerHTML = youHTML();
-  renderFootName();
+  drawMe();
 }
-/** The name at the foot of the side menu: it opens this page */
-export const footNameHTML = () => { const me = S.cfg.me; return me ? `<a class="sfme" href="${runsIt() ? "#/settings/accounts" : "#/me"}" title="Your account">${face(me.name)}<span class="grow">${esc(me.name)}</span></a>` : ""; };
-function renderFootName() { const e = $maybe(".sfme"); if (e) e.outerHTML = footNameHTML(); }
+/** The round button at the top right with the first letter of one's name: one's own account */
+export function drawMe(route?: string) {
+  const b = $maybe("#meBtn"), me = S.cfg.me; if (!b) return;
+  b.classList.toggle("hidden", !me); if (!me) return;
+  b.textContent = letter(me.name); b.title = `${me.name} · Your account`; b.setAttribute("aria-label", b.title);
+  b.setAttribute("href", runsIt() ? "#/settings/accounts" : "#/me");
+  if (route) b.classList.toggle("on", route === "me");
+}
 
 /** A box with a form in it. `send` gets the form when it's sent: the box closes once that's done, and says what's wrong when it isn't */
 function ask(title: string, inner: string, button: string, send: (f: HTMLFormElement) => Promise<unknown>) {

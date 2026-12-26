@@ -10,6 +10,7 @@ to setup or data, MINOR for new features, PATCH for fixes.
   sign-in, passkeys, where you're signed in) and everyone else's, each on a page of their own.
 - **You have an account too.** A new OneNAS starts with "Create your account". One you already have asks for your name
   once, after you sign in. Your password, passkeys and signed-in devices stay as they are.
+- Your account is one click away: the round button with your initial, at the top right. Home greets you by name.
 - **Roles with switches.** Viewer, Contributor, Editor and Admin, and under them a switch each for adding files,
   organizing, deleting, sharing, Ask and add-on pages. An Admin runs OneNAS with you, but can't get at your account,
   locked folders or backups.
