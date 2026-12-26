@@ -139,7 +139,7 @@ def _plain(entries: list[Entry]) -> list[Entry]:
     names: dict[str, str] = {}
     for parts in tops.values():
         one = sum(map(len, parts.values())) == len(set().union(*parts.values()))
-        names |= {top: min(parts) if one else top for top in parts}
+        names |= {top: re.sub(r" \d+$", "", min(parts)) if one else top for top in parts}      # the number stays where it tells two apart (_takeout)
     if len(set(names.values())) == 1:
         names = dict.fromkeys(names, "Takeout")
     for e in entries:
@@ -435,6 +435,8 @@ def _takeout(path: str) -> tuple[str, list[str]]:
     whose = "" if top.lower() == "takeout" else top.split("/")[0]
     if part := PARTS[0].match(f"{whose}/Takeout"):          # the parts of one export are one person's
         whose = part[1]
+    if "/" in top and (n := re.search(r" \d+$", top)):      # and these are two people's, side by side in one folder
+        whose += n[0]
     return whose, p[len(top) + 1:].split("/")
 
 

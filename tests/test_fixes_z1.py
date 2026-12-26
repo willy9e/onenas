@@ -398,6 +398,9 @@ def test_the_parts_of_one_export_in_one_archive_are_one(imp, one, two):
         one: {f"{YEAR[8:]}/IMG_1.jpg": _jpeg((1, 2, 3)), f"{YEAR[8:]}/IMG_1.jpg.json": _record(), "Drive/a.txt": "dad's"},
         two: {f"{YEAR[8:]}/IMG_1.jpg": _jpeg((3, 2, 1)), f"{YEAR[8:]}/IMG_1.jpg.json": _record(spring), "Drive/a.txt": "mom's"}}.items() for k, v in those.items()})])
     assert _tree("Photos") == [f"{G}/2018/03/IMG_1.jpg", f"{G}/2019/07/IMG_1.jpg"] and len(_tree("Imports")) == 2, (st, _tree("Imports", "Photos"))
+    if "Z-001" not in one:          # (two of those with one moment in their names are one person's in any case)
+        assert _tree("Imports") == {"Takeout": ["Imports/Google Drive (Takeout 2)/a.txt", "Imports/Google Drive/a.txt"],
+                                    "My export/Takeout": ["Imports/Google Drive (My export 3)/a.txt", "Imports/Google Drive (My export)/a.txt"]}[one]
 
 
 def test_a_folder_google_photos_in_drive_stays_as_it_was_organized(imp):
