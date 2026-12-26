@@ -444,10 +444,11 @@ def test_no_answer_says_what_is_in_a_folder_that_onenas_or_the_nas_keeps_for_its
             assert (there.status_code, there.text.replace(real, "")) == (not_there.status_code, not_there.text.replace(made_up, "")), (way, real)
             assert there.status_code in (400, 404) or not there.json().get("moved") and not there.json().get("trashed") and not there.json().get("folders"), (way, real, there.text)
     assert _tree() == was
-    # a folder one may know of is still said not to be there, or passed over when it went meanwhile
+    # a folder one may know of is still said not to be there, or counted as missing when it went meanwhile
     r = ways["rename"]("In/Nothing")
     assert (r.status_code, r.json()["detail"]) == (400, "Pick a folder")
-    assert ways["move"]("In/Nothing").json() == {"moved": 0, "errors": []} and ways["trash"]("In/Nothing").json() == {"trashed": 0, "errors": []}
+    assert ways["move"]("In/Nothing").json() == {"moved": 0, "errors": [], "missing": 1}
+    assert ways["trash"]("In/Nothing").json() == {"trashed": 0, "errors": [], "missing": 1}
     r = ways["move there"]("In/Nothing")
     assert (r.status_code, r.json()["detail"]) == (400, "Move into an existing folder")
     # and one that's only left out of the lists (docker, with an app in it that takes what comes) takes a file as before
