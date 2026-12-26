@@ -583,8 +583,9 @@ def _since(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     only knows when a file was last written once the NAS has been started again, and the row of a move to this place can be
     of another thing with that name, which has gone since. Taken at their word, what came in a moment ago has been there
     for years, and is deleted for good at the next look. So they only ever make it later.
-    What moves had taken there before OneNAS wrote down what it finds goes by the day of its move, until the first look. Its
-    date may be up to a minute later (the disk can have a clock of its own): with one later than that it's something else."""
+    What moves had taken there before OneNAS wrote down what it finds goes by the day of its move, until the first look. The
+    disk has to have that day too, give or take a minute (it can have a clock of its own): with a later one it's something
+    else, and with an older one the disk doesn't tell, and then nobody can say whether it's what that move took there."""
     with db.connect() as c:
         seen = {r["place"]: r for r in c.execute("SELECT * FROM trash_seen WHERE place = ANY(%s)", ([_place(e["path"]) for e in entries],))}
         came = organize.came_to(c, {e["path"] for e in entries})
@@ -594,7 +595,7 @@ def _since(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         was, moved = seen.get(_place(e["path"])), came.get(e["path"])
         if was and was["changed"] == e["at"]:           # with another date it's another thing, or it was changed: that begins anew
             began = was["since"]
-        elif first and moved and e["at"] < moved + 60:
+        elif first and moved and abs(e["at"] - moved) < 60:
             began = moved
         else:
             began = now

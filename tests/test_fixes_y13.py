@@ -313,9 +313,10 @@ def test_after_a_restore_the_days_in_the_trash_begin_again(cl, days):
 
 
 def test_the_trash_as_it_was_before_the_update_keeps_its_days(cl, days, monkeypatch):
-    """What moves had taken to the Trash before OneNAS wrote down what it finds there goes by the day of its move, also on a
-    disk that has no other date for it. What no move tells of begins when it's first found, whatever its date, and so does
-    what has a later date than the move had: that's something else with its name."""
+    """What moves had taken to the Trash before OneNAS wrote down what it finds there goes by the day of its move, when the disk
+    has that day as well. What no move tells of begins when it's first found, whatever its date, and so does what has a later
+    date than the move had: that's something else with its name. And what has an older one: a disk with FAT or exFAT can't
+    tell, and then this can be something else too."""
     from onenas import files
     _trash(cl, _file("one.txt"))
     _file("Box/two.txt")
@@ -335,9 +336,27 @@ def test_the_trash_as_it_was_before_the_update_keeps_its_days(cl, days, monkeypa
     _run("DELETE FROM state WHERE key = 'trash_looked'")        # the update
     _run("DELETE FROM trash_seen")
     assert days.look(20) == days.look(29) == 0
-    assert days.look(31) == 2 and sorted(os.listdir(_full("_to_delete/Hand"))) == ["five.txt", "four.txt", "three.txt"]
+    assert days.look(31) == 1 and not _here("_to_delete/Box") and sorted(os.listdir(_full("_to_delete/Hand"))) == ["five.txt", "four.txt", "three.txt"]
     assert days.look(49) == 0
-    assert days.look(51) == 3 and os.listdir(_full("_to_delete")) == []
+    assert days.look(51) == 4 and os.listdir(_full("_to_delete")) == []
+
+
+@pytest.mark.parametrize("disk", ["ext4", "FAT"])
+def test_what_lies_where_a_move_had_taken_something_else_before_the_update(cl, days, monkeypatch, disk):
+    """The row of that move is still there, long after what it took there has gone. On a disk without change dates nothing said
+    that this isn't what lies there now, and that was deleted for good at the very first look."""
+    if disk == "FAT":
+        _no_change_dates(monkeypatch)
+    _trash(cl, _file("a.txt", b"the first one"))
+    days.on(5)
+    os.unlink(_full("_to_delete/a.txt"))                        # over the network
+    days.on(40)
+    _file("a.txt", b"another one")
+    _by_hand("a.txt")
+    _run("DELETE FROM state WHERE key = 'trash_looked'")        # the update
+    _run("DELETE FROM trash_seen")
+    assert days.look(40) == days.look(69) == 0 and open(_full("_to_delete/a.txt")).read() == "another one"
+    assert days.look(71) == 1
 
 
 def test_one_thing_with_a_date_out_of_this_world_doesnt_keep_the_rest_in_the_trash(cl, days, monkeypatch):
