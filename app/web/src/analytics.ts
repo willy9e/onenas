@@ -31,13 +31,16 @@ export function hbars(rows: BarRow[]) {
       <div class="hb-t"><i style="width:${Math.max(0.6, Number(r.value) / max * 100)}%"></i><span>${esc(r.text)}</span></div></div>`).join("")}</div>`;
 }
 
-export function segbar(groups: { name: string; bytes: number }[], total: number) {
-  const parts = groups.filter(g => g.bytes > 0);
-  const free = Math.max(0, total - parts.reduce((t: number, g) => t + g.bytes, 0));
-  const all: { name: string; bytes: number; free?: boolean }[] = [...parts, ...(free ? [{ name: "Free", bytes: free, free: true }] : [])];
-  return `<div class="segbar">${all.map(g => { const p = pct(g.bytes, total);
-      return `<i class="${g.free ? "free" : "s" + GROUP_SLOT[g.name]}" style="flex-grow:${g.bytes}" tabindex="0" data-tip="${esc(`${g.name}: ${fmtBytes(g.bytes)} (${p.toFixed(1)}%)`)}">${p >= 9 ? `<span>${Math.round(p)}%</span>` : ""}</i>`; }).join("")}</div>
-    <div class="seglegend">${all.map(g => `<span><b class="sw ${g.free ? "free" : "s" + GROUP_SLOT[g.name]}"></b>${esc(g.name)} <span class="muted">${fmtBytes(g.bytes)}</span></span>`).join("")}</div>`;
+/** The whole disk in one bar: what was measured, what's in use without having been measured, and what the disk says is free */
+export function segbar(groups: { name: string; bytes: number }[], disk: { total: number; free: number }) {
+  const parts = groups.filter(g => g.bytes > 0).map(g => ({ name: g.name, bytes: g.bytes, look: "s" + GROUP_SLOT[g.name] }));
+  // The disk keeps a little for itself, so there's always some left over: that's no news under 1%
+  const rest = disk.total - disk.free - parts.reduce((t, g) => t + g.bytes, 0);
+  if (rest > disk.total / 100) parts.push({ name: "Not measured", bytes: rest, look: "rest" });
+  if (disk.free > 0) parts.push({ name: "Free", bytes: disk.free, look: "free" });
+  return `<div class="segbar">${parts.map(g => { const p = pct(g.bytes, disk.total);
+      return `<i class="${g.look}" style="flex-grow:${g.bytes}" tabindex="0" data-tip="${esc(`${g.name}: ${fmtBytes(g.bytes)} (${p.toFixed(1)}%)`)}">${p >= 9 ? `<span>${Math.round(p)}%</span>` : ""}</i>`; }).join("")}</div>
+    <div class="seglegend">${parts.map(g => `<span><b class="sw ${g.look}"></b>${esc(g.name)} <span class="muted">${fmtBytes(g.bytes)}</span></span>`).join("")}</div>`;
 }
 
 export function columns(rows: { label: string; value: number; tip: string }[]) {
@@ -89,7 +92,7 @@ export async function viewAnalytics() {
           <button class="sm" data-act="anScan" ${a.running ? "disabled" : ""}>Measure again</button></div></div>
         <div class="meter ${used > 90 ? "serious" : used > 80 ? "warning" : ""}" tabindex="0" data-tip="${used.toFixed(1)}% used"><i style="width:${used}%"></i></div>
         ${used > 80 ? `<div class="small" style="margin-top:6px"><span class="chipst ${used > 90 ? "serious" : "warning"}"><b>!</b>${used > 90 ? "Almost full" : "Getting full"}</span></div>` : ""}
-        <h3 style="margin:18px 0 8px">What's using the space</h3>${segbar(v.groups, disk.total)}
+        <h3 style="margin:18px 0 8px">What's using the space</h3>${segbar(v.groups, disk)}
         ${!v.whole_volume ? `<div class="small muted" style="margin-top:8px">Only your OneNAS folder is measured. Update OneNAS (it adds a read-only view of the whole volume) to include Immich, apps and backups stored elsewhere.</div>` : ""}
         ${v.truncated ? `<div class="small muted" style="margin-top:8px">The volume is very large, so this measurement stopped early; numbers are a lower bound.</div>` : ""}</div>`; })()
     : `<div class="card viz hero"><b>Measuring your NAS…</b><div class="small muted" style="margin-top:4px">The first full measurement runs in the background and can take a while on a big NAS. Indexed files are shown below in the meantime.</div>

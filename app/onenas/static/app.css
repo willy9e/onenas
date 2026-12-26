@@ -527,6 +527,7 @@ html[data-mode="dark"]{--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:
 .s1{background:var(--s1);color:#fff}.s2{background:var(--s2);color:#191919}.s3{background:var(--s3);color:#191919}
 .s4{background:var(--s4);color:#191919}.s5{background:var(--s5);color:#191919}.s6{background:var(--s6);color:#fff}
 .segbar i.free,.sw.free{background:var(--line);color:var(--muted)}
+.segbar i.rest,.sw.rest{background:color-mix(in srgb,var(--muted) 45%,var(--card));color:var(--ink)}
 .seglegend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:13px}
 .seglegend .sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
 .hbars{display:flex;flex-direction:column;gap:7px}
