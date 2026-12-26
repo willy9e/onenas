@@ -98,6 +98,7 @@ PARTS = (re.compile(r"^(.+?)(?:(?<=Z)-\d+)?-\d{3}(?:\.zip|\.tgz|\.tar\.gz|\.tar|
          re.compile(r"^((?:.*?/)??)([^/]*icloud[^/]* )\d+( [^/\d]+ \d+)(?:\.zip|/\2\d+\3)?$", re.I))      # iCloud Photos Part 1 of 3.zip, or its folder (from Windows in another of that name)
 ICLOUD_DRIVE = ("icloud drive", "iclouddrive")      # the folder with somebody's own files in an iCloud export
 RECORD = re.compile(r"^(.+?)(\(\d+\))?\.json$", re.I)
+NUMBERED = re.compile(r" \(\d+\)(?=\.[^.]*$|$)")          # what a name got where it was taken: "IMG_1 (2).jpg" (_spot)
 STILL, CLIP = (".heic", ".heif", ".jpg", ".jpeg", ".avif"), (".mov", ".mp4")      # a Live Photo's two halves (routes/common.py pairs them)
 
 
@@ -819,8 +820,11 @@ class _Unsure:
     def __init__(self, conn, unpacked: list[str]):
         self.conn, self.unpacked = conn, unpacked
         self.listed: dict[int, list[dict[str, Any]]] = {}
-        for r in conn.execute(f"SELECT path, size, mtime FROM items WHERE hash IS NULL AND size > 0 AND mtime IS NOT NULL AND {NOT_IN_EXPORT}", (unpacked,)):
+        self.photos: dict[str, list[dict[str, Any]]] = {}       # those of them that an import brought, by the name they had in it (_where)
+        for r in conn.execute(f"SELECT id, path, size, mtime FROM items WHERE hash IS NULL AND size > 0 AND mtime IS NOT NULL AND {NOT_IN_EXPORT}", (unpacked,)):
             self.listed.setdefault(r["size"], []).append(r)
+            if r["path"].startswith("Photos/Imported/"):
+                self.photos.setdefault(NUMBERED.sub("", posixpath.basename(r["path"])), []).append(r)
         self.met: dict[tuple[int, int], list[str]] | None = None
 
     def moved(self, row: dict[str, Any]) -> list[str]:
@@ -996,35 +1000,50 @@ def _settled(conn, dest: str) -> None:
     conn.execute("UPDATE import_left SET dest = NULL, given = NULL WHERE dest = %s", (dest,))
 
 
-def _where(conn, e: Entry, kind: str, named: Collection[str], h: str) -> list[dict[str, Any]]:
-    """The places where an earlier import may have put this photo for want of its date: under the month of the download.
+def _where(conn, e: Entry, kind: str, named: Collection[str], tmp: str, h: str, unsure: _Unsure, when: float | None = None) -> list[dict[str, Any]]:
+    """The places where an earlier import may have put this photo (unpacked as tmp) for want of its date: under the month of the
+    download. `when`: its date, once that's known.
 
     Which those were is written down (import_left). So it's found before any scan has met it, and also with an export that was
     asked for anew: that has other dates, in another month. By its name alone, as it can come again in an album (they're
-    compared: _untouched). From before it was, it's the file in the folder this archive's date gives, under the name it gets
-    there: not one that somebody has renamed or that was put back there in History, and nothing outside Photos/Imported. Also
-    one the worker hasn't read yet, which the list has without a checksum: who gets the part again at once and imports it had
-    each of those a second time, in its own month."""
+    compared: _untouched).
+
+    An older OneNAS wrote nothing down. What it brought is told by where it is: in a folder for the photos of one month, by the
+    name it has in the export (or a numbered one, where that was taken), with a date of that month that the photo itself
+    knows nothing of. So not one that somebody has renamed since, put in another folder or given the date of another month,
+    nor one that was put back there in History: that has kept its own date. Also one the worker hasn't read yet, which the
+    list has without a checksum: who gets the part again at once and imports it had each of those a second time, in its own
+    month."""
     was = _place(e.path, kind, e.when, named)
     if not was.startswith("Photos/Imported/"):
         return []
-    folder, (stem, ext) = posixpath.dirname(was), posixpath.splitext(posixpath.basename(was))
-    names = [was, *(f"{folder}/{stem} ({n}){ext}" for n in range(2, 10))]
-    its = re.compile(rf"{re.escape(folder)}/{re.escape(stem)}( \(\d+\))?{re.escape(ext)}")       # or the numbered name it got where its own was taken
+    top, name = "/".join(was.split("/")[:3]), posixpath.basename(was)
     noted = conn.execute("""SELECT i.id, l.dest AS path, l.given FROM import_left l LEFT JOIN items i ON i.path = l.dest
-                            WHERE l.dest IS NOT NULL AND regexp_replace(l.path, '^.*/', '') = %s ORDER BY l.path <> %s, l.path""",
-                         (posixpath.basename(e.path), e.path)).fetchall()
-    listed = conn.execute("SELECT id, path FROM items WHERE hash = %s AND starts_with(path, %s) OR hash IS NULL AND path = ANY(%s) ORDER BY path",
-                          (h, f"{folder}/", names)).fetchall()
-    return [*noted, *({**r, "given": e.when} for r in listed if its.fullmatch(r["path"]))]
+                            WHERE l.dest IS NOT NULL AND regexp_replace(l.path, '^.*/', '') = %s ORDER BY l.path <> %s, l.path""", (name, e.path)).fetchall()
+    listed = conn.execute("SELECT id, path FROM items WHERE hash = %s AND starts_with(path, %s) ORDER BY path", (h, f"{top}/")).fetchall()
+    stem, ext = posixpath.splitext(name)
+    its = re.compile(rf"{re.escape(top)}/(\d{{4}}/\d\d|Undated)/{re.escape(stem)}( \(\d+\))?{re.escape(ext)}")
+    out, known = [], {r["path"] for r in noted}
+    for r in (*listed, *unsure.photos.get(NUMBERED.sub("", name), ())):
+        m = its.fullmatch(r["path"])
+        full = os.path.join(config.DATA_ROOT, r["path"])
+        if not m or r["path"] in known or not os.path.isfile(full):
+            continue
+        at = os.path.getmtime(full)
+        if when and abs(at - when) <= 2 or m[1] not in ("Undated", _month(at)):
+            continue
+        mine = _inside(tmp, ext)
+        if not (mine and abs(mine - at) <= 2 or conn.execute("SELECT 1 FROM moves WHERE to_path = %s LIMIT 1", (r["path"],)).fetchone()):
+            out.append({**r, "given": at})
+    return [*noted, *out]
 
 
-def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp: str, h: str, batch: str) -> tuple[str, str] | None:
+def _redate(conn, e: Entry, kind: str, when: float, named: Collection[str], tmp: str, h: str, unsure: _Unsure, batch: str) -> tuple[str, str] | None:
     """Puts right a photo that is here already, under the month of the download (_where). An earlier import found no record of
     when it was taken, since the part of the export with its record couldn't be read then or wasn't picked, and the
     photo itself doesn't say. Importing that part later left it where it was, being "already on the NAS". It gets its
     date now and goes to its own month (_to_month)."""
-    for r in _where(conn, e, kind, named, h):
+    for r in _where(conn, e, kind, named, tmp, h, unsure, when):
         to = "/".join([*r["path"].split("/")[:3], _month(when), posixpath.basename(e.path)])
         try:
             went = _to_month(conn, r["id"], r["path"], r["given"], to, when, batch, tmp, h)
@@ -1237,9 +1256,9 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                             live[stem] = when or live[stem]
                         # Here already, but maybe under the month of the download, when its date has only come now. Not only
                         # for one with a record of its own: the clip of a Live Photo goes where its photo goes
-                        went = _redate(conn, e, kind, when, named, tmp, h, batch) if when and media else None
+                        went = _redate(conn, e, kind, when, named, tmp, h, unsure, batch) if when and media else None
                         # Or it's here, and waits for its date as this one does. That can come with another part of this export too
-                        waits = next((r["path"] for r in _where(conn, e, kind, named, h) if _untouched(r["path"], r["given"], tmp)),
+                        waits = next((r["path"] for r in _where(conn, e, kind, named, tmp, h, unsure) if _untouched(r["path"], r["given"], tmp)),
                                      None) if undated and not when and kind != "other" else None
                         if waits:
                             _note(conn, which, e.path, waits)

@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import posixpath
 import shutil
 import subprocess
 import tarfile
@@ -476,6 +477,50 @@ def test_an_export_that_was_asked_for_anew_puts_them_right_too(imp, together, sc
     assert not {f"{was}/IMG_1.jpg", f"{was}/IMG_4.jpg"} & there, f"a second copy came: {there}"
     if scanned:         # the list knows the two that somebody has put elsewhere, or dated: neither comes again
         assert len(there) == 5, there
+
+
+@pytest.mark.parametrize("together", [True, False], ids=["both parts", "one after the other"])
+@pytest.mark.parametrize("read", [True, False], ids=["read", "not read yet"])
+def test_photos_that_an_older_onenas_brought_are_put_right_by_a_new_export_too(imp, together, read):
+    """That one wrote down nothing about them. They stayed in the month of the download for good, unless the very same download was at hand still."""
+    from onenas import db, scanner
+    pics = {f"{YEAR}/IMG_{n}.jpg": _jpeg((n, n, n)) for n in range(1, 7)}
+    pics |= {f"{YEAR}/IMG_7.jpg": _jpeg((7, 7, 7), datetime(2026, 3, 1, 9)), f"{YEAR}/IMG_8.HEIC": b"a photo nothing can read", f"{YEAR}/IMG_8.MOV": b"and its clip"}
+    first, anew, was = datetime(2026, 3, 1, 12), datetime(2026, 5, 20, 12), f"{G}/2026/03"
+    _run(imp, [_pack("takeout-20260301T110000Z-001.zip", pics, at=first)])
+    assert _tree("Photos") == sorted(f"{was}/{posixpath.basename(k)}" for k in pics)
+    # somebody has given one another name, put one in another month, given one another date, and had OneNAS put one there
+    os.rename(os.path.join(NAS, f"{was}/IMG_2.jpg"), os.path.join(NAS, f"{was}/beach.jpg"))
+    os.makedirs(os.path.join(NAS, f"{G}/2026/01"))
+    os.rename(os.path.join(NAS, f"{was}/IMG_3.jpg"), os.path.join(NAS, f"{G}/2026/01/IMG_3.jpg"))
+    os.utime(os.path.join(NAS, f"{was}/IMG_4.jpg"), (datetime(2020, 1, 1).timestamp(),) * 2)
+    with db.connect() as c:
+        c.execute("DELETE FROM import_left")
+        c.execute("INSERT INTO moves (from_path, to_path) VALUES ('Y2/IMG_5.jpg', %s)", (f"{was}/IMG_5.jpg",))
+        scanner.scan(c)
+    if read:
+        _read()
+    kept = {p: _date(p) for p in (f"{was}/beach.jpg", f"{G}/2026/01/IMG_3.jpg", f"{was}/IMG_4.jpg", f"{was}/IMG_5.jpg", f"{was}/IMG_7.jpg")}
+    records = {f"{k}.json": _record() for k in pics if not k.endswith((".MOV", "IMG_7.jpg"))}
+    records[f"{YEAR}/IMG_7.jpg.json"] = _record(datetime(2026, 2, 28, 23, 59))              # hours from what the photo says itself
+    parts = [_pack("takeout-20260520T100000Z-001.zip", pics, at=anew), _pack("takeout-20260520T100000Z-002.zip", records, at=anew)]
+    for some in ([parts] if together else [[p] for p in parts]):
+        st = _run(imp, some)
+        assert st["state"] == "done" and not st["errors"], st
+    there = _tree("Photos")
+    right = [f"{G}/2019/07/{n}" for n in ("IMG_1.jpg", "IMG_6.jpg", "IMG_8.HEIC", "IMG_8.MOV")]
+    assert set(right) <= set(there) and {p: _date(p) for p in kept if p in there} == kept and st["dated"] >= 4, (st, there)
+    assert not [p for p in there if p.startswith(was) and p not in kept], f"left behind, or here twice: {there}"
+    if read:            # the list knows the others by what's in them
+        assert there == sorted([*right, *kept]), there
+    # undone in History, they stay where somebody wants them
+    batch, = {m["batch"] for m in imp.get("/api/moves").json() if m["batch"]}
+    assert imp.post(f"/api/moves/batch/{batch}/undo").status_code == 200
+    _read()
+    back = _tree("Photos")
+    assert f"{was}/IMG_1.jpg" in back
+    st = _run(imp, parts)
+    assert (st["imported"], st["dated"]) == (0, 0) and _tree("Photos") == back, (st, _tree("Photos"))
 
 
 def test_what_belongs_to_the_next_export_of_that_name_isnt_taken_for_this_ones(imp):
