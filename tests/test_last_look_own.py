@@ -33,7 +33,7 @@ def test_approving_many_asks_first_as_its_option_says():
     assert prefs.SPEC["review.confirm"][1] is True and prefs.SPEC["ui.confirm"][1] == "deletes"
     review, ui = ((APP / "web/src" / f).read_text() for f in ("review.ts", "prefs.ts"))
     assert 'const rvConfirm = (msg: string) => !pref("review.confirm") || askAnyway(msg);' in review
-    assert review.count("if (!rvConfirm(") + review.count("&& !rvConfirm(") == review.count("rvConfirm(") == 3
+    assert review.count("if (!rvConfirm(") + review.count("&& !rvConfirm(") == review.count("rvConfirm(") == 4
     # the browser's own question, taken before applyUi puts its own in the way
     assert ui.index("const native = window.confirm.bind(window);") < ui.index("export const askAnyway") < ui.index("window.confirm = ")
     assert 'pref("ui.confirm") === "never" || native(msg)' in ui

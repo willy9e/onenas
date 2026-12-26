@@ -117,9 +117,11 @@ def test_a_group_says_how_many_it_would_only_rename():
         for i, (a, b) in enumerate((("In/x.pdf", "Home/x.pdf"), ("Home/scan1.pdf", "Home/Lease.pdf"), ("Home/scan2.pdf", "Home/Bill.pdf"))):
             item = c.execute("INSERT INTO items (path, name, ext, status) VALUES (%s, %s, '.pdf', 'done') RETURNING id", (a, os.path.basename(a))).fetchone()["id"]
             c.execute("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence) VALUES (%s, %s, %s, 'r', 0.9)", (item, a, b))
+        # a whole folder that Review would file (films.py) is none of the files that only get another name
+        c.execute("INSERT INTO suggestions (item_id, from_path, to_path, reason, confidence, folder, found) VALUES (%s, 'Home/Film', 'Home/Film (2020)', 'r', 0.9, true, 'movie')", (item,))
         c.commit()
     g = client().get("/api/suggestions/groups").json()["groups"]
-    assert [(x["key"], x["n"], x["renames"]) for x in g] == [("Home", 3, 2)]
+    assert [(x["key"], x["n"], x["folders"], x["renames"]) for x in g] == [("Home", 4, 1, 2)]
 
 
 def test_an_opened_group_shows_its_files_under_it():

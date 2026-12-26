@@ -304,6 +304,7 @@ export const WZ: Record<string, () => string> = {
   library: () => {
     const f = (k: "movie_folders" | "tv_folders" | "book_folders" | "audiobook_folders", label: string, usual: string) => `<div class="field"><label>${label}</label><input data-k="${k}" data-list="1" value="${esc((V(k) || []).join(", "))}" list="folderlist" placeholder="Any folder named ${usual}"></div>`;
     return `<div class="field" style="max-width:420px"><label>Movies & books page</label>${yesNo("library_menu", "Show Movies & books in the menu", "Hide it")}</div>
+      <div class="field" style="max-width:420px"><label>Movies and TV shows in other folders</label>${yesNo("movies_organize", "Find them and suggest where they go, in Review", "Leave them alone")}</div>
       <div class="grid2">${f("movie_folders", "Movies", "Movies or Films")}${f("tv_folders", "TV shows", "TV Shows, TV or Series")}${f("book_folders", "Books and comics (PDFs count only in here)", "Books or Comics")}${f("audiobook_folders", "Audiobooks", "Audiobooks")}</div>
       <p class="small muted" style="margin-top:-6px">Leave these empty to find folders by their usual names. Separate several with commas. Nothing is moved.</p>
       <div class="field" style="max-width:420px"><label>TMDB key, for posters and descriptions (optional)</label><input type="password" data-k="tmdb_key" autocomplete="off" placeholder="${isSet("tmdb_key") ? "Saved. Leave blank to keep it" : "API key from themoviedb.org"}"></div>

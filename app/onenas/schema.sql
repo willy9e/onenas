@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS suggestions (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     decided_at  TIMESTAMPTZ
 );
+-- What films.py found: "movie" or "show". folder: from_path and to_path are a whole folder's, and item_id is the biggest video in it
+ALTER TABLE suggestions ADD COLUMN IF NOT EXISTS folder BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE suggestions ADD COLUMN IF NOT EXISTS found TEXT;
 CREATE INDEX IF NOT EXISTS suggestions_status_idx ON suggestions (status);
 CREATE INDEX IF NOT EXISTS suggestions_item_idx ON suggestions (item_id);   -- they go with their file into the Trash, and come back with it: for each file of a folder
 
@@ -63,6 +66,7 @@ CREATE TABLE IF NOT EXISTS moves (
     undone_at      TIMESTAMPTZ
 );
 
+ALTER TABLE moves ADD COLUMN IF NOT EXISTS folder BOOLEAN NOT NULL DEFAULT false;   -- a whole folder that Review filed (item_id is empty)
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS batch TEXT;   -- one bulk rename's moves share it
 CREATE INDEX IF NOT EXISTS moves_to_path_idx ON moves (to_path);   -- has anything been moved here before? (organize.trash_place)
 CREATE INDEX IF NOT EXISTS moves_suggestion_idx ON moves (suggestion_id) WHERE suggestion_id IS NOT NULL;   -- the move of a decision: for each one in Review's history

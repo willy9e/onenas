@@ -52,6 +52,7 @@ export interface SettingValues {
   mail_move_to: string;
   music_menu: boolean;
   music_organize: boolean;
+  movies_organize: boolean;
   offsite_kind: string;
   offsite_endpoint: string;
   offsite_region: string;

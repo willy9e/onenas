@@ -366,7 +366,11 @@ reaches the core's modules as `@core/...`), and `about.json`. After changing one
 Movies, TV shows, books and audiobooks get their own page. Files count when they're in a folder named
 `Movies` (or Films), `TV Shows` (TV, Shows, Series), `Books` (Comics) or `Audiobooks`; choose other
 folders in Settings → Photos & media → Movies & books. `.epub`, `.cbz` and `.m4b` files count anywhere, PDFs only in
-the book folders. Nothing is moved.
+the book folders. Nothing is moved by itself.
+
+Movies and shows in other folders are found by their names (`Heat (1995) [1080p]`, `Fargo S01E02`) and length. Review
+suggests moving them to the `Movies` or `TV Shows` folder on the same drive, each folder whole, all with one press, and
+History takes it back. Backups, photo folders and home videos are left alone.
 
 - **Names** like `Movie (2010).mkv`, `Show/Season 1/Show S01E02.mkv` and `Author - Title/01.mp3` are
   understood. `.nfo` files and `poster.jpg` beside a video are used when they're there.

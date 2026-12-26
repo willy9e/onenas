@@ -16,6 +16,7 @@ from . import (
     extract,
     faces,
     filetypes,
+    films,
     health,
     integrity,
     keeplog,
@@ -104,6 +105,7 @@ def connections_loop():
             # searchable per turn, and a turn lasted as long as the slowest job in it.
             worked += min(1, tasks.run_for("thumbs", background.thumbs_ahead, conn))
             worked += min(1, tasks.run_rested("library", library.next_batch, conn))
+            worked += min(1, tasks.run_rested("small", films.next_batch, conn))
             worked += min(1, tasks.run_for("faces", faces.next_batch, conn))
             worked += min(1, tasks.run_for("pictures", pictures.next_batch, conn))
             worked += min(1, tasks.run_for("small", photo_tags.next_batch, conn, seconds=5))

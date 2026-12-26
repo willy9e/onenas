@@ -803,8 +803,8 @@ LOCK = 770233                   # with the note's number: held for as long as th
 _running: dict[int, int] = {}   # the notes of moves that run in this process, and on which thread: the lock tells the others, but not
                                 # its own connection, nor anybody any more when the database was restarted meanwhile
 SETTLED = "moves_settled"       # the notes of the last ones that were taken for cut short and recorded, for who moved them (_seen_to)
-IN_TURN = ("trash", "aside", "folder_trash", "restored", "undo", "folder", "home")      # what's done in its turn (on_its_way)
-FOLDERS = ("folder", "folder_trash", "home")
+IN_TURN = ("trash", "aside", "folder_trash", "restored", "undo", "folder", "home", "filed", "unfiled")      # what's done in its turn (on_its_way)
+FOLDERS = ("folder", "folder_trash", "home", "filed", "unfiled")      # filed: a whole folder, by a suggestion in Review (films.py); unfiled: that taken back
 
 
 def _notes(conn) -> list[dict[str, Any]]:
@@ -1165,7 +1165,7 @@ def _after(conn, m: dict[str, Any]) -> None:
         files._drop_empty(conn, os.path.join(files._root(), m["from_path"]))
     if m["what"] == "home":
         _home_done(conn, m)
-    if m["what"] in ("folder", "home"):
+    if m["what"] in ("folder", "home", "filed", "unfiled"):
         config.refresh(conn, max_age=0)         # some settings name a folder: the one with all private folders in it, say (accounts.folder_moved)
     if m.get("back"):                           # not before the index has the new place: a row a scan made for such a file is on its way there too
         files._finish_soon()
@@ -1255,8 +1255,23 @@ def _did_folder(conn, m: dict[str, Any]) -> None:
     conn.execute("DELETE FROM items d WHERE d.path LIKE %s AND EXISTS (SELECT 1 FROM items i WHERE i.path = %s || substr(d.path, %s) AND i.id = ANY(%s))",
                  (_at_or_in(new)[1], old, len(new) + 1, went))
     _rows_follow(conn, old, new, went)
-    if m["what"] == "folder":                   # (recorded a second time: what points to the new place by now went along the first)
+    if m["what"] != "home":                     # (recorded a second time: what points to the new place by now went along the first)
         accounts.folder_moved(conn, {old: new}, fresh=not m["gone"])
+
+
+def _did_filed(conn, m: dict[str, Any]) -> None:
+    """A folder that Review filed. The suggestion goes first: what else waits for files in there follows the folder, and that one stays."""
+    if not m["part"]:
+        conn.execute("UPDATE suggestions SET status='approved', to_path=%s, error=NULL, decided_at=now() WHERE id=%s", (m["to_path"], m["suggestion_id"]))
+    _did_folder(conn, m)
+    if not m["told"]:
+        conn.execute("""INSERT INTO moves (suggestion_id, from_path, to_path, folder)
+                        VALUES ((SELECT id FROM suggestions WHERE id = %s), %s, %s, true)""", (m["suggestion_id"], m["from_path"], m["to_path"]))
+
+
+def _did_unfiled(conn, m: dict[str, Any]) -> None:
+    _did_folder(conn, m)
+    _undone(conn, m)
 
 
 def _did_home(conn, m: dict[str, Any]) -> None:
@@ -1358,7 +1373,7 @@ def _did_unconvert(conn, m: dict[str, Any]) -> None:
 
 
 DID: dict[str, Callable[[Any, dict[str, Any]], None]] = {
-    "file": _did_file, "folder": _did_folder, "home": _did_home, "trash": _did_trash, "folder_trash": _did_trash, "aside": _did_aside,
+    "file": _did_file, "folder": _did_folder, "home": _did_home, "filed": _did_filed, "unfiled": _did_unfiled, "trash": _did_trash, "folder_trash": _did_trash, "aside": _did_aside,
     "restored": _did_restored, "undo": _did_undo, "original": _did_original, "unconvert": _did_unconvert}
 
 
@@ -1651,6 +1666,8 @@ def _approve(conn, suggestion_id, to_path):
         raise MoveError("invalid target path")
     if config.in_library(s["from_path"]) or config.in_library(target):
         raise MoveError("that's part of an app library (like a Lightroom catalog); moving it would break the app")
+    if s["folder"]:
+        return _approve_folder(conn, s, target)
     if s["current_path"] != s["from_path"]:
         raise MoveError("file has moved since this suggestion was made")
     # Said before anything is tried, so the suggestion goes on waiting: move would find the name taken,
@@ -1666,6 +1683,39 @@ def _approve(conn, suggestion_id, to_path):
             conn.execute("UPDATE suggestions SET status='failed', error=%s, decided_at=now() WHERE id=%s AND status='pending'",
                          (str(e)[:500], suggestion_id))
         raise
+
+
+def _approve_folder(conn, s: dict[str, Any], target: str) -> str:
+    """A whole folder, as when it's moved in Browse: not one with a locked folder in it, or somebody's own."""
+    from fastapi import HTTPException
+
+    from . import files
+    src = s["from_path"]
+    if not s["current_path"].startswith(src + "/"):
+        raise MoveError("the folder has moved since this suggestion was made")
+    if _same_file(src, target):
+        raise MoveError("the folder is already there")
+    if target.startswith(src + "/"):
+        raise MoveError("can't move a folder into itself")
+
+    def check() -> None:
+        try:
+            files._still(conn, src, full, posixpath.dirname(target))
+        except HTTPException as e:
+            raise MoveError(str(e.detail)) from None
+    try:
+        try:
+            full = files._abs(src)[1]
+        except HTTPException as e:
+            raise MoveError(str(e.detail)) from None
+        _drives_there(conn, src, _in_found(target))
+        final = move(conn, src, target, "filed", suggestion_id=s["id"], check=check)
+    except Exception as e:
+        if str(e) != BUSY:
+            conn.execute("UPDATE suggestions SET status='failed', error=%s, decided_at=now() WHERE id=%s AND status='pending'", (str(e)[:500], s["id"]))
+        raise
+    files._rescan(conn)
+    return final
 
 
 def reject(conn, suggestion_id):
@@ -1701,7 +1751,7 @@ def undo(conn, move_id):
         return trash(conn, src, went and went["item_id"], ref=move_id, check=lambda: _not_locked(conn, m))
     _undoable(conn, m, whole)
     try:
-        final = move(conn, src, dst, "undo", unique=False, ref=move_id, check=lambda: _undoable(conn, m, whole))        # still, if it had to wait
+        final = move(conn, src, dst, "unfiled" if m["folder"] else "undo", unique=False, ref=move_id, check=lambda: _undoable(conn, m, whole))        # still, if it had to wait
     except Taken:                               # by now, if this had to wait for somebody else
         raise MoveError("something already exists at the original location") from None
     if not _trashed(dst):
@@ -1743,6 +1793,10 @@ def _undoable(conn, m, whole: bool) -> None:
         if not _trashed(src) and _elsewhere(conn, m["item_id"], src):
             raise Gone("that file has been moved or renamed since, and another one has its name there now")
         return
+    # Another folder may have that name by now. (What was in this one tells, as far as it's known still)
+    if m["folder"] and conn.execute("""SELECT 1 FROM suggestions s JOIN items i ON i.id = s.item_id
+                                       WHERE s.id = %s AND NOT starts_with(i.path, %s || '/')""", (m["suggestion_id"], src)).fetchone():
+        raise Gone("that folder, or what was in it, has been moved or renamed since")
     if locked.is_locked(conn, dst, storage.offline(conn)):
         raise MoveError("The drive it was on isn't connected right now")
     try:
@@ -1767,13 +1821,15 @@ def _trashed(rel):
 
 
 def _whole_folder(conn, m):
-    """Did this move take a whole folder to the Trash, or put one back from there? No other move of a folder
+    """Did this move take a whole folder to the Trash, or put one back from there, or file one? No other move of a folder
     is recorded, and such a row names no file. The row of a file put back names none either, so what a
     put-back was is told by the move that had taken it to the Trash.
     This has to be sure. A folder that has taken a file's place since is somebody's own, and stays. And a
     folder the Trash has no such move of is listed there file by file, each emptied by its own old date."""
     if m["item_id"] is not None or not os.path.isdir(os.path.join(config.DATA_ROOT, m["to_path"])):
         return False
+    if m["folder"]:                             # filed by Review, with all that's in it (_did_filed)
+        return True
     if _trashed(m["to_path"]):
         return True
     went = conn.execute("SELECT item_id FROM moves WHERE to_path=%s AND id<%s ORDER BY id DESC LIMIT 1",
@@ -1813,7 +1869,8 @@ def reopen(conn, suggestion_id):
         if m and not m["undone_at"]:
             from_path = undo(conn, m["id"])
             what = "moved back and back in Review"
-        elif not conn.execute("SELECT 1 FROM items WHERE id=%s AND path=%s", (s["item_id"], s["from_path"])).fetchone():
+        elif not conn.execute("SELECT 1 FROM items WHERE id=%s AND (path=%s OR %s AND starts_with(path, %s || '/'))",
+                              (s["item_id"], s["from_path"], s["folder"], s["from_path"])).fetchone():
             raise MoveError("the file isn't where it was before this move any more")
     conn.execute("UPDATE suggestions SET status='pending', decided_at=NULL, error=NULL, from_path=%s WHERE id=%s",
                  (from_path, suggestion_id))
