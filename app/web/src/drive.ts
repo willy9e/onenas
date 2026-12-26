@@ -2,6 +2,7 @@
 // and every reading it reports (Status → click a drive)
 import type { Actions, DriveDay, DriveDetail } from "./types";
 import { api, esc, fmtBytes, fmtDate, fmtDateTime, guard, localDay, toast } from "./dom";
+import { go } from "./router";
 import { onPage, view } from "./state";
 
 const ST: Record<string, [string, string]> = { ok: ["Healthy", ""], warn: ["Needs attention", "due soon"], fail: ["Failing", "due over"], unknown: ["No health data", "lock"] };
@@ -29,6 +30,7 @@ function trend(rows: DriveDay[], k: "reallocated" | "pending" | "uncorrectable")
 }
 
 export async function viewDrive(_p: unknown, key?: string) {
+  if (!key) return go("status");             // no drive in the address: they're all listed there
   const here = onPage("drives");
   const d = await api<DriveDetail>(`/api/drives/${encodeURIComponent(key ?? "")}`), r = d.readings, h = d.history;
   if (!here()) return;
