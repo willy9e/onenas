@@ -390,7 +390,7 @@ def test_a_drive_that_wasnt_there_when_onenas_started_keeps_its_copy(cl, there, 
         with db.connect() as c:
             scanner.scan(c)
             assert storage.offline(c) == missing[:1]
-            assert [r["path"] for r in c.execute("SELECT path FROM items WHERE path LIKE 'X15%%' ORDER BY path")] == all_of_it
+            assert sorted(r["path"] for r in c.execute("SELECT path FROM items WHERE path LIKE 'X15%%'")) == all_of_it
     mounted(True, "8:17 /")
     stays([])
     disk.goes("Photos/sent from a phone.jpg")

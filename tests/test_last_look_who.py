@@ -168,7 +168,7 @@ def test_what_the_nas_lets_an_account_do_on_an_add_ons_page():
     from onenas import accounts, rights
     reset_db()
     client(addons=("recipes", "household", "travel", "vehicles", "rentals"))
-    may = lambda role, method, path: accounts.allowed({"id": 1, "name": "v", "role": role, "rights": rights.adopt(role, ())[1], "folders": []}, method, path)
+    may = lambda role, method, path: accounts.allowed({"id": 1, "name": "v", "role": role, "rights": frozenset(rights.adopt(role, ())[1]), "folders": []}, method, path)
     for path in ("/api/recipes", "/api/inventory", "/api/upkeep", "/api/trips", "/api/vehicles", "/api/properties"):
         assert may("viewer", "GET", path) and may("editor", "GET", path) and not may("viewer", "POST", path), path
         assert may("editor", "POST", path) == (path != "/api/properties"), path

@@ -496,7 +496,7 @@ def test_the_next_scan_isnt_thrown_out_for_the_original_of_a_copy_from_before_th
     assert cl.post(f"/api/conversions/{conv}/restore").json() == {"ok": True, "path": "Inbox/scan.jpg"}
     assert _read("Inbox/scan.pdf") == NEXT and _read("Inbox/scan.jpg") == JPEG and not os.path.exists(_full("_to_delete"))
     assert _item(doc)["path"] == "Inbox/scan.pdf" and cl.get(f"/api/items/{doc}").json()["conversion"] is None
-    assert [r["path"] for r in _rows("SELECT path FROM items ORDER BY path")] == ["In/Lease.pdf", "Inbox/scan.jpg", "Inbox/scan.pdf"]
+    assert sorted(r["path"] for r in _rows("SELECT path FROM items")) == ["In/Lease.pdf", "Inbox/scan.jpg", "Inbox/scan.pdf"]
 
 
 def test_a_copy_from_before_the_update_still_goes_for_its_original(cl):

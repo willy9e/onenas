@@ -461,7 +461,7 @@ def test_sharing_by_the_address_of_a_link_tells_and_gives_no_more_than_by_the_fo
     """Share asked whose folder it is, and whether it's locked, of the path it was given alone. Through a link on the NAS it
     said of a folder in a locked one, in somebody's private one or among the kept originals whether it's there, and made a
     link to it, or let another account into it."""
-    ed, kept = _account(cl, "Ed"), _account(cl, "Kim", folders=["In"])
+    ed, kept = _account(cl, "Ed"), _account(cl, "Kim", level="contributor", rights=["share"], folders=["In"])
     _account(cl, "Dad")
     inside = {"Short": "Taxes", "Dads": "Private", "Kept": "Shared", "Open": "Trip"}
     for name, to in (("Short", "Vault"), ("Dads", "Users/Dad"), ("Kept", "_originals"), ("Open", "Docs")):
@@ -632,7 +632,7 @@ def test_links_and_shared_folders_from_before_the_lock_arent_named_while_its_clo
     def lists(who):
         d = who.get("/api/shared").json()
         return {"links": sorted(r["path"] for r in who.get("/api/shares").json()), "one": [r["path"] for r in who.get("/api/shares", params={"path": "Docs/Vault/secret.txt"}).json()],
-                "upload": sorted(r["folder"] for r in who.get("/api/upload-links").json()), "with me": [r["path"] for r in d["folders"]], "with others": [r["path"] for r in d["mine"]]}
+                "upload": sorted(r["folder"] for r in who.get("/api/upload-links").json()), "with me": sorted(r["path"] for r in d["folders"]), "with others": sorted(r["path"] for r in d["mine"])}
     was = {who: lists(who) for who in (cl, ed, ann)}
     assert was[cl] == {"links": sorted(2 * ["Docs/Vault/secret.txt", "Docs/open.txt", *folders]), "one": 2 * ["Docs/Vault/secret.txt"], "upload": sorted(2 * folders), "with me": [], "with others": folders}
     assert was[ed] == {"links": sorted(["Docs/Vault/secret.txt", "Docs/open.txt", *folders]), "one": ["Docs/Vault/secret.txt"], "upload": folders, "with me": [], "with others": []}
