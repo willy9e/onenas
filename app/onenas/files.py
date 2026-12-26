@@ -556,8 +556,16 @@ def _entries() -> Iterator[dict[str, Any]]:
 def _shown(rel: str) -> str:
     """A place in the Trash as it's listed. A name on the disk needn't be text (an old computer's "café"), and no answer could
     be sent with such a one in it: what isn't text in it is written out, "caf\\xe9.txt", so that no two look the same. The page
-    sends it back like that, and _in_trash finds the one it stands for."""
+    sends it back like that, and _meant finds the one it stands for."""
     return os.fsencode(rel).decode("utf-8", "backslashreplace")
+
+
+def _meant(paths: list[str]) -> list[str]:
+    """The places in the Trash that somebody chose, each with its name as it is on the disk (_shown). All of the Trash is gone
+    through for that, so it's done once for all of them. What's there under the very name that was sent is what's meant."""
+    odd = {p for p in paths if "\\x" in p and not os.path.lexists(os.path.join(_root(), p))}
+    names = {_shown(e["path"]): e["path"] for e in _entries()} if odd else {}
+    return [names.get(p, p) if p in odd else p for p in paths]
 
 
 def _place(rel: str) -> bytes:
@@ -696,8 +704,6 @@ def _in_trash(rel):
         raise HTTPException(400, "That isn't in the Trash")
     if "/" + organize.TMP in rel:                       # still being copied in: a file out of there, and the copy isn't whole
         raise HTTPException(404, NOT_IN_TRASH)
-    if "\\x" in rel and not os.path.lexists(os.path.join(_root(), rel)):
-        rel = next((e["path"] for e in _entries() if _shown(e["path"]) == rel), rel)
     # (Not where a link leads to, when it is one: that's something else, or nothing)
     full = os.path.join(os.path.realpath(os.path.join(_root(), posixpath.dirname(rel))), posixpath.basename(rel))
     if not full.startswith(_trash_root() + os.sep) or not os.path.lexists(full):
@@ -743,7 +749,7 @@ def list_trash():
 def restore(request: Request, body: dict = Body(...)):
     """Put things back where they were (a taken name gets (2)). One that can't be put back doesn't stop the
     others: it's named in "errors", as a move's are. Only when none could be is the answer the first one's error."""
-    paths = [str(p) for p in (body.get("paths") or [])][:2000]
+    paths = _meant([str(p) for p in (body.get("paths") or [])][:2000])
     back: list[str] = []
     errors: list[str] = []
     first: HTTPException | OSError | None = None
@@ -767,7 +773,7 @@ def restore(request: Request, body: dict = Body(...)):
                     e = HTTPException(404, NOT_IN_TRASH) if isinstance(e, organize.Gone) else HTTPException(*TAKEN) if isinstance(e, organize.Taken) \
                         else e.__cause__ if isinstance(e.__cause__, OSError) else HTTPException(409, str(e))
                 first = first or e
-                errors.append(f"{p}: {getattr(e, 'detail', e)}")
+                errors.append(f"{_shown(p)}: {getattr(e, 'detail', e)}")
         if back:
             _rescan(c)
             if organize.waiting(c):                     # a big folder: the answer doesn't wait for all of it
@@ -851,7 +857,7 @@ def delete_forever(request: Request, body: dict = Body(...)):
     if body.get("all"):
         paths = [e["path"] for e in trash_entries()]
     else:
-        paths = [str(p) for p in (body.get("paths") or [])][:5000]
+        paths = _meant([str(p) for p in (body.get("paths") or [])][:5000])
     n = parts = size = 0
     errors: list[str] = []
     first: OSError | None = None

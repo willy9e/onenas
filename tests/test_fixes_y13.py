@@ -714,6 +714,24 @@ def test_what_has_such_a_name_can_be_deleted_for_good(cl, monkeypatch):
     assert cl.post("/api/trash/delete", json={"paths": [r"_to_delete/caf\xe9.txt"]}).json()["deleted"] == 0
 
 
+def test_all_such_names_are_looked_up_in_one_go(cl, monkeypatch):
+    """The iPhone app empties the Trash by sending all that's listed. For each of these names all of the Trash was gone through, and
+    twice: a folder of an old computer with some thousand of them was hours of work."""
+    from onenas import files
+    _of_an_old_computer(monkeypatch, *(f"caf\xe9 {k}.txt".encode("latin-1") for k in range(30)))
+    _file(r"_to_delete/caf\xe9 7.txt", b"with that very name")
+    _file("_to_delete/plain.txt")
+    listed, entries, walks = [e[0] for e in _listed(cl)], files._entries, []
+    assert len(listed) == 32 and listed.count(r"_to_delete/caf\xe9 7.txt") == 2 and r"_to_delete/caf\xe9 29.txt" in listed
+    monkeypatch.setattr(files, "_entries", lambda: walks.append(1) or entries())
+    ask = lambda what, paths: cl.post(f"/api/trash/{what}", json={"paths": paths}).json()
+    r = ask("restore", [r"_to_delete/caf\xe9 1.txt", r"_to_delete/caf\xe9 2.txt", "_to_delete/plain.txt"])
+    assert (r["restored"], len(r["errors"]), len(walks)) == (1, 2, 1) and r["errors"][0].startswith(r"_to_delete/caf\xe9 1.txt: Its name")
+    # the one that's really called like that goes first, and the other one when it's asked for again
+    assert ask("delete", listed)["deleted"] == 30 and len(walks) == 2 and len(os.listdir(_full("_to_delete"))) == 1
+    assert ask("delete", listed) == {"deleted": 1, "bytes": 1, "errors": []} and os.listdir(_full("_to_delete")) == []
+
+
 # ---------------------------------------------------------------- what may be asked for
 def test_a_copy_on_its_way_into_the_trash_isnt_in_there_yet(cl, monkeypatch):
     """A folder from another drive is copied into the Trash, and that can take hours. The files of the half-made copy aren't
