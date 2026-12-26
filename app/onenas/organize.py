@@ -1367,7 +1367,8 @@ def undo(conn, move_id):
         raise MoveError("move not found or already undone")
     src, dst = m["to_path"], m["from_path"]
     if os.path.exists(_full(dst)):
-        raise MoveError("something already exists at the original location")
+        if not _respelled(_full(src), _full(dst)):          # plan.pdf is Plan.pdf itself, to some disks
+            raise MoveError("something already exists at the original location")
     whole = _whole_folder(conn, m)
     if _trashed(dst) and not whole:             # it was put back from the Trash: it goes there again as anything does
         went = conn.execute("SELECT item_id FROM moves WHERE to_path=%s AND id<%s ORDER BY id DESC LIMIT 1", (dst, move_id)).fetchone()

@@ -185,6 +185,10 @@ def test_only_the_capitals_of_a_files_name_change(cl, monkeypatch):
     # a name that something else has is still taken, by either spelling of it where that's one name
     for name in ("other.txt", *(["OTHER.txt"] if _one_for_both() else [])):
         assert cl.post("/api/fs/rename", json={"item_id": a, "name": name}).status_code == 409, name
+    # and it's undone like any move
+    r = cl.post(f"/api/moves/{_rows('SELECT id FROM moves')[0]['id']}/undo")
+    assert r.status_code == 200 and sorted(os.listdir(_full("Docs"))) == ["other.txt", "plan.txt"], r.text
+    assert _known() == {"Docs/plan.txt": (a, ["keep"]), "Docs/other.txt": (b, [])} and _scan() == 2 and _known()["Docs/plan.txt"] == (a, ["keep"])
 
 
 def _refuses(monkeypatch, *n, error="Permission denied", errno=13):
