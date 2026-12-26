@@ -782,6 +782,16 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- Up to 0.26.0 only the first 80 letters of where the private folders are to be (homes_folder) were gone by, so that's where they are.
+-- By all of it, as now, they'd be somewhere else, and what's in them open to everybody. (A space at its end stays between slashes.)
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_homes_folder') THEN
+    UPDATE settings SET value = to_jsonb('/' || left(btrim(btrim(value #>> '{}'), '/'), 80) || '/')
+     WHERE key = 'homes_folder' AND length(btrim(btrim(value #>> '{}'), '/')) > 80;
+    INSERT INTO state (key, value) VALUES ('migrated_homes_folder', '1');
+  END IF;
+END $$;
+
 -- What OneNAS knows about the files in the Trash, kept until they're put back or deleted for good (organize.keep)
 CREATE TABLE IF NOT EXISTS trash_kept (
     path     TEXT PRIMARY KEY,                    -- its place in the Trash, or where it's back until its row is in items again

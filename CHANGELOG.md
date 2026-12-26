@@ -98,6 +98,7 @@ What matters most comes first, then the rest by page. The Updates page doesn't s
 - **Sensitive pictures are blurred in more places**: on the Map, in People, albums, Similar photos, Coming up,
   Review and Movies & books. For accounts that hide them they're also gone from Duplicates, Clean up and Ask,
   and from the links of an account you've set to hide them.
+- Private folders kept under a very long path (over 80 letters) stay where they are, and private, after the update.
 - **Settings refuses another folder for the private ones while somebody has files there.** The files had become
   open to other accounts. Rename or move the folder in Browse instead.
 - **"Sign out everywhere else" works on the web.** It had failed and signed nobody out. It signs the other

@@ -5,6 +5,7 @@ import os
 import pytest
 
 from conftest import client, reset_db
+from test_fixes_z10 import _account
 
 
 @pytest.fixture()
@@ -93,3 +94,30 @@ def test_a_file_that_goes_does_not_have_every_decision_and_every_move_read_for_i
                      WHERE c.contype = 'f' AND c.confrelid IN ('items'::regclass, 'suggestions'::regclass)
                        AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid AND i.indkey[0] = c.conkey[1])""")
     assert {r["tab"] for r in whole} <= {"playlist_items", "library_progress"}          # these two never have many rows
+
+
+# ---------------------------------------------------------------- settings that 0.26.0 read its own way
+@pytest.mark.parametrize("said", ["Shared drives/The whole family/What each of us keeps for himself alone/Everybody's private folders",
+                                  "Shared drives/The whole family/What is only for the one whose name is on it and nobody else"])
+def test_private_folders_under_a_long_path_stay_private_after_the_update(cl, said):
+    """0.26.0 went by the first 80 letters of where the private folders are to be, whatever was typed, and that's where they are.
+    This version read all of it: what each had in there was in a folder like any other from the update on, open to every account."""
+    from onenas import accounts, config, db, scanner, setup
+    was = said[:80]                                                                 # the second one with a space at its end
+    ann, vic = _account(cl, "Ann"), _account(cl, "Vic", "viewer")
+    with db.connect() as c:
+        setup._save(c, "homes_folder", said)
+        c.execute("DELETE FROM state WHERE key = 'migrated_homes_folder'")          # as 0.26.0 leaves it
+        _write(f"{was}/Ann/diary.txt")
+        db.init()                                                                   # the first start of this version
+        config.refresh(c, max_age=0)
+        accounts.ensure_homes()
+        scanner.scan(c)
+        iid = c.execute("SELECT id FROM items WHERE path = %s", (f"{was}/Ann/diary.txt",)).fetchone()["id"]
+    assert [x.get(f"/api/items/{iid}").status_code for x in (ann, vic)] == [200, 404]
+    assert config.HOMES_FOLDER == was and sorted(os.listdir(os.path.join(cl_root(), was))) == ["Ann", "Vic"]
+    with db.connect() as c:                                     # one that's as long and was saved in this version is read whole, at each start
+        setup._save(c, "homes_folder", said)
+        db.init()
+        config.refresh(c, max_age=0)
+    assert config.HOMES_FOLDER == said
