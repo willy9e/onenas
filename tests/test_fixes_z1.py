@@ -392,6 +392,15 @@ def test_the_pictures_of_a_note_stay_beside_it(imp):
     assert "Photos/Imported/iCloud/2019/07/IMG_1.jpg" in _tree("Photos"), (st, _tree("Photos"))
 
 
+@pytest.mark.parametrize("folder, text, note", [
+    ("Photos", "P.txt", False), ("Photos", "Ph.txt", False), ("Photos", "Photos from Rome.txt", False), ("Photos", ".txt", False),
+    ("Boiler 2", "Boiler.txt", True), ("Boiler (3)", "Boiler.txt", True), ("The number of the man who mended the boiler", "The number of the man who mended.txt", True)])
+def test_a_text_that_lies_beside_photos_doesnt_make_them_a_notes(imp, folder, text, note):
+    """The first letters of the folder's name were enough: one little text among the photos, and all of them went to Imports as plain files."""
+    st = _run(imp, [_pack("iCloud-Export 1 von 1.zip", {f"iCloud-Export 1 von 1/{folder}/IMG_1.jpg": _jpeg((8, 8, 8), AT), f"iCloud-Export 1 von 1/{folder}/{text}": "my text"})])
+    assert _tree("Photos") == ([] if note else ["Photos/Imported/iCloud/2019/07/IMG_1.jpg"]), (st, _tree("Photos", "Imports"))
+
+
 # ---------------------------------------------------------------- the parts of an export, one after another
 @pytest.mark.parametrize("scanned", [True, False], ids=["read since", "before a scan"])
 def test_the_part_with_the_dates_puts_right_what_came_before_it(imp, scanned):

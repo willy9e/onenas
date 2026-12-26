@@ -462,12 +462,13 @@ def _photos(product: str, named: Collection[str]) -> bool:
 def _notes(paths: Collection[str]) -> set[str]:
     """The folders of the notes in an export of iCloud Notes, by their paths in lower case: in each is the note's text, called
     like the folder, and beside it the pictures that are in the note. They're known by that also where Apple calls iCloud
-    Notes by another name (NOTES)."""
+    Notes by another name (NOTES). The two names are the same, but for a number the folder can have, and for the end of a
+    long one: a "P.txt" that lies in the folder Photos doesn't make a note of that."""
     out: set[str] = set()
     for p in paths:
         folder, name = posixpath.split(p.replace("\\", "/").lstrip("/").lower())
-        text, its = posixpath.splitext(name)[0][:20], posixpath.basename(folder)[:20]
-        if name.endswith(".txt") and "/" in folder and (text.startswith(its) or its.startswith(text)):
+        text, its = posixpath.splitext(name)[0], posixpath.basename(folder)
+        if name.endswith(".txt") and "/" in folder and (text in (its, re.sub(r"[ _-]*\(?\d+\)?$", "", its)) or len(text) >= 20 and text[:20] == its[:20]):
             out.add(folder)
     return out
 
