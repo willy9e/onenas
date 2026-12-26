@@ -6,6 +6,8 @@ import html
 import json
 import os
 import re
+import subprocess
+import sys
 import urllib.parse
 from datetime import date
 
@@ -169,6 +171,9 @@ def test_files_can_go_when_an_addon_was_removed_with_its_data(ad):
 # ---------------------------------------------------------------- amounts
 READ_AS = {"12,50": "12.50", "0,99": "0.99", "1.234,50": "1234.50", "1.234.567,89": "1234567.89", "12,5": "12.5", "-12,50": "-12.50", "\u22123,20": "-3.20",
            "12,50 €": "12.50", "0,125": "0.125", "1.234.567": "1234567", "1 234,50": "1234.50", "1\u202f234,50": "1234.50", "1'234.50": "1234.50", "CHF": None,
+           "1 234,567": "1234.567", "1'234'567": "1234567", "-12,50 €": "-12.50", "€ -12,50": "-12.50", "- 45": "-45",
+           # twelve and a half to those who write it so, and never 1250
+           "12€50": None, "12'50": None, "12\u201950": None, "12$50": None, "12 50": None, "1 23": None,
            # as before
            "$1,234.50": "1234.50", "1,234": "1234", "1,234,567": "1234567", "12.50": "12.50", "1.234": "1.234", "12": "12", ".5": "0.5", "12.": "12", "12,": "12",
            "$ 1,00,000.00": "100000.00", "+5": "5", "(12.50)": None, "abc": None, "$": None, "1.2.3": None, "12,50,": None, "1,2345,6": None, "12.50.": None, "nan": None, "1e5": None}
@@ -183,6 +188,12 @@ def test_a_number_is_read_as_it_was_typed(typed, meant):
         assert reading.as_amount(typed) is None
     else:
         assert addon_kit.typed_number(typed) == meant and reading.as_amount(typed) == round(float(meant), 2)
+
+
+def test_the_add_ons_kit_can_be_the_first_thing_that_is_loaded():
+    """Reading takes it for its amounts, and it takes reading along: which of the two came first decided whether an add-on loaded."""
+    r = subprocess.run([sys.executable, "-c", "from onenas.addon_kit import money; print(money('12,50'))"], cwd=f"{ROOT}/app", capture_output=True, text=True, timeout=120)
+    assert (r.stdout.strip(), r.returncode) == ("12.50", 0), r.stderr
 
 
 def test_numbers_that_arent_typed_stay_what_they_are():
@@ -213,6 +224,8 @@ def test_an_amount_with_a_decimal_comma_isnt_a_hundred_times_as_much(ad):
 def test_a_banks_export_with_decimal_commas_is_read_right(ad):
     from addon_rentals import bank
     assert [str(bank._amount(v)) for v in ("-12,50", "1.234,56", "(45,00)", "$1,234.50", "(45.00)", "", "n/a")] == ["-12.50", "1234.56", "-45.00", "1234.50", "-45.00", "None", "None"]
+    # money out, as a spreadsheet writes it: a line whose amount can't be read is left out, without a word
+    assert [str(bank._amount(v)) for v in ("$(45.00)", "$ (1,234.50)", "($45.00)", "\u20ac(45,00)", "( 45.00 )", "-$1 234.50")] == ["-45.00", "-1234.50", "-45.00", "-45.00", "-45.00", "-1234.50"]
 
 
 # ---------------------------------------------------------------- the numbers of files an account may not see

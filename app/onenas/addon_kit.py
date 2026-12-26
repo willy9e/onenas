@@ -33,20 +33,23 @@ def typed_number(v: Any) -> str:
     A ValueError when it isn't a number."""
     if isinstance(v, (int, float)):
         return repr(v)
-    s = "".join(ch for ch in str(v) if not (ch.isspace() or ch in "'\u2019" or unicodedata.category(ch) == "Sc")).replace("\u2212", "-")
+    s = re.sub(r"[\s'\u2019]+", " ", str(v)).replace("\u2212", "-")        # some have a blank or "'" between the thousands
+    beside = " " + "".join(ch for ch in s if unicodedata.category(ch) == "Sc")      # the currency's sign, on either side of it
+    s = s.strip(beside)
     sign, s = ("-", s[1:]) if s[:1] == "-" else ("", s[1:] if s[:1] == "+" else s)
+    s = s.strip(beside)
     commas, points = s.count(","), s.count(".")
     if commas and points:
         mark = max(",.", key=s.rfind)
     elif commas == 1:
         before, after = s.split(",")
-        mark = "," if len(after) != 3 or not before.strip("0") else ""
+        mark = "," if len(after) != 3 or not before.strip("0") or " " in before else ""
     else:
         mark = "." if points == 1 else ""
     whole, _, cents = s.rpartition(mark) if mark else (s, "", "")
-    # What's before the cents is by the thousand then: "12,50," is a slip of the finger, not 1250. India has them by two
-    # after the first three: "1,00,000".
-    first, *more = re.split(r"[,.]", whole)
+    # What's before the cents is by the thousand then: "12,50," is a slip of the finger, not 1250, and "12'50" or "12€50"
+    # is twelve and a half where that's written. India has them by two after the first three: "1,00,000".
+    first, *more = re.split("[,. ]", whole)
     if more and not (1 <= len(first) <= 3 and all(len(g) in (2, 3) for g in more[:-1]) and len(more[-1]) == 3):
         raise ValueError("not a number")
     whole = first + "".join(more)

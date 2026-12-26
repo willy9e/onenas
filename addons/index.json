@@ -71,7 +71,7 @@
       "icon": "house",
       "summary": "Rental properties, leases and rent roll, bank transactions and Schedule E.",
       "description": "A page for each property with its documents by year, units and leases (OneNAS can read them), rent received by month, and income and expenses by Schedule E line. Reads your bank's exports (OFX, QFX, QBO or CSV) and pairs each payment with its receipt. Leases ending show in Coming up.",
-      "sha256": "bf16fd370c4e004f11fae941e7d36eacd2498f064f6d85c59c3533597ae88862"
+      "sha256": "bb9b5ab7619ac872667db3f580e08f2e444d646fc32ca429644ae2a6bb00ac8a"
     },
     {
       "id": "resumes",

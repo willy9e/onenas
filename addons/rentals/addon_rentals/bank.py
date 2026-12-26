@@ -12,6 +12,7 @@ import io
 import logging
 import os
 import re
+import unicodedata
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -38,8 +39,8 @@ KIND = {k: kind for k, _, kind, _ in properties.SCHED_E}
 
 # ---------------------------------------------------------------- reading exports
 def _amount(v) -> Decimal | None:
-    s = str(v or "").strip()
-    neg = s.startswith("(") and s.endswith(")")
+    s = "".join(ch for ch in str(v or "") if not (ch.isspace() or unicodedata.category(ch) == "Sc"))
+    neg = s.startswith("(") and s.endswith(")")         # money out, as some write it: "(45.00)", or a spreadsheet "$(45.00)"
     try:
         d = Decimal(typed_number(s.strip("()")))
     except (ValueError, InvalidOperation):
