@@ -1,7 +1,7 @@
 # Accounts: design
 
-2026-12-25. Based on `main` after the tidier menus (#130). "Role plus switches", and an Admin role that can be given
-to others, were chosen in conversation; the rest of this document is waiting for approval.
+2026-12-25. Based on `main` after the tidier menus (#130). Approved 2026-12-25: role
+plus switches, with an Admin role that can be given to others. Details may still be adjusted later.
 
 ## Why
 
