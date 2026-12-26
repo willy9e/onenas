@@ -5,6 +5,8 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.29.1 - 2026-12-26
+
 ### Fixed
 - **An Admin can open and save Settings again, whatever a locked folder is called.** With a folder locked that's called
   Scans or Music, or that "About your files" names, they only got an error, even when what they saved had gone through.
