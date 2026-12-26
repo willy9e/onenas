@@ -252,13 +252,21 @@ def test_whats_locked_on_a_volume_stays_locked_when_the_volumes_folder_gets_anot
         assert cl.get("/api/browse", params={"path": path}).json() == {"path": path, "folders": [], "files": [], "locked": True}
         assert ed.get("/api/browse", params={"path": path}).json()["missing"] is True, path
     assert ed.get("/api/search", params={"q": "secret"}).json()["results"] == []
+    # one that's taken off the list and comes back later has the name that the page proposes, unless somebody types its old one
+    stick = {"_mnt_sdc" if known else "_mnt_sdb": "Holiday"}
+    index(**stick), index(_volume2="Volume2", **stick), started_again(Films="Volume2")
+    assert _listed() == ["Holiday/b.txt", "In/Vault/c.txt", "Volume2/Vaults/a.txt"]
+    assert ed.get("/api/browse", params={"path": "Volume2/Vault"}).json()["missing"] is True
     if not known:
         return
     # another disk in its place is another one, with folders of its own. The lock waits for the one it was put on
     _disks(state, {"/volume2": one, "/mnt/sdc": three})
-    index(_volume2="Films", _mnt_sdc="Work")
+    index(_volume2="Volume2", _mnt_sdc="Work")
     shut = cl.get("/api/locked").json()["folders"]
     assert "Holiday/IDs" in shut and "Work/IDs" not in shut
+    _disks(state, {"/volume2": one, "/mnt/sdc": three, "/mnt/sdd": two})
+    index(_volume2="Volume2", _mnt_sdc="Work", _mnt_sdd="T8")
+    assert {*cl.get("/api/locked").json()["folders"]} == {*shut, "T8/IDs"}
 
 
 # ---------------------------------------------------------------- the same folder by another name

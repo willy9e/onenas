@@ -407,9 +407,9 @@ def pool_problems(info: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------- the volumes OneNAS indexes besides the main folder
-def configured(conn) -> list[dict[str, str]]:
+def configured(conn, key: str = "drives") -> list[dict[str, str]]:
     try:
-        v = json.loads(db.get_state(conn, "drives") or "[]")
+        v = json.loads(db.get_state(conn, key) or "[]")
         return [d for d in v if isinstance(d, dict) and d.get("path") and d.get("name")]
     except ValueError:
         return []
@@ -893,9 +893,7 @@ def set_drives(request: Request, body: dict = Body(...)):
         off = sorted((set(before) | gone) - {d["name"] for d in want})
         # (one that comes back right after it was taken off can be another one too, and the old one is still mounted)
         other = set(swapped(c)) | taken | {d["name"] for d in want if d["name"] in gone or before.get(d["name"], d["path"]) != d["path"]}
-        # Those whose folder gets another name: known by the disk, or by the place where the health service doesn't tell the disk
-        called = {(was["name"], d["name"]) for was in configured(c) for d in want if was["name"] != d["name"]
-                  and (was["uuid"] == d["uuid"] if was.get("uuid") and d.get("uuid") else was["path"] == d["path"])}
+        was = configured(c)
         with c.transaction():              # before its files go, which can take a while: a scan that's under way goes by it
             db.set_state(c, "drives", json.dumps(want))
             db.set_state(c, "drives_removed", json.dumps(off))
@@ -903,7 +901,7 @@ def set_drives(request: Request, body: dict = Body(...)):
             # nor is the copy off-site of one that's new here, at another place, or said to be another disk now, cleared out for that one's files
             from . import locked, offsite_files
             offsite_files.may_be_another(c, [d["name"] for d in want if d["name"] in taken or before.get(d["name"]) != d["path"]])
-            locked.volumes_renamed(c, called)
+            locked.volumes_chosen(c, was, want)
             open(os.path.join(STATE_DIR, "drives-next"), "w").close()       # there until the updater has been asked for it (start)
         try:
             for name in off:               # they leave the index now, not as deletions on the next scan, and with them what a failed try left

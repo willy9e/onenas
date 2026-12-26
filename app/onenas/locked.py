@@ -81,14 +81,24 @@ def follow(conn) -> None:
         conn.execute("UPDATE state SET value = %s WHERE key = 'locked_folders' AND value = %s", (json.dumps(now), kept))
 
 
-def volumes_renamed(conn, called: set[tuple[str, str]]) -> None:
-    """The folders of volumes that get another name, each as it was and as it will be: what's locked on one is locked by its new
-    path as well, or the next scan would read it in for everybody. By the old one too: the volume is there until OneNAS has
-    started again, and What changed and History name its files by it."""
-    lst = folders(conn)
-    now = {new + f[len(old):] for old, new in called for f in lst if f"{f}/".startswith(f"{old}/")}
-    if now - set(lst):
-        db.set_state(conn, "locked_folders", json.dumps(sorted({*lst, *now})))
+def volumes_chosen(conn, was: list[dict[str, str]], now: list[dict[str, str]]) -> None:
+    """There's another list of volumes in Drives & folders. What's locked on one whose folder has another name on it is locked
+    by the new path as well, or the next scan would read it in for everybody. By the old one too: the volume is there until
+    OneNAS has started again, and What changed and History name its files by it. One that's taken off the list with something
+    locked on it is remembered (locked_volumes), as it can come back under another name. A volume is known by its disk, or by
+    its place when the health service doesn't tell the disk."""
+    from . import storage
+    lst, known = folders(conn), [*was, *storage.configured(conn, "locked_volumes")]
+
+    def same(v, d):
+        return v["uuid"] == d["uuid"] if v.get("uuid") and d.get("uuid") else v["path"] == d["path"]
+
+    def shut(v):                            # by the path inside it: "" for all of it
+        return [f[len(v["name"]):] for f in lst if f"{f}/".startswith(f"{v['name']}/")]
+    new = {d["name"] + f for v in known for d in now if same(v, d) for f in shut(v)} - set(lst)
+    if new:
+        db.set_state(conn, "locked_folders", json.dumps(sorted([*lst, *new])))
+    db.set_state(conn, "locked_volumes", json.dumps([v for v in known if shut(v) and not any(same(v, d) for d in now)]))
 
 
 def _like(f):
