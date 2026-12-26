@@ -12,7 +12,7 @@ import time
 
 import pytest
 from test_fixes_t1 import _at, _full, _kept, _known, _knows, _renamed, _rows, _run, _scan, _trash, _write, cl  # noqa: F401 (cl is a fixture)
-from test_fixes_y12 import EXPLICIT, _all_jobs, _file, _found
+from test_fixes_y12 import EXPLICIT, _all_jobs, _file, _found, _not_mounted
 from test_moves_cut_short import DISK, KINDS, _box, _move_id, _places, _settle, _settled, carry_out, elsewhere, nas, other, stops  # noqa: F401 (two are fixtures)
 
 
@@ -632,6 +632,42 @@ def test_its_moved_as_a_job_gets_to_it(nas, monkeypatch, when):
     assert _found()["p.jpg"] == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1, "faces_checked": True}
 
 
+@pytest.mark.parametrize("what", ["the drive", "the main folder"])
+def test_a_job_comes_by_before_a_scan_says_that_its_gone(nas, tmp_path, monkeypatch, what):
+    """A drive is pulled out, or the main folder isn't there any more. Scans look for that, once an hour: until then what waited to be read
+    was forgotten, with its tags, and a photo had nobody in it and nothing to hide."""
+    from onenas import changes, db, scanner, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    go = _all_jobs(monkeypatch)
+    for n in range(25):
+        _file(f"C/Old/{n}.txt", b"old")
+    while go():
+        pass
+    at = DISK if what == "the drive" else "C"
+    ids = _file(f"{at}/p.jpg", EXPLICIT), _file(f"{at}/new.txt", tags=["keep"], status="new")
+    _run("UPDATE items SET added_at = now() - interval '1 day'")
+    known, away = {i: _knows(i) for i in ids}, _pull_out()
+    if what == "the drive":
+        go()
+        assert go() == {} and {i: _knows(i) for i in ids} == known              # nor is it tried over and over
+        _back(away)
+    else:
+        _back(away)
+        with monkeypatch.context() as m:
+            _not_mounted(m, tmp_path)
+            go()
+            assert go() == {} and {i: _knows(i) for i in ids} == known
+        with db.connect() as c:
+            assert changes.held(c) is None and db.get_state(c, "scan_requested") == "1"        # nobody is asked anything: a scan looks at once
+    _scan()
+    while go():
+        pass
+    with db.connect() as c:
+        assert changes.held(c) is None and scanner.main_away(c) is None
+    assert _rows("SELECT status, tags FROM items WHERE id = %s", ids[1]) == [{"status": "extracted", "tags": ["keep"]}]
+    assert _found()["p.jpg"] == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1, "faces_checked": True}
+
+
 # ---------------------------------------------------------------- another way to the same place
 @pytest.mark.parametrize("act", ["a file moved in", "a folder moved in", "approved", "a folder in it renamed", "a folder in it moved", "a folder in it trashed"])
 @pytest.mark.parametrize("way", ["a link", "another spelling"])
@@ -1026,9 +1062,9 @@ def test_after_a_restore_a_look_at_the_inbox_forgets_nothing(nas, monkeypatch):
     assert _at("C/In/new.txt") and _at("C/In/x.jpg") == i and _knows(i) == known and _at("C/Old/7.jpg") == ids[7]
 
 
-def test_after_a_restore_nothing_is_filed_before_its_here(nas, monkeypatch):
-    """What files by itself went through the backup's list at once. The files weren't there yet, so all of it had failed, and none of it
-    was tried again when they were."""
+def _files_by_itself(nas, monkeypatch):
+    """A file for an automation, one that OneNAS is sure of, and a PDF that's to be made searchable. Gives their numbers, and a look by each
+    of the three that see to such: what has become of the files then."""
     from onenas import automations, config, db, intake
     d, f, q = _known("C/In/duke.jpg"), _known("C/In/f.jpg"), _known("C/q.pdf")
     _run("DELETE FROM suggestions")
@@ -1037,23 +1073,46 @@ def test_after_a_restore_nothing_is_filed_before_its_here(nas, monkeypatch):
     one = {"name": "Duke", "match": {"field": "name", "pattern": "duke"}, "actions": {"folder": "C/To", "add_tags": ["bill"]}}
     a = nas.post("/api/automations", json=one).json()["id"]
     _run("UPDATE automations SET since = '2000-01-01'")
-    s = _rows("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s, 'C/In/f.jpg', 'C/To/f.jpg', 1) RETURNING id", f)[0]["id"]
-    _restored()
+    for i, name, sure in ((d, "duke.jpg", 0.5), (f, "f.jpg", 1)):
+        _run("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s, %s, %s, %s)", i, f"C/In/{name}", f"C/To/{name}", sure)
     monkeypatch.setattr(config, "AUTO_FILE", True)
     monkeypatch.setattr(intake, "inbox_rel", lambda: "C/In")
+    monkeypatch.setattr(intake, "convert_item", lambda c, it: None)             # (as if it had that behind it)
 
     def looks():
-        with db.connect() as c:
-            intake.process_queue(c), automations.next_batch(c), intake.auto_file(c)
-        return (_rows("SELECT status FROM suggestions WHERE id = %s", s)[0]["status"], len(_rows("SELECT * FROM automation_runs WHERE automation_id = %s AND item_id = %s", a, d)),
+        for job in (intake.process_queue, automations.next_batch, intake.auto_file):
+            with db.connect() as c:
+                db.set_state(c, "main_empty", None)                             # none of them finds out for the next one
+                job(c)
+        return ([r["status"] for r in _rows("SELECT status FROM suggestions ORDER BY id")], len(_rows("SELECT * FROM automation_runs WHERE automation_id = %s AND item_id = %s", a, d)),
                 _rows("SELECT ocr_state FROM items WHERE id = %s", q)[0]["ocr_state"])
+    return d, f, looks
+
+
+def test_after_a_restore_nothing_is_filed_before_its_here(nas, monkeypatch):
+    """What files by itself went through the backup's list at once. The files weren't there yet, so all of it had failed, and none of it
+    was tried again when they were."""
+    from onenas import db
+    d, f, looks = _files_by_itself(nas, monkeypatch)
+    _restored()
     os.rename(_full("C"), _full("still to come"))
-    assert looks() == ("pending", 0, "queued")
+    assert looks() == (["pending"] * 2, 0, "queued")
     os.rename(_full("still to come"), _full("C"))
     with db.connect() as c:
         db.set_state(c, "move_waiting", None)
-    monkeypatch.setattr(intake, "process_queue", lambda c: 0)
-    assert looks() == ("approved", 1, "queued") and (_at("C/To/f.jpg"), _at("C/To/duke.jpg")) == (f, d)
+    assert looks() == (["approved"] * 2, 1, "queued") and (_at("C/To/f.jpg"), _at("C/To/duke.jpg")) == (f, d)
+
+
+def test_nothing_is_filed_while_the_main_folder_isnt_there(nas, tmp_path, monkeypatch):
+    """The same when the main folder goes away: no scan has said so yet, and what files by itself was done with all of it."""
+    d, f, looks = _files_by_itself(nas, monkeypatch)
+    for n in range(25):
+        _file(f"C/Old/{n}.txt", b"old")
+    _run("UPDATE items SET added_at = now() - interval '1 day'")
+    with monkeypatch.context() as m:
+        _not_mounted(m, tmp_path)
+        assert looks() == (["pending"] * 2, 0, "queued")
+    assert looks() == (["approved"] * 2, 1, "queued") and (_at("C/To/f.jpg"), _at("C/To/duke.jpg")) == (f, d)
 
 
 def test_a_private_folder_gets_its_own_name_and_no_other(nas, other, monkeypatch):

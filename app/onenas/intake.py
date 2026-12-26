@@ -306,9 +306,9 @@ def auto_file(conn):
     rows = [r for r in rows if not (r["reason"] or "").startswith("Automation: ")]
     # One from before such places were left out waits for somebody's yes or no in Review. A rule's says in its reason
     # that it's theirs. And one to a drive that isn't connected waits for that, as one to a folder that's just going
-    # elsewhere does, without holding up the others.
+    # elsewhere does, without holding up the others. So does one for a file that isn't there: a scan tells whether it's gone.
     moving, away = organize.noted(conn), functools.cache(lambda top: storage.away(conn, top))
-    rows = list(itertools.islice((r for r in rows if organize.allowed(
+    rows = list(itertools.islice((r for r in rows if os.path.lexists(_full(r["from_path"])) and organize.allowed(
         conn, r["from_path"], r["to_path"], by_rule=(r["reason"] or "").startswith("Rule: ")) and not moving(r["to_path"]) and not away(r["to_path"].split("/")[0])), 50))
     n = 0
     for r in rows:
@@ -325,7 +325,8 @@ def process_queue(conn, limit=2):
     rows = conn.execute(f"SELECT id, path FROM items WHERE ocr_state='queued'{scanner.reachable_sql(conn)} ORDER BY id LIMIT %s", (limit,)).fetchall()
     for it in rows:
         if not os.path.isfile(_full(it["path"])):
-            conn.execute("UPDATE items SET ocr_state='failed', ocr_error='file not found' WHERE id=%s", (it["id"],))
+            if not scanner.moved_on(conn, it):
+                conn.execute("UPDATE items SET ocr_state='failed', ocr_error='file not found' WHERE id=%s", (it["id"],))
             continue
         tasks.note(it["path"])
         convert_item(conn, it)

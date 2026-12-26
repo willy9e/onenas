@@ -476,15 +476,20 @@ def main_there(conn) -> bool:
     return len(rows) < MAIN_FEW or any(os.path.lexists(os.path.join(config.DATA_ROOT, r["path"])) for r in rows)
 
 
-def look_first(conn) -> None:
+def look_first(conn, hold: bool = True) -> None:
     """At the worker's start, before its jobs begin: what isn't there? They leave that alone (reachable_sql). The first scan
     says for sure, but with a big drive to go through it takes longer than the jobs wait, and longer than an off-site copy
-    does that's due at night: so the hold comes now too, and that scan takes it off again if it was wrong (main_empty)."""
+    does that's due at night: so the hold comes now too, and that scan takes it off again if it was wrong (main_empty).
+    Without `hold`: a job didn't find a file just now (moved_on). It may be that somebody has renamed a big folder on the NAS, and
+    that's nothing to ask about: the scan that tells the two apart is the next thing the worker does."""
     from . import changes, db, storage
     note_away(conn, storage.offline(conn))
     if not main_away(conn) and not main_there(conn):
         at = conn.execute("SELECT now() AS t").fetchone()["t"]          # the database's clock, the one a file's added_at is from
-        changes.hold(conn, "When OneNAS started, the files it has known longest in the main folder weren't there. " + MAIN_ASKS, by="main")
+        if hold:
+            changes.hold(conn, "When OneNAS started, the files it has known longest in the main folder weren't there. " + MAIN_ASKS, by="main")
+        else:
+            db.set_state(conn, "scan_requested", "1")
         asked = (changes.held(conn) or {}).get("by") == "main"
         db.set_state(conn, "main_empty", json.dumps({"at": at.isoformat(), "asked": asked, "look": True}))
         log.warning("the files OneNAS has known longest in the main folder aren't there: nothing looks for them until a scan has been through it")
@@ -669,6 +674,8 @@ def reachable_sql(conn, at: str = "") -> str:
 def moved_on(conn, row) -> bool:
     """A job took up the file `row` a while ago and has looked at what's at its place. Has it been moved since, or is it out of reach by now?
     Then there was nothing, or the next scan.jpg, and that isn't written down about this one: it has its turn again, where it is by then."""
+    if not os.path.lexists(os.path.join(config.DATA_ROOT, row["path"])):
+        look_first(conn, hold=False)            # it may be the drive that's gone, and the last scan was an hour ago
     return not conn.execute(f"SELECT 1 FROM items WHERE id = %s AND path = %s{reachable_sql(conn)}", (row["id"], row["path"])).fetchone()
 
 

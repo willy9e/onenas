@@ -147,8 +147,8 @@ def _make_way(conn, it: dict[str, Any], target: str) -> None:
     (organize._deciding): one that somebody is approving at this moment, a long copy to another drive, was taken away
     under them. Their approval ended in a server error although the file had moved, with no line in History to undo it."""
     moving = organize.noted(conn)
-    if moving(it["path"]) or moving(posixpath.join(target, it["name"])):
-        raise Later()
+    if moving(it["path"]) or moving(posixpath.join(target, it["name"])) or scanner.moved_on(conn, it):
+        raise Later()                             # the last of these also when the drive it's on has gone just now: it would be done with the file
     for s in conn.execute("SELECT id FROM suggestions WHERE item_id = %s AND status = 'pending'", (it["id"],)).fetchall():
         try:
             with organize._deciding(conn, s["id"]):
