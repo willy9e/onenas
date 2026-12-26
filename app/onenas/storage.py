@@ -12,7 +12,6 @@ one asks the updater to mount it into OneNAS's containers (state/drives.compose.
 Folders inside any of them can be left out (the exclude_folders setting).
 """
 import contextlib
-import errno
 import json
 import logging
 import os
@@ -746,11 +745,16 @@ def away(conn, rel: str) -> bool:
     return bool(conn.execute("SELECT 1 FROM items WHERE starts_with(path, %s) LIMIT 1", (d["name"] + "/",)).fetchone())
 
 
-def must_be_there(conn, rel: str) -> None:
-    """For what arrives: a photo from a phone, an email's attachment, a file somebody sends. On a volume that isn't there right now it would
-    go to the empty folder that the volume leaves on the NAS, and be out of sight as soon as that is back."""
+def not_there(conn, rel: str) -> str:
+    """Why nothing can go to this place right now, "" as a rule: no photo from a phone, no attachment, nothing that's moved. On an added
+    volume that isn't there it would be in the empty folder that the volume leaves on the NAS, and out of sight as soon as that is back.
+    The same in the main folder, when that's empty and OneNAS is on hold with the question why (scanner.main_empty): an encrypted one
+    is, after a restart, until somebody has unlocked it."""
     if away(conn, rel):
-        raise OSError(errno.ENODEV, "the drive it goes to isn't connected right now")
+        return "The drive it goes to isn't connected right now"
+    if rel.split("/")[0] not in {d["name"] for d in configured(conn)} and scanner.main_gone(conn):
+        return "The main folder isn't there right now. If it's encrypted, it has to be unlocked first"
+    return ""
 
 
 def cant_tell(conn) -> list[str]:

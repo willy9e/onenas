@@ -476,6 +476,19 @@ def main_there(conn) -> bool:
     return len(rows) < MAIN_FEW or any(os.path.lexists(os.path.join(config.DATA_ROOT, r["path"])) for r in rows)
 
 
+def main_gone(conn) -> bool:
+    """Is OneNAS on hold with the question whether the main folder is there, and isn't it there now either? What goes to it then would be
+    out of sight as soon as it's back (storage.not_there). The files it has known longest may all be in one folder that somebody has
+    renamed on the NAS, and nothing is refused for that: of what it knew before, any that's in its place will do."""
+    from . import changes, storage
+    note = main_away(conn)
+    if not note or (changes.held(conn) or {}).get("by") != "main" or main_there(conn):
+        return False
+    rows = conn.execute(f"SELECT i.path FROM items i WHERE {ON_MAIN} AND (i.added_at IS NULL OR i.added_at < %s) ORDER BY random() LIMIT 200",
+                        ([d["name"] for d in storage.configured(conn)], note.get("at"))).fetchall()
+    return not any(os.path.lexists(os.path.join(config.DATA_ROOT, r["path"])) for r in rows)
+
+
 def look_first(conn, hold: bool = True) -> None:
     """At the worker's start, before its jobs begin: what isn't there? They leave that alone (reachable_sql). The first scan
     says for sure, but with a big drive to go through it takes longer than the jobs wait, and longer than an off-site copy

@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 
-from . import activity, automations, cloud, config, db, keeplog, mail, movein, organize, scanner, tasks
+from . import activity, automations, cloud, config, db, keeplog, mail, movein, organize, scanner, storage, tasks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("onenas.intake")
@@ -254,7 +254,7 @@ def settled_files(conn, inbox):
 def process_inbox(conn, limit=5):
     """OCR new scans in the inbox, then index the inbox right away. Returns files handled."""
     inbox = inbox_rel()
-    if not inbox:
+    if not inbox or storage.not_there(conn, inbox):
         return 0
     organize.make_dirs(_full(inbox))
     moving = organize.noted(conn)       # one whose folder is just going elsewhere has its turn after that
@@ -293,7 +293,6 @@ def process_inbox(conn, limit=5):
 
 def auto_file(conn):
     """File inbox items the AI is sure about, when auto-filing is on."""
-    from . import storage
     inbox = inbox_rel()
     if not (inbox and config.AUTO_FILE):
         return 0
@@ -307,7 +306,7 @@ def auto_file(conn):
     # One from before such places were left out waits for somebody's yes or no in Review. A rule's says in its reason
     # that it's theirs. And one to a drive that isn't connected waits for that, as one to a folder that's just going
     # elsewhere does, without holding up the others. So does one for a file that isn't there: a scan tells whether it's gone.
-    moving, away = organize.noted(conn), functools.cache(lambda top: storage.away(conn, top))
+    moving, away = organize.noted(conn), functools.cache(lambda top: storage.not_there(conn, top))
     rows = list(itertools.islice((r for r in rows if os.path.lexists(_full(r["from_path"])) and organize.allowed(
         conn, r["from_path"], r["to_path"], by_rule=(r["reason"] or "").startswith("Rule: ")) and not moving(r["to_path"]) and not away(r["to_path"].split("/")[0])), 50))
     n = 0

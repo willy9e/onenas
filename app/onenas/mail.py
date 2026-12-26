@@ -6,6 +6,7 @@ or "move to a folder" for imported emails. OneNAS never deletes email.
 """
 import base64
 import email
+import errno
 import hashlib
 import imaplib
 import json
@@ -250,7 +251,8 @@ def _take(conn, raw):
     files = list(attachments(msg))
     if not files:
         return []
-    storage.must_be_there(conn, intake.inbox_rel() or "")
+    if why := storage.not_there(conn, intake.inbox_rel() or ""):
+        raise OSError(errno.ENODEV, why)
     paths = save(msg, files)
     conn.execute("INSERT INTO mail_imports (message_id, sender, subject, files) VALUES (%s, %s, %s, %s) "
                  "ON CONFLICT DO NOTHING",

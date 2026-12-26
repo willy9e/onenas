@@ -1075,6 +1075,78 @@ def test_what_arrives_for_a_drive_that_isnt_there_waits_for_it(nas, monkeypatch)
     assert len(os.listdir(_full(f"{DISK}/In"))) == 4
 
 
+def test_nothing_goes_to_a_main_folder_that_isnt_there(nas, monkeypatch):
+    """An encrypted one is an empty folder after a power cut, until somebody unlocks it the next morning. The night's photos from a phone went
+    into that folder, and what was moved off another drive, or thrown away there: all of it was out of sight from then on."""
+    from onenas import automations, config, db, intake, organize, scanner, storage
+    monkeypatch.setattr(storage, "_is_mounted", lambda full: os.path.exists(os.path.join(full, "here.txt")))
+    for n in range(25):
+        _file(f"C/Old/{n}.txt", b"old")
+    i, j, duke = (_known(f"{DISK}/{n}.jpg") for n in ("a", "b", "duke"))
+    key = _phone(nas, "C/In")
+    nas.post("/api/automations", json={"name": "Duke", "match": {"field": "name", "pattern": "duke"}, "actions": {"folder": "C/To"}})
+    _run("DELETE FROM suggestions")
+    _run("DELETE FROM automations WHERE name <> 'Duke'")
+    _run("UPDATE automations SET since = '2000-01-01'")
+    _run("UPDATE items SET added_at = now() - interval '1 day'")
+    monkeypatch.setattr(config, "INBOX_FOLDER", "C/In")
+    known, locked, theirs = {n: _knows(n) for n in (i, j, duke)}, config.DATA_ROOT + "-locked", [n for n in os.listdir(config.DATA_ROOT) if n != DISK]
+    os.makedirs(locked)
+
+    def restarts():
+        for n in theirs:
+            os.rename(_full(n), os.path.join(locked, n))
+        with db.connect() as c:
+            db.set_state(c, "drives", json.dumps([{"path": "/volume2", "name": DISK}]))
+            scanner.look_first(c)
+
+    def comes():
+        r = [_anon().post("/api/send", params={"name": "IMG_1.jpg"}, content=b"a photo", headers=key), nas.post("/api/fs/upload", params={"path": "C", "name": "a.txt"}, content=b"a")]
+        return [(x.status_code, x.json().get("detail")) for x in r]
+
+    def moves():
+        with db.connect() as c:
+            intake.process_inbox(c), automations.next_batch(c)
+            for go in (lambda: organize.move(c, f"{DISK}/a.jpg", "C/a.jpg", item_id=i), lambda: organize.trash(c, f"{DISK}/b.jpg", item_id=j)):
+                try:
+                    yield go() and "gone"
+                except organize.MoveError as e:
+                    yield str(e)
+    restarts()
+    said = comes()
+    why = said[0][1]
+    assert "has to be unlocked" in (why or "") and said == [(409, why)] * 2 and [*moves()] == [why] * 2
+    assert os.listdir(config.DATA_ROOT) == [DISK] and {n: _knows(n) for n in known} == known
+    for n in theirs:
+        os.rename(os.path.join(locked, n), _full(n))
+    assert [code for code, _ in comes()] == [200] * 2 and [*moves()] == ["gone"] * 2 and _at("C/a.jpg") == i and _at("C/To/duke.jpg") == duke
+    _scan()
+    theirs = [n for n in os.listdir(config.DATA_ROOT) if n != DISK]
+    restarts()
+    assert comes()[0] == (409, why)
+    with db.connect() as c:
+        db.set_state(c, "safety_hold", None)            # somebody has emptied it, and says so
+    assert comes()[0][0] == 200
+
+
+def test_a_big_folder_was_renamed_while_onenas_was_off(nas):
+    """Its first look finds none of the files it has known longest then, and it's on hold until a scan has been through. That's no reason to
+    take nothing in: the rest is there."""
+    from onenas import changes, db, scanner
+    for n in range(25):
+        _file(f"C/Old/{n}.txt", b"old")
+    _file("C/new.txt")                                  # (this one stands for those after the first 200)
+    _run("UPDATE items SET added_at = now() - CASE WHEN starts_with(path, 'C/Old/') THEN interval '1 day' ELSE interval '30 minutes' END")
+    os.rename(_full("C/Old"), _full("C/Older"))
+    with db.connect() as c:
+        scanner.look_first(c)
+        assert changes.held(c)["by"] == "main" and not scanner.main_there(c)
+    assert nas.post("/api/fs/upload", params={"path": "C", "name": "a.txt"}, content=b"a").status_code == 200
+    _scan()
+    with db.connect() as c:
+        assert changes.held(c) is None
+
+
 def _restored():
     """The NAS has just got a backup's database, as backup.sh leaves it: OneNAS waits until somebody says that the files are here too."""
     from onenas import changes, db

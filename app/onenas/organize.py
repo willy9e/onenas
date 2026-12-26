@@ -778,12 +778,12 @@ def _begin(conn, what: str, src: str, dst: str, until: float, passed: set[int], 
 
 
 def _no_drive(conn, src: str, dst: str) -> MoveError | None:
-    """Why something can't go to an added drive that isn't connected right now: it would be in the empty folder that the drive leaves on
-    the NAS, and out of sight as soon as that is back."""
+    """Why something can't go to where nothing can go right now (storage.not_there): the original would go, and all there is of it would be
+    out of sight as soon as the drive is back."""
     from . import storage
-    if src.split("/")[0] == dst.split("/")[0] or not storage.away(conn, dst):
+    if src.split("/")[0] == dst.split("/")[0] or not (why := storage.not_there(conn, dst)):
         return None
-    return MoveError("The drive it goes to isn't connected right now")
+    return MoveError(why)
 
 
 def _drives_there(conn, src: str, dst: str) -> None:

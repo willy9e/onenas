@@ -108,7 +108,7 @@ def _where(match: dict[str, Any]) -> tuple[str, list[Any]]:
 def next_batch(conn) -> int:
     done = 0
     for a in conn.execute("SELECT * FROM automations WHERE enabled ORDER BY id").fetchall():
-        if a["actions"].get("folder") and storage.away(conn, a["actions"]["folder"]):
+        if a["actions"].get("folder") and storage.not_there(conn, a["actions"]["folder"]):
             continue                              # to a drive that isn't connected: that may be for weeks, and it goes on when it's back
         # a category comes from the AI, so one that asks for it waits until the file is tagged
         ready = ("done", "error") if a["match"].get("category") else ("done", "error", "extracted")

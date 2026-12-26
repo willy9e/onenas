@@ -11,6 +11,7 @@ goes; OneNAS saves the refreshed one.
 """
 import configparser
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -335,7 +336,8 @@ def sync_all(conn):
                 dest = os.path.join(config.DATA_ROOT, r["dest"])
                 t0 = time.time()
                 try:
-                    storage.must_be_there(conn, r["dest"])
+                    if why := storage.not_there(conn, r["dest"]):
+                        raise OSError(errno.ENODEV, why)
                     organize.make_dirs(dest)
                     was = organize.inside(dest)
                     _into(conn, r["dest"])
