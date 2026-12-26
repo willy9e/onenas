@@ -401,6 +401,20 @@ def test_a_move_that_is_recorded_twice_ends_no_link(cl, monkeypatch):
     assert _rows("SELECT * FROM moving") == []
 
 
+def test_what_is_shared_follows_a_folder_whose_move_was_called_off_and_went_all_the_same(cl, monkeypatch):
+    """The database restarted right before the folder got its new name. Its note was found, and nothing had moved yet (organize.recover):
+    that ended it, and what hangs on the folder stayed with the old name, for the next folder that gets it."""
+    from onenas import organize
+    go = organize._go
+    monkeypatch.setattr(organize, "_go", lambda conn, m, *a: organize._call_off(conn, m) or go(conn, m, *a))
+    uid = _account(cl, "Kid")
+    _file("Family/Trips/boat.txt")
+    links = _links(cl, "Family/Trips")
+    assert cl.post("/api/shared/folders", json={"path": "Family/Trips", "users": [uid]}).status_code == 200
+    assert cl.post("/api/fs/rename", json={"path": "Family/Trips", "name": "Travel"}).status_code == 200
+    assert list(_known()) == ["Family/Travel/boat.txt"] and _pointed_to(cl)["shared"] == ["Family/Travel"] and _opens(*links) == [True] * 3
+
+
 def test_a_link_to_an_earlier_folder_is_none_to_the_next_of_its_name(cl):
     """One that was deleted over the network, say, with its link still on. Another folder gets the name."""
     _file("Family/Travel/old.txt")

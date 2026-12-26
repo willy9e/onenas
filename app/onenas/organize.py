@@ -966,8 +966,8 @@ def _did_folder(conn, m: dict[str, Any]) -> None:
     conn.execute("DELETE FROM items d WHERE d.path LIKE %s AND EXISTS (SELECT 1 FROM items i WHERE i.path = %s || substr(d.path, %s) AND i.id <> ALL(%s))",
                  (_at_or_in(new)[1], old, len(new) + 1, stay))
     m["back"] = move_rows(conn, old, new, stay)
-    if m["what"] == "folder" and not m["gone"]:         # once: a second time, what went along to the new place would be taken for what was there before
-        accounts.folder_moved(conn, {old: new})
+    if m["what"] == "folder":                   # (recorded a second time: what points to the new place by now went along the first)
+        accounts.folder_moved(conn, {old: new}, fresh=not m["gone"])
 
 
 def _did_home(conn, m: dict[str, Any]) -> None:
