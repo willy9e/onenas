@@ -561,6 +561,36 @@ def test_one_that_goes_again_right_then_takes_nothing_from_the_others(nas, monke
     assert _rows("SELECT suggestion_id FROM moves WHERE item_id = %s AND to_path = 'C/To/x.jpg'", ids[0]) == [{"suggestion_id": said[0]}]
 
 
+# ---------------------------------------------------------------- the jobs that read what's there
+def _read_new():
+    from onenas import db, extract
+    with db.connect() as c:
+        return extract.process_batch(c)
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["right then", "cut short"])
+@pytest.mark.parametrize("act", ["renamed", "a folder renamed", "moved"])
+def test_what_has_just_gone_elsewhere_isnt_taken_for_deleted(nas, other, monkeypatch, act, cut):
+    """A document was saved again, and waits to be read. It has its new place, and that's not in the index yet: it was forgotten, with its
+    tags, its albums and all. After a power cut that can take a while: its drive may have to be there first."""
+    i = _known("C/Box/x.jpg")
+    _run("UPDATE items SET status = 'new' WHERE id = %s", i)
+    known = _knows(i)[1]
+    os.makedirs(_full("C/To"))
+    url, body, now = {"renamed": ("rename", {"item_id": i, "name": "y.jpg"}, "C/Box/y.jpg"), "a folder renamed": ("rename", {"path": "C/Box", "name": "Case"}, "C/Case/x.jpg"),
+                      "moved": ("move", {"item_ids": [i], "to": "C/To"}, "C/To/x.jpg")}[act]
+    if cut:
+        stops(other, nas, "_record", f"cl.post('/api/fs/{url}', json={body!r})")
+        _read_new()
+        assert _read_new() == 0                 # what's left to do isn't tried over and over
+    else:
+        with monkeypatch.context() as m:
+            came = _cut_as(m, "_record", _read_new, False)
+            assert nas.post(f"/api/fs/{url}", json=body).status_code == 200 and came
+    _settle(monkeypatch)
+    assert _at(now) == i and _knows(i)[1] == known
+
+
 # ---------------------------------------------------------------- what isn't there right now
 @pytest.mark.parametrize("many", [True, False], ids=["a big library", "a small one"])
 @pytest.mark.parametrize("kind", ["filed", "folder_renamed", "folder_trashed", "folder_put_back"])
@@ -807,6 +837,78 @@ def test_the_drive_is_pulled_out_as_a_folder_is_copied_to_it(nas, monkeypatch, s
     assert _places()[1] == [f"{organize.TMP}{note}"] and left != f"{organize.TMP}{note}"
     _settle(monkeypatch)
     assert _places()[1] == [] and [_at(f"C/Box/{f}.jpg") for f in ("a", "Deep/b", "c")] == ids and {i: _about(i) for i in ids} == known
+
+
+def _restored():
+    """The NAS has just got a backup's database, as backup.sh leaves it: OneNAS waits until somebody says that the files are here too."""
+    from onenas import changes, db
+    _run("UPDATE items SET added_at = now() - interval '1 day'")
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", "1")
+        changes.hold(c, "Waiting for you to say your files are here, after a restore.", by="move")
+
+
+def test_after_a_restore_what_isnt_here_yet_isnt_taken_for_deleted(nas):
+    """A file that was new or had changed when the backup was made waits to be read. It was forgotten, with all that the backup knew of it.
+    What arrives now is read."""
+    from onenas import db, scanner
+    i = _known("C/Box/x.jpg")
+    _run("UPDATE items SET status = 'new' WHERE id = %s", i)
+    _restored()
+    known = _knows(i)
+    os.unlink(_full("C/Box/x.jpg"))
+    _write("C/new.txt", b"arrived since")
+    with db.connect() as c:
+        n = scanner.index_one(c, "C/new.txt")
+    assert _read_new() == 1 and _knows(i) == known and _rows("SELECT status FROM items WHERE id = %s", n) != [{"status": "new"}]
+
+
+def test_after_a_restore_a_look_at_the_inbox_forgets_nothing(nas, monkeypatch):
+    """The inbox is looked at every few seconds, also while nothing else is scanned. When something had arrived there, all that the backup
+    knew in it was gone."""
+    from onenas import config, db, intake
+    ids = [_known(f"C/Old/{n}.jpg") for n in range(30)]             # (this much of the main folder is there)
+    i = _known("C/In/x.jpg")
+    _restored()
+    known = _knows(i)
+    os.unlink(_full("C/In/x.jpg"))
+    _write("C/In/new.txt", b"arrived since")
+    monkeypatch.setattr(intake, "inbox_rel", lambda: "C/In")
+    monkeypatch.setattr(intake, "SETTLE_SECONDS", -1)
+    monkeypatch.setattr(config, "OCR_INBOX", False)
+    with db.connect() as c:
+        assert intake.process_inbox(c) == 1
+    assert _at("C/In/new.txt") and _at("C/In/x.jpg") == i and _knows(i) == known and _at("C/Old/7.jpg") == ids[7]
+
+
+def test_after_a_restore_nothing_is_filed_before_its_here(nas, monkeypatch):
+    """What files by itself went through the backup's list at once. The files weren't there yet, so all of it had failed, and none of it
+    was tried again when they were."""
+    from onenas import automations, config, db, intake
+    d, f, q = _known("C/In/duke.jpg"), _known("C/In/f.jpg"), _known("C/q.pdf")
+    _run("DELETE FROM suggestions")
+    _run("UPDATE items SET ocr_state = 'queued' WHERE id = %s", q)
+    os.makedirs(_full("C/To"))
+    one = {"name": "Duke", "match": {"field": "name", "pattern": "duke"}, "actions": {"folder": "C/To", "add_tags": ["bill"]}}
+    a = nas.post("/api/automations", json=one).json()["id"]
+    _run("UPDATE automations SET since = '2000-01-01'")
+    s = _rows("INSERT INTO suggestions (item_id, from_path, to_path, confidence) VALUES (%s, 'C/In/f.jpg', 'C/To/f.jpg', 1) RETURNING id", f)[0]["id"]
+    _restored()
+    monkeypatch.setattr(config, "AUTO_FILE", True)
+    monkeypatch.setattr(intake, "inbox_rel", lambda: "C/In")
+
+    def looks():
+        with db.connect() as c:
+            intake.process_queue(c), automations.next_batch(c), intake.auto_file(c)
+        return (_rows("SELECT status FROM suggestions WHERE id = %s", s)[0]["status"], len(_rows("SELECT * FROM automation_runs WHERE automation_id = %s AND item_id = %s", a, d)),
+                _rows("SELECT ocr_state FROM items WHERE id = %s", q)[0]["ocr_state"])
+    os.rename(_full("C"), _full("still to come"))
+    assert looks() == ("pending", 0, "queued")
+    os.rename(_full("still to come"), _full("C"))
+    with db.connect() as c:
+        db.set_state(c, "move_waiting", None)
+    monkeypatch.setattr(intake, "process_queue", lambda c: 0)
+    assert looks() == ("approved", 1, "queued") and (_at("C/To/f.jpg"), _at("C/To/duke.jpg")) == (f, d)
 
 
 def test_a_private_folder_gets_its_own_name_and_no_other(nas, other, monkeypatch):

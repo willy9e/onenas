@@ -299,7 +299,7 @@ def auto_file(conn):
         return 0
     rows = conn.execute(
         "SELECT s.id, s.from_path, s.to_path, s.reason FROM suggestions s JOIN items i ON i.id=s.item_id WHERE s.status='pending' "
-        "AND s.confidence >= %s AND i.path LIKE %s ORDER BY s.id",
+        f"AND s.confidence >= %s AND i.path LIKE %s{scanner.reachable_sql(conn, 'i.')} ORDER BY s.id",
         (config.AUTO_FILE_MIN, inbox + "/%")).fetchall()
     # An automation's isn't the AI's to be sure of: one that moves a file does so itself, so what's waiting from one is
     # there to be asked about ("Ask me first, in Review"), and with all its certainty it would be carried out unasked.
@@ -322,8 +322,7 @@ def auto_file(conn):
 
 def process_queue(conn, limit=2):
     """PDFs you asked to make searchable from the web UI."""
-    moving = organize.noted(conn)       # as in process_inbox
-    rows = [r for r in conn.execute("SELECT id, path FROM items WHERE ocr_state='queued' ORDER BY id").fetchall() if not moving(r["path"])][:limit]
+    rows = conn.execute(f"SELECT id, path FROM items WHERE ocr_state='queued'{scanner.reachable_sql(conn)} ORDER BY id LIMIT %s", (limit,)).fetchall()
     for it in rows:
         if not os.path.isfile(_full(it["path"])):
             conn.execute("UPDATE items SET ocr_state='failed', ocr_error='file not found' WHERE id=%s", (it["id"],))

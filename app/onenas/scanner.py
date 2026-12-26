@@ -315,7 +315,7 @@ def scan(conn, sub=None):
     top = os.path.join(root, sub) if sub else root
     batch: list[tuple[str, str, str | None, int, datetime]] = []
     count = 0
-    from . import changes, locked, organize, storage
+    from . import changes, db, locked, organize, storage
     storage.wait_for_look(conn)          # which disk is in each volume's place: asked when OneNAS has just started
     early = storage.unsure(storage.configured(conn))
     away = storage.offline(conn)
@@ -412,9 +412,11 @@ def scan(conn, sub=None):
             cur.execute(f"SELECT count(*) AS n FROM items i WHERE {which}", vals)
             row = cur.fetchone()
             return row["n"] if isinstance(row, dict) else row[0]
-        # Nothing is known to be gone when the top folder itself couldn't be listed. Nor does a look at one folder say so
-        # while it's an open question whether the main folder is there at all (main_empty), or when it doesn't look like it.
-        if "" not in unread and not (sub and sub.split("/")[0] not in vols and (main_away(conn) or not main_there(conn))):
+        # Nothing is known to be gone when the top folder itself couldn't be listed, nor right after a restore, when the files are still
+        # to come (movein.py). Nor does a look at one folder say so while it's an open question whether the main folder is there at all
+        # (main_empty), or when it doesn't look like it.
+        if "" not in unread and db.get_state(conn, "move_waiting") != "1" and not (
+                sub and sub.split("/")[0] not in vols and (main_away(conn) or not main_there(conn))):
             if unread:
                 _spare(cur, where, args, unread)
             if not sub:             # a main folder with next to nothing in it, where OneNAS knows many files, may not be there: the volumes are read as ever
@@ -441,7 +443,6 @@ def scan(conn, sub=None):
         storage.read_in(conn, away)
         note_scan(conn, count, removed, took)
         if early:            # they were passed by, and may well be there: again as soon as that's known, not in an hour
-            from . import db
             db.set_state(conn, "scan_requested", "1")
     return count
 
@@ -640,11 +641,12 @@ def note_away(conn, away: Iterable[str]) -> None:
 def reachable_sql(conn, at: str = "") -> str:
     """SQL, without parameters, for the jobs that open files and write down what they find. It leaves out the files OneNAS
     goes on knowing though the last scan couldn't get at them: on a volume that isn't there, in a main folder that came up
-    empty (main_away), in a folder that couldn't be read. Looked at now, a photo like that would have nobody in it, no words,
-    and nothing that some accounts are to be spared, and none is looked at twice. A new one would even be taken for deleted
-    (extract). They're looked at when they're back. "" as a rule: everything is there. `at`: the table's name in the query,
-    with its dot."""
-    from . import storage
+    empty (main_away), in a folder that couldn't be read. Nor can the jobs at what a backup knew that was only just restored, whose
+    files may not be here yet (movein.py), and at what's just being moved, or was when OneNAS was stopped (organize.py). Looked at now,
+    a photo like that would have nobody in it, no words, and nothing that some accounts are to be spared, and none is looked at twice.
+    A new one would even be taken for deleted (extract). They're looked at when they're back. "" as a rule: everything is there.
+    `at`: the table's name in the query, with its dot."""
+    from . import changes, db, storage
 
     def named(names: Iterable[str]) -> str:                 # a volume's name is letters, digits, spaces and ._- (storage.NAME)
         return "'{" + ",".join(f'"{n}"' for n in names if storage.NAME.match(n)) + "}'::text[]"
@@ -657,6 +659,11 @@ def reachable_sql(conn, at: str = "") -> str:
     if _unread(conn)[0]:
         out += f""" AND NOT EXISTS (SELECT 1 FROM jsonb_object_keys((SELECT value::jsonb -> 'some' FROM state WHERE key = 'scan_unread')) u
                                     WHERE u IN ('', {at}path) OR starts_with({at}path, u || '/'))"""
+    if db.get_state(conn, "move_waiting") == "1":
+        when = (changes.held(conn) or {}).get("at")                 # it was put in place (backup.sh), and what has arrived since is there
+        out += f" AND {at}added_at >= '{datetime.fromisoformat(when).isoformat()}'::timestamptz" if when else " AND false"
+    if conn.execute("SELECT 1 FROM moving LIMIT 1").fetchone():
+        out += f" AND NOT EXISTS (SELECT 1 FROM moving m WHERE {at}path IN (m.from_path, m.target) OR starts_with({at}path, m.from_path || '/'))"
     return out
 
 

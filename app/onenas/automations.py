@@ -106,7 +106,7 @@ def _where(match: dict[str, Any]) -> tuple[str, list[Any]]:
 
 # ---------------------------------------------------------------- doing it (the intake container)
 def next_batch(conn) -> int:
-    from . import storage
+    from . import scanner, storage
     done = 0
     for a in conn.execute("SELECT * FROM automations WHERE enabled ORDER BY id").fetchall():
         if a["actions"].get("folder") and storage.away(conn, a["actions"]["folder"]):
@@ -114,10 +114,10 @@ def next_batch(conn) -> int:
         # a category comes from the AI, so one that asks for it waits until the file is tagged
         ready = ("done", "error") if a["match"].get("category") else ("done", "error", "extracted")
         # a file from before 0.10 doesn't say when it came: only "Run on files already here", which goes back to EPOCH, is for it
-        rows = conn.execute("""SELECT i.id, i.path, i.name, i.ext, i.kind, i.category, i.tags, i.title, i.doc_date, i.expires, i.status,
+        rows = conn.execute(f"""SELECT i.id, i.path, i.name, i.ext, i.kind, i.category, i.tags, i.title, i.doc_date, i.expires, i.status,
                                       coalesce(i.added_at, i.mtime) AS added_at, left(i.text_content, 200000) AS text_content
                                FROM items i WHERE coalesce(i.added_at, %s) >= %s AND i.status = ANY(%s)
-                                 AND NOT EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = %s AND r.item_id = i.id)
+                                 AND NOT EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = %s AND r.item_id = i.id){scanner.reachable_sql(conn, 'i.')}
                                ORDER BY i.id LIMIT %s""", (EPOCH, a["since"], list(ready), a["id"], BATCH)).fetchall()
         for it in rows:
             hit = matches(a["match"], it)

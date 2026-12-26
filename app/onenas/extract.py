@@ -359,6 +359,7 @@ def process_batch(conn, limit=None):
 
 
 def _batch(conn, rows, workers) -> int:
+    from . import scanner
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(_work, row): row for row in rows}
         for fut in as_completed(futures):
@@ -367,8 +368,9 @@ def _batch(conn, rows, workers) -> int:
             try:
                 _save(conn, row, fut.result())
             except FileNotFoundError:
-                # seen_at: not one that was moved meanwhile, or is back from the Trash by now, with the number it had
-                conn.execute("DELETE FROM items WHERE id=%s AND seen_at=%s", (row["id"], row["seen_at"]))
+                # seen_at: not one that was moved meanwhile, or is back from the Trash by now, with the number it had. Nor one that has
+                # only just gone out of reach, or is on its way somewhere else at this moment
+                conn.execute(f"DELETE FROM items WHERE id=%s AND seen_at=%s{scanner.reachable_sql(conn)}", (row["id"], row["seen_at"]))
             except TikaDown as e:       # not this file's fault: read it when Tika is back, others meanwhile
                 log.info("%s: %s", row["path"], e)
                 _waiting.add(row["id"])
