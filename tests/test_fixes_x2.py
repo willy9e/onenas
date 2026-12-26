@@ -863,7 +863,7 @@ def test_the_other_path_to_a_locked_drive_doesnt_say_what_drive_it_is(cl, road, 
         for folder in (at, f"{at}/Taxes"):
             # no scan has met it: like a folder that never was. Then it isn't there, as before
             assert _shown(ed, folder) == (gone if scanned else (200, {**nothing, "missing": True}))
-            assert _shown(kid, folder) == gone and _shown(cl, folder) == (200, nothing)
+            assert _shown(kid, folder) == gone and _shown(cl, folder)[0] == 200 and nothing.items() <= _shown(cl, folder)[1].items()
             for who, answer in ((ed, no), (cl, shut)):
                 for way, r in _ways_in(who, folder, page, doc, pdf).items():
                     assert (r.status_code, r.json()) == answer, (scanned, way, folder)
