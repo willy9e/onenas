@@ -322,6 +322,17 @@ def test_whose_export_it_is(kind, paths):
     assert importer.kind_of(paths) == kind
 
 
+@pytest.mark.parametrize("apples", ["iCloud Photos Part 1 of 1/Photos", "Photos"])
+def test_only_apples_own_folder_loses_its_name(imp, apples):
+    """Somebody had packed their own folders into one .zip with Apple's: "2023.pdf" and "2023 (2).pdf" lay side by side, and nobody could tell which was which."""
+    own = {"Taxes/2023.txt": "taxes", "House/2023.txt": "house", "House/plans/roof.txt": "roof", "read me.txt": "me"}
+    st = _run(imp, [_pack("all of it.zip", {**own, f"{apples}/IMG_1.jpg": _jpeg(), f"{apples}/Photo Details.csv": 'imgName,originalCreationDate\nIMG_1.jpg,"Thursday July 4,2019 12:00 PM GMT"\n',
+                                            f"{apples}/more/a.txt": "a"})])
+    its = apples.split("/", 1)[1] + "/" if "/" in apples else ""
+    assert _tree("Imports", "Photos") == sorted([*(f"Imports/iCloud/{n}" for n in own), f"Imports/iCloud/{its}Photo Details.csv", f"Imports/iCloud/{its}more/a.txt",
+                                                 "Photos/Imported/iCloud/2019/07/IMG_1.jpg"]), (st, _tree("Imports", "Photos"))
+
+
 def test_a_takeout_under_another_name_is_a_takeout(imp):
     """Its Drive files went to "Imports/Google Moms export/Drive". """
     inside = {"Google Photos/Photos from 2019/IMG_1.jpg": _jpeg(), "Google Photos/Photos from 2019/IMG_1.jpg.json": _record(), "Drive/Taxes/2023.txt": "taxes", "Keep/a.txt": "note"}

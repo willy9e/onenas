@@ -473,6 +473,16 @@ def _notes(paths: Collection[str]) -> set[str]:
     return out
 
 
+def _beside(paths: Collection[str]) -> set[str]:
+    """The folders that somebody packed together with Apple's export, by their names in lower case, with a "/" at the end.
+    Apple's own loses its name on the way to Imports/iCloud. These did too: Taxes/2023.pdf and House/2023.pdf became
+    "2023.pdf" and "2023 (2).pdf", and nothing said any more which was which."""
+    there = [p.replace("\\", "/").lstrip("/") for p in paths]
+    tops = {p.split("/")[0] for p in there if "/" in p and not LITTER.search(p)}
+    apples = {t for t in tops if APPLES.fullmatch(t)} | {p.split("/")[0] for p in there if APPLES_LIST.fullmatch(p)}
+    return {f"{t.lower()}/" for t in tops - apples} if len(tops) > 1 else set()
+
+
 def _own(path: str, kind: str, dates: dict[str, float] | None = None, named: Collection[str] = ()) -> bool:
     """Is this one of the files Google adds to its export for itself (OWN)? The folder of Google Photos has another
     name in some languages ("Google Foto", "Zdjęcia Google"): where OneNAS doesn't know that, it's every .json in an
@@ -504,7 +514,7 @@ def _month(when: float | None) -> str:
 def target(path: str, kind: str, when: float | None, named: Collection[str] = ()) -> str | None:
     """Where a file in the export goes on the NAS, or None to leave it out (the export's own records). `named`: what
     the folder of Google Photos is called in this export, where its records tell (_named); for Apple's, the notes' folders
-    (_notes)."""
+    (_notes) and those that are somebody's own (_beside)."""
     p = path.replace("\\", "/").lstrip("/")
     if LITTER.search(p) or _own(path, kind, None, named):
         return None
@@ -532,7 +542,7 @@ def target(path: str, kind: str, when: float | None, named: Collection[str] = ()
         # Two people's in one archive stay apart
         return "/".join(["Imports", f"{label} ({whose})" if whose else label, *rest])
     if kind == "icloud":
-        return "/".join(["Imports", "iCloud", *parts[1:]]) if len(parts) > 1 else f"Imports/iCloud/{name}"
+        return "/".join(["Imports", "iCloud", *(parts if len(parts) == 1 or f"{parts[0].lower()}/" in named else parts[1:])])
     return "/".join(["Imports", *parts])
 
 
@@ -670,7 +680,7 @@ def icloud_dates(entries: list[Entry]) -> dict[str, float]:
 def _names(entries: list[Entry], kind: str, dates: Collection[str]) -> set[str]:
     """What target() has to know of an export besides a file's path (its `named`)."""
     paths = [e.path for e in entries]
-    return _named(dates, paths) if kind == "google" else _notes(paths) if kind == "icloud" else set()
+    return _named(dates, paths) if kind == "google" else _notes(paths) | _beside(paths) if kind == "icloud" else set()
 
 
 def _dates(entries: list[Entry], kind: str) -> dict[str, float]:
