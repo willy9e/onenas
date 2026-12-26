@@ -15,6 +15,7 @@ from . import (
     expiry,
     extract,
     faces,
+    filetypes,
     films,
     health,
     integrity,
@@ -235,11 +236,14 @@ def main():
     last_scan = 0.0
     next_update_check = time.time() + 60
     next_retry = time.time() + 600
-    quiet = 0
+    quiet, typed = 0, False
 
     while True:
         try:
             config.refresh(conn)  # settings saved in the web UI
+            if not typed:         # once a start, now that your own list of categories is known
+                typed = True
+                filetypes.tag_older(conn)
             requested = db.get_state(conn, "scan_requested") == "1"
             if db.get_state(conn, "compact_requested") == "1":
                 with tasks.running("compact"):

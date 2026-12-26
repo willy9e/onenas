@@ -322,6 +322,7 @@ export interface SuggestionGroup {
   n: number;
   folders: number;
   avg_conf: number;
+  renames: number;
   examples: string[];
 }
 

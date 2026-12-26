@@ -12,7 +12,7 @@ from typing import Any
 
 import requests
 
-from . import config, formats, pdf_password, raw, reader, tasks
+from . import config, filetypes, formats, pdf_password, raw, reader, tasks
 
 log = logging.getLogger("onenas.extract")
 
@@ -217,6 +217,7 @@ FIELD_SQL = {"title": "%s::text", "correspondent": "%s::text", "doc_type": "%s::
 
 
 def _save(conn, row, out):
+    filetypes.fill(row["path"], out)
     f = {k: v for k, v in (out.get("fields") or {}).items() if k in FIELD_SQL and v not in (None, "")}
     if f.get("doc_type") and f["doc_type"] not in config.DOC_TYPES:
         f.pop("doc_type")
