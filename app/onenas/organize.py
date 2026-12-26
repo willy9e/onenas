@@ -454,7 +454,7 @@ def _transfer(src: str, dst: str, tmp: str, sure: Callable[[], Exception | None]
         why = sure and sure() or _take_away(src, dst, folder, was)
         if why:
             with suppress(FileNotFoundError):   # it's on a drive that has just been pulled out
-                os.rename(dst, os.path.join(tmp, "back"))
+                os.rename(dst, os.path.join(tmp, TMP))
             raise why
     finally:
         _discard(tmp)

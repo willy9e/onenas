@@ -900,6 +900,16 @@ def test_its_pulled_out_right_before_it_all_goes_there_in_one_step(nas, monkeypa
     assert _places()[0][f"what {at} holds".encode()] == [at] and _at(at) == i and _about(i) == known
 
 
+def test_a_file_thats_called_back_goes_back_too(nas, monkeypatch):
+    """The original changed while it was copied to another drive, so the copy is taken away again. The one of a file called "back" wasn't."""
+    from onenas import organize
+    _write("C/back", b"back it is")
+    _scan()
+    monkeypatch.setattr(organize, "_take_away", lambda *a: organize.MoveError("it changed"))
+    assert nas.post("/api/fs/move", json={"item_ids": [_at("C/back")], "to": DISK}).json() == {"moved": 0, "errors": ["C/back: it changed"]}
+    assert _places()[0][b"back it is"] == ["C/back"] and _places()[1] == []
+
+
 def _restored():
     """The NAS has just got a backup's database, as backup.sh leaves it: OneNAS waits until somebody says that the files are here too."""
     from onenas import changes, db
