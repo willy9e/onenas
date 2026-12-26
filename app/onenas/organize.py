@@ -278,16 +278,19 @@ def keep_shut(here: str, was: str) -> None:
     for, down to `was`. A file is mostly open itself and shut away by its folder, and OneNAS's own folders are open to
     everybody: what was for its owner alone could be read by all the others in the Trash. Where only a group may look in, it
     still may, and where it can't be seen from here who may (_as_above), it's nobody but OneNAS. What isn't OneNAS's was
-    moved in by hand, and keeps its rights."""
+    moved in by hand, and keeps its rights. Once shut it's never opened again, nor given to another group: the folder that
+    has the name by now needn't be the one that what's in here came from."""
     while here != QUARANTINE and was:
         with suppress(OSError):
             own, now = os.stat(_full(was)), os.stat(_full(here))
             if own.st_mode & 0o005 != 0o005 and now.st_uid == os.geteuid():
-                rights = 0o700 | own.st_mode & 0o055
+                rights = 0o700 | own.st_mode & now.st_mode & 0o055
                 if now.st_gid != own.st_gid:
                     try:
+                        if now.st_mode & 0o005 != 0o005:
+                            raise PermissionError
                         os.chown(_full(here), -1, own.st_gid)
-                    except OSError:             # not running as root: its own group may be everybody's
+                    except OSError:             # shut before, or not running as root: its own group may be everybody's
                         rights &= 0o705
                 if stat.S_IMODE(now.st_mode) != rights:
                     os.chmod(_full(here), rights)

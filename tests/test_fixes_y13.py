@@ -424,6 +424,47 @@ def test_a_group_may_look_into_the_trash_where_it_may_look_into_the_folder(cl, m
     assert (os.stat(_full("_to_delete/Family")).st_gid == others[0]) is may
 
 
+def test_what_was_shut_in_the_trash_isnt_opened_for_another_folder_of_that_name(cl):
+    """What's in there came from the folder that had the name then. With a new one, which lets more of them in, the next look (or the
+    next file from there) let them into what had been for its owner alone."""
+    from onenas import files
+    f = _file("Docs/mine.txt")
+    os.chmod(_full("Docs"), 0o700)
+    _trash(cl, f)
+    os.rename(_full("Docs"), _full("My own"))
+    f = _file("Docs/ours.txt")
+    os.chmod(_full("Docs"), 0o750)
+    assert files.empty_old() == 0 and _rights("_to_delete/Docs") == ["0o700"]
+    _trash(cl, f)
+    assert _rights("_to_delete/Docs") == ["0o700"]
+    # one that gets shut further goes along with it
+    f = _file("Work/a.txt")
+    os.chmod(_full("Work"), 0o755)
+    _trash(cl, f)
+    for own, then in ((0o755, 0o755), (0o750, 0o750), (0o711, 0o710), (0o750, 0o710), (0o755, 0o710), (0o700, 0o700), (0o777, 0o700)):
+        os.chmod(_full("Work"), own)
+        assert files.empty_old() == 0 and _rights("_to_delete/Work") == [oct(then)]
+
+
+def test_what_one_group_may_look_into_in_the_trash_isnt_given_to_another(cl):
+    from onenas import files
+    groups = [g for g in os.getgroups() if g != os.stat(_full("")).st_gid]
+    if len(groups) < 2:
+        pytest.skip("this user isn't in two groups")
+    f = _file("Family/a.txt")
+    os.chown(_full("Family"), -1, groups[0])
+    os.chmod(_full("Family"), 0o770)
+    _trash(cl, f)
+    assert files.empty_old() == 0 and _rights("_to_delete/Family") == ["0o750"] and os.stat(_full("_to_delete/Family")).st_gid == groups[0]
+    os.rename(_full("Family"), _full("The family's"))
+    _file("Family/b.txt")
+    os.chown(_full("Family"), -1, groups[1])
+    os.chmod(_full("Family"), 0o770)
+    # neither the one, which has nothing to look for in the new folder any more, nor the other, which had nothing in the old one
+    assert files.empty_old() == files.empty_old() == 0
+    assert _rights("_to_delete/Family") == ["0o700"] and os.stat(_full("_to_delete/Family")).st_gid == groups[0]
+
+
 def test_the_original_of_a_searchable_copy_is_no_more_open_than_it_was(cl):
     """The same with the originals that OneNAS keeps when it makes a scan searchable: their folders were as open as the main one."""
     from onenas import db, organize
