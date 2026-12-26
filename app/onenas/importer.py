@@ -105,6 +105,7 @@ STILL, CLIP = (".heic", ".heif", ".jpg", ".jpeg", ".avif"), (".mov", ".mp4")    
 class Entry:
     def __init__(self, path: str, size: int, when: float | None, opener: Callable[[], IO[bytes]]):
         self.path, self.size, self.when, self.open = path, size, when, opener
+        self.was = ""               # its path in an archive where the export doesn't begin at the top (_plain)
 
 
 def _text(name: str) -> str:
@@ -143,6 +144,7 @@ def _plain(entries: list[Entry]) -> list[Entry]:
         names = dict.fromkeys(names, "Takeout")
     for e in entries:
         if top := next((t for t in names if e.path.startswith(f"{t}/")), None):
+            e.was = e.path if "/" in top else ""
             e.path = names[top] + e.path[len(top):]
     return _unnamed(entries)
 
@@ -914,6 +916,16 @@ def _on_nas(conn, tmp: str, h: str, unpacked: list[str], large: bool, brought: l
             or any(_alike(tmp, p) for r in rows for p in unsure.moved(r)))
 
 
+def _as_before(e: Entry, tmp: str, shut: Collection[str]) -> bool:
+    """Is a file (unpacked as tmp) where an older OneNAS put it, from an archive with two Takeouts in it: "Imports/Google
+    Dad/Takeout/Drive/…"? By that name it's in an unpacked export, and those don't count as being on the NAS (_present). So
+    all of it came a second time, to where it goes now. Only that very place: anywhere else it can be an export that somebody
+    has unpacked in Imports, to delete it afterwards."""
+    old = f"Imports/Google {e.was}"
+    full = os.path.join(config.DATA_ROOT, old)
+    return bool(e.was) and os.path.isfile(full) and not locked.is_locked(None, old, shut) and os.path.getsize(full) == os.path.getsize(tmp) and _alike(full, tmp)
+
+
 def _which(src: str) -> str:
     """Which export an archive or a folder is from, for import_left. Google's are told by the moment they were made, whatever
     folder the parts are in; others by their path without the part's number."""
@@ -1282,7 +1294,7 @@ def run(conn, sources: list[str]) -> dict[str, Any]:
                         size = os.path.getsize(tmp)
                         h = extract.file_hash(tmp, size)
                         large = size > extract.FULL_HASH_LIMIT
-                        elsewhere = h in sure or h in have and _on_nas(conn, tmp, h, unpacked, large, big.get(h, []), unsure)
+                        elsewhere = h in sure or h in have and _on_nas(conn, tmp, h, unpacked, large, big.get(h, []), unsure) or _as_before(e, tmp, shut)
                         # Apple's list in another part has only names, which come round again: the date in the photo goes before it
                         its = posixpath.basename(e.path) if kind == "icloud" else e.path
                         listed = _photo_date(last, its) if undated else None

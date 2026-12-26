@@ -365,6 +365,24 @@ def test_two_peoples_exports_in_one_archive_stay_apart_under_their_names(imp):
     assert (st["imported"], st["duplicates"]) == (0, 1), st
 
 
+@pytest.mark.parametrize("one, two", [("Dad/Takeout", "Mom/Takeout"), ("takeout-20261201T000000Z-001/Takeout", "takeout-20261201T000000Z-002/Takeout")])
+def test_what_an_older_onenas_filed_under_those_names_isnt_brought_again(imp, one, two):
+    """Its "Imports/Google Dad/Takeout/Drive" looks like an export that's unpacked there, which doesn't count: a second copy of everything came."""
+    files = {f"{one}/Drive/Taxes/2023.txt": "taxes", f"{one}/Keep/a.txt": "note", f"{two}/Drive/b.txt": "b"}
+    for k, v in files.items():
+        _put(f"Imports/Google {k}", v)
+    _read()
+    st = _run(imp, [_pack("all of it.zip", files)])
+    assert (st["imported"], st["duplicates"]) == (0, 3) and len(_tree("Imports")) == 3, (st, _tree("Imports"))
+    # one that isn't there any more, or was changed, is; and so is one in an export that really is unpacked in there
+    os.unlink(os.path.join(NAS, f"Imports/Google {one}/Keep/a.txt"))
+    _put(f"Imports/Google {two}/Drive/b.txt", "B")
+    os.rename(os.path.join(NAS, f"Imports/Google {one}/Drive"), os.path.join(NAS, f"Imports/Google {one}/Drive of old"))
+    _read()
+    st = _run(imp, ["Y2/all of it.zip"])
+    assert (st["imported"], st["duplicates"]) == (3, 0), (st, _tree("Imports"))
+
+
 @pytest.mark.parametrize("one, two", [("takeout-20261201T000000Z-001/Takeout", "takeout-20261201T000000Z-002/Takeout"), ("Takeout", "Takeout 2"), ("My export/Takeout", "My export/Takeout 3")])
 def test_the_parts_of_one_export_in_one_archive_are_one(imp, one, two):
     """Somebody had unpacked them side by side and packed that: the photo never got its date, which was in the other part, and Drive
