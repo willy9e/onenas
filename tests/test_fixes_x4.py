@@ -81,7 +81,7 @@ def _link(cl, folder="In", **more):
 
 def _phone(cl, folder="In"):
     """The header of a key that sends into this folder."""
-    r = cl.post("/api/phone", json={"name": "Tyler's iPhone", "folder": folder})
+    r = cl.post("/api/phone", json={"name": "Sam's iPhone", "folder": folder})
     assert r.status_code == 200, r.text
     return {"Authorization": "Bearer " + r.json()["key"]}
 

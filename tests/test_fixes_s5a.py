@@ -58,7 +58,7 @@ def _phone(cl, folder="S5a/Phone"):
     """A browser that isn't signed in, and the header of a key that sends into `folder`."""
     from fastapi.testclient import TestClient
     from onenas import api
-    d = cl.post("/api/phone", json={"name": "Tyler's iPhone", "folder": folder}).json()
+    d = cl.post("/api/phone", json={"name": "Sam's iPhone", "folder": folder}).json()
     return TestClient(api.app), {"Authorization": "Bearer " + d["key"]}
 
 
@@ -194,11 +194,11 @@ def test_a_send_without_a_name_gets_its_ending(cl):
     assert _one("SELECT ext FROM items WHERE name = %s", note)["ext"] == ".txt"
     assert open(f"{NAS}/S5a/Phone/{note}", "rb").read() == b"milk, eggs"
     pic = a.post("/api/send", content=JPEG, headers={**h, "Content-Type": "image/jpeg"}).json()["name"]
-    assert pic.startswith("From Tyler's iPhone ") and pic.endswith(".jpg"), pic
+    assert pic.startswith("From Sam's iPhone ") and pic.endswith(".jpg"), pic
     typed = a.post("/api/send", files={"text": (None, "what the Shortcut sends for words alone")}, headers=h).json()["name"]
     assert typed.startswith("Note ") and typed.endswith(".txt"), typed
     odd = a.post("/api/send", content=b"?", headers={**h, "Content-Type": "application/x-nobody-knows"}).json()["name"]
-    assert re.fullmatch(r"From Tyler's iPhone \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d", odd), odd      # no ending is known for that type
+    assert re.fullmatch(r"From Sam's iPhone \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d", odd), odd      # no ending is known for that type
     # a name the sender gave is kept as it is, and still gets an ending only when it has none
     sent = lambda name, kind: a.post("/api/send", params={"name": name}, content=JPEG, headers={**h, "Content-Type": kind}).json()["name"]
     assert sent("IMG_1", "image/jpeg") == "IMG_1.jpg" and sent("IMG_2.JPG", "image/jpeg") == "IMG_2.JPG"
@@ -222,7 +222,7 @@ def test_plain_binary_data_gets_the_ending_its_first_bytes_call_for(cl):
     assert sent("IMG_3", JPEG, "image/png") == "IMG_3.png"                  # and a type that says what it is is believed
     assert sent("IMG_4", JPEG, None) == "IMG_4.jpg"                         # no type at all says as little as "binary data"
     pdf = sent("", b"%PDF-1.7 and so on", None)
-    assert pdf.startswith("From Tyler's iPhone ") and pdf.endswith(".pdf"), pdf
+    assert pdf.startswith("From Sam's iPhone ") and pdf.endswith(".pdf"), pdf
     assert _one("SELECT ext FROM items WHERE name = %s", pdf)["ext"] == ".pdf"
     kinds = {b"\x89PNG\r\n\x1a\n....": ".png", b"GIF89a....": ".gif", b"GIF87a....": ".gif", b"RIFF\x10\x00\x00\x00WEBPVP8 ": ".webp",
              b"RIFF\x10\x00\x00\x00WAVEfmt ": "", b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00": ".heic", b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00": ".heic",
