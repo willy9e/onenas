@@ -27,7 +27,7 @@ import { actions as securityActions } from "./security";
 import { actions as scanActions } from "./scan";
 import { actions as musicActions } from "./music";
 import { actions as deadlinesActions } from "./deadlines";
-import { actions as settingsActions } from "./settings";
+import { actions as settingsActions, drawPart, settle } from "./settings";
 import { actions as connectionsActions } from "./connections";
 import { actions as updatesActions } from "./updates";
 import { actions as appearanceActions } from "./appearance";
@@ -51,11 +51,11 @@ import { itemsHTML, layoutButtons } from "./items";
 import { closePalette, openPalette, paletteKey } from "./palette";
 import { applyTileSize } from "./photos";
 import { closePreview } from "./preview";
-import { rvhBar, viewReview, viewReviewHistory } from "./review";
+import { rvhBar, viewReview } from "./review";
 import { go, moreGroups, parseHash, setParams } from "./router";
 import { XA, addonChange } from "./addons";
 import { scanUpload } from "./scan";
-import { closeFacets } from "./search";
+import { closeFacets, megabytes, usualMode, usualSort } from "./search";
 import { actReload, cfgPreview, offsiteHTML } from "./security";
 import { S } from "./state";
 import { pref } from "./prefs";
@@ -67,9 +67,12 @@ export function rerenderItems() {
   $$(".toolbar .right").forEach(el => { const keep = [...el.children].filter(c => !["layout", "selecting"].includes((c as HTMLElement).dataset.act ?? "")); el.innerHTML = layoutButtons(); keep.forEach(c => el.appendChild(c)); });
 }
 
+/** The ticks and round buttons whose action runs on a click, like a button's. Every other input acts when it changes (below). */
+const TICKS = ["pick", "albumPick", "simPick", "trPick"];
+
 document.addEventListener("click", e => {
   const el = (e.target as Element).closest<ActEl>("[data-act]");
-  if (!el || el.tagName === "SELECT" || (el.tagName === "INPUT" && el.dataset.act !== "pick")) return;
+  if (!el || el.tagName === "SELECT" || (el.tagName === "INPUT" && !TICKS.includes(el.dataset.act ?? ""))) return;
   const fn: Action | undefined = (A as Actions)[el.dataset.act ?? ""] ?? XA[el.dataset.act ?? ""]; if (!fn) return;
   if (el.tagName === "A" && el.getAttribute("href") === "javascript:void 0") e.preventDefault();
   if (el.dataset.act === "open" && S.selecting && el.classList.contains("it")) { const ck = $<HTMLInputElement>(".ck", el); ck.checked = !ck.checked; return A.pick(ck, e); }
@@ -82,23 +85,34 @@ document.addEventListener("input", e => {
   if (el.dataset.act === "accentPick" && HEX.test(el.value)) pickAccent(el.value);      // live while the picker is open
 });
 
+// A box for a search says what's typed in it when it's left, and so it does as its page is taken off the screen: gone Back without
+// pressing Enter, one landed on that search, and had to go Back once more. Nobody asked for it, so nothing hears of it.
+let typedAt = "";
+document.addEventListener("input", () => { typedAt = location.hash; }, true);
+document.addEventListener("change", e => {
+  const el = tgt(e);
+  if ((el.type === "search" || el.dataset.act === "fin") && typedAt !== location.hash) e.stopImmediatePropagation();
+}, true);
+
 document.addEventListener("change", e => {
   const el = tgt(e), act = el.dataset.act;
-  if (act === "sort") setParams({ sort: el.value === "relevance" ? "" : el.value });
-  if (act === "mode") setParams({ mode: el.value === "hybrid" ? "" : el.value });
-  if (act === "fin" && el.dataset.k) setParams({ [el.dataset.k]: el.value.trim() });
+  // a choice is kept in the address unless it is what this account's Search options give anyway
+  if (act === "sort") setParams({ sort: el.value === usualSort(S.params) ? "" : el.value });
+  if (act === "mode") setParams({ mode: el.value === usualMode(S.params) ? "" : el.value });
+  if (act === "fin" && el.dataset.k) setParams({ [el.dataset.k]: el.dataset.k.startsWith("size_") ? megabytes(el.value.trim()) : el.value.trim() });
   if (act === "ddays") go("deadlines", { days: el.value });
-  if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; viewReview(); }
+  if (act === "rvBy") { S.rv = { ...S.rv, by: el.value, key: null }; guard(viewReview); }
   if (act === "accentPick" && HEX.test(el.value)) pickAccent(el.value);
-  if (act === "rvhStatus" && S.rvh) { S.rvh.status = el.value; S.rvh.offset = 0; viewReviewHistory(); }
-  if (act === "rvhQ" && S.rvh) { S.rvh.q = el.value.trim(); S.rvh.offset = 0; viewReviewHistory(); }
+  if (act === "rvhStatus" && S.rvh) { S.rvh.status = el.value; guard(viewReview); }
+  if (act === "rvhQ" && S.rvh) { S.rvh.q = el.value.trim(); guard(viewReview); }
   if (act === "rvhPick" && S.rvh) { const sel = S.rvh.sel ??= new Set(), id = Number(el.dataset.id); el.checked ? sel.add(id) : sel.delete(id); rvhBar(); }
   if (act === "rvhAll" && S.rvh) { const sel = S.rvh.sel ??= new Set(); S.rvh.rows.filter(r => r.can_undo).forEach(r => el.checked ? sel.add(r.id) : sel.delete(r.id)); $$<HTMLInputElement>(".rvck[data-id]").forEach(ck => { ck.checked = el.checked; }); rvhBar(); }
   if (act === "muQ") { const p = parseHash().params; go("music", { tab: p.tab || "albums", q: el.value.trim() }); }
   if ((el.id === "scanCam" || el.id === "scanPick") && el.files?.length) { const fs = [...el.files]; el.value = ""; guard(() => scanUpload(fs)); }
   if (el.id === "scanName" && S.scan) S.scan.name = el.value;
   if (el.id === "scanColor" && S.scan) S.scan.look = el.value;
-  if (act === "offKind" && S.st) { S.st.values.offsite_kind = el.value; const b = $maybe("#offbox"); if (b) b.outerHTML = offsiteHTML(); }
+  // Another place for the backups has its own boxes. The passphrase and the rest that's typed stays; the key for the one place isn't the other's password
+  if (act === "offKind" && S.st) { S.st.values.offsite_kind = el.value; settle('[data-k="offsite_secret"]'); drawPart("offsite", offsiteHTML); }
   if (el.id === "cfgSecrets") { $("#cfgPhrase").hidden = !el.checked; if (el.checked) $("#cfgP1").focus(); }
   const file = el.id === "cfgFile" ? el.files?.[0] : undefined;
   if (file) {
@@ -107,10 +121,10 @@ document.addEventListener("change", e => {
     f.text().then((text: string) => { S.cfgFile = { text, name: f.name, replace: false }; cfgPreview(); });
   }
   if (el.name === "cfgMode" && S.cfgFile) { S.cfgFile.replace = el.value === "replace"; cfgPreview(); }
-  if (act === "actKind" || act === "actQ") { S.act[act === "actKind" ? "kind" : "q"] = el.value.trim(); S.act.offset = 0; guard(() => actReload()); }
-  if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; viewReview(); }
-  if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; viewReview(); }
-  if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; viewReview(); }
+  if (act === "actKind" || act === "actQ") { S.act[act === "actKind" ? "kind" : "q"] = el.value.trim(); guard(() => actReload()); }
+  if (act === "rvSure") { const [a, b] = el.value.split("-").map(Number); S.rv.min = a; S.rv.max = b; S.rv.key = null; guard(viewReview); }
+  if (act === "rvKind") { S.rv.kind = el.value; S.rv.key = null; guard(viewReview); }
+  if (act === "rvSrc" || act === "rvQ") { S.rv[act === "rvSrc" ? "src" : "q"] = el.value.trim(); S.rv.key = null; guard(viewReview); }
   if (act === "bsort") { const { rest } = parseHash(); go("browse", { sort: el.value }, rest); }
   if (act === "chDays" || act === "chKind") changesChange[act](el);
   if (act) addonChange(act, el);
@@ -122,13 +136,15 @@ $("#qform").addEventListener("submit", e => {
   route === "search" ? setParams({ q, sort: "", exact: "" }) : go("search", q ? { q } : {});
 });
 
+// Escape takes away the box that lies over the page, but not one with something that's shown only once (data-once: the recovery codes, a
+// new phone's key): that one stays until its own button is pressed, as when another page opens (closeBoxes in main.ts).
 document.addEventListener("keydown", e => {
-  if (!pref("ui.shortcuts")) { if (e.key === "Escape") { $maybe(".modal-bg")?.remove(); if ($("#pv").classList.contains("open")) closePreview(); } return; }
+  if (!pref("ui.shortcuts")) { if (e.key === "Escape") { $maybe(".modal-bg:not([data-once])")?.remove(); if ($("#pv").classList.contains("open")) closePreview(); } return; }
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); $maybe(".palette") ? closePalette() : openPalette(); return; }
   if ($maybe(".palette")) return paletteKey(e);
   if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName ?? "")) { e.preventDefault(); $("#q").focus(); }
   if (e.key === "Escape") { const pop = $maybe(".themepop"); if (pop) { pop.remove(); return; } }
-  if (e.key === "Escape") { const m = $maybe(".modal-bg"); if (m) m.remove(); else if ($("#pv").classList.contains("open")) closePreview(); else closeFacets(); }
+  if (e.key === "Escape") { const m = $maybe(".modal-bg:not([data-once])"); if (m) m.remove(); else if ($("#pv").classList.contains("open")) closePreview(); else closeFacets(); }
 });
 
 // What this page's buttons and links do (see events.ts)

@@ -203,6 +203,49 @@ export interface BrowseResult {
   path: string;
   folders: BrowseFolder[];
   files: Item[];
+  more?: boolean;
+  missing?: boolean;
+  locked?: boolean;
+}
+
+/** A file added in Browse (POST /api/fs/upload). */
+export interface Uploaded {
+  path: string;
+  bytes: number;
+  id: number | null;
+}
+
+export interface TrashEntry {
+  path: string;
+  from: string;
+  folder: boolean;
+  files?: number;
+  bytes: number;
+  at: string;
+  empties?: string;
+}
+
+/** The Trash page (GET /api/trash). */
+export interface TrashList {
+  items: TrashEntry[];
+  bytes: number;
+  days: number;
+  total: number;
+  more: number;
+}
+
+/** What was put back from the Trash (POST /api/trash/restore). */
+export interface PutBack {
+  restored: number;
+  paths: string[];
+  errors: string[];
+}
+
+/** What was deleted from the Trash for good (POST /api/trash/delete). */
+export interface DeletedForGood {
+  deleted: number;
+  bytes: number;
+  errors: string[];
 }
 
 export interface SavedSearch {
@@ -253,6 +296,7 @@ export interface MapPhoto {
   lat: number;
   lon: number;
   place: string;
+  sensitive?: boolean;
 }
 
 export interface MapFile {
@@ -263,6 +307,7 @@ export interface MapFile {
   kind: string | null;
   folder: string;
   track?: ([number, number])[];
+  sensitive?: boolean;
 }
 
 /** Geotagged Immich photos and NAS files. */
@@ -281,6 +326,8 @@ export interface SuggestionGroup {
 
 export interface SuggestionGroups {
   total: number;
+  matching: number;
+  newest: number | null;
   groups: SuggestionGroup[];
 }
 
@@ -304,6 +351,7 @@ export interface QueueRow {
   kind: string | null;
   correspondent: string | null;
   doc_type: string | null;
+  sensitive: boolean;
 }
 
 /** A decision in Review's History, and whether it can still be undone. */
@@ -318,6 +366,7 @@ export interface HistoryRow {
   confidence: number | null;
   ext: string | null;
   kind: string | null;
+  sensitive: boolean;
   move_id: number | null;
   undone_at: string | null;
   has_pending: boolean;
@@ -383,6 +432,7 @@ export interface Duplicates {
   groups: DupeGroup[];
   total_groups: number;
   total_wasted: number;
+  trash_days: number;
 }
 
 /** A filing rule. */
@@ -579,6 +629,8 @@ export interface BackupFile {
 export interface BackupStatus {
   state?: string;
   message?: string;
+  file?: string;
+  bytes?: number;
   at?: string;
 }
 
@@ -747,6 +799,7 @@ export interface StorageVolume {
   how: string;
   name: string;
   rel: string | null;
+  other?: boolean;
 }
 
 export interface PoolDrive {
@@ -800,6 +853,7 @@ export interface Storage {
   unknown: string[];
   drives: DriveChoice[];
   pending: boolean;
+  error: string | null;
   offline: string[];
   exclude_folders: string[];
   app_files: AppFiles | null;
@@ -857,6 +911,7 @@ export interface ImportStatus {
   dated: number;
   bytes: number;
   errors: string[];
+  failed?: number;
   folders: string[];
   message: string;
   at: string;
@@ -875,6 +930,7 @@ export interface NasPhoto {
   size: number | null;
   sensitive: boolean | null;
   taken: string | null;
+  live_id?: number;
 }
 
 export interface NasPhotos {
@@ -931,7 +987,9 @@ export interface PersonPhoto {
   path: string;
   mtime: string | null;
   kind: string | null;
+  sensitive: boolean | null;
   face: number;
+  live_id?: number;
 }
 
 export interface PersonInfo {
@@ -959,6 +1017,7 @@ export interface AlbumCard {
   smart: boolean;
   owner: string;
   cover: number | null;
+  cover_sensitive: boolean;
   created_at: string;
   others_add: boolean;
   files: number;
@@ -1042,6 +1101,7 @@ export interface TestResult {
   ok: boolean;
   message: string;
   models?: string[];
+  failed?: string[];
 }
 
 export interface FoundBackup {
@@ -1256,13 +1316,14 @@ export interface Artist {
   cover: number | null;
 }
 
-/** A file whose contents changed while its size and date stayed the same. */
+/** A file whose contents changed while its size and date stayed the same, or that can't be read any more. */
 export interface IntegrityIssue {
   id: number;
   item_id: number | null;
   path: string;
   size: number | null;
   found_at: string;
+  unreadable: boolean;
   has_good_copy: boolean;
 }
 
@@ -1304,13 +1365,21 @@ export interface FilesOffsiteRestored {
   folder: string;
   night: string;
   ok: boolean;
+  at: string;
   to?: string;
   error?: string;
 }
 
+export interface FilesOffsitePuttingBack {
+  folder: string;
+  night: string;
+  to: string;
+  at: string;
+}
+
 export interface FilesOffsiteStatus {
-  state: "running" | "done" | "failed";
-  message: string;
+  state?: "running" | "done" | "failed" | "held";
+  message?: string;
   at: string;
   folders?: string[];
   versions_removed?: number;
@@ -1326,6 +1395,9 @@ export interface FilesOffsite {
   missing: string[];
   days: number;
   status: FilesOffsiteStatus | null;
+  putting_back: FilesOffsitePuttingBack[];
+  put_back: FilesOffsiteRestored[];
+  other_disk: string[];
 }
 
 export interface CleanupFile {
@@ -1354,6 +1426,7 @@ export interface CleanupPlan {
   bytes: number;
   trash: FilesBytes;
   trash_days: number;
+  by_options: boolean;
 }
 
 export interface ChangeCounts {
@@ -1414,6 +1487,8 @@ export interface AskAction {
   kind: "move" | "tag" | "category";
   what: string;
   target: string;
+  folder: string | null;
+  day: string;
   count: number;
   too_many: boolean;
   ids: number[];
@@ -1428,9 +1503,21 @@ export interface AskPlan {
 export interface AskApplied {
   done: number;
   errors: string[];
+  failed: number;
   action_id: number | null;
   batch: string | null;
   message: string;
+}
+
+export interface AskSkipped {
+  id: number;
+  reason: string;
+}
+
+/** What came of taking a change made by asking back. */
+export interface AskUndone {
+  undone: number;
+  skipped: AskSkipped[];
 }
 
 /** An add-on you can add from Add-ons, and whether it's here. */
@@ -1451,7 +1538,7 @@ export interface Addons {
   pending: string[];
 }
 
-/** Searching photos by what's in them (pictures.py). */
+/** Searching photos by what's in them (pictures.py). Search by meaning says the same of itself (meaning.py). */
 export interface PictureState {
   on: boolean;
   ready: boolean;
@@ -1460,6 +1547,28 @@ export interface PictureState {
   error: string | null;
   left: number | null;
   bytes: number;
+}
+
+/** The graphics chip measured against the processor on 8 photos' worth (pictures.chip_test, as the worker kept it), or, while the model the chip uses is still being downloaded, only that it's waited for. */
+export interface ChipTest {
+  use: boolean;
+  cpu_ms: number | null;
+  chip_ms: number | null;
+  why: string;
+  waiting?: boolean;
+  at?: number;
+  same?: number | null;
+  sig?: string;
+  error?: boolean;
+}
+
+/** Photo search on an Intel graphics chip (pictures.chip_state), for the owner. */
+export interface ChipState {
+  there: boolean;
+  on: boolean;
+  building: boolean;
+  failed: boolean;
+  test: ChipTest | null;
 }
 
 export interface PictureHit {
@@ -1471,6 +1580,7 @@ export interface PictureHit {
   ext: string | null;
   sensitive: boolean | null;
   score: number;
+  live_id?: number;
 }
 
 export interface PictureHits {
@@ -1488,11 +1598,13 @@ export interface UploadLink {
   created_at: string;
   created_by: string;
   expires_at: string;
+  revoked_at: string | null;
   files: number;
   bytes: number;
   last_used: string | null;
   live: boolean;
   url: string | null;
+  stopped?: string;
 }
 
 export interface PhoneKey {
@@ -1563,8 +1675,10 @@ export interface PdfInfo {
   path: string;
   pdf: boolean;
   pages: number[][];
+  total: number;
   signed: boolean;
   form: number;
+  state: string;
 }
 
 export interface FormBox {
@@ -1593,6 +1707,8 @@ export interface PdfForm {
   name: string;
   path: string;
   sums: boolean;
+  state: string;
+  more: boolean;
   pages: number[][];
   fields: FormField[];
 }
@@ -1620,6 +1736,7 @@ export interface RestoreStatus {
   message: string;
   items: number;
   at?: string;
+  stuck?: boolean;
 }
 
 export interface MoveFolder {
@@ -1636,6 +1753,8 @@ export interface MoveState {
   folders: MoveFolder[];
   found: number;
   here: string[];
+  kept: boolean;
+  went_back: boolean;
   uploaded: boolean;
   data_root: string;
 }
@@ -1654,6 +1773,7 @@ export interface LibCard {
   seen: number;
   duration: number | null;
   cover: number;
+  sensitive: boolean;
 }
 
 /** Something you're in the middle of. */
@@ -1671,6 +1791,7 @@ export interface LibGoing {
   duration: number | null;
   place: string;
   updated_at: string;
+  sensitive: boolean;
 }
 
 export interface LibCounts {
@@ -1692,6 +1813,7 @@ export interface Library {
   recent: LibRecent;
   waiting: number;
   tmdb: boolean;
+  tmdb_said?: string;
   going: LibGoing[];
 }
 
@@ -1717,6 +1839,7 @@ export interface LibFile {
   done: boolean;
   place: string;
   updated_at: string | null;
+  sensitive: boolean;
 }
 
 export interface LibOne {
@@ -1732,6 +1855,7 @@ export interface LibOne {
   seen: number;
   duration: number | null;
   cover: number;
+  sensitive: boolean;
   genres: string[];
   overview: string | null;
   files: LibFile[];

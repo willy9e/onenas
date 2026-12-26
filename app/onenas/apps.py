@@ -5,19 +5,20 @@ updater) or read its recent log.
 
 The web container has no Docker access. The updater container, which has it for updates, writes
 what it sees to /state/apps every minute (and checks the registries once a day), and carries out
-restart and log requests left in /state/apps-request.json. While nobody has OneNAS open it looks every ten minutes instead (asking
+restart and log requests left in /state/apps-request.json, one at a time. While nobody has OneNAS open it looks every ten minutes instead (asking
 Docker for every container's use costs a little each time): _wanted() tells it someone's looking.
 """
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import accounts, activity
+from . import accounts, activity, updates
 
 router = APIRouter()
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
@@ -123,6 +124,10 @@ def _read_state(name: str) -> str | None:
         return None
 
 
+_asking = threading.Lock()         # one request is written at a time (the web app is one process)
+WAIT = 10.0                        # seconds a request waits for the updater to take the one before it
+
+
 def _ask(action: str, name: str) -> None:
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can do that")
@@ -131,15 +136,33 @@ def _ask(action: str, name: str) -> None:
     lst = listing()
     if not lst["online"]:
         raise HTTPException(409, "The updater isn't running, and it's what reaches Docker. Run install.sh on the NAS to add it.")
+    if job := updates.busy():                  # the app would restart once that's through: many minutes after it was asked for
+        raise HTTPException(409, f"The updater is busy with {job}. Try again when it's done.")
     app = next((a for a in lst["apps"] if a["name"] == name), None)
     if not app:
         raise HTTPException(404, "No such app")
     if action == "restart" and not app["can_restart"]:
         raise HTTPException(400, "The updater can't restart itself")
-    tmp = os.path.join(STATE_DIR, "apps-request.json.tmp")
-    with open(tmp, "w") as f:
-        json.dump({"action": action, "name": name, "at": time.time()}, f)
-    os.replace(tmp, os.path.join(STATE_DIR, "apps-request.json"))
+    # One request at a time. The updater takes this one file once in each turn of its loop: about every
+    # five seconds when it has nothing else to do, longer apart when it has (an app that takes its time to
+    # stop, a registry that doesn't answer). A request written before the last one was taken took its place, and the first
+    # was never carried out, though the page had said "Restarting…". So this one waits for the last to
+    # be taken, and says so when that takes too long.
+    req = os.path.join(STATE_DIR, "apps-request.json")
+    until = time.monotonic() + WAIT
+    mine = _asking.acquire(timeout=WAIT)
+    try:
+        while mine and os.path.exists(req) and time.monotonic() < until:
+            time.sleep(0.25)
+        if not mine or os.path.exists(req):
+            raise HTTPException(409, "The updater is still busy with the last request. Try again in a minute.")
+        tmp = req + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"action": action, "name": name, "at": time.time()}, f)
+        os.replace(tmp, req)
+    finally:
+        if mine:
+            _asking.release()
 
 
 @router.get("/api/apps")

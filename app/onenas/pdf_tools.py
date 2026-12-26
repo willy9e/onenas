@@ -5,6 +5,11 @@ The page (web/src/pdf.ts) sends the pages it wants, in order, and what goes on t
 a new file beside the first one, or it replaces the original, whose earlier version is kept
 (versions.py). Blacking out isn't a box drawn on top: that page is turned into a picture with the
 box in it, so what was underneath is gone from the file, along with its text and hidden details.
+
+Pages are asked for by their numbers, so they have to be the numbers of the file as it is. Each
+file is given out with a `state`, a word for what it was when it was read. A save that sends those
+back is refused when a file has changed since, and no file that changed while a save was being
+made is ever written over.
 """
 from __future__ import annotations
 
@@ -15,13 +20,14 @@ import logging
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from . import accounts, activity, config, db, files, organize, scanner, thumbs
+from . import accounts, activity, config, db, files, organize, scanner, sensitive, thumbs
 
 log = logging.getLogger("onenas.pdf")
 router = APIRouter()
@@ -36,19 +42,59 @@ class Locked(HTTPException):
         super().__init__(409, "This PDF needs a password to open, so it can't be changed here")
 
 
+class Changed(HTTPException):
+    """The file is no longer the one its pages, or its form's boxes, were read from."""
+    def __init__(self, name: str) -> None:
+        super().__init__(409, f"{name} has changed on the NAS since you opened it, so nothing was saved. Open it again to see it as it is now")
+
+
+def _state(full: str) -> str:
+    """A word for the file as it is at this moment, and another word after any change to it: its time
+    and size, which is what a web server's ETag goes by. Empty when the file isn't there."""
+    try:
+        st = os.stat(full)
+    except OSError:
+        return ""
+    return f"{st.st_mtime_ns:x}-{st.st_size:x}"
+
+
+def as_opened(it: dict[str, Any], state: Any) -> None:
+    """A client can say which state of the file it opened (the `state` of info() and of the form). When
+    the file is another one by now it is refused: the page numbers and the boxes it sends are those of
+    the file as it was. A client that says nothing is served as it always was."""
+    if state not in (None, "") and str(state) != it["state"]:
+        raise Changed(it["name"])
+
+
+def _still(it: dict[str, Any]) -> None:
+    """Refuse when the file has changed since it was read for this save (_source): what somebody else
+    saved meanwhile must not be written over with pages made from the file as it was before."""
+    if _state(it["full"]) != it["state"]:
+        raise Changed(it["name"])
+
+
+def _number(iid) -> int:
+    """A file's number, as it was sent. True and 1.5 aren't one, though Python takes both for 1: that is somebody's file."""
+    if isinstance(iid, (bool, float)):
+        raise TypeError("not a file's number")
+    return int(iid)
+
+
 def _source(c, iid) -> dict[str, Any]:
     try:
-        it = c.execute("SELECT id, path, name, ext, kind, size, mtime, hash FROM items WHERE id = %s", (int(iid),)).fetchone()
+        it = c.execute("SELECT id, path, name, ext, kind, size, mtime, hash FROM items WHERE id = %s", (_number(iid),)).fetchone()
     except (TypeError, ValueError):
         it = None
     if not it or not accounts.in_scope(it["path"]):
         raise HTTPException(404, "no such file")
+    sensitive.check_item(c, it["id"])          # a picture is a page here, so this shows it
     it["ext"] = (it["ext"] or "").lower()
     if it["ext"] != ".pdf" and it["ext"] not in IMAGES:
         raise HTTPException(400, f"{it['name']} isn't a PDF or a picture")
     it["full"] = os.path.join(config.DATA_ROOT, it["path"])
     if not os.path.isfile(it["full"]):
         raise HTTPException(404, "That file isn't there any more")
+    it["state"] = _state(it["full"])           # taken before anything is read from it
     return it
 
 
@@ -90,10 +136,12 @@ def info(item_id: int):
         for p in pdf.pages[:MAX_PAGES]:
             w, h = _size(p)
             pages.append([round(w, 1), round(h, 1)])
+        total = len(pdf.pages)                 # a longer PDF is listed up to MAX_PAGES: this says there are more
         signed = "/AcroForm" in pdf.Root and any("/Sig" == str(f.get("/FT", "")) and "/V" in f for f in (pdf.Root.AcroForm.get("/Fields") or []))
         from . import pdf_forms
         form = pdf_forms.count(pdf) if it["ext"] == ".pdf" else 0
-    return {"id": it["id"], "name": it["name"], "path": it["path"], "pdf": it["ext"] == ".pdf", "pages": pages, "signed": bool(signed), "form": form}
+    return {"id": it["id"], "name": it["name"], "path": it["path"], "pdf": it["ext"] == ".pdf", "pages": pages, "total": total, "signed": bool(signed), "form": form,
+            "state": it["state"]}
 
 
 def _size(p) -> tuple[float, float]:
@@ -163,10 +211,10 @@ def _rect(m: dict[str, Any]) -> tuple[float, float, float, float]:
     return x, y, w, h
 
 
-def _stamp(raw: str):
+def _stamp(raw: Any):
     """A signature or typed text, drawn by the browser: a PNG with a clear background."""
     from PIL import Image
-    m = re.match(r"data:image/png;base64,([A-Za-z0-9+/=]+)$", raw or "")
+    m = re.match(r"data:image/png;base64,([A-Za-z0-9+/=]+)$", raw) if isinstance(raw, str) else None
     if not m or len(raw) > 6_000_000:
         raise HTTPException(400, "The signature must be a PNG picture")
     try:
@@ -239,25 +287,31 @@ def _plain_pages(pdf) -> None:
                 del p.obj[k]
 
 
-def build(c, pages: list[Any]) -> tuple[bytes, list[dict[str, Any]], bool]:
-    """The new PDF from [{item, page, turn, marks}], the files it came from, and whether anything was blacked out."""
+def build(c, pages: list[Any], seen: dict[str, Any] | None = None) -> tuple[bytes, list[dict[str, Any]], bool]:
+    """The new PDF from [{item, page, turn, marks}], the files it came from, and whether anything was blacked out.
+    `seen` is {item id: the state the client opened it in}; a file that has changed since is refused (as_opened)."""
     import pikepdf
-    if not pages or len(pages) > MAX_PAGES:
+    if not pages:
         raise HTTPException(400, "Keep at least one page")
+    if not isinstance(pages, list) or not all(isinstance(p, dict) and isinstance(p.get("marks") or [], list) for p in pages):
+        raise HTTPException(400, "bad page")
+    if len(pages) > MAX_PAGES:
+        raise HTTPException(400, f"A PDF made here can have {MAX_PAGES:,} pages at most, and this would have {len(pages):,}")
     srcs: dict[int, tuple[dict[str, Any], Any]] = {}
     out = pikepdf.new()
     blacked: dict[int, list[tuple[float, float, float, float]]] = {}
     stamped: dict[int, list[tuple[Any, tuple[float, float, float, float]]]] = {}
     n_marks = 0
-    black = any(m.get("kind") == "black" for p in pages if isinstance(p, dict) for m in p.get("marks") or [] if isinstance(m, dict))
+    black = any(m.get("kind") == "black" for p in pages for m in p.get("marks") or [] if isinstance(m, dict))
     try:
         for i, p in enumerate(pages):
             try:
-                iid, n, turn = int(p["item"]), int(p["page"]), int(p.get("turn") or 0)
-            except (KeyError, TypeError, ValueError):
+                iid, n, turn = _number(p["item"]), int(p["page"]), int(p.get("turn") or 0)
+            except (KeyError, TypeError, ValueError, OverflowError):       # the last one for 1e999, which is a number in JSON
                 raise HTTPException(400, "bad page")
             if iid not in srcs:
                 it = _source(c, iid)
+                as_opened(it, (seen or {}).get(str(iid)))
                 srcs[iid] = (it, _open(it))
                 if black:
                     _plain_pages(srcs[iid][1])
@@ -316,52 +370,83 @@ def build(c, pages: list[Any]) -> tuple[bytes, list[dict[str, Any]], bool]:
         out.close()
 
 
-def _write(full: str, data: bytes) -> None:
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-upload-")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, full)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+def _write(full: str, data: bytes, last: Callable[[], None] | None = None) -> str:
+    """A new file, which never goes over another one: a name that's taken gets (2). Where it is. With `last` it's put
+    in place of the file that's there: that is called when everything is ready, just before, and can still refuse.
+    It belongs to whoever that file does, or for a new one its folder, and opens for the same people."""
+    with files._disk():
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".onenas-upload-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            organize.match_owner(tmp, full if last else os.path.dirname(full))
+            if not last:
+                return organize.place(tmp, full)
+            last()
+            os.replace(tmp, full)
+            return full
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
 
 def replace(c, it: dict[str, Any], data: bytes) -> None:
-    """Put a changed PDF in place of the original, which is kept as an earlier version."""
+    """Put a changed PDF in place of the original, which is kept as an earlier version. The change was
+    made from the file as it was read (it["state"], from _source): if somebody else has saved it
+    since, nothing is written."""
     from . import extract, versions
     files._guard(c, it["path"])
     accounts.check_path(it["path"])
     if it["ext"] != ".pdf":
         raise HTTPException(400, "Only a PDF can be replaced; save a new file instead")
+    _still(it)
     it["hash"] = extract.file_hash(it["full"], os.path.getsize(it["full"]))
     it["mtime"] = datetime.fromtimestamp(os.path.getmtime(it["full"]), timezone.utc)
     it["size"] = os.path.getsize(it["full"])
     if not versions.save_current(c, it):
         raise HTTPException(409, "Its earlier version couldn't be kept, so it wasn't changed. Save a new file instead")
-    _write(it["full"], data)
+    _write(it["full"], data, lambda: _still(it))       # keeping the version took a while: one more look before the swap
+
+
+def _all_listed(it: dict[str, Any]) -> None:
+    """Refuse to put pages in place of a PDF that has more pages than info() lists. What is saved is
+    made of listed pages only, so every page after them would be gone from the file."""
+    if it["ext"] != ".pdf":
+        return                                 # replace() says that only a PDF can be replaced
+    with _open(it) as pdf:
+        n = len(pdf.pages)
+    if n > MAX_PAGES:
+        raise HTTPException(400, f"{it['name']} has {n:,} pages and only the first {MAX_PAGES:,} can be changed here, "
+                                 "so it can't be replaced. Save a new file instead")
 
 
 def save_new(c, folder: str, name: str, data: bytes) -> str:
-    """A new PDF in that folder, never over another file. Returns its path."""
+    """A new PDF in that folder, never over another file. Returns its path. Its name is made from another file's as a rule,
+    and what nobody sees in that one becomes a space here: it isn't refused for it, as a name that's typed is."""
     rel_dir, full_dir = files._abs(folder)
     files._guard(c, organize.posixpath.join(rel_dir, "x"))
+    files._not_ours(organize.posixpath.join(rel_dir, "x"))
     if not os.path.isdir(full_dir):
         raise HTTPException(400, "Pick an existing folder")
-    dest = organize._unique(os.path.join(full_dir, files._name(name if name.lower().endswith(".pdf") else name + ".pdf")))
-    _write(dest, data)
+    dest = _write(os.path.join(full_dir, files._name((name if name.lower().endswith(".pdf") else name + ".pdf").translate(organize.UNSEEN))), data)
     return os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
 
 
 @router.post("/api/pdf/save")
 def save(request: Request, body: dict = Body(...)):
-    """{pages: [...], name, folder} makes a new file; {pages, replace: id} changes that PDF, keeping its earlier version."""
+    """{pages: [...], name, folder} makes a new file; {pages, replace: id} changes that PDF, keeping its earlier version.
+    With seen: {item id: the `state` it was opened in}, nothing is saved when one of those files has changed since."""
+    seen = body["seen"] if isinstance(body.get("seen"), dict) else {}
     with db.connect() as c:
-        data, srcs, blacked = build(c, body.get("pages") or [])
+        if body.get("replace"):
+            _all_listed(_source(c, body["replace"]))       # before the work of making it
+        data, srcs, blacked = build(c, body.get("pages") or [], seen)
         if body.get("replace"):
             it = _source(c, body["replace"])
+            as_opened(it, seen.get(str(it["id"])))
+            # build() read its pages a while ago: replace() refuses when the file is another one since then
+            it["state"] = next((s["state"] for s in srcs if s["id"] == it["id"]), it["state"])
             replace(c, it, data)
             rel = it["path"]
         else:
@@ -382,22 +467,23 @@ def split(request: Request, body: dict = Body(...)):
         if body.get("every"):
             try:
                 k = max(1, int(body["every"]))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise HTTPException(400, "How many pages each?")
             parts = [list(range(i, min(n, i + k))) for i in range(0, n, k)]
         else:
             parts = body.get("parts") or []
-            if not all(isinstance(p, list) and p and all(isinstance(x, int) and 0 <= x < n for x in p) for p in parts):
+            if not isinstance(parts, list) or not all(isinstance(p, list) and p and all(isinstance(x, int) and 0 <= x < n for x in p) for p in parts):
                 raise HTTPException(400, "bad pages")
         if not 2 <= len(parts) <= 500:
             raise HTTPException(400, "That makes one file, or more than 500")
+        if any(len(p) > MAX_PAGES for p in parts):     # said now, not after the parts before it are written
+            raise HTTPException(400, f"A PDF made here can have {MAX_PAGES:,} pages at most. Put fewer pages in each file")
         rel_dir, full_dir = files._abs(organize.posixpath.dirname(it["path"]))
         files._guard(c, it["path"])
-        stem, made = os.path.splitext(it["name"])[0], []
+        stem, made = os.path.splitext(it["name"])[0].translate(organize.UNSEEN), []         # as in save_new
         for i, p in enumerate(parts, 1):
             data, _, _ = build(c, [{"item": it["id"], "page": x} for x in p])
-            dest = organize._unique(os.path.join(full_dir, files._name(f"{stem} - part {i:0{len(str(len(parts)))}d}.pdf")))
-            _write(dest, data)
+            dest = _write(os.path.join(full_dir, files._name(f"{stem} - part {i:0{len(str(len(parts)))}d}.pdf")), data)
             rel = os.path.relpath(dest, os.path.realpath(config.DATA_ROOT))
             made.append({"id": scanner.index_one(c, rel), "path": rel})
     activity.log("move", f"Split {it['path']} into {len(made)} files", request)

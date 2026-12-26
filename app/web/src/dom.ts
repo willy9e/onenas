@@ -1,5 +1,6 @@
 // Element lookups. $ is for elements the page always has once it's drawn (a missing one is a bug, as
 import { XICONS } from "./addons";
+import { toSignIn } from "./signed-out";
 // before); $maybe is for ones that may not be there, and makes the caller check.
 export const $ = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E => r.querySelector(s) as E;
 export const $maybe = <E extends Element = HTMLElement>(s: string, r: ParentNode = document): E | null => r.querySelector<E>(s);
@@ -18,7 +19,10 @@ export const fmtBytes = (v: unknown): string => { let b = Number(v) || 0; const 
 export const UI = { date: "auto", clock: "auto", currency: "USD", toast: 2600, week: "sun" };
 export const setUiFormat = (v: Partial<typeof UI>) => { Object.assign(UI, v); };
 const pad = (n: number) => String(n).padStart(2, "0");
-const numDate = (x: Date) => UI.date === "iso" ? `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`
+/** A day the way the NAS and a date box take it ("2027-01-15"), today unless told otherwise: the day it is here. toISOString() gives
+ *  the one in London, which is tomorrow in the Americas in the evening. */
+export const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const numDate = (x: Date) => UI.date === "iso" ? localDay(x)
   : UI.date === "us" ? `${pad(x.getMonth() + 1)}/${pad(x.getDate())}/${x.getFullYear()}` : `${pad(x.getDate())}/${pad(x.getMonth() + 1)}/${x.getFullYear()}`;
 export const fmtDate = (d: string | number | Date | null | undefined): string => {
   if (!d) return "";
@@ -49,20 +53,37 @@ export const dirOf = (p: string) => p.includes("/") ? p.slice(0, p.lastIndexOf("
 
 export interface ApiOpts { method?: "GET" | "POST" | "PUT" | "DELETE" | "PATCH"; body?: unknown; headers?: Record<string, string> }
 
+/** For fetch(…).catch(noAnswer), here and in a page that asks the NAS by itself. A request that gets no answer at all (the NAS is restarting,
+ *  the Wi-Fi dropped) fails in OneNAS's words: the browser's own were shown, "Failed to fetch" in Chrome and "Load failed" in Safari. */
+export const noAnswer = (): never => { throw new Error("The NAS didn't answer. Check the connection and try again."); };
+
 /** Calls OneNAS's API. T is what the server sends back (see types.ts); it isn't checked at run time. */
 export async function api<T>(path: string, opts: ApiOpts = {}): Promise<T> {
   const body = opts.body === undefined ? undefined : typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
-  const r = await fetch(path, { method: opts.method ?? "GET", headers: { "Content-Type": "application/json", ...opts.headers }, ...(body === undefined ? {} : { body }) });
-  if (r.status === 401) { location.href = "/login"; throw new Error("Please sign in"); }
-  if (!r.ok) { let m = r.statusText; try { m = ((await r.json()) as { detail?: string }).detail || m; } catch { /* not JSON */ } throw new Error(m); }
+  const r = await fetch(path, { method: opts.method ?? "GET", headers: { "Content-Type": "application/json", ...opts.headers }, ...(body === undefined ? {} : { body }) }).catch(noAnswer);
+  if (r.status === 401) { await toSignIn(r); throw new Error("Please sign in"); }
+  if (!r.ok) { let m = r.statusText; try { m = refusal(((await r.json()) as { detail?: unknown }).detail, m); } catch { /* not JSON */ } throw new Error(m); }
   return (await r.json()) as T;
+}
+
+/** Why the NAS refused, in words: `or` when it didn't say. Nearly always it says so in a sentence. A value it won't look at at all
+ *  (a search that's too long, a number that isn't one) is refused with a list instead, an entry for each thing wrong with what
+ *  was sent: the first is said, as a sentence too. Shown as it comes, a list reads "[object Object]". */
+export function refusal(detail: unknown, or: string): string {
+  if (typeof detail === "string") return detail || or;
+  if (!Array.isArray(detail)) return or;
+  const d = detail[0] as { type?: string; msg?: string; ctx?: { max_length?: number } } | null | undefined;
+  if (d?.type === "string_too_long" && d.ctx?.max_length) return `That's too long. Use ${d.ctx.max_length} characters at most.`;
+  return typeof d?.msg === "string" && d.msg ? d.msg : or;
 }
 
 export const errText = (e: unknown): string => e instanceof Error ? e.message : String(e);
 
-export function toast(msg: string, ms = UI.toast) {
+/** A line at the bottom of the page, for as long as the option says. One that's given a time of its own has more to say, often why
+ *  something didn't work: it stays at least as long as that takes to read. */
+export function toast(msg: string, ms?: number) {
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
-  setTimeout(() => t.remove(), ms);
+  setTimeout(() => t.remove(), ms === undefined ? UI.toast : Math.max(ms, msg.length * 60));
 }
 
 /** Put text on the clipboard. Browsers only offer their clipboard on https (or localhost); over plain http, as
@@ -82,7 +103,10 @@ export async function copyText(text: string, said = "Copied"): Promise<boolean> 
   return ok;
 }
 
-export async function guard<T>(fn: () => T | Promise<T>): Promise<T | undefined> { try { return await fn(); } catch (e) { toast(errText(e) || String(e), 4000); return undefined; } }
+/** Runs what a button does, and says what went wrong when it does */
+export async function guard<T>(fn: () => T | Promise<T>): Promise<T | undefined> {
+  try { return await fn(); } catch (e) { toast(errText(e) || String(e), Math.max(4000, UI.toast)); return undefined; }
+}
 
 export const ICONS: Record<string, string> = {
   bank: '<path d="M3 9.5 12 4l9 5.5M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20.5h18"/>',

@@ -5,13 +5,14 @@ import re
 import time
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 
 from . import db
 
 router = APIRouter()
-KINDS = ("signin", "signin_failed", "signout", "security", "download", "move", "delete", "settings", "system")
+KINDS = ("signin", "signin_failed", "signout", "security", "download", "edit", "move", "delete", "settings", "system")
 KEEP_DAYS = 365
+IN_LOCKED = "Something in a locked folder (open the folder to see what)"
 _recent: dict[tuple, float] = {}                       # (kind, detail, ip) -> time, so a song played twice isn't two rows
 
 
@@ -61,8 +62,9 @@ def log(kind, detail="", request=None, conn=None, dedupe=0, who=None):
 
 
 @router.get("/api/activity")
-def list_activity(kind: str = Query("", max_length=40), q: str = Query("", max_length=200),
+def list_activity(request: Request, kind: str = Query("", max_length=40), q: str = Query("", max_length=200),
                   limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=1_000_000)):
+    from . import locked
     where: list[str] = ["true"]
     params: list[Any] = []
     if kind:
@@ -74,8 +76,12 @@ def list_activity(kind: str = Query("", max_length=40), q: str = Query("", max_l
         params += [like] * 4
     w = " AND ".join(where)
     with db.connect() as c:
-        rows = c.execute(f"SELECT * FROM activity WHERE {w} ORDER BY at DESC, id DESC LIMIT %s OFFSET %s",
-                         (*params, limit, offset)).fetchall()
-        total = c.execute(f"SELECT count(*) AS n FROM activity WHERE {w}", params).fetchone()["n"]
+        # Much of this is about files, by name, also those in a folder that's locked by now. While that's closed the lines
+        # stay, as this is where one looks after a break-in, but not what they say, nor can it be found out by a search.
+        shut = ["% " + locked._like(f) for f in locked.closed(c, request)]
+        lines = "(SELECT id, at, kind, CASE WHEN detail LIKE ANY(%s::text[]) THEN %s ELSE detail END AS detail, ip, agent, who FROM activity) AS lines"
+        rows = c.execute(f"SELECT * FROM {lines} WHERE {w} ORDER BY at DESC, id DESC LIMIT %s OFFSET %s",
+                         (shut, IN_LOCKED, *params, limit, offset)).fetchall()
+        total = c.execute(f"SELECT count(*) AS n FROM {lines} WHERE {w}", (shut, IN_LOCKED, *params)).fetchone()["n"]
         fails = c.execute("SELECT count(*) AS n FROM activity WHERE kind='signin_failed' AND at > now() - interval '7 days'").fetchone()["n"]
     return {"rows": rows, "total": total, "failed_7d": fails}

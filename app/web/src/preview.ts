@@ -1,17 +1,28 @@
 import { addonDrawer } from "./addons";
+import { markInChat } from "./ask";
 import { facesInPhoto } from "./people";
 import { remindersHTML } from "./automations";
 import { openPlayer } from "./player";
 import { damagedHTML, versionsHTML } from "./safety";
 import type { Actions, Address, Item, PdfForm } from "./types";
 import { canManage } from "./browse";
-import { $, $$, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, need, tgt, toast, typeName } from "./dom";
-import { dueChip, extBadge, itemHTML } from "./items";
+import { $, $$, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, isPhone, need, tgt, toast, typeName } from "./dom";
+import { dueChip, extBadge, itemHTML, money } from "./items";
 import { cameraRows, detailRows } from "./photos";
 import { canShare } from "./security";
 import { pref } from "./prefs";
-import { parseHash } from "./router";
-import { S } from "./state";
+import { mayOpen, meRole, parseHash } from "./router";
+import { S, view } from "./state";
+
+/** How far the NAS is with a file, for a person: the NAS's own words for it (items.status) say little. The iPhone app says the same */
+const STATUS_WORDS: Record<string, string> = { new: "Waiting to be read", extracted: "Read, waiting for its tags", done: "Fully processed", error: "Couldn't be read" };
+
+/** What is known about a file, as text: for an account that may look but not change it, which the NAS would refuse every box */
+const knownRows = (it: Item) => [["Title", esc(it.title)], ["Document type", esc(it.doc_type && typeName(it.doc_type))], ["From", esc(it.correspondent)], ["Amount", money(it.amount)],
+  ["Document date", fmtDate(it.doc_date)], ["Ends / due", fmtDate(it.expires)], ["Category", esc(it.category)], ["Tags", esc((it.tags ?? []).join(", "))]]
+  .map(([k, v]) => v ? `<div>${k}</div><div>${v}</div>` : "").join("");
+
+let asked = 0;       // goes up with each file that's asked for, and when the details are closed, as they are when a page is left
 
 /** The document types to pick from, under their headings */
 function typeOptions(now: string | null | undefined) {
@@ -24,14 +35,15 @@ function typeOptions(now: string | null | undefined) {
 let lastTab = "details";
 
 export async function openPreview(id: number) {
-  const it = await api<Item>("/api/items/" + id);
+  const n = ++asked, it = await api<Item>("/api/items/" + id);
+  if (n !== asked) return;         // another file was opened since, or another page: this one's details would lie over it
   S.current = it;
   const pv = $("#pv");
   const file = `/api/file/${it.id}`, phone = isPhone();
   const ext = (it.ext || "").toLowerCase();
   let media = "";
   if (it.kind === "image") media = [".jpg", ".jpeg", ".png", ".gif", ".webp"].includes(ext) ? `<img src="${file}" alt="">` : `<img src="/api/thumb/${it.id}?size=large" alt="" data-fallback="${esc(ext.slice(1))}">`;
-  if (it.kind === "image" && it.live_id) media = `<div class="lbmedia islive" data-live-src="/api/file/${it.live_id}">${media}<span class="livebadge">LIVE</span></div><div class="muted small">Live Photo: press and hold to play.</div>`;
+  if (it.kind === "image" && it.live_id && pref("photos.live")) media = `<div class="lbmedia islive" data-live-src="/api/file/${it.live_id}">${media}<span class="livebadge">LIVE</span></div><div class="muted small">Live Photo: press and hold to play.</div>`;
   else if (it.kind === "pdf") media = phone ? `<img src="/api/thumb/${it.id}" alt="" data-fallback="pdf">` : `<iframe src="${file}" title="Preview"></iframe>`;
   else if (it.kind === "video" && [".mp4", ".mov", ".m4v", ".webm"].includes(ext)) media = `<video controls preload="metadata" poster="/api/thumb/${it.id}?size=large" src="${file}"></video>`;
   else if (it.kind === "audio") media = `<div class="audiopv"><img src="/api/thumb/${it.id}?size=large" alt="" onerror="this.remove()"><audio controls preload="none" src="${file}"></audio></div>`;
@@ -39,20 +51,21 @@ export async function openPreview(id: number) {
   else if ((S.cfg.thumb_exts || []).includes(ext)) media = `<img src="/api/thumb/${it.id}?size=large" alt="" data-fallback="${esc(ext.slice(1))}">`;
   const text = !media && it.text_preview ? `<pre>${esc(it.text_preview)}${(it.text_len ?? 0) > 8000 ? "\n…" : ""}</pre>` : "";
   const words = !!media && !!it.text_preview;
-  const tabs: [string, string][] = [["details", "Details"], ["file", "File info"], ...(words ? [["text", "Text in it"] as [string, string]] : [])];
+  // Who may only look reads all that's known about it in one place
+  const tabs = [["details", "Details"], ...(canManage() ? [["file", "File info"]] : []), ...(words ? [["text", "Text in it"]] : [])] as [string, string][];
   const tab = tabs.some(t => t[0] === lastTab) ? lastTab : "details";
   pv.innerHTML = `<header><div class="t pvwhere" title="${esc(it.path)}">${esc(dirOf(it.path) || it.name)}</div><button class="ghost" data-act="closePv" aria-label="Close">${icon("x")}</button></header>
     <div class="body">
       ${media ? `<div class="media">${media}</div>` : text || `<div class="media">${extBadge(it)}</div>`}
       <h2 class="pvtitle">${esc(it.title || it.name)}</h2>
       <div class="actions">
-        <a class="btn primary" href="${file}" target="_blank" rel="noopener">Open</a>${it.kind === "video" && ![".mp4", ".mov", ".m4v", ".webm"].includes(ext) ? `<button data-act="pvPlay" data-id="${it.id}" data-n="${esc(it.title || it.name)}">${icon("play")} Play</button>` : ""}${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}<a class="btn" href="${file}?download=true">${icon("download")} Download</a>${it.kind === "pdf" && canManage() ? `<button data-act="pdOpen" data-id="${it.id}" title="Reorder, remove or turn pages, sign, type, black out">${icon("pen")} Edit pages</button><span id="pvform" hidden></span>` : ""}${addonDrawer(it)}
+        <a class="btn primary" href="${file}" target="_blank" rel="noopener">Open</a>${it.kind === "video" && ![".mp4", ".mov", ".m4v", ".webm"].includes(ext) ? `<button data-act="pvPlay" data-id="${it.id}" data-n="${esc(it.title || it.name)}">${icon("play")} Play</button>` : ""}${canShare() ? `<button data-act="shareItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("link")} Share</button>` : ""}<a class="btn" href="${file}?download=true">${icon("download")} Download</a>${it.kind === "pdf" && canManage() ? `<button data-act="pdOpen" data-id="${it.id}" title="Reorder, remove or turn pages, sign, type, black out">${icon("pen")} Edit pages</button><span id="pvform" hidden></span>` : ""}${addonDrawer(it, meRole())}
         <details class="pvmore"><summary>More</summary><div>
           <button data-act="cd" data-path="${esc(dirOf(it.path))}">${icon("folder")} Show in folder</button>
           <button data-act="albumAddOne" data-id="${it.id}">${icon("album")} Add to album</button>
           <button data-act="keepOffline" data-id="${it.id}" data-name="${esc(it.name)}">${icon("offline")} Keep offline</button>
-          ${(it.kind === "pdf" || it.kind === "image") && !it.pdf_lock ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("wand")} ${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
-          ${ext === ".pdf" && !it.pdf_lock && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state ?? "") ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">${icon("search")} Make searchable</button>` : ""}
+          ${meRole() === "owner" && (it.kind === "pdf" || it.kind === "image") && !it.pdf_lock ? `<button data-act="vision" title="Read the text with the AI vision model">${icon("wand")} ${it.ocr_source === "vision" ? "Re-read with AI" : "Read with AI vision"}</button>` : ""}
+          ${meRole() === "owner" && ext === ".pdf" && !it.pdf_lock && !it.conversion && !["done", "skipped", "queued"].includes(it.ocr_state ?? "") ? `<button data-act="searchable" title="Add a text layer so this scan can be searched and copied from anywhere">${icon("search")} Make searchable</button>` : ""}
           ${canManage() && (it.kind === "image" || it.kind === "video") ? `<button data-act="markSensitive" data-id="${it.id}" data-on="${it.sensitive ? "" : "1"}">${icon("eye")} <span>${it.sensitive ? "Not sensitive" : "Mark as sensitive"}</span></button>` : ""}
           ${canManage() ? `<button data-act="fsRenameItem" data-id="${it.id}" data-name="${esc(it.name)}">${icon("pen")} Rename</button><button class="danger" data-act="fsTrashItem" data-id="${it.id}">${icon("trash")} Delete</button>` : ""}
         </div></details>
@@ -62,12 +75,12 @@ export async function openPreview(id: number) {
       ${pdfLockHTML(it)}
       ${it.ocr_state === "queued" ? `<div class="note small">Making this a searchable PDF… (a minute or two)</div>` : ""}
       ${it.ocr_state === "failed" && !it.pdf_lock ? `<div class="note small err">Couldn't make it searchable: ${esc(it.ocr_error || "")}</div>` : ""}
-      ${it.conversion ? `<div class="note small">Searchable PDF made by OneNAS. The original is kept in <code>${esc(it.conversion.original)}</code>. <button class="sm" data-act="restoreOrig" data-id="${it.conversion.id}">Restore original</button></div>` : ""}
-      ${it.suggestion ? `<div class="note small">Suggested move to <b>${esc(it.suggestion.to_path)}</b>, waiting in <a href="#/review">Review</a>.</div>` : ""}
+      ${it.conversion ? `<div class="note small">Searchable PDF made by OneNAS. The original is kept in <code>${esc(it.conversion.original)}</code>. ${meRole() === "owner" ? `<button class="sm" data-act="restoreOrig" data-id="${it.conversion.id}">Restore original</button>` : ""}</div>` : ""}
+      ${it.suggestion ? `<div class="note small">Suggested move to <b>${esc(it.suggestion.to_path)}</b>, waiting in ${mayOpen("review") ? '<a href="#/review">Review</a>' : "Review"}.</div>` : ""}
       ${damagedHTML(it)}
-      <div class="pvtabs" role="tablist">${tabs.map(([k, label]) => `<button role="tab" id="pvtab-${k}" aria-controls="pvp-${k}" aria-selected="${k === tab}" data-act="pvTab" data-v="${k}">${label}</button>`).join("")}</div>
+      ${tabs.length > 1 ? `<div class="pvtabs" role="tablist">${tabs.map(([k, label]) => `<button role="tab" id="pvtab-${k}" aria-controls="pvp-${k}" aria-selected="${k === tab}" data-act="pvTab" data-v="${k}">${label}</button>`).join("")}</div>` : ""}
       <div id="pvp-details" role="tabpanel" aria-labelledby="pvtab-details" ${tab === "details" ? "" : "hidden"}>
-      <div class="details">
+      ${canManage() ? `<div class="details">
         <div class="field span2"><label>Title</label><input data-d="title" value="${esc(it.title || "")}" placeholder="${esc(it.name)}"></div>
         <div class="field"><label>Document type</label><select data-d="doc_type"><option value="">(none)</option>${typeOptions(it.doc_type)}</select></div>
         <div class="field"><label>From</label><input data-d="correspondent" value="${esc(it.correspondent || "")}" placeholder="Company or person"></div>
@@ -75,20 +88,21 @@ export async function openPreview(id: number) {
         <div class="field"><label>Document date</label><input data-d="doc_date" type="date" value="${esc(it.doc_date || "")}"></div>
         <div class="field span2"><label>Ends / due ${dueChip(it.expires)}</label><input data-d="expires" type="date" value="${esc(it.expires || "")}"></div>
       </div>
-      ${canManage() ? `<div id="pvrem" class="pvrem"></div>` : ""}
+      <div id="pvrem" class="pvrem"></div>
       ${it.summary !== undefined ? `<div class="field"><label>Summary ${it.locked ? "· edited" : ""}</label><textarea id="pvsum" rows="3" placeholder="No summary yet">${esc(it.summary || "")}</textarea></div>` : ""}
       <div class="field"><label>Category</label><select id="pvcat"><option value="">(none)</option>${S.cfg.categories.map(c => `<option ${it.category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
       <div class="field"><label>Tags</label><div class="tagbox" id="pvtags">${(it.tags || []).map(t => `<span class="chip">${esc(t)}<button data-act="rmTag" data-v="${esc(t)}" aria-label="Remove tag">${icon("x")}</button></span>`).join("")}<input id="pvtag" placeholder="add tag, Enter" enterkeyhint="done"></div></div>
-      ${it.locked ? `<div class="small muted">${icon("lock")} You've edited this file, so the AI won't overwrite its tags or category.</div>` : ""}
-      </div>
-      <div id="pvp-file" role="tabpanel" aria-labelledby="pvtab-file" ${tab === "file" ? "" : "hidden"}>
+      ${it.locked ? `<div class="small muted">${icon("lock")} You've edited this file, so the AI won't overwrite its tags or category.</div>` : ""}` : it.summary ? `<p class="small">${esc(it.summary)}</p>` : ""}
+      ${canManage() ? `</div>
+      <div id="pvp-file" role="tabpanel" aria-labelledby="pvtab-file" ${tab === "file" ? "" : "hidden"}>` : ""}
       <div class="kv">
+        ${canManage() ? "" : knownRows(it)}
         <div>Location</div><div>${esc(it.path)}</div>
         <div>Type</div><div>${esc(KIND_LABEL[it.kind ?? ""] || it.kind || "")} ${esc(ext)}</div>
         <div>Size</div><div>${fmtBytes(it.size)}</div>
         <div>Modified</div><div>${it.mtime ? fmtDateTime(it.mtime) : ""}</div>
         ${cameraRows(it.meta)}${detailRows(it.meta)}
-        <div>Status</div><div>${esc(it.status)}${it.ocr_source === "vision" ? " · text read by AI vision" : ""}${it.error ? ` · <span class="err">${esc(it.error)}</span>` : ""}</div>
+        <div>Status</div><div>${esc(STATUS_WORDS[it.status ?? ""] || it.status)}${it.ocr_source === "vision" ? " · text read by AI vision" : ""}${it.error ? ` · <span class="err">${esc(it.error)}</span>` : ""}</div>
       </div>
       ${versionsHTML(it)}
       ${it.copies && it.copies.length ? `<h3>Identical copies (${it.copies.length})</h3>${it.copies.map(c => `<div class="small"><a href="javascript:void 0" data-act="open" data-id="${c.id}">${esc(c.path)}</a></div>`).join("")}` : ""}
@@ -104,6 +118,7 @@ export async function openPreview(id: number) {
   if (pf) api<PdfForm>(`/api/pdf/${it.id}/form`).then(f => { if (pf.isConnected && f.fields.some(x => !x.readonly)) pf.outerHTML = `<a class="btn" href="#/form/${it.id}">${icon("check")} Fill in form</a>`; }).catch(() => {});
   const fw = $maybe("#pvfaces");
   if (fw) facesInPhoto(it.id).then(h => { if (h && fw.isConnected) fw.innerHTML = h; });
+  if (!canManage()) return;          // the rest is for the boxes
   $("#pvcat").onchange = e => saveItem({ category: tgt(e).value });
   $$<HTMLInputElement>("[data-d]", pv).forEach(el => el.onchange = () => saveItem({ [el.dataset.d ?? ""]: el.value.trim() }));
   const lk = $maybe<HTMLFormElement>("#pvlock"); if (lk) lk.onsubmit = e => { e.preventDefault(); void openLocked(it.id); };
@@ -139,23 +154,40 @@ async function openLocked(id: number) {
   await guard(async () => {
     const r = await api<{ words: number; copies: number }>(`/api/items/${id}/pdf-password`, { method: "POST", body: { password } });
     toast((r.words ? "Read. It's filed again in a moment." : "It opened, but there are no words in it to read.") + (r.copies ? ` Its ${r.copies === 1 ? "identical copy was" : `${r.copies} identical copies were`} read too.` : ""), 4500);
-    await openPreview(id);
+    if (stillOpen(id)) await openPreview(id);
   });
   go.forEach(b => { b.disabled = false; });
 }
+
+/** Whether these are the details on the screen. Asked once something has been done to the file: they may have been closed since, or be another file's */
+/** A picture was marked as sensitive, or isn't any more: what the page behind its details shows of it is covered, or shown,
+ *  at once, as it will be when the page is opened again. */
+function showMarked(id: number, on: boolean) {
+  const how = pref("photos.sensitive"), kept = S.byId.get(id);
+  if (kept) kept.sensitive = on;
+  markInChat(id, on);
+  if (how === "show") return;
+  for (const a of view().querySelectorAll(`.pgrid a[data-id="${id}"]`)) {
+    if (on && how === "hide") a.remove(); else { a.classList.remove("unsens"); a.classList.toggle("sens", on && how === "blur"); }
+  }
+  const card = $maybe(`#results .it[data-id="${id}"]`); if (card && kept) card.outerHTML = itemHTML(kept);
+}
+
+export const stillOpen = (id: number) => $("#pv").classList.contains("open") && S.current?.id === id;
 
 /** Saves edits to the open file; reopen redraws the drawer with what came back */
 export async function saveItem(patch: Partial<Record<keyof Item, unknown>>, reopen = false) {
   await guard(async () => {
     const it = await api<Item>("/api/items/" + need(S.current).id, { method: "PATCH", body: patch });
-    S.current = it; toast("Saved");
+    if (S.current?.id === it.id) S.current = it;       // not once another file is open: what's typed there would be saved to this one
+    toast("Saved");
     const old = S.byId.get(it.id); if (old) Object.assign(old, { tags: it.tags, category: it.category, summary: it.summary, title: it.title, doc_type: it.doc_type, correspondent: it.correspondent, amount: it.amount, doc_date: it.doc_date, expires: it.expires, locked: true });
     const card = $(`#results .it[data-id="${it.id}"]`); if (card && old) card.outerHTML = itemHTML(old);
-    if (reopen) { await openPreview(it.id); $("#pvtag")?.focus(); }
+    if (reopen && stillOpen(it.id)) { await openPreview(it.id); $("#pvtag")?.focus(); }
   });
 }
 
-export function closePreview() { const pv = $("#pv"); pv.classList.remove("open"); pv.setAttribute("aria-hidden", "true"); setTimeout(() => { if (!pv.classList.contains("open")) pv.innerHTML = ""; }, 250); }
+export function closePreview() { asked++; const pv = $("#pv"); pv.classList.remove("open"); pv.setAttribute("aria-hidden", "true"); setTimeout(() => { if (!pv.classList.contains("open")) pv.innerHTML = ""; }, 250); }
 
 // What this page's buttons and links do (see events.ts)
 export const actions = {
@@ -165,15 +197,16 @@ export const actions = {
     $$("#pv [role=tabpanel]").forEach(p => { p.hidden = p.id !== `pvp-${lastTab}`; });
   },
   pvPlay: el => guard(() => openPlayer({ id: Number(el.dataset.id), title: el.dataset.n ?? "", at: 0, queue: [] })),
-  pdfSkip: el => guard(async () => { await api(`/api/items/${el.dataset.id}/pdf-password`, { method: "POST", body: { skip: true } }); toast("Skipped: it stays filed by its name"); await openPreview(Number(el.dataset.id)); }),
-  searchable: () => guard(async () => { await api(`/api/items/${need(S.current).id}/searchable`, { method: "POST" }); toast("Queued: it'll be a searchable PDF in a minute or two."); openPreview(need(S.current).id); }),
+  pdfSkip: el => guard(async () => { const id = Number(el.dataset.id); await api(`/api/items/${id}/pdf-password`, { method: "POST", body: { skip: true } }); toast("Skipped: it stays filed by its name"); if (stillOpen(id)) await openPreview(id); }),
+  searchable: () => guard(async () => { const id = need(S.current).id; await api(`/api/items/${id}/searchable`, { method: "POST" }); toast("Queued: it'll be a searchable PDF in a minute or two."); if (stillOpen(id)) await openPreview(id); }),
   restoreOrig: el => guard(async () => {
-    if (!confirm("Put the original file back? The searchable copy moves to _to_delete.")) return;
-    await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" }); toast("Original restored"); openPreview(need(S.current).id);
+    if (!confirm("Put the original file back? The searchable copy goes to the Trash.")) return;
+    const id = need(S.current).id; await api(`/api/conversions/${el.dataset.id}/restore`, { method: "POST" }); toast("Original restored"); if (stillOpen(id)) await openPreview(id);
   }),
   markSensitive: el => guard(async () => {
-    const on = el.dataset.on === "1";
-    await api(`/api/items/${el.dataset.id}/sensitive`, { method: "POST", body: { on } });
+    const id = Number(el.dataset.id), on = el.dataset.on === "1";
+    await api(`/api/items/${id}/sensitive`, { method: "POST", body: { on } });
+    showMarked(id, on);
     toast(on ? `Marked as sensitive: ${pref("photos.sensitive") === "show" ? "it's still shown, by your Photos options" : pref("photos.sensitive") === "blur" ? "it's blurred now" : "it's hidden now"}` : "Marked as not sensitive");
     el.dataset.on = on ? "" : "1"; (el.querySelector("span") ?? el).textContent = on ? "Not sensitive" : "Mark as sensitive";
   }),

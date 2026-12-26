@@ -10,14 +10,48 @@ GIT_BASE=${GIT_BASE:-https://github.com}   # overridable for tests
 # for a version of this repo: anyone who could pick the repo could install their own code).
 ALLOWED_REPO=${UPDATE_REPO:-willy9e/onenas}
 ALLOWED_BRANCH=${UPDATE_BRANCH:-main}
+EVERY=${ALIVE_EVERY:-30}            # seconds between the times it says it's there while a long job runs
+case "$EVERY" in ''|*[!0-9]*|0*) EVERY=30 ;; esac
 mkdir -p "$ST"
 git config --global --add safe.directory "$APP"
 
 status() { jq -n --arg s "$1" --arg t "${TAG:-}" --arg m "$2" --arg at "$(date -u +%FT%TZ)" \
   '{state:$s, tag:$t, message:$m, at:$at}' > "$ST/update-status.json.tmp" && mv "$ST/update-status.json.tmp" "$ST/update-status.json"; }
 log() { echo "$(date -u +%FT%TZ) $*" >> "$ST/update.log"; }
+long() { { wc -c < "$1"; } 2>/dev/null || echo 0; }                   # how long a log is, and what was written to it since it was that long
+since() { tail -c "+$(($2 + 1))" "$1"; }
+
+# Starts OneNAS: start_up "last" (or "") <the log> <the command>. Docker refuses a container with a volume that went away
+# and left its mount there, dead (a drive that was pulled out, a share whose server is off), and by then it has stopped
+# the one that was running: OneNAS would stay down, with no page left to say why. So the volumes that Docker names are
+# left out, and it's tried again. With "last", when there's no other way left, that's all of them if it names none and
+# OneNAS is down. They count as unplugged then: they stay on the list, and the scanner keeps their files in the index.
+# Settings → Drives & folders shows what Docker said, and its button asks for them again.
+down() { [ "$(cd "$APP" && docker compose ps -q --status running web worker intake 2>/dev/null | grep -c .)" -lt 3 ]; }
+start_up() {
+  last=$1; into=$2; shift 2
+  vols=$(cat "$ST/drives.compose.yml" 2>/dev/null); why=""
+  while true; do
+    size=$(long "$into")
+    (cd "$APP" && "$@") >> "$into" 2>&1 && break
+    said=$(since "$into" "$size" | tail -c 8000)
+    gone=$(jq -c --arg said "$said" '[.services[]?.volumes[]?.source] | unique | map(select(. as $path | $said
+        | test("(^|[^A-Za-z0-9/._@-])" + ($path | gsub("[.]"; "[.]")) + "([^A-Za-z0-9/ ._@-]|$)")))' "$ST/drives.compose.yml" 2>/dev/null)
+    if [ "$gone" = "[]" ] && [ -n "$last" ] && down; then gone=$(jq -c '[.services[]?.volumes[]?.source] | unique' "$ST/drives.compose.yml"); fi
+    case "$gone" in ''|'[]')                                         # it's about something else, so they stay as they were
+      [ -z "$why" ] || printf '%s\n' "$vols" > "$ST/drives.compose.yml"
+      return 1 ;;
+    esac
+    log "Docker refuses it. Starting OneNAS without $(printf '%s' "$gone" | jq -r 'join(", ")')"
+    why="$why$(printf '%s\n' "$said" | tail -5)
+"
+    jq --argjson gone "$gone" '(.services[].volumes) |= map(select(.source | IN($gone[]) | not))' "$ST/drives.compose.yml" > "$ST/drives.compose.yml.tmp" \
+      && mv "$ST/drives.compose.yml.tmp" "$ST/drives.compose.yml" || return 1
+  done
+  [ -z "$why" ] || { rm -f "$ST/drives-applied"; printf '%s' "$why" > "$ST/drives-error"; }
+}
 # upgrade-env.sh also refreshes the database, Tika, backup, health and this updater if they changed
-rebuild() { cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } && docker compose up -d --build --no-deps web worker intake backup health >> "$ST/update.log" 2>&1; }
+rebuild() { cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } && start_up "$1" "$ST/update.log" docker compose up -d --build --no-deps web worker intake backup health; }
 
 # Apps (the Status → Apps page): every container on this Docker, its state and resource use, every
 # minute while someone has OneNAS open (state/apps-wanted) and every ten otherwise; whether a newer image is published, daily. Nothing secret is written (no environment).
@@ -37,11 +71,19 @@ apps() {
 newest() {   # the digest each image's tag points to now, at its registry
   : > "$ST/apps/remote.tmp"
   for ref in $(docker ps -a --format '{{.Image}}' | sort -u); do
+    [ ! -f "$ST/apps-request.json" ] || app_request                  # a registry that doesn't answer makes this take minutes
     case "$ref" in sha256:*|*onenas*) continue ;; esac               # built here, not pulled
     d=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' 2>/dev/null) || continue
     [ -n "$d" ] && jq -nc --arg r "$ref" --argjson d "$d" '{ref:$r, digest:$d}' >> "$ST/apps/remote.tmp"
   done
   mv "$ST/apps/remote.tmp" "$ST/apps/remote.jsonl"; date -u +%FT%TZ > "$ST/apps/remote-checked"
+}
+project() { (cd "$APP" 2>/dev/null && docker compose config --format json 2>/dev/null | jq -r '.name // empty'); }        # what Docker calls OneNAS
+# A container is started again. When Docker refuses that, it's down: one of OneNAS's own is started without the volume it's about
+again() {
+  docker restart "$1" > /dev/null 2>&1 && return 0
+  own=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}' "$1" 2>/dev/null)
+  case "$own" in */web|*/worker|*/intake) [ "${own%/*}" != "$(project)" ] || start_up last "$ST/update.log" docker compose up -d --no-deps "${own##*/}" ;; esac
 }
 app_request() {
   REQ=$(cat "$ST/apps-request.json"); rm -f "$ST/apps-request.json"
@@ -50,7 +92,7 @@ app_request() {
   docker ps -a --format '{{.Names}}' | grep -qx "$name" || return
   case "$act" in
     restart) case "$name" in *updater*) return ;; esac              # never itself
-             docker restart "$name" > /dev/null 2>&1; apps ;;
+             again "$name"; apps ;;
     logs) mkdir -p "$ST/apps/logs"; docker logs --tail 300 --timestamps "$name" > "$ST/apps/logs/$name.tmp" 2>&1
           mv "$ST/apps/logs/$name.tmp" "$ST/apps/logs/$name.txt" ;;
   esac
@@ -61,15 +103,29 @@ app_request() {
 # restarts what exits by itself; this is for what hangs. Written down in state/restarts.log (System check shows it).
 heal_at=0
 heal() {
-  proj=$(cd "$APP" 2>/dev/null && docker compose config --format json 2>/dev/null | jq -r '.name // empty'); [ -n "$proj" ] || return
+  proj=$(project); [ -n "$proj" ] || return
+  bring_back
   for c in $(docker ps -q --filter health=unhealthy --filter "label=com.docker.compose.project=$proj" 2>/dev/null); do
     n=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$c" 2>/dev/null)
     case "$n" in ''|*[!A-Za-z0-9_.-]*|updater) continue ;; esac
     [ $((now - $(stamp "healed-$n"))) -lt 1800 ] && continue
     echo "$now" > "$ST/healed-$n"
     echo "$(date -u +%FT%TZ) $n" >> "$ST/restarts.log"; tail -n 40 "$ST/restarts.log" > "$ST/restarts.tmp" && mv "$ST/restarts.tmp" "$ST/restarts.log"
-    docker restart "$c" > /dev/null 2>&1
+    again "$c"
   done
+}
+# When the NAS comes on, or its Docker does, Docker starts OneNAS, and tries that once. What it refuses then, over a volume
+# that's dead or isn't there yet, stays down, with no page left to say why. So OneNAS is started here: for the first LATE
+# minutes with all its volumes, as a drive or a share can take a while to come, and after that, every half hour, without the
+# one that Docker names. What somebody stopped has no error to it, and stays as it is.
+LATE=${LATE:-5}; refused=0
+bring_back() {
+  docker ps -aq --filter status=exited --filter status=created --filter "label=com.docker.compose.project=$proj" 2>/dev/null \
+    | xargs -r docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Error}}' 2>/dev/null \
+    | grep -qE '^(web|worker|intake) .' && down || { refused=0; return; }
+  refused=$((refused + 1))
+  if [ "$refused" -le "$LATE" ]; then log "Docker didn't start OneNAS. Trying again"; drives_up
+  elif [ $(((refused - LATE) % 30)) -eq 1 ]; then start_up last "$ST/update.log" docker compose up -d --no-deps web worker intake || log "OneNAS couldn't be started"; fi
 }
 
 # The document reader (Tika) rests while there's nothing to read: the web container asks for it to be
@@ -87,7 +143,8 @@ reader_apply() {
 restart_apply() {
   rm -f "$ST/restart-request"
   log "restarting OneNAS (asked for in Settings)"
-  (cd "$APP" && docker compose restart web worker intake >> "$ST/update.log" 2>&1) || log "the restart didn't go through"
+  (cd "$APP" && docker compose restart web worker intake >> "$ST/update.log" 2>&1) \
+    || start_up last "$ST/update.log" docker compose up -d --no-deps web worker intake || log "the restart didn't go through"
 }
 
 # Settings → Smart features → photo search on the graphics chip: the worker is built again with or
@@ -100,12 +157,12 @@ chip_apply() {
   log "photo search on the graphics chip: $want"
   echo building > "$ST/chip-status"
   chipenv "$set"
-  if (cd "$APP" && docker compose up -d --build --no-deps worker >> "$ST/update.log" 2>&1); then
+  if start_up "" "$ST/update.log" docker compose up -d --build --no-deps worker; then
     echo "${set:-off}" > "$ST/chip-status"
   else
     log "the worker couldn't be built for the graphics chip; building it as it was"
     chipenv ""
-    (cd "$APP" && docker compose up -d --build --no-deps worker >> "$ST/update.log" 2>&1) || log "the worker couldn't be built"
+    start_up last "$ST/update.log" docker compose up -d --build --no-deps worker || log "the worker couldn't be built"
     echo failed > "$ST/chip-status"
   fi
 }
@@ -117,8 +174,9 @@ ONCE=${ONCE:-}
 # COMPOSE_FILE) and restarts those three. Paths are checked again here: only absolute paths that
 # aren't system folders, and folder names without slashes. A drive that's unplugged shows up as an
 # empty folder (so OneNAS still starts), and the scanner keeps its files in the index until it's back.
+drives_up() { (cd "$APP" && docker compose up -d --no-deps web worker intake) >> "$ST/update.log" 2>&1; }
 drives_apply() {
-  rm -f "$ST/drives-request"
+  rm -f "$ST/drives-error" "$ST/drives-request"
   [ -f "$ST/drives.json" ] || return 0
   log "applying drives"
   jq '[.drives[] | select((.path | type == "string") and (.name | type == "string")
@@ -129,13 +187,23 @@ drives_apply() {
           {type: "bind", source: .path, target: ("/data/" + .name), read_only: ($s == "worker")}]}})
           | from_entries)}' "$ST/drives.json" > "$ST/drives.compose.yml.tmp" \
     || { echo "The list of drives couldn't be read" > "$ST/drives-error"; return 0; }
-  mv "$ST/drives.compose.yml.tmp" "$ST/drives.compose.yml"
-  if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } \
-        && docker compose up -d --no-deps web worker intake >> "$ST/update.log" 2>&1); then
-    jq -r '.digest // ""' "$ST/drives.json" > "$ST/drives-applied"; rm -f "$ST/drives-error"
+  had=$(cat "$ST/drives.compose.yml" 2>/dev/null || echo '{"services": {}}')
+  mv "$ST/drives.compose.yml.tmp" "$ST/drives.compose.yml"; size=$(long "$ST/update.log")
+  # The same places as before, and not applied yet: there's another disk in one of them, and it's the one to go on with. Docker
+  # leaves a container alone whose settings haven't changed, and it would go on with the disk that it was started with.
+  anew=""; [ -f "$ST/drives-applied" ] || [ "$(cat "$ST/drives.compose.yml")" != "$had" ] || anew=1
+  if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; }) \
+      && start_up "" "$ST/update.log" docker compose up -d --no-deps ${anew:+--force-recreate} web worker intake; then
+    [ -f "$ST/drives-error" ] || jq -r '.digest // ""' "$ST/drives.json" > "$ST/drives-applied"       # it's there when one of them had to be left out
     log "drives applied"
   else
-    tail -5 "$ST/update.log" > "$ST/drives-error"
+    since "$ST/update.log" "$size" | tail -5 > "$ST/drives-error"          # what was said the last time: start_up looks at the log each time it tries
+    # A mount is refused when the new containers start, and by then the old ones are gone: no page would be left to
+    # say why. So when Docker doesn't say which volume it is, OneNAS starts with the ones it had. If that's refused too,
+    # it starts without them: they count as unplugged then, and stay on the list.
+    log "going back to the volumes from before"
+    printf '%s\n' "$had" > "$ST/drives.compose.yml"
+    start_up last "$ST/update.log" docker compose up -d --no-deps web worker intake || log "OneNAS couldn't be started"
   fi
 }
 
@@ -165,7 +233,7 @@ addons_apply() {
     printf '{"services": {}}\n' > "$ST/addons.compose.yml.tmp"
   fi
   mv "$ST/addons.compose.yml.tmp" "$ST/addons.compose.yml"
-  echo "$ids" > "$ST/addons-pulling"
+  echo "$ids" > "$ST/addons-pulling"; size=$(long "$ST/update.log")
   # shellcheck disable=SC2086
   if (cd "$APP" && { [ ! -f scripts/upgrade-env.sh ] || sh scripts/upgrade-env.sh "$APP" >> "$ST/update.log" 2>&1; } \
         && { [ -z "$names" ] || docker compose pull -q $names >> "$ST/update.log" 2>&1; } \
@@ -173,7 +241,8 @@ addons_apply() {
     echo "$ids" | jq -R -s -c 'split("\n") | map(select(length > 0))' > "$ST/addons-applied"
     log "add-on services applied"
   else
-    tail -5 "$ST/update.log" > "$ST/addons-error"
+    since "$ST/update.log" "$size" | tail -5 > "$ST/addons-error"         # what was said this time, not what went wrong before
+    [ -s "$ST/addons-error" ] || echo "Docker didn't say why" > "$ST/addons-error"
   fi
   rm -f "$ST/addons-pulling"
 }
@@ -217,24 +286,51 @@ system_refresh() {
   if ! docker compose build --pull $SYS >> "$L" 2>&1; then
     back; sysstatus failed "It didn't build, so nothing changed. It tries again in a week."; log "system refresh: build failed"; return 0
   fi
-  if ! docker compose run --rm --no-deps -T web python -m onenas.imagecheck >> "$L" 2>&1; then
+  if ! start_up "" "$L" docker compose run --rm --no-deps -T web python -m onenas.imagecheck; then
     back; sysstatus failed "The new tools didn't pass their test, so nothing changed. It tries again in a week."; log "system refresh: test failed"; return 0
   fi
   sysstatus running "Switching over"
   # shellcheck disable=SC2086
-  if docker compose up -d --no-deps $SYS >> "$L" 2>&1 && webup; then
+  if start_up "" "$L" docker compose up -d --no-deps $SYS && webup; then
     date -u +%s > "$ST/system-refreshed"
     forget                                                                # the previous images (2.5 GB), before saying it's done
     sysstatus done "System tools refreshed"; log "system refresh: done"
     docker builder prune -f --filter until=720h >> "$L" 2>&1              # build leftovers unused for a month
   else
     # shellcheck disable=SC2086
-    back; docker compose up -d --no-deps $SYS >> "$L" 2>&1
+    back; start_up last "$L" docker compose up -d --no-deps $SYS || log "OneNAS couldn't be started"
     sysstatus failed "OneNAS didn't start with the new tools, so it went back to the previous ones."; log "system refresh: went back"
   fi
   return 0
 }
 
+# When this script starts, no update and no refresh is under way. A "running" left behind is one that was cut short
+# (the NAS was turned off, say): say so, or the pages wait for it for ever, without a button to start it again.
+left_running() { [ "$(jq -r '.state // ""' "$ST/$1" 2>/dev/null)" = running ]; }
+if left_running update-status.json; then
+  TAG=$(jq -r '.tag // ""' "$ST/update-status.json"); log "the update to $TAG was interrupted"
+  status failed "The update was interrupted: the NAS or the updater restarted in the middle of it. Start it again."
+fi
+if left_running system-refresh.json; then sysstatus failed "It stopped partway. OneNAS kept what it had; try it again."; fi
+if [ "$(cat "$ST/chip-status" 2>/dev/null)" = building ]; then
+  log "building the worker for the graphics chip was interrupted"; chipenv ""; echo failed > "$ST/chip-status"
+fi
+rm -f "$ST/addons-pulling"                            # an add-on's server is asked for again when OneNAS itself starts
+# A restart, or a look at an app's log, that was asked for just before it stopped is only still wanted when it wasn't away
+# for long: days later an app would restart out of the blue. Both files hold the time it was asked for.
+for f in apps-request.json restart-request; do
+  late=$(jq -r 'select(now - (.at? // .) > 600) | if type == "object" then "\(.action) \(.name)" else "Restart OneNAS" end' "$ST/$f" 2>/dev/null)
+  [ -z "$late" ] || { log "not done, since it was asked for too long ago: $late"; rm -f "$ST/$f"; }
+done
+
+# Says the updater is there: the pages take it for gone once the time in this file is two minutes old. The time is
+# worked out first and then written by the shell itself: while `date` wrote it, the file was empty for a moment.
+alive() { t=$(date -u +%s) && echo "$t" > "$ST/updater-alive"; }
+# An update, the refresh or a slow look for newer images takes longer than that, and each runs inside one turn of the
+# loop below. So a helper says it too, for as long as this script is there.
+if [ -z "$ONCE" ]; then
+  ( while sleep "$EVERY" && kill -0 $$ 2>/dev/null; do alive; done ) &
+fi
 while true; do
   now=$(date -u +%s)
   if [ -S "${DOCKER_SOCK:-/var/run/docker.sock}" ]; then
@@ -249,7 +345,7 @@ while true; do
     if [ $((now - images_at)) -ge 86400 ]; then newest; images_at=$now; fi
     [ -f "$ST/update-request.json" ] || { refresh_due && system_refresh; }
   fi
-  [ $((now - alive_at)) -ge 30 ] && { alive_at=$now; date -u +%s > "$ST/updater-alive"; }
+  [ $((now - alive_at)) -ge 30 ] && { alive_at=$now; alive; }
   if [ -f "$ST/update-request.json" ]; then
     REQ=$(cat "$ST/update-request.json"); rm -f "$ST/update-request.json"
     TAG=$(echo "$REQ" | jq -r '.tag // ""'); SHA=$(echo "$REQ" | jq -r '.sha // ""')
@@ -290,7 +386,7 @@ while true; do
       log "Done"; status done "Updated to $TAG"
     elif [ -n "$PREV" ]; then
       log "Rebuild failed, rolling back to $PREV"
-      git reset -q --hard "$PREV" && rebuild
+      git reset -q --hard "$PREV" && rebuild last
       status failed "The new version didn't build, so OneNAS went back to the previous one. Details are in the log."
     else
       status failed "The new version didn't build. Details are in the log."

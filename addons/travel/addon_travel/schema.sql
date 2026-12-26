@@ -21,3 +21,5 @@ CREATE TABLE IF NOT EXISTS travel_bookings (
     notes        TEXT NOT NULL DEFAULT '',
     UNIQUE (trip_id, item_id)
 );
+-- A booking that was made of a file is for those who may see that file, also when it's gone (app/onenas/schema.sql)
+SELECT keep_where_from('travel_bookings');

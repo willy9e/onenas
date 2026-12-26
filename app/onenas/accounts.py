@@ -8,15 +8,21 @@
 Settings, accounts, security, updates, backups, connections and the activity log stay the owner's.
 What each account may call is an allowlist: anything not listed is refused, so a new route is
 closed to other accounts until it is added here."""
+import contextlib
 import contextvars
+import functools
+import json
 import logging
 import os
+import posixpath
 import re
+import unicodedata
+from collections.abc import Iterable
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from . import activity, auth, config, db
+from . import activity, auth, config, db, organize
 
 router = APIRouter()
 log = logging.getLogger("onenas.accounts")
@@ -25,6 +31,7 @@ OWNER: dict[str, Any] = {"id": None, "name": "", "role": "owner", "folders": []}
 CURRENT = contextvars.ContextVar("onenas_user", default=OWNER)
 ROLES = ("viewer", "editor")
 NAME_OK = re.compile(r"^[\w .'-]{1,40}$", re.UNICODE)
+RESTORED = "_restored"          # where folders are put back to from off-site (offsite_files.restore)
 
 # Reads every signed-in account may make (unless limited to folders)
 READ = [r"/api/(stats|sidebar|config|facets|folders|deadlines|map/points|analytics|intake|addons|changes|suggest)$",
@@ -109,12 +116,66 @@ def home_of(u=None) -> str | None:
     return f"{config.HOMES_FOLDER}/{home_name(u['name'])}"
 
 
+def sends_into(u: dict[str, Any], folder: str) -> bool:
+    """Whether an account's phone may put files into this folder. One that adds none anywhere else sends into its own."""
+    home = home_of(u)
+    return home is None or u["role"] == "editor" and not u.get("folders") or folder == home or folder.startswith(home + "/")
+
+
 def ensure_home(name: str) -> None:
-    """Make an account's home folder (the web container can write; it's fine if it already exists)."""
+    """Make an account's home folder (the web container can write; it's fine if it already exists). One that's there as kim
+    for the account Kim, on a disk that takes the two for one, becomes Kim: its files are listed by the name the disk has
+    for it, and under any but its own an account doesn't find them. (Up to v0.23.19 a new name for an account left it so.)"""
+    from . import organize
+    top, home = os.path.join(config.DATA_ROOT, config.HOMES_FOLDER), home_name(name)
     try:
-        os.makedirs(os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(name)), exist_ok=True)
-    except OSError as e:
+        organize.make_dirs(os.path.join(top, home))
+        there = os.listdir(top)
+        was = [] if home in there else [n for n in there if n.casefold() == home.casefold() and _one_folder(os.path.join(top, n), os.path.join(top, home))]
+        if was:
+            with db.connect() as c:
+                if any(home_name(n) == was[0] for n in _same_home(c, name)):
+                    return                      # another account's too (both from before _home_free), and called after that one
+                organize.move(c, f"{config.HOMES_FOLDER}/{was[0]}", f"{config.HOMES_FOLDER}/{home}", "home", unique=False)
+    except organize.Taken:
+        pass                                    # it had been getting that name when OneNAS stopped, and has it by now (organize._begin)
+    except (organize.MoveError, OSError) as e:
         log.warning("couldn't make the home folder for %s: %s", name, e)
+
+
+def _same_home(conn, name: str, but: int | None = None) -> list[str]:
+    """The other accounts whose home folder this name would have too. Names only have to differ to be
+    two accounts, but a dot or a space at either end isn't part of the folder's name: Ann and Ann. are
+    both Users/Ann, and each would see the other's private files."""
+    # some disks don't tell Ann from ann, or one way of writing é from the other
+    key = lambda n: unicodedata.normalize("NFC", home_name(n)).casefold()
+    return [r["name"] for r in conn.execute("SELECT id, name FROM users ORDER BY id").fetchall() if r["id"] != but and key(r["name"]) == key(name)]
+
+
+def _home_free(conn, name: str, but: int | None = None) -> None:
+    """Refuse a name whose home folder another account already has."""
+    same = _same_home(conn, name, but)
+    if any(n.lower() == name.lower() for n in same):
+        raise HTTPException(409, "There's already an account with that name")
+    if same:
+        raise HTTPException(409, f"That name would share its private folder ({config.HOMES_FOLDER}/{home_name(same[0])}) with the account {same[0]}. Pick another name.")
+
+
+def _end_old_links(conn, name: str) -> None:
+    """For an account that's about to get this name: a link knows its maker by the name, and didn't always go along with a new
+    one. What was left under this one is refused while no account has it (shares.say_stopped), and isn't this account's either."""
+    for t in ("shares", "upload_links"):
+        conn.execute(f"""UPDATE {t} SET revoked_at = now() WHERE created_by = %s AND revoked_at IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM users WHERE name = created_by)""", (name,))
+
+
+def _one_folder(a: str, b: str) -> bool:
+    """Are these two the same folder on this disk? One that doesn't tell Ann from ann says so here; to most
+    they are two, however alike the names are."""
+    try:
+        return os.path.samefile(a, b)
+    except FileNotFoundError:
+        return False
 
 
 def shared_with(u) -> list[str]:
@@ -122,8 +183,53 @@ def shared_with(u) -> list[str]:
     return list(u.get("shared") or [])
 
 
-def _in(path: str, folders: list[str]) -> bool:
-    return any(path == f or path.startswith(f + "/") for f in folders)
+@functools.lru_cache(maxsize=4096)
+def _alike(path: str) -> str:
+    """The same for every way of writing a path that some disk takes for one: capitals, an é made of one
+    character or of two, a dot or a space at the end of a name."""
+    return "/".join(n.rstrip(" .") for n in unicodedata.normalize("NFC", path).casefold().split("/"))
+
+
+def _in(path: str, folders: Iterable[str]) -> bool:
+    """One of these folders, or something in one. Also when it's written otherwise and the disk says it's the
+    same folder: some take users/dad for Users/Dad (a TrueNAS dataset made for SMB, an exFAT or NTFS drive),
+    and what's private or locked would be open to whoever leaves out a capital."""
+    for f in folders:
+        if path == f or path.startswith(f + "/"):
+            return True
+        head = "/".join(path.split("/")[:f.count("/") + 1])
+        if _alike(head) == _alike(f):
+            try:
+                if os.path.samefile(os.path.join(config.DATA_ROOT, head), os.path.join(config.DATA_ROOT, f)):
+                    return True
+            except (OSError, ValueError):       # only one of the two is there: this disk tells them apart
+                pass
+    return False
+
+
+def spelled(folder: str) -> str:
+    """A folder's path with each name as the disk has it. Some take users for Users, but scans list what's in there by the
+    one name it has, and lists go by the letters."""
+    at = ""
+    for name in folder.split("/"):
+        here = posixpath.join(at, name)
+        try:
+            names = os.listdir(os.path.join(config.DATA_ROOT, at))
+        except OSError:                         # one that may be gone through but not listed
+            names = [name]
+        if name not in names:
+            alike = (posixpath.join(at, n) for n in names if _alike(n) == _alike(name))
+            here = next((p for p in alike if organize._same_file(p, here)), here)
+        at = here
+    return at
+
+
+def among_homes(path: str) -> str:
+    """The path of something in the folder that all private ones are in, by that one's own name (follow_homes): it may have
+    been typed otherwise. Under another it would be listed for everybody."""
+    n = config.HOMES_FOLDER.count("/") + 1
+    parts = path.split("/")
+    return "/".join([config.HOMES_FOLDER, *parts[n:]]) if parts[n:] and _in("/".join(parts[:n]), [config.HOMES_FOLDER]) else path
 
 
 def before_moved(path: str) -> str:
@@ -134,30 +240,37 @@ def before_moved(path: str) -> str:
     return path
 
 
-# The same, of a column in SQL
-BEFORE_MOVED = "regexp_replace({}, '^_(to_delete|originals)/', '')"
-
-
-def home_in(path: str) -> str | None:
-    """The home folder (Users/<name>) this file is inside, if it's in one."""
-    p = (path or "").split("/")
-    h = config.HOMES_FOLDER.split("/")
-    return "/".join(p[:len(h) + 1]) if p[:len(h)] == h and len(p) > len(h) + 1 else None
-
-
 def _others_home(path: str, u) -> bool:
-    """Inside another account's home folder (and not a folder of it shared with this one)?"""
+    """Inside another account's home folder, or in what was put back from off-site (and not a folder of it shared with this one)? That can
+    be from any folder, somebody's private one too, and lies where nothing tells whose it is: it's the owner's to give."""
     path = before_moved(path)
     if u["role"] == "owner" or _in(path, shared_with(u)):
         return False
-    homes = config.HOMES_FOLDER + "/"
-    if not path.startswith(homes):
+    if _in(path, [RESTORED]):
+        return not _in(path, u["folders"])
+    if not _in(path, [config.HOMES_FOLDER]):
         return False
-    rest = path[len(homes):]
+    rest = "/".join(path.split("/")[config.HOMES_FOLDER.count("/") + 1:])
     if "/" not in rest and not rest:
         return False
     first = rest.split("/", 1)[0]
     return first != home_name(u["name"])
+
+
+def home_in(path: str) -> str | None:
+    """The private folder a path lies in, whosever it is and whoever asks: "Users/Dad". None when it's in nobody's."""
+    homes = config.HOMES_FOLDER + "/"
+    name, inside, _ = path[len(homes):].partition("/") if path.startswith(homes) else ("", "", "")
+    return homes + name if inside else None
+
+
+def whose_home(conn, path: str) -> str | None:
+    """The account that has this folder as its private one, turned off or not. None when it's nobody's, or no longer: that of
+    an account that was deleted is a folder like any other."""
+    if path.count("/") != config.HOMES_FOLDER.count("/") + 1:
+        return None
+    names = [r["name"] for r in conn.execute("SELECT name FROM users ORDER BY id").fetchall()]
+    return next((n for n in names if _in(path, [f"{config.HOMES_FOLDER}/{home_name(n)}"])), None)
 
 
 def my_folders(u=None) -> list[str]:
@@ -181,9 +294,10 @@ def by_name(conn, name: str) -> dict[str, Any] | None:
 
 
 def _with_shares(conn, where: str, v) -> dict[str, Any] | None:
+    from . import scanner
     r = conn.execute(f"""SELECT id, name, role, folders, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared
                          FROM users WHERE {where} AND NOT disabled""", (v,)).fetchone()
-    return dict(r) if r else None
+    return {**r, "shut": sorted(scanner.locked_roads(conn))} if r else None
 
 
 def without_shares(u: dict[str, Any]) -> dict[str, Any]:
@@ -191,15 +305,28 @@ def without_shares(u: dict[str, Any]) -> dict[str, Any]:
     return {**u, "shared": []}
 
 
-def link_stands(conn, made_by: str, path: str, making: str) -> bool:
-    """Whether a link still holds: whoever made it could make it today (`making` is where that's asked)."""
+def link_maker(conn, made_by: str, making: str) -> dict[str, Any] | None:
+    """The account that made a link, for as long as it could make one (`making` is where that's asked)."""
     u = by_name(conn, made_by)
-    return u is not None and allowed(u, "POST", making) and in_scope(path, u)
+    return u if u and allowed(u, "POST", making) else None
+
+
+def link_stands(conn, made_by: str, path: str, making: str) -> bool:
+    """Whether a link still holds: whoever made it could make it today."""
+    u = link_maker(conn, made_by, making)
+    return u is not None and in_scope(path, u)
+
+
+def shut_to(u) -> list[str]:
+    """The other roads to a drive that's locked, where files may still be listed (scanner.locked_roads; loaded with the
+    session). What's locked is the owner's alone, also what was shared with this account, or its own folder, before."""
+    return u.get("shut") or []
 
 
 def scope_sql(col="path", u=None):
     """SQL (and parameters) that keeps an account to what it may see: its folders if it's limited to
-    some, and never another account's home folder. Empty for the owner."""
+    some, and never another account's home folder, what was put back from off-site, nor a locked drive.
+    Empty for the owner."""
     u = u or CURRENT.get()
     if u["role"] == "owner":
         return "", []
@@ -208,15 +335,18 @@ def scope_sql(col="path", u=None):
     if f:
         sql += " AND (" + " OR ".join(f"{col} LIKE %s" for _ in f) + ")"
         args += [_esc(x) + "/%" for x in f]
-    sh = shared_with(u)
-    sql += f" AND (NOT ({col} LIKE %s AND {col} NOT LIKE %s)" + "".join(f" OR {col} LIKE %s" for _ in sh) + ")"
-    args += [_esc(config.HOMES_FOLDER) + "/%/%", _esc(home_of(u) or "") + "/%"] + [_esc(x) + "/%" for x in sh]
+    given = shared_with(u) + [x for x in u["folders"] if _in(x, [RESTORED])]
+    sql += f" AND (NOT ({col} LIKE %s AND {col} NOT LIKE %s) AND {col} NOT LIKE %s" + "".join(f" OR {col} LIKE %s" for _ in given) + ")"
+    args += [_esc(config.HOMES_FOLDER) + "/_%", _esc(home_of(u) or "") + "/%", _esc(RESTORED) + "/%"] + [_esc(x) + "/%" for x in given]
+    for x in shut_to(u):
+        sql += f" AND {col} NOT LIKE %s"
+        args.append(_esc(x) + "/%")
     return sql, args
 
 
 def in_scope(path, u=None):
     u = u or CURRENT.get()
-    if _others_home(path or "", u):
+    if _in(path or "", shut_to(u)) or _others_home(path or "", u):
         return False
     f = my_folders(u)
     return not f or any(path == x or path.startswith(x + "/") for x in f)
@@ -227,15 +357,6 @@ def scope_items() -> tuple[str, list]:
     for counts and totals over everything. Empty for the owner."""
     sc, sp = scope_sql()
     return (f"WITH items AS (SELECT * FROM items WHERE true{sc}) ", sp) if sc else ("", [])
-
-
-def own_ids(conn, ids) -> list[int]:
-    """Of these files, the ones this account may see: check before changing any by number."""
-    sc, sp = scope_sql()
-    if not sc:
-        return list(ids)
-    ok = {r["id"] for r in conn.execute(f"SELECT id FROM items WHERE id = ANY(%s){sc}", (list(ids), *sp))}
-    return [i for i in ids if i in ok]
 
 
 ITEM = re.compile(r"/api/items/(\d{1,18})(?:/.*)?")
@@ -264,12 +385,45 @@ def check_path(path):
         raise HTTPException(404, "not found")
 
 
-def check_folder(path: str) -> None:
-    """For doing something with a whole folder: it can't be one that others' private files are in too."""
+def seen(conn, ids) -> list[int]:
+    """Of these files, by number, those this account may see: not one in someone else's private folder, nor a
+    sensitive picture when it hides those. For what's done to files by their numbers, which are easily guessed."""
+    from . import sensitive
+    rows = conn.execute(f"SELECT id, path FROM items WHERE id = ANY(%s){sensitive.sql()}", (list(ids),)).fetchall()
+    ok = {r["id"] for r in visible(rows)}
+    return [i for i in dict.fromkeys(ids) if i in ok]
+
+
+def put_away(path: str) -> bool:
+    """In a folder that scans leave out and Browse never lists, for all but the owner: the Trash, the originals of scans,
+    earlier versions, the NAS's recycle bin, the main folder where a volume has it inside. What's in there is, or was,
+    in some folder that this account may not see."""
+    if is_owner():
+        return False
+    from . import scanner, storage, versions
+    with db.connect() as c:
+        vols, again = {d["name"] for d in storage.configured(c)}, scanner.main_twice(c)
+    if _in(path, [*again, *scanner.ALWAYS_SKIP]):       # those two at the top: a folder of that name further down is somebody's own
+        return True
+    aside, above = scanner.SYSTEM_DIRS | {versions.DIR}, ""
+    for p in path.split("/"):
+        here = posixpath.join(above, p)
+        if scanner.excluded(p) or scanner.system_here(above, p, vols) or _in(here, [posixpath.join(above, a) for a in aside]):
+            return True
+        above = here
+    return False
+
+
+def check_whole(path):
+    """For what's done to a folder with all that's in it: sharing, renaming, moving, deleting it. Every account
+    may open the folder all private folders are in, to get to its own, but the others in there aren't its to
+    take along: renamed or moved they'd be private no more. Nor would what's put away (put_away)."""
     check_path(path)
-    p = before_moved(path or "")
-    if not is_owner() and (p in ("", "_to_delete", "_originals") or f"{config.HOMES_FOLDER}/".startswith(p + "/")):
-        raise HTTPException(403, "Other people's private folders are in there, so only the owner can do that")
+    if put_away(path):
+        raise HTTPException(404, "not found")
+    if not is_owner() and (not path or _in(config.HOMES_FOLDER, [path])):
+        real = "/".join(config.HOMES_FOLDER.split("/")[:path.count("/") + 1])      # as it's spelled, however it was asked for
+        raise HTTPException(400, f"Everybody's private folders are in {real}, so only the owner can do that")
 
 
 def check_own(path: str) -> None:
@@ -278,18 +432,262 @@ def check_own(path: str) -> None:
         raise HTTPException(403, "That was shared with you. Only whose it is can share it further")
 
 
+# A suggestion or a move names two places: where a file was and where it goes. An account may know of it only
+# when it may see both, and to all but the owner a locked folder isn't there (locked.py).
+def view_sql(conn, *cols):
+    """SQL (and parameters) that keeps rows whose paths in all these columns this account may see. Empty for
+    the owner. The same answer as in_view, also for a folder's own path. (A place in the Trash passes: the other
+    column of such a row says where the file was, or went back to.)"""
+    if is_owner():
+        return "", []
+    from . import locked
+    shut = [_esc(f) + "/%" for f in locked.folders(conn)]
+    sql, args = "", []
+    for col in cols:
+        sc, sp = scope_sql(f"({col} || '/')")
+        sql += sc + f" AND NOT ({col} || '/') LIKE ANY(%s::text[])"
+        args += [*sp, shut]
+    return sql, args
+
+
+def sight(conn):
+    """in_view for many, one after the other: the locked folders are read once. A place in the Trash or among the kept
+    originals doesn't count beside the one a file came from or went to: that one follows an account's new name."""
+    if is_owner():
+        return lambda *paths: True
+    from . import locked
+    shut = locked.folders(conn)
+
+    def sees(*paths):
+        came = {p or "": before_moved(p or "") for p in paths}
+        return all(in_scope(p) and not locked.is_locked(conn, p, shut) for p in [p for p, was in came.items() if p == was] or came.values())
+    return sees
+
+
+def in_view(conn, *paths):
+    """Whether this account may see all of these paths."""
+    return sight(conn)(*paths)
+
+
+# ---------------------------------------------------------------- a folder that's somewhere else now, or called something else
+def _at(went: dict[str, str], path: str, typed: bool = False) -> str | None:
+    """Where a place is by now, when it's one of these ({where it was: where it is}) or in one. `typed`: somebody wrote it to
+    find files by, which works whatever the capitals."""
+    for old, new in went.items():
+        head = "/".join(path.split("/")[:old.count("/") + 1])
+        if head == old or typed and _alike(head) == _alike(old):
+            return new + path[len(head):]
+    return None
+
+
+def _makers(conn) -> dict[str, dict[str, Any]]:
+    """Every account, one that's turned off too: by its name, as links keep it, and by its number, as the rest does. Without
+    what others shared with it (without_shares)."""
+    users = conn.execute("SELECT id, name, role, folders FROM users").fetchall()
+    return {**{r["name"]: r for r in users}, **{f"user:{r['id']}": r for r in users}, "": OWNER, "owner": OWNER}
+
+
+def _goes_along(u: dict[str, Any] | None, was: str, now: str, private: bool) -> bool:
+    """Whether what an account made of a folder or a file goes along with it to its new place. Into a private folder only what's
+    its own account's: whoever puts something in there means it to be private, and isn't told who has a link to it. Else not
+    where the account may not go itself, if it could before. `private`: what's in Users is somebody's own (has_homes)."""
+    home = home_in(now + "/") if private else None
+    if u and home and home != home_in(was + "/"):
+        return home_of(u) == home
+    return bool(u) and (in_scope(now, u) or not in_scope(was, u))
+
+
+def shares_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = True) -> None:
+    """A folder or a file has another name or another place now ({where it was: where it is}). The links to it and to what's in
+    it go along, those for putting files there too, and so do the accounts it's shared with. What can't (_goes_along) ends,
+    and so does what still points to the new place: it's of something that was there before."""
+    there = [new for old, new in went.items() if fresh and not organize._same_file(old, new)]
+    makers, live, ended = _makers(conn), "revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())", 0
+    private = has_homes(conn)
+    for table, col, by, stands in (("shares", "path", "created_by", live), ("upload_links", "folder", "created_by", live), ("folder_shares", "path", "from_who", "true")):
+        goes: dict[int, str] = {}
+        ends: list[int] = []
+        rows = conn.execute(f"SELECT *, {col} AS was, {by} AS by, {stands} AS stands FROM {table} ORDER BY id").fetchall()
+        for r in rows:
+            now = _at(went, r["was"])
+            if now and (whole or _goes_along(makers.get(r["by"]), r["was"], now, private)):
+                goes[r["id"]] = now
+            elif r["stands"] and (now or any(r["was"] == p or r["was"].startswith(p + "/") for p in there)):
+                ends.append(r["id"])
+        ended += len(ends)
+        if table != "folder_shares":
+            for i, now in goes.items():
+                conn.execute(f"UPDATE {table} SET {col} = %s WHERE id = %s", (now, i))
+            conn.execute(f"UPDATE {table} SET revoked_at = now() WHERE id = ANY(%s)", (ends,))
+            continue
+        # All out of the way first: two folders that changed places can be shared with the same person
+        conn.execute("DELETE FROM folder_shares WHERE id = ANY(%s)", ([*goes, *ends],))
+        for r in rows:
+            if r["id"] in goes:
+                conn.execute("""INSERT INTO folder_shares (id, path, user_id, from_who, created_at) VALUES (%s, %s, %s, %s, %s)
+                                ON CONFLICT (path, user_id) DO NOTHING""", (r["id"], goes[r["id"]], r["user_id"], r["from_who"], r["created_at"]))
+    if ended:
+        activity.log("security", f"Ended {ended} share{'s' if ended != 1 else ''} as " + ", ".join(f"{old} became {new}" for old, new in went.items()), conn=conn, who="")
+
+
+def folder_made(conn, path: str) -> None:
+    """Somebody made a new folder. What was shared of an earlier one of that name (it's in the Trash, or was deleted over the
+    network) was never meant for this one: that ends, as it does when another folder gets the name (shares_moved). A link for
+    putting files there goes on: it shows nothing, and the folder may be there again for its sake."""
+    from . import storage
+    if path.split("/")[0] in storage.offline(conn):         # what was shared is on that drive, and comes back with it
+        return
+    at = organize._at_or_in(path)
+    n = conn.execute("UPDATE shares SET revoked_at = now() WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) AND (path = %s OR path LIKE %s)", at).rowcount
+    n += conn.execute("DELETE FROM folder_shares WHERE path = %s OR path LIKE %s", at).rowcount
+    if n:
+        activity.log("security", f"Ended {n} share{'s' if n != 1 else ''} of an earlier folder called {path}", conn=conn, who="")
+
+
+def folder_moved(conn, went: dict[str, str], whole: bool = False, fresh: bool = True) -> None:
+    """Folders have another name or another place now ({where each was: where it is}). What goes by a folder's path goes along:
+    what's shared of it (shares_moved), the accounts that are kept to it, the phones that send there, what's locked in it, and
+    what files into it or looks in it. Left as it was, it would be lost, and there again as soon as another folder gets the
+    old name, for people who were never meant to have that one.
+    A phone, a rule or an option that can't go along (_goes_along) stays with the old name, so that nobody else's files begin
+    to land in a private folder. `whole`: it's a private folder itself, with its account's new name, and all of it goes along.
+    `fresh`: nothing else was at the new place, as is so after each of OneNAS's own moves.
+    (Whoever calls this reads the settings again when it's stored: config.refresh.)"""
+    from . import cloud, locked, prefs, rules, setup
+    conn.execute("SELECT pg_advisory_xact_lock(770233)")        # one at a time: lists are read here, and written back
+    for r in conn.execute("SELECT id, folders FROM users WHERE folders <> '{}' ORDER BY id FOR NO KEY UPDATE").fetchall():
+        kept_to = list(dict.fromkeys(_at(went, f) or f for f in r["folders"]))
+        if kept_to != r["folders"]:
+            conn.execute("UPDATE users SET folders = %s WHERE id = %s", (kept_to, r["id"]))
+    saved = lambda f: f"/{f}/" if f != f.strip() else f         # as settings are read, a name between slashes keeps the spaces at its ends
+    homes, private = _at(went, config.HOMES_FOLDER), has_homes(conn)
+    if homes and not private and config.HOMES_FOLDER in went and _alike(homes) != _alike(config.HOMES_FOLDER):
+        homes = None                            # without accounts, Users is a folder like the others: the first one's isn't made in there
+    if homes:                                   # the one with all private folders in it: they're private under its new name, too
+        # One of several can have the name now that another one had: they go by way of places that no file has (movein.folder)
+        aside = {old: f"\x01{n}" for n, old in enumerate(went)} if len(went) > 1 else {}
+        for old, new in [*aside.items(), *((aside.get(old, old), new) for old, new in went.items())]:
+            _past_follows(conn, old, new)
+        setup._save(conn, "homes_folder", saved(homes))
+        whole = True
+    if r := conn.execute("SELECT value FROM settings WHERE key = 'exclude_folders' FOR UPDATE").fetchone():
+        left_out = config.SETTINGS["exclude_folders"][1](r["value"])        # what's in those is in nobody's index, and stays out
+        if (now_out := [_at(went, f) or f for f in left_out]) != left_out:
+            setup._save(conn, "exclude_folders", [saved(f) for f in now_out])
+    shares_moved(conn, went, whole, fresh)      # after the accounts, as it goes by what each may see
+    if homes:
+        _unshare_homes(conn, homes)             # they can be in a folder now that somebody shares
+    makers = _makers(conn)
+
+    def along(path: str, by: str = "owner", typed: bool = False) -> str:
+        now = _at(went, path, typed)
+        return now if now and (whole or _goes_along(makers.get(by), path, now, private)) else path
+
+    for r in conn.execute("SELECT id, who, folder FROM device_keys").fetchall():
+        u, now = makers.get(r["who"]), along(r["folder"], r["who"])
+        # One that may only send into its account's own folder doesn't get to send elsewhere because that was moved out
+        if u and now != r["folder"] and (whole or sends_into(u, now) or not sends_into(u, r["folder"])):
+            conn.execute("UPDATE device_keys SET folder = %s WHERE id = %s", (now, r["id"]))
+    # What waits in Review, by where its file is and where it would go. Left as it was, one couldn't be approved any more, and
+    # another would make the old folder again. Not one that would take a file into a private folder now, or out of it. (With
+    # `whole` they have gone along already, _past_follows: once more, and of two folders that go on in one another's name, what's
+    # for the first would go to the second)
+    ins, wait = [] if whole else [_esc(old) + "/%" for old in went], []
+    for r in conn.execute("""SELECT s.id, s.from_path, s.to_path, i.path AS now FROM suggestions s JOIN items i ON i.id = s.item_id
+                             WHERE s.status = 'pending' AND (s.from_path LIKE ANY(%s) OR s.to_path LIKE ANY(%s))""", (ins, ins)).fetchall():
+        was = r["from_path"], r["to_path"]
+        goes = [_at(went, p) or p for p in was]
+        if goes[0] in (was[0], r["now"]) and (not private or [home_in(p) for p in goes] == [home_in(p) for p in was]):
+            wait.append((r["id"], *goes))
+    if wait:                                    # all in one go: after a first look at a NAS there can be tens of thousands
+        conn.execute("UPDATE suggestions s SET from_path = f.a, to_path = f.b FROM unnest(%s::bigint[], %s::text[], %s::text[]) AS f(id, a, b) WHERE s.id = f.id",
+                     [list(col) for col in zip(*wait)])
+    # A cloud drive's copy: all of it would come down once more, into the old folder
+    if conn.execute("SELECT 1 FROM settings WHERE key = 'cloud_remotes' FOR UPDATE").fetchone():
+        drives = cloud.remotes(conn)
+        if any(along(d["dest"]) != d["dest"] for d in drives):
+            cloud.save_remotes(conn, [{**d, "dest": along(d["dest"])} for d in drives])
+    # Where each keeps a folder, the key when that's JSON, and whose it is: the household's go along as the owner's do. A
+    # rule's pattern names a folder when there's a slash in it (routes/filing_rules.py)
+    for table, col, key, by, only in (("rules", "target_folder", "", "'owner'", "true"),
+                                      ("rules", "pattern", "", "'owner'", "match_type = 'contains' AND field IN ('any', 'path') AND strpos(pattern, '/') > 0"),
+                                      ("automations", "match", "folder", "'owner'", "true"), ("automations", "actions", "folder", "'owner'", "true"),
+                                      ("saved_searches", "params", "folder", "'owner'", "true"), ("albums", "smart", "folder", "owner", "true")):
+        at = f"{col}->>'{key}'" if key else col
+        for r in conn.execute(f"SELECT id, {at} AS was, {by} AS by FROM {table} WHERE {at} <> '' AND {only}").fetchall():
+            if (now := along(r["was"], r["by"], typed=col == "pattern")) != r["was"]:
+                conn.execute(f"UPDATE {table} SET {col} = " + (f"jsonb_set({col}, '{{{key}}}', to_jsonb(%s::text))" if key else "%s") + " WHERE id = %s", (now, r["id"]))
+    for r in conn.execute("SELECT who, prefs FROM ui_prefs ORDER BY who FOR UPDATE").fetchall():
+        said = {k: v for k, v in r["prefs"].items() if k in (*prefs.FOLDERS, "photos.exclude", "dupes.exclude")}
+        opts = {k: [along(str(f), r["who"]) for f in v] if isinstance(v, list) else along(str(v), r["who"]) for k, v in said.items()}
+        if opts != said:
+            conn.execute("UPDATE ui_prefs SET prefs = prefs || %s::jsonb WHERE who = %s", (json.dumps(opts), r["who"]))
+    # Lists in one piece. Written back only when there's something new in them: somebody may be changing them right now
+    shut = locked.folders(conn)
+    if (moved := sorted({_at(went, f) or f for f in shut})) != sorted(shut):
+        db.set_state(conn, "locked_folders", json.dumps(moved))
+        # What add-ons made of the files in there stays the owner's alone: it goes by where those were (addon_kit.seen_sql)
+        for r in conn.execute("SELECT item_id, path FROM gone_files").fetchall():
+            if locked.is_locked(conn, r["path"], shut) and (is_now := _at(went, r["path"])):
+                conn.execute("UPDATE gone_files SET path = %s WHERE item_id = %s", (is_now, r["item_id"]))
+    with contextlib.suppress(ValueError):       # Review's saved views, as routes/review.py reads them
+        views = json.loads(db.get_state(conn, "review_views") or "[]")
+        src = lambda v: str(v.get("src") or "") if isinstance(v, dict) else ""
+        if any(along(src(v), typed=True) != src(v) for v in views):
+            db.set_state(conn, "review_views", json.dumps([{**v, "src": along(src(v), typed=True)} if src(v) else v for v in views]))
+    rules.invalidate()
+
+
+def _home_renamed(conn, old: str, new: str) -> None:
+    """A home folder has another name now: what's written down of it and of the files that were in it follows, as the
+    index does. By these paths an account is shown what it put in the Trash, moved, or has waiting in Review, and a
+    folder is shared, linked to, filed into or locked. Left as they were, it would lose all that, and who gets the old
+    name next would have it."""
+    _past_follows(conn, old, new)
+    folder_moved(conn, {old: new}, whole=True)
+
+
+def _past_follows(conn, old: str, new: str) -> None:
+    """What was put in the Trash from a private folder, moved, suggested, changed or made searchable there: it's private by where
+    it was."""
+    # What's kept about those in the Trash says where they were, too: that's how it's forgotten when a folder is locked
+    # (locked.forget). It goes first: what's put back at this very moment is among the others by the time those follow
+    conn.execute("UPDATE trash_kept SET item = jsonb_set(item, '{path}', to_jsonb(%s || substr(item->>'path', %s))) WHERE item->>'path' LIKE %s",
+                 (new, len(old) + 1, _esc(old) + "/%"))
+    # What was suggested for one comes back to Review with it
+    was = {"new": new, "cut": len(old) + 1, "like": _esc(old) + "/%"}
+    to = ", ".join(f"'{col}', CASE WHEN s->>'{col}' LIKE %(like)s THEN %(new)s || substr(s->>'{col}', %(cut)s) ELSE s->>'{col}' END" for col in ("from_path", "to_path"))
+    conn.execute(f"""UPDATE trash_kept SET linked = jsonb_set(linked, '{{suggestions}}', (
+                         SELECT jsonb_agg(s || jsonb_build_object({to}) ORDER BY n) FROM jsonb_array_elements(linked->'suggestions') WITH ORDINALITY AS e(s, n)))
+                     WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(linked->'suggestions') s WHERE s->>'from_path' LIKE %(like)s OR s->>'to_path' LIKE %(like)s)""", was)
+    follow = (new, len(old) + 1, _esc(old) + "/%")
+    for table, col in (("moves", "from_path"), ("moves", "to_path"), ("suggestions", "from_path"), ("suggestions", "to_path"), ("file_events", "path"),
+                       ("conversions", "path"), ("gone_files", "path")):
+        conn.execute(f"UPDATE {table} SET {col} = %s || substr({col}, %s) WHERE {col} || '/' LIKE %s", follow)
+
+
 # ---------------------------------------------------------------- the owner manages accounts
 def _owner_only():
     if not is_owner():
         raise HTTPException(403, "Only the owner can do that")
 
 
-def _clean(body, new):
+def _on_line(line: str, kept) -> list[str]:
+    """The folders on one line of the web's form: one, or several with commas between them. A comma can be
+    in a folder's own name, too: "Smith, John" taken for two would let the account into John's."""
+    from . import organize
+    rel = organize.picked(line, kept) if "," in line else None
+    return [line] if rel and (rel in kept or os.path.isdir(os.path.join(config.DATA_ROOT, rel))) else line.split(",")
+
+
+def _clean(body, new, kept=()):        # kept: the folders the account has already
     out: dict[str, Any] = {}
     if new or "name" in body:
         name = str(body.get("name") or "").strip()
         if not NAME_OK.match(name):
             raise HTTPException(400, "Use a name of 1 to 40 letters, numbers, spaces, dots or dashes")
+        if name.lower() == "owner":       # signing in takes that name for the owner (setup.login), so such an account never got in
+            raise HTTPException(400, "Owner means the NAS's owner when signing in, so an account can't have that name. Pick another.")
         out["name"] = name
     if new or "role" in body:
         if body.get("role", "viewer") not in ROLES:
@@ -299,12 +697,12 @@ def _clean(body, new):
         from . import organize
         raw = body.get("folders") or []
         if isinstance(raw, str):
-            raw = [x for x in re.split(r"[\n,]", raw) if x.strip()]
+            raw = [x for line in raw.split("\n") for x in _on_line(line, kept) if x.strip()]
         if not isinstance(raw, list) or len(raw) > 50:
             raise HTTPException(400, "up to 50 folders")
         folders = []
         for x in raw:
-            rel = organize.safe_rel(str(x).strip().strip("/"))
+            rel = organize.picked(str(x), kept)
             if not rel:
                 raise HTTPException(400, f"not a folder in OneNAS: {x}")
             folders.append(rel)
@@ -331,8 +729,13 @@ def list_accounts():
         rows = c.execute(f"SELECT {COLS} FROM users ORDER BY lower(name)").fetchall()
         live = {r["user_id"]: r["n"] for r in c.execute(
             "SELECT user_id, count(*) AS n FROM sessions WHERE user_id IS NOT NULL AND expires_at > now() GROUP BY 1")}
-    for r in rows:
-        r["signed_in"] = live.get(r["id"], 0)
+        home = lambda name: f"{config.HOMES_FOLDER}/{home_name(name)}"
+        for r in rows:
+            r["signed_in"] = live.get(r["id"], 0)
+            # Two from before such a name was refused: each can open the other's files. (Ann and ann. only where the disk takes
+            # their folders for one: on most, each has its own)
+            if same := [n for n in _same_home(c, r["name"], r["id"]) if organize._same_file(home(n), home(r["name"]))]:
+                r["same_folder"] = same
     return rows
 
 
@@ -343,6 +746,8 @@ def add_account(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         if c.execute("SELECT count(*) AS n FROM users").fetchone()["n"] >= 50:
             raise HTTPException(400, "That's the most accounts OneNAS keeps (50)")
+        _home_free(c, v["name"])
+        _end_old_links(c, v["name"])
         try:
             r = c.execute(f"INSERT INTO users (name, role, folders, pw_hash) VALUES (%s, %s, %s, %s) RETURNING {COLS}",
                           (v["name"], v["role"], v["folders"], v["pw_hash"])).fetchone()
@@ -358,36 +763,83 @@ def add_account(request: Request, body: dict = Body(...)):
 @router.put("/api/accounts/{uid}")
 def edit_account(uid: int, request: Request, body: dict = Body(...)):
     _owner_only()
-    v = _clean(body, False)
+    with db.connect() as c:
+        had = c.execute("SELECT folders FROM users WHERE id = %s", (uid,)).fetchone()
+    v = _clean(body, False, had["folders"] if had else ())
     if not v:
         raise HTTPException(400, "nothing to change")
-    with db.connect() as c:
-        old = c.execute("SELECT name FROM users WHERE id = %s", (uid,)).fetchone()
-        sets = ", ".join(f"{k} = %s" for k in v)
-        try:
-            r = c.execute(f"UPDATE users SET {sets} WHERE id = %s RETURNING {COLS}", (*v.values(), uid)).fetchone()
-        except Exception as e:
-            if "users_name_key" in str(e):
-                raise HTTPException(409, "There's already an account with that name")
-            raise
-        if not r:
-            raise HTTPException(404, "no such account")
-        if "pw_hash" in v or v.get("disabled") or "role" in v or "folders" in v:
-            c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
-        if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):    # the home folder follows the name
-            from . import organize
-            a, b = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n)) for n in (old["name"], v["name"]))
+    links: dict[str, list[int]] = {}
+    left: str | None = None
+    with db.connect() as c, contextlib.ExitStack() as turn:
+        old = c.execute("SELECT name, role, folders, disabled, pw_hash FROM users WHERE id = %s", (uid,)).fetchone()
+        r: dict[str, Any] = {}
+        was = now = ""
+        if old and "name" in v and home_name(old["name"]) != home_name(v["name"]):
+            # Its home folder will have another name: in its turn, and before anything is changed. What's being put back
+            # from the Trash at this very moment would go into the one of the old name, which is nobody's then.
+            was, now = (f"{config.HOMES_FOLDER}/{home_name(n)}" for n in (old["name"], v["name"]))
             try:
-                if os.path.isdir(a) and not os.path.exists(b):
-                    organize.move(c, f"{config.HOMES_FOLDER}/{home_name(old['name'])}", f"{config.HOMES_FOLDER}/{home_name(v['name'])}", "folder", unique=False)
-            except (organize.MoveError, OSError) as e:
-                log.warning("couldn't rename the home folder: %s", e)
+                turn.enter_context(organize.on_its_way(was, now, folder=True))
+            except organize.MoveError as e:
+                raise HTTPException(409, str(e)) from None
+        if old and "name" in v and v["name"] != old["name"]:      # the form sends the name with every change: only a new one is looked at
+            _home_free(c, v["name"], uid)
+            _end_old_links(c, v["name"])
+        sets = ", ".join(f"{k} = %s" for k in v)
+        # The forms send what the account can do and its folders with every Save, so being sent isn't
+        # being changed: a new name alone, or nothing new at all, leaves the person signed in.
+        same = bool(old) and v.get("role", old["role"]) == old["role"] and set(v.get("folders", old["folders"])) == set(old["folders"])
+
+        def save():
+            with c.transaction():
+                try:
+                    it = c.execute(f"UPDATE users SET {sets} WHERE id = %s RETURNING {COLS}", (*v.values(), uid)).fetchone()
+                except Exception as e:
+                    if "users_name_key" in str(e):
+                        raise HTTPException(409, "There's already an account with that name")
+                    raise
+                if not it:
+                    raise HTTPException(404, "no such account")
+                if old and it["name"] != old["name"]:          # the links it made are known by its name
+                    for t in ("shares", "upload_links"):
+                        links[t] = [x["id"] for x in c.execute(f"UPDATE {t} SET created_by = %s WHERE created_by = %s RETURNING id", (it["name"], old["name"]))]
+            r.update(it)
+        if was:                                                # the home folder follows the name
+            a, b, *others = (os.path.join(config.DATA_ROOT, config.HOMES_FOLDER, home_name(n))
+                             for n in (old["name"], v["name"], *_same_home(c, old["name"], uid)))
+            # (two accounts made before a shared folder was refused may still have one between them:
+            # it stays with the other, and this one gets a new, empty folder. One that's there under
+            # the new name already may be this very folder, where only the spelling of the name is new)
+            if os.path.isdir(a) and (not os.path.exists(b) or _one_folder(a, b)) and not any(_one_folder(a, o) for o in others):
+                try:
+                    # The new name is there with the note that says that the folder gets it too, whatever happens next, and all that goes by its
+                    # name follows (_home_renamed). Neither is while the other container has something on its way there
+                    organize.move(c, was, now, "home", unique=False, along=save)
+                    r.update(c.execute(f"SELECT {COLS} FROM users WHERE id = %s", (uid,)).fetchone() or {})     # a folder in there that it's kept to, too
+                except (organize.MoveError, OSError) as e:
+                    if not r:
+                        raise HTTPException(409, str(e)) from None
+                    log.warning("couldn't rename the home folder: %s", e)
+                    why = getattr(e, "strerror", None) or str(e)
+                    # Its files are where they were. With the new name the account wouldn't see one of them, so it keeps the old one.
+                    # (But when its move is still written down, that's finished as soon as it can be, and for the new name.)
+                    if not c.execute("SELECT 1 FROM moving WHERE what = 'home' AND from_path = %s AND to_path = %s", (was, now)).fetchone():
+                        with c.transaction():
+                            c.execute(f"UPDATE users SET {sets} WHERE id = %s", (*(old[k] for k in v), uid))
+                            for t, ids in links.items():
+                                c.execute(f"UPDATE {t} SET created_by = %s WHERE id = ANY(%s)", (old["name"], ids))
+                        raise HTTPException(409, f"The folder {was} couldn't be renamed on the NAS ({why}), so nothing was changed.") from None
+                    left = f"The account is {v['name']} now, but its folder {was} couldn't be renamed on the NAS yet ({why}). OneNAS goes on trying."
+        if not r:
+            save()
+        if was and not left:
             ensure_home(v["name"])
-        if old and "name" in v and old["name"] != v["name"]:                 # their links go by name
-            for t in ("shares", "upload_links"):
-                c.execute(f"UPDATE {t} SET created_by = %s WHERE created_by = %s", (v["name"], old["name"]))
+        if "pw_hash" in v or v.get("disabled") or not same:
+            c.execute("DELETE FROM sessions WHERE user_id = %s", (uid,))      # sign in again with the new rights
     what = ", ".join({"pw_hash": "password", "disabled": "turned " + ("off" if v.get("disabled") else "on")}.get(k, k) for k in v)
     activity.log("security", f"Changed the account {r['name']} ({what})", request)
+    if left:
+        raise HTTPException(409, left)
     return r
 
 
@@ -398,6 +850,7 @@ def delete_account(uid: int, request: Request):
         r = c.execute("DELETE FROM users WHERE id = %s RETURNING name", (uid,)).fetchone()
         for t in ("shares", "upload_links") if r else ():      # so a new account with this name doesn't bring them back
             c.execute(f"UPDATE {t} SET revoked_at = now() WHERE created_by = %s AND revoked_at IS NULL", (r["name"],))
+        c.execute("DELETE FROM folder_shares WHERE from_who = %s", (f"user:{uid}",))        # nor have its folder open to others
     if r:
         activity.log("security", f"Deleted the account {r['name']}", request)
     return {"ok": True}
@@ -445,10 +898,47 @@ def has_accounts(conn):
     return bool(conn.execute("SELECT 1 FROM users WHERE NOT disabled LIMIT 1").fetchone())
 
 
+def has_homes(conn) -> bool:
+    """Whether what's in Users are people's private folders. An account that's turned off for a while keeps its own."""
+    return bool(conn.execute("SELECT 1 FROM users LIMIT 1").fetchone())
+
+
+def _unshare_homes(conn, homes: str = "") -> None:
+    """End what accounts shared of the folder all private folders are in before that was refused (check_whole), or before that
+    came into the one they shared (`homes`: where it is now): a link to it, or sharing it with another account, opened
+    everybody's. What the owner shared stays."""
+    holds = "left(%s::text, length(path) + 1) = path || '/'"         # the folder itself, or one around it
+    top = ((homes or config.HOMES_FOLDER) + "/",)
+    n = conn.execute(f"UPDATE shares SET revoked_at = now() WHERE revoked_at IS NULL AND created_by <> '' AND {holds}", top).rowcount
+    n += conn.execute(f"DELETE FROM folder_shares WHERE from_who <> 'owner' AND {holds}", top).rowcount
+    if n:
+        activity.log("security", f"Ended {n} share{'s' if n != 1 else ''} of the folder everybody's private folders are in", conn=conn, who="")
+
+
+def follow_homes(conn) -> None:
+    """Goes by the name that the folder with all private ones in it has on the disk. That can be users for Users, where the
+    disk takes the two for one: it was there as that, or somebody calls it so by now. Scans list by that name what's in it,
+    and only what's in the folder by the name that's in Settings is kept from the other accounts' lists."""
+    was = config.HOMES_FOLDER
+    if (now := spelled(was)) == was:
+        return
+    with conn.transaction():
+        # A file can be listed by both names: a scan found it, and it came in by the page. The one that was listed first stays,
+        # with the tags it has. (_did_folder keeps the one by the earlier name: that's the first when a folder has moved)
+        conn.execute("DELETE FROM items d USING items i WHERE d.path LIKE %s AND i.path = %s || substr(d.path, %s) AND i.id < d.id",
+                     (_esc(was) + "/%", now, len(was) + 1))
+        organize._did_folder(conn, {"what": "folder", "from_path": was, "to_path": now, "gone": False, "part": False})
+    config.refresh(conn, max_age=0)
+    log.info("the folder for private files is called %s on the disk, not %s", now, was)
+
+
 def ensure_homes() -> None:
     """Every account's home folder (at start, for accounts made before home folders existed)."""
     try:
         with db.connect() as c:
+            config.refresh(c, max_age=0)        # where they are is a setting, and none has been read yet at that moment
+            follow_homes(c)
+            _unshare_homes(c)
             for r in c.execute("SELECT name FROM users WHERE NOT disabled"):
                 ensure_home(r["name"])
     except Exception as e:

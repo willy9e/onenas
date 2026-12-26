@@ -27,15 +27,15 @@
       <div class="field" id="namebox" hidden><label for="nm">Name <span class="muted small">(leave empty if you're the owner)</span></label><input id="nm" autocomplete="username" maxlength="40" autocapitalize="off"></div>
       <div class="field"><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" maxlength="1024"></div>
       <div class="field" id="codebox" hidden><label for="code">Code from your authenticator app</label>
-        <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" placeholder="123456" style="letter-spacing:.12em;font-variant-numeric:tabular-nums">
-        <div class="small muted" style="margin-top:4px">Lost your phone? Type one of your recovery codes instead.</div></div>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="20" placeholder="123456" style="letter-spacing:.12em;font-variant-numeric:tabular-nums">
+        <div class="small muted" style="margin-top:4px">Lost your phone? <a href="javascript:void 0" id="letters">Type one of your recovery codes</a> instead.</div></div>
     </div>
     <div id="reset" hidden>
       <h2 style="margin:0 0 6px">Reset your password</h2>
       <p class="small muted" id="rsInfo">OneNAS emails a code to the recovery address set in Settings → Security. It works once, for 15 minutes.</p>
       <div id="rsStep2" hidden>
         <div class="field"><label for="rc">Code from the email</label><input id="rc" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="1234 5678" style="letter-spacing:.1em"></div>
-        <div class="field" id="rsTwofa" hidden><label for="r2">Code from your authenticator app, or a recovery code</label><input id="r2" inputmode="numeric" autocomplete="one-time-code" maxlength="20"></div>
+        <div class="field" id="rsTwofa" hidden><label for="r2">Code from your authenticator app, or a recovery code</label><input id="r2" autocomplete="one-time-code" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="20"></div>
         <div class="field"><label for="rp1">New password (12+ characters)</label><input id="rp1" type="password" autocomplete="new-password" maxlength="128"></div>
         <div class="field"><label for="rp2">Type it again</label><input id="rp2" type="password" autocomplete="new-password" maxlength="128"></div>
       </div>

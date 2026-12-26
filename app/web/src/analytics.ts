@@ -2,7 +2,7 @@ import type { Actions, Analytics, FoundBackup, SqlNum } from "./types";
 import { $, $maybe, KIND_LABEL, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, toast } from "./dom";
 import { parseHash, renderNav } from "./router";
 import { hiddenPart } from "./prefs";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 
 // Charts follow one rule set: single-hue ranked bars, a segmented bar for "what's using the space"
 // (fixed color per group), values in text ink beside the marks, hover tooltips, and a table view.
@@ -31,13 +31,16 @@ export function hbars(rows: BarRow[]) {
       <div class="hb-t"><i style="width:${Math.max(0.6, Number(r.value) / max * 100)}%"></i><span>${esc(r.text)}</span></div></div>`).join("")}</div>`;
 }
 
-export function segbar(groups: { name: string; bytes: number }[], total: number) {
-  const parts = groups.filter(g => g.bytes > 0);
-  const free = Math.max(0, total - parts.reduce((t: number, g) => t + g.bytes, 0));
-  const all: { name: string; bytes: number; free?: boolean }[] = [...parts, ...(free ? [{ name: "Free", bytes: free, free: true }] : [])];
-  return `<div class="segbar">${all.map(g => { const p = pct(g.bytes, total);
-      return `<i class="${g.free ? "free" : "s" + GROUP_SLOT[g.name]}" style="flex-grow:${g.bytes}" tabindex="0" data-tip="${esc(`${g.name}: ${fmtBytes(g.bytes)} (${p.toFixed(1)}%)`)}">${p >= 9 ? `<span>${Math.round(p)}%</span>` : ""}</i>`; }).join("")}</div>
-    <div class="seglegend">${all.map(g => `<span><b class="sw ${g.free ? "free" : "s" + GROUP_SLOT[g.name]}"></b>${esc(g.name)} <span class="muted">${fmtBytes(g.bytes)}</span></span>`).join("")}</div>`;
+/** The whole disk in one bar: what was measured, what's in use without having been measured, and what the disk says is free */
+export function segbar(groups: { name: string; bytes: number }[], disk: { total: number; free: number }) {
+  const parts = groups.filter(g => g.bytes > 0).map(g => ({ name: g.name, bytes: g.bytes, look: "s" + GROUP_SLOT[g.name] }));
+  // The disk keeps a little for itself, so there's always some left over: that's no news under 1%
+  const rest = disk.total - disk.free - parts.reduce((t, g) => t + g.bytes, 0);
+  if (rest > disk.total / 100) parts.push({ name: "Not measured", bytes: rest, look: "rest" });
+  if (disk.free > 0) parts.push({ name: "Free", bytes: disk.free, look: "free" });
+  return `<div class="segbar">${parts.map(g => { const p = pct(g.bytes, disk.total);
+      return `<i class="${g.look}" style="flex-grow:${g.bytes}" tabindex="0" data-tip="${esc(`${g.name}: ${fmtBytes(g.bytes)} (${p.toFixed(1)}%)`)}">${p >= 9 ? `<span>${Math.round(p)}%</span>` : ""}</i>`; }).join("")}</div>
+    <div class="seglegend">${parts.map(g => `<span><b class="sw ${g.look}"></b>${esc(g.name)} <span class="muted">${fmtBytes(g.bytes)}</span></span>`).join("")}</div>`;
 }
 
 export function columns(rows: { label: string; value: number; tip: string }[]) {
@@ -69,10 +72,16 @@ export function statusChip(b: FoundBackup) {
 
 export const BACKUP_ICON: Record<string, string> = { "Time Machine": "🕘", "Windows File History": "🪟", "Windows system image": "🪟", "iPhone / iPad": "📱", "Carbon Copy Cloner": "🧬", "Folder backup": "🗂️" };
 
+/** The endings "Installers and disk images" counts (INSTALLER_EXT in analytics.py), so its link shows the files its number is of */
+const INSTALLERS = ".dmg,.pkg,.exe,.msi,.iso,.appimage,.deb,.rpm";
+
 export async function viewAnalytics() {
+  const here = onPage("analytics");
+  if (!here()) return;
   renderNav("analytics");
   view().innerHTML = `<div class="empty">Crunching numbers…</div>`;
   const a = await api<Analytics>("/api/analytics");
+  if (!here()) return;
   const ix = a.index, v = a.volume, t = ix.totals;
   const disk = v && v.disk;
   const hero = disk ? (() => { const used = pct(disk.used, disk.total);
@@ -83,16 +92,16 @@ export async function viewAnalytics() {
           <button class="sm" data-act="anScan" ${a.running ? "disabled" : ""}>Measure again</button></div></div>
         <div class="meter ${used > 90 ? "serious" : used > 80 ? "warning" : ""}" tabindex="0" data-tip="${used.toFixed(1)}% used"><i style="width:${used}%"></i></div>
         ${used > 80 ? `<div class="small" style="margin-top:6px"><span class="chipst ${used > 90 ? "serious" : "warning"}"><b>!</b>${used > 90 ? "Almost full" : "Getting full"}</span></div>` : ""}
-        <h3 style="margin:18px 0 8px">What's using the space</h3>${segbar(v.groups, disk.total)}
+        <h3 style="margin:18px 0 8px">What's using the space</h3>${segbar(v.groups, disk)}
         ${!v.whole_volume ? `<div class="small muted" style="margin-top:8px">Only your OneNAS folder is measured. Update OneNAS (it adds a read-only view of the whole volume) to include Immich, apps and backups stored elsewhere.</div>` : ""}
         ${v.truncated ? `<div class="small muted" style="margin-top:8px">The volume is very large, so this measurement stopped early; numbers are a lower bound.</div>` : ""}</div>`; })()
     : `<div class="card viz hero"><b>Measuring your NAS…</b><div class="small muted" style="margin-top:4px">The first full measurement runs in the background and can take a while on a big NAS. Indexed files are shown below in the meantime.</div>
         <button class="sm" style="margin-top:8px" data-act="anScan" ${a.running ? "disabled" : ""}>${a.running ? "Measuring…" : "Measure now"}</button></div>`;
 
-  const c = ix.cleanup;
+  const c = ix.cleanup, extra = Number(c.duplicates.files), copies = `${extra.toLocaleString()} extra cop${extra === 1 ? "y" : "ies"}`;
   const tiles = [
     ["Indexed files", Number(t.files).toLocaleString(), fmtBytes(t.bytes)],
-    ["Duplicates", fmtBytes(c.duplicates.bytes), `${Number(c.duplicates.files).toLocaleString()} extra copies`, "#/dupes"],
+    ["Duplicates", fmtBytes(c.duplicates.bytes), copies, "#/dupes"],
     ["Recycle bin", v ? fmtBytes(v.recycle) : "–", v && v.recycle ? "See what's in it" : "deleted, not yet emptied", v && v.recycle ? "#/recycle" : ""],
     ["Backups", v ? String(v.backups.length) : "–", v && v.backups.length ? fmtBytes(v.backups.reduce((s: number, b) => s + b.bytes, 0)) : "none found"],
   ].map(([k, val, sub, href]) => `<div class="card stat"><div class="muted">${k}</div><div class="v">${val}</div><div class="muted small">${href ? `<a href="${href}">${sub}</a>` : sub}</div></div>`).join("");
@@ -103,10 +112,10 @@ export async function viewAnalytics() {
     : v ? `<div class="card viz"><b>Backups</b><div class="small muted" style="margin-top:4px">No backups found on this NAS. Mac Time Machine, Windows File History, iPhone backups and folders named "Backup" show up here automatically. To back up a Mac: on the NAS, turn on Time Machine for a shared folder; on the Mac, System Settings → General → Time Machine → Add Backup Disk.</div></div>` : "";
 
   const cleanup: [bytes: number, title: string, sub: string, href: string, cta: string][] = ([
-    [c.duplicates.bytes, "Duplicate files", `${Number(c.duplicates.files).toLocaleString()} extra copies of files you already have`, "#/dupes", "Review duplicates"],
+    [c.duplicates.bytes, "Duplicate files", `${copies} of ${extra === 1 ? "a file" : "files"} you already have`, "#/dupes", "Review duplicates"],
     [v ? v.recycle : 0, "Recycle bin", "Files deleted over the network but still taking space", "#/recycle", "See what's in it"],
-    [c.installers.bytes, "Installers and disk images", `${Number(c.installers.files).toLocaleString()} .dmg, .exe, .iso and similar files`, "#/search?ext=" + encodeURIComponent(".dmg,.pkg,.exe,.msi,.iso"), "Show them"],
-    [c.big_videos.bytes, "Large videos (over 1 GB)", `${Number(c.big_videos.files).toLocaleString()} videos`, "#/search?kind=video&sort=size", "Show them"],
+    [c.installers.bytes, "Installers and disk images", `${Number(c.installers.files).toLocaleString()} .dmg, .exe, .iso and similar files`, "#/search?sort=largest&ext=" + encodeURIComponent(INSTALLERS), "Show them"],
+    [c.big_videos.bytes, "Large videos (over 1 GB)", `${Number(c.big_videos.files).toLocaleString()} videos`, "#/search?kind=video&size_min=1024&sort=largest", "Show them"],
     [c.old.bytes, "Not changed in 5+ years", `${Number(c.old.files).toLocaleString()} files: good candidates for an archive drive`, "", ""],
     [v ? v.thumb_cache : 0, "Thumbnail caches", "Made by the NAS's own apps; safe, rebuilt if removed", "", ""],
   ] as [SqlNum, string, string, string, string][]).map(([b, ...rest]): [number, string, string, string, string] => [Number(b), ...rest])

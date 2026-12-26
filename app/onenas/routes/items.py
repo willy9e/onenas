@@ -2,11 +2,11 @@
 import os
 import time
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from .. import accounts, config, db, delivery, intake, organize, prefs, reading, sensitive, shipping, thumbs
-from .common import ITEM_COLS, _live_pairs, conn
+from .. import accounts, config, db, delivery, intake, mail, organize, prefs, reading, sensitive, shipping, thumbs
+from .common import ITEM_COLS, _ids, _like_prefix, _live_pairs, conn
 
 router = APIRouter()
 
@@ -19,20 +19,30 @@ def item(item_id: int):
         if not row:
             raise HTTPException(404)
         accounts.check_path(row["path"])
+        sensitive.check_details(c, item_id)
         row["copies"] = []
-        if row["hash"]:
+        if row["hash"] and row["size"]:      # not for an empty file: they all have the same in them, and aren't each other's copies (Duplicates counts none either)
             sc, sp = accounts.scope_sql()
             row["copies"] = c.execute(
-                f"SELECT id, path FROM items WHERE hash=%s AND id<>%s {sc} LIMIT 10",
+                f"SELECT id, path FROM items WHERE hash=%s AND id<>%s {sc}{sensitive.sql()} LIMIT 10",
                 (row["hash"], item_id, *sp)).fetchall()
+        # The newest only: once that one's original is back, one from before is of another scan that had this name
         row["conversion"] = c.execute(
-            "SELECT id, original, at FROM conversions WHERE item_id=%s AND restored_at IS NULL ORDER BY id DESC LIMIT 1",
+            "SELECT id, path, original, at FROM (SELECT * FROM conversions WHERE item_id=%s ORDER BY id DESC LIMIT 1) newest WHERE restored_at IS NULL",
             (item_id,)).fetchone()
+        # Its original is kept under the folder the file was in then, which may be a private one: `path` says whose that is, also
+        # when the account has another name since (accounts._past_follows). Only the owner puts it back.
+        if row["conversion"] and not accounts.in_view(c, row["conversion"].pop("path")):
+            row["conversion"] = None
+        sc, sp = accounts.view_sql(c, "from_path", "to_path")      # it may point into someone else's private folder
         row["suggestion"] = c.execute(
-            "SELECT id, to_path FROM suggestions WHERE item_id=%s AND status='pending'",
-            (item_id,)).fetchone()
+            f"SELECT id, to_path FROM suggestions WHERE item_id=%s AND status='pending'{sc}",
+            (item_id, *sp)).fetchone()
         _live_pairs(c, [row])
-        row["versions"] = c.execute("SELECT count(*) AS n FROM file_versions WHERE item_id = %s", (item_id,)).fetchone()["n"]
+        # The file as it is now counts as one, also when that one isn't kept (not yet, or it isn't a document: the binder's
+        # page). The web app lists them from two on.
+        row["versions"] = c.execute("SELECT count(*) + (count(*) > 0 AND NOT coalesce(bool_or(hash = %s), false))::int AS n "
+                                    "FROM file_versions WHERE item_id = %s", (row["hash"], item_id)).fetchone()["n"]
         row["shipping"] = shipping.shown((row["meta"] or {}).pop("shipping", None))
         if row["shipping"]:
             row["shipping"]["direction"] = shipping.direction(row["shipping"], shipping.mine(prefs.effective(c)))
@@ -76,6 +86,12 @@ def edit_item(item_id: int, body: dict = Body(...)):
     if not sets:
         raise HTTPException(400, "nothing to change")
     with conn() as c:
+        # The checks come before the change: each statement is saved as it runs, so a refusal after it undoes nothing
+        row = c.execute("SELECT path FROM items WHERE id=%s", (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(404)
+        accounts.check_path(row["path"])
+        sensitive.check_details(c, item_id)
         c.execute(f"UPDATE items SET {', '.join(sets)}, locked=true, updated_at=now() WHERE id=%s",
                   [*params, item_id])
     return item(item_id)
@@ -83,22 +99,21 @@ def edit_item(item_id: int, body: dict = Body(...)):
 
 @router.post("/api/items/bulk")
 def bulk_edit(body: dict = Body(...)):
-    ids = [int(i) for i in body.get("ids") or []][:5000]
+    ids = _ids(body, "ids")
     if not ids:
         raise HTTPException(400, "no ids")
-    with conn() as c:
-        ids = accounts.own_ids(c, ids)
     add = [str(t).strip().lower()[:40] for t in body.get("add_tags") or [] if str(t).strip()]
     remove = [str(t).strip().lower() for t in body.get("remove_tags") or [] if str(t).strip()]
+    cat = body.get("category") or None
+    if cat and cat not in config.CATEGORIES:
+        raise HTTPException(400, "unknown category")          # before the tags are saved, not after
     with conn() as c:
+        ids = accounts.seen(c, ids)
         if add or remove:
             c.execute("UPDATE items SET tags = (SELECT coalesce(array_agg(DISTINCT t ORDER BY t), '{}') "
                       "FROM unnest(tags || %s::text[]) t WHERE NOT t = ANY(%s::text[])), "
                       "locked=true, updated_at=now() WHERE id = ANY(%s)", (add, remove, ids))
         if "category" in body:
-            cat = body["category"] or None
-            if cat and cat not in config.CATEGORIES:
-                raise HTTPException(400, "unknown category")
             c.execute("UPDATE items SET category=%s, locked=true, updated_at=now() WHERE id = ANY(%s)",
                       (cat, ids))
     return {"updated": len(ids)}
@@ -150,23 +165,25 @@ def restore_conversion(cid: int):
 @router.get("/api/intake")
 def intake_status():
     with conn() as c:
-        st = {k: db.get_state(c, k) for k in ("intake_alive", "mail_last", "mail_error")}
+        st = {k: db.get_state(c, k) for k in ("intake_alive", "mail_last")}
+        st["mail_error"] = mail.problem(c, accounts.is_owner())         # which emails can't be read is said to the owner alone
+        own, op = accounts.scope_items()
         q = {r["ocr_state"]: r["n"] for r in c.execute(
-            "SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1")}
-        unchecked = c.execute("SELECT count(*) AS n FROM items WHERE ext='.pdf' "
-                              "AND ocr_state IS NULL").fetchone()["n"]
-        recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall()
+            f"{own}SELECT ocr_state, count(*) AS n FROM items WHERE ocr_state IS NOT NULL GROUP BY 1", op)}
+        unchecked = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE ext='.pdf' "
+                              "AND ocr_state IS NULL", op).fetchone()["n"]
+        # who wrote to the owner and what about is the owner's alone, as the connection to the mailbox is
+        recent = c.execute("SELECT sender, subject, files, at FROM mail_imports ORDER BY at DESC LIMIT 8").fetchall() if accounts.is_owner() else []
         mail_total = c.execute("SELECT count(*) AS n, coalesce(sum(jsonb_array_length(files)),0) AS files "
                                "FROM mail_imports").fetchone()
         # Why the ones that couldn't be made searchable couldn't. A locked PDF you've since typed the password of
         # has its words in the index, so it's no longer something that went wrong.
-        sc, sp = accounts.scope_sql()
-        failed = c.execute(f"""SELECT id, name, path, pdf_lock AS lock, coalesce(ocr_error, '') AS why FROM items
-                               WHERE ocr_state = 'failed' AND pdf_lock IS DISTINCT FROM 'open' {sc}
-                               ORDER BY pdf_lock IS NULL, name, id LIMIT 200""", sp).fetchall()
+        failed = c.execute(f"""{own}SELECT id, name, path, pdf_lock AS lock, coalesce(ocr_error, '') AS why FROM items
+                               WHERE ocr_state = 'failed' AND pdf_lock IS DISTINCT FROM 'open'
+                               ORDER BY pdf_lock IS NULL, name, id LIMIT 200""", op).fetchall()
         inbox = intake.inbox_rel()
-        waiting = c.execute("SELECT count(*) AS n FROM items WHERE path LIKE %s",
-                            ((inbox or "\0") + "/%",)).fetchone()["n"] if inbox else 0
+        waiting = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE path LIKE %s",
+                            (*op, _like_prefix(inbox))).fetchone()["n"] if inbox else 0
     alive = st["intake_alive"] and time.time() - int(st["intake_alive"]) < 120
     return {"online": bool(alive), "inbox": inbox, "in_inbox": waiting, "auto_file": config.AUTO_FILE,
             "mail_enabled": config.MAIL_ENABLED, "mail_last": st["mail_last"], "mail_error": st["mail_error"],
@@ -214,11 +231,11 @@ def _nas_file(item_id):
 
 
 @router.get("/api/file/{item_id}")
-def open_file(item_id: int, download: bool = False):
+def open_file(item_id: int, request: Request, download: bool = False):
     full, name = _nas_file(item_id)
-    return FileResponse(full, filename=name,
-                        content_disposition_type="attachment" if download else delivery.shown(name),
-                        headers={"X-Content-Type-Options": "nosniff"})
+    return delivery.file_reply(request, full, filename=name,
+                               content_disposition_type="attachment" if download else delivery.shown(name),
+                               headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/api/thumb/{item_id}")

@@ -57,6 +57,9 @@ function find(q: string): Hit[] {
   return index.filter(h => ws.every(w => h.words.includes(w))).map(h => [score(h), h] as const).sort((a, b) => b[0] - a[0]).slice(0, 25).map(x => x[1]);
 }
 
+/** What was looked for is on the page that's open: the results go, or they'd stay in its place */
+export const closeFound = () => { const q = $maybe<HTMLInputElement>("#setq"); if (q?.value) { q.value = ""; q.dispatchEvent(new Event("input")); } };
+
 export const searchBoxHTML = () => `<div class="setfind"><input type="search" id="setq" placeholder="Find a setting" aria-label="Find a setting" autocomplete="off"><div id="setres" class="list" hidden></div></div>`;
 
 export function wireSearch() {
@@ -70,7 +73,7 @@ export function wireSearch() {
   };
   q.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $maybe("#setres a")?.click(); } if (e.key === "Escape" && q.value) { e.stopPropagation(); q.value = ""; q.dispatchEvent(new Event("input")); } };
   // the same address twice changes nothing, so close the results and go there ourselves
-  res.onclick = e => { const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a"); if (a && a.getAttribute("href") === location.hash) { q.value = ""; q.dispatchEvent(new Event("input")); const u = new URLSearchParams(location.hash.split("?")[1] ?? ""); showField(location.hash.split("/")[2]?.split("?")[0] ?? "", u.get("f") ?? ""); } };
+  res.onclick = e => { const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a"); if (a && a.getAttribute("href") === location.hash) { closeFound(); const u = new URLSearchParams(location.hash.split("?")[1] ?? ""); showField(location.hash.split("/")[2]?.split("?")[0] ?? "", u.get("f") ?? ""); } };
 }
 
 /** Bring one setting into view, unfolding what it's in */
@@ -78,7 +81,11 @@ export function showField(part: string, label: string) {
   const sec = $maybe(`#ws-${part}`); if (!sec) return;
   const own = (e: Element) => { const c = e.cloneNode(true) as Element; c.querySelectorAll(".chip").forEach(x => x.remove()); return (c.textContent ?? "").replace(/\s+/g, " ").trim(); };
   const el = [...sec.querySelectorAll<HTMLElement>(".field > label, h3, h4, summary")].find(e => own(e) === label);
-  const box = el?.closest<HTMLElement>(".field") ?? el ?? sec;
+  bringUp(el?.closest<HTMLElement>(".field") ?? el ?? sec, !!el);
+}
+
+/** Bring a part of the page into sight, out of "More options" when it's in there, and point it out for a moment */
+export function bringUp(box: HTMLElement, one = true) {
   for (let p: HTMLElement | null = box; p; p = p.parentElement) if (p instanceof HTMLDetailsElement) p.open = true;
-  setTimeout(() => { box.scrollIntoView({ block: el ? "center" : "start" }); if (el) { box.classList.add("found"); setTimeout(() => box.classList.remove("found"), 2600); } }, 40);
+  setTimeout(() => { box.scrollIntoView({ block: one ? "center" : "start" }); if (one) { box.classList.add("found"); setTimeout(() => box.classList.remove("found"), 2600); } }, 40);
 }

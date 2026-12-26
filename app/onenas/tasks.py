@@ -65,6 +65,7 @@ _did: dict[str, float] = {}                  # key -> when it last finished some
 _last_detail: dict[str, str] = {}
 _counts: dict[str, int] = {}                 # finished since the last write
 _paused = threading.Event()
+_holds = 0                                   # how many of the worker's loops wait for whoever is using OneNAS (holding)
 _local = threading.local()
 _started = False
 
@@ -267,12 +268,19 @@ def run_for(key: str, fn: Callable[..., Any], *args: Any, seconds: float = 15.0)
 
 @contextmanager
 def holding() -> Iterator[None]:
-    """The heavy jobs are waiting because someone is using OneNAS (background.wait_while_busy)."""
-    _paused.set()
+    """The heavy jobs are waiting because someone is using OneNAS (background.wait_while_busy). Two of the worker's loops
+    do: it's over when the last of them goes on."""
+    global _holds
+    with _lock:
+        _holds += 1
+        _paused.set()
     try:
         yield
     finally:
-        _paused.clear()
+        with _lock:
+            _holds -= 1
+            if not _holds:
+                _paused.clear()
 
 
 # ---------------------------------------------------------------- CPU and memory of this container
@@ -423,7 +431,8 @@ def _jobs(conn, procs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         for j in p.get("jobs") or []:
             if j.get("key") in TASKS:
                 out[j["key"]] = {"key": j["key"], "detail": str(j.get("detail") or ""), "active": bool(j.get("active"))}
-    bk = _file("backup-status.json")
+    from . import backups
+    bk = backups.said() or {}           # (not the file as it is: a "running" that's left there on a full disk isn't one)
     if bk.get("state") == "running":
         out["backup"] = {"key": "backup", "detail": str(bk.get("message") or ""), "active": True}
     up = _file("update-status.json")
@@ -469,15 +478,25 @@ def _usage(boxes: list[dict[str, Any]]) -> dict[str, Any]:
             "mem_total": _mem_total(), "cores": cores}
 
 
+def _counted() -> dict[str, bool]:
+    """Of the jobs that can be turned off, or lack what they need here: whose waiting files are counted."""
+    from . import faces, meaning, media_text
+    return {"faces": faces.available() and config.FACES, "photo_text": config.PHOTO_TEXT, "sensitive": _sensitive_on(),
+            "transcribe": media_text.transcribe_enabled(), "verify": config.INTEGRITY_DAYS > 0, "library": config.LIBRARY_MENU,
+            "pictures": _pictures_on(), "meaning": config.MEANING_SEARCH and meaning.ready()}
+
+
 def _waiting(conn) -> dict[str, int]:
     """How many files each job still has ahead of it: the same conditions the jobs pick their work by."""
-    from . import faces, media_text, photo_text, sensitive, similar, thumbs
-    on = {"faces": faces.available() and config.FACES, "photo_text": config.PHOTO_TEXT, "sensitive": config.SENSITIVE_CHECK,
-          "transcribe": media_text.transcribe_enabled(), "verify": config.INTEGRITY_DAYS > 0}
-    from . import library, pictures
-    more = {"library": library.left(conn) if config.LIBRARY_MENU else 0}
-    if config.PICTURE_SEARCH and pictures.ready():
+    from . import integrity, library, meaning, media_text, photo_text, pictures, sensitive, similar, thumbs
+    on = _counted()
+    more = {"library": library.left(conn) if on["library"] else 0}
+    if on["verify"]:
+        more["verify"] = integrity.left(conn)       # not what's on a drive that's unplugged, nor what couldn't be checked today
+    if on["pictures"]:
         more["pictures"] = conn.execute(f"SELECT count(*) AS n {pictures.TODO}").fetchone()["n"]
+    if on["meaning"]:
+        more["meaning"] = meaning.left(conn)
     lo = int(db.get_state(conn, "thumbs_ahead_low") or 0)
     top = db.get_state(conn, "thumbs_ahead_top")
     r = conn.execute("""
@@ -487,7 +506,7 @@ def _waiting(conn) -> dict[str, int]:
                count(*) FILTER (WHERE kind = 'image' AND phash IS NULL AND ext = ANY(%s)) AS similar,
                count(*) FILTER (WHERE kind = 'image' AND status = 'done' AND NOT photo_text_checked AND lower(ext) = ANY(%s)
                                 AND size <= %s AND coalesce(text_content, '') = '') AS photo_text,
-               count(*) FILTER (WHERE kind IN ('image', 'video') AND sensitive IS NULL AND status IN ('done', 'extracted')
+               count(*) FILTER (WHERE kind IN ('image', 'video') AND (sensitive IS NULL OR sensitive_by = 'changed') AND status IN ('done', 'extracted')
                                 AND lower(ext) = ANY(%s) AND size <= %s) AS sensitive,
                count(*) FILTER (WHERE status = 'done' AND transcript_state IS NULL AND kind = ANY(%s)) AS transcribe,
                count(*) FILTER (WHERE ext = ANY(%s) AND status <> 'error' AND (id < %s OR id > %s)) AS thumbs,
@@ -498,6 +517,36 @@ def _waiting(conn) -> dict[str, int]:
                         sensitive.MAX_BYTES, media_text.kinds(), thumbs.thumb_exts(), lo if top is not None else 2**62, int(top or 0),
                         max(1, config.INTEGRITY_DAYS))).fetchone()
     return {**{k: int(v) for k, v in r.items() if on.get(k, True)}, **more}
+
+
+# These don't note in a file's own row that they've done it, so a kept count (memo.py) can't tell that they're getting on
+ELSEWHERE = ("thumbs", "pictures", "library")
+
+
+def _made(conn, since: Any) -> dict[str, int]:
+    """How many files each of those has done from then on (flush)."""
+    return {r["key"]: int(r["n"]) for r in conn.execute("SELECT key, sum(n) AS n FROM task_counts WHERE key = ANY(%s) AND slot > %s GROUP BY key",
+                                                        (list(ELSEWHERE), since))}
+
+
+def _left(conn, stale: float) -> dict[str, int]:
+    """_waiting(), kept a while (memo.py), but counted anew when one of the jobs is turned on or off: that changes no file.
+    What the jobs in ELSEWHERE have done since is taken off, as counting everything again takes seconds with a million files."""
+    def count() -> tuple[Any, dict[str, int], dict[str, int]]:
+        since = conn.execute("SELECT now() - interval '10 minutes' AS t").fetchone()["t"]          # these ten minutes' counts, and all after them
+        # in this order: what's finished while it counts is taken off twice rather than never, and none are left when they're done
+        return since, _made(conn, since), _waiting(conn)
+
+    since, had, left = memo.get(conn, ("task-waiting", *(k for k, on in _counted().items() if on)), count, stale=stale)
+    made = _made(conn, since)
+    return {k: max(0, n - made.get(k, 0) + had.get(k, 0)) if k in ELSEWHERE else n for k, n in left.items()}
+
+
+def _photos_left(conn) -> dict[str, int]:
+    """Immich's photos aren't among the files counted above: the job that describes them knows how many are left, once it has been through them."""
+    from . import media_text
+    n = media_text.captions_left(conn) if _captions_on() else None
+    return {} if n is None else {"captions": n}
 
 
 def _owner() -> None:
@@ -512,7 +561,7 @@ def now():
     with db.connect() as c:
         procs = _processes(c)
         jobs = _jobs(c, procs)
-        left = memo.get(c, "task-waiting", lambda: _waiting(c), stale=30) if jobs else {}
+        left = {**_left(c, stale=30), **_photos_left(c)} if jobs else {}
     for j in jobs:
         j.update(name=TASKS[j["key"]][0], icon=TASKS[j["key"]][1], left=left.get(j["key"]))
     return {"jobs": jobs, **_usage(_containers(procs))}
@@ -522,11 +571,17 @@ def now():
 def all_tasks():
     """The Tasks page: everything running, waiting (and why), and finished lately."""
     _owner()
-    from . import backups, background, importer, offsite
+    from . import backups, background, importer, media_text, offsite, offsite_files
     with db.connect() as c:
         procs = _processes(c)
         jobs = {j["key"]: j for j in _jobs(c, procs)}
-        left = memo.get(c, "task-waiting", lambda: _waiting(c), stale=10)
+        left = {**_left(c, stale=10), **_photos_left(c)}
+        so_far = ""
+        if _captions_on() and "captions" not in left:            # not known, which isn't none: say what is
+            n = c.execute("SELECT count(*) AS n FROM photo_captions").fetchone()["n"]
+            so_far = f"{n:,} photo{'' if n == 1 else 's'} described so far; how many are left isn't known yet"
+        elif _captions_on() and (n := media_text.captions_aside(c)):       # those don't wait for their turn: they've had it
+            so_far = f"{n:,} couldn't be described yet and {'is' if n == 1 else 'are'} tried again later"
         ai_down = db.get_state(c, "ai_ok") == "0" and "ai" in addons.installed(c)      # without the add-on, OneNAS reads files itself
         ctl = {**CONTROL, **_json(db.get_state(c, "task_control"))}
         from . import changes
@@ -538,6 +593,7 @@ def all_tasks():
         last_scan = db.get_state(c, "last_scan")
         imp = importer.status(c) or {}
         off = _json(db.get_state(c, "offsite_status"))
+        off_files = (offsite_files.status(c) or {}) if offsite_files.configured() else {}
         off_on = offsite.configured()
     t = time.time()
     worker_at = float((procs.get("worker") or {}).get("at") or 0)
@@ -545,13 +601,13 @@ def all_tasks():
     rows = []
     for key, (name, ic, what, needs_ai) in TASKS.items():
         d, j = done_rows.get(key), jobs.get(key)
-        n = left.get(key)
+        n, known = left.get(key), so_far if key == "captions" else ""
         r: dict[str, Any] = {"key": key, "name": name, "icon": ic, "what": what, "left": n, "detail": j["detail"] if j else "",
                              "hour": int(d["hour"]) if d else 0, "day": int(d["day"]) if d else 0,
                              "last": d["at"].isoformat() if d else None, "why": "", "progress": None}
         if j:
             r["state"] = "running"
-        elif n:
+        elif n or known:
             r["state"] = "waiting"
             r["why"] = ("The AI isn't answering, so this waits until it's back" if needs_ai and ai_down else
                         "Waits while someone is using OneNAS" if in_use and key in HEAVY else "Next in line")
@@ -561,6 +617,8 @@ def all_tasks():
         r["mode"] = (ctl["jobs"].get(key) or ("night" if ctl["night_all"] else "auto")) if key in PAUSABLE else None
         if blocked and r["state"] == "waiting":
             r["state"], r["why"] = "paused", blocked
+        if known:
+            r["why"] = f"{r['why']}. {known}" if r["why"] else known
         if key == "scan":
             r["last"] = last_scan or r["last"]
             r["why"] = f"Every {config.SCAN_INTERVAL_MIN} minutes"
@@ -576,10 +634,17 @@ def all_tasks():
         elif key == "offsite":
             if not off_on:
                 r["state"] = "off"
-            elif on_hold:
-                r["state"], r["why"] = "paused", "On hold: a lot of files changed at once. See What changed."
-            elif off.get("state") == "failed" and r["state"] == "idle":
-                r["state"], r["why"] = "failed", str(off.get("message") or "")
+            elif on_hold and j:              # the newest backup is on its way, which goes there all the same
+                r["why"] = changes.waits(on_hold)
+                r["detail"] = " · ".join(filter(None, [r["detail"], f"Your chosen folders: {r['why']}" if offsite_files.configured() else ""]))
+            elif on_hold and (on_hold.get("by") == "move" or off.get("state") != "failed"):
+                r["state"], r["why"] = "paused", changes.waits(on_hold)
+            elif on_hold:                    # your folders wait, but the newest backup still goes there (not after a restore): one that failed isn't behind the hold
+                r["state"], r["why"] = "failed", " · ".join(filter(None, [str(off.get("message") or ""), changes.waits(on_hold)]))
+            elif r["state"] == "idle":       # two copies in one row, the backup's and the one of the chosen folders: either can have failed
+                bad = [who + str(s.get("message") or "") for who, s in (("", off), ("Your chosen folders: ", off_files)) if s.get("state") == "failed"]
+                if bad:
+                    r["state"], r["why"] = "failed", " · ".join(bad)
         elif key in SWITCHED and not SWITCHED[key]() and r["state"] == "idle":
             r["state"] = "off"
         # time left at the last hour's pace (only when it's been going a while, or it's a guess)
@@ -640,7 +705,8 @@ def set_control(request: Request, body: dict = Body(...)):
     return {"ok": True}
 
 
-HEAVY = ("transcribe", "thumbs", "faces", "captions", "sensitive")     # background.wait_while_busy comes before these
+# background.wait_while_busy comes before these (worker.py, its two loops). Not "small": only one of those many jobs waits
+HEAVY = ("thumbs", "library", "faces", "pictures", "meaning", "transcribe", "captions", "sensitive")
 
 
 def _faces_on() -> bool:
@@ -654,12 +720,28 @@ def _transcribe_on() -> bool:
 
 
 def _captions_on() -> bool:
+    from . import reading
     from .connectors import immich
-    return bool(config.PHOTO_CAPTIONS and immich.enabled())
+    return bool(config.PHOTO_CAPTIONS and immich.enabled() and reading.ai() is not None)
+
+
+def _sensitive_on() -> bool:
+    from . import reading
+    return bool(config.SENSITIVE_CHECK and reading.ai() is not None)      # it's on from the start, but an AI has to look at them
+
+
+def _pictures_on() -> bool:
+    from . import pictures
+    return bool(config.PICTURE_SEARCH and pictures.ready())               # a settings file brings it to a new NAS without its model
+
+
+def _meaning_on() -> bool:
+    from . import reading
+    return reading.can_embed()              # with its own model, or an AI on another computer does it as it reads
 
 
 SWITCHED: dict[str, Callable[[], bool]] = {
-    "faces": _faces_on, "transcribe": _transcribe_on, "captions": _captions_on, "photo_text": lambda: bool(config.PHOTO_TEXT),
-    "sensitive": lambda: bool(config.SENSITIVE_CHECK), "pictures": lambda: bool(config.PICTURE_SEARCH), "library": lambda: bool(config.LIBRARY_MENU), "verify": lambda: config.INTEGRITY_DAYS > 0, "mail": lambda: bool(config.MAIL_ENABLED),
+    "faces": _faces_on, "transcribe": _transcribe_on, "captions": _captions_on, "meaning": _meaning_on, "photo_text": lambda: bool(config.PHOTO_TEXT),
+    "sensitive": _sensitive_on, "pictures": _pictures_on, "library": lambda: bool(config.LIBRARY_MENU), "verify": lambda: config.INTEGRITY_DAYS > 0, "mail": lambda: bool(config.MAIL_ENABLED),
     "versions": lambda: bool(config.VERSIONS), "measure": lambda: bool(config.VOLUME_SCAN),
 }

@@ -1,21 +1,21 @@
-import type { Actions, MapPoints, NasPhotos, Params, Photo, PhotoPage, PhotoSearch, PictureHits, PictureState } from "./types";
+import type { Actions, MapFile, MapPoints, NasPhotos, Params, Photo, PhotoPage, PhotoSearch, PictureHits, PictureState } from "./types";
 import { $, $maybe, api, errText, esc, fmtBytes, fmtDateTime, guard, icon, isPhone, ls } from "./dom";
 import { go, meRole, render, renderNav } from "./router";
-import { S, view } from "./state";
+import { S, onPage, view } from "./state";
 import { pref } from "./prefs";
 
 export async function viewPhotos(params: Params) {
-  const kind = params.kind || "";             // "photos" | "videos" | "" (both)
+  const here = onPage("photos", "videos"), kind = params.kind || "";             // "photos" | "videos" | "" (both)
   const together = S.cfg.media_tabs === "together";
   const what = kind === "videos" ? "videos" : kind === "photos" ? "photos" : "photos and videos";
   const base = kind === "videos" && !together ? "videos" : "photos";
   renderNav(base);
   const src = pref("photos.source"), nas = src === "nas" || (src === "both" && !S.cfg.immich);
-  if (!nas && !S.cfg.immich) { view().innerHTML = `<div class="empty">Immich isn't connected. Add it in Settings → Photos & media, or choose “The NAS's own folders” in this page's options.</div>`; return; }
+  if (!nas && !S.cfg.immich) { view().innerHTML = `<div class="empty">Immich isn't connected. ${meRole() === "owner" ? "Add it in Settings → Photos & media, or choose" : "Choose"} “The NAS's own folders” in this page's options.</div>`; return; }
   const q = params.q || "";
   const seg = together ? `<div class="segl">${[["", "All"], ["photos", "Photos"], ["videos", "Videos"]].map(([k, l]) =>
     `<a href="#/photos${k || q ? "?" + new URLSearchParams({ ...(k ? { kind: k } : {}), ...(q ? { q } : {}) }) : ""}" class="${kind === k ? "on" : ""}">${l}</a>`).join("")}</div>` : "";
-  view().innerHTML = `<div class="row wrap toolbar" style="margin-bottom:12px;gap:10px">${nas && !S.cfg.pictures ? `<span class="muted small">Photos and videos in the NAS's folders</span>` : `<form class="row grow" id="pform" style="max-width:560px"><input class="grow" name="q" placeholder="${nas ? `Describe ${what}: dog on the beach, red car at night…` : `Search ${what}: beach, birthday, a person's name…`}" value="${esc(q)}"><button class="primary">Search</button></form>`}${seg}
+  view().innerHTML = `<div class="row wrap toolbar" style="margin-bottom:12px;gap:10px">${nas && !S.cfg.pictures ? `<span class="muted small">Photos and videos in the NAS's folders</span>` : `<form class="row grow" id="pform" style="max-width:560px"><input class="grow" name="q" placeholder="${nas ? `Describe ${what}: dog on the beach, red car at night…` : `Search ${what}: beach, birthday, a person's name…`}" value="${esc(q)}" ${nas ? `maxlength="300"` : ""}><button class="primary">Search</button></form>`}${seg}
     ${q ? `<a href="#/${base}${together && kind ? "?kind=" + kind : ""}" class="small">Back to timeline</a>` : ""}
     <label class="psize small muted" title="Thumbnail size">${icon("grid")}<input type="range" min="70" max="340" step="10" value="${tileSize()}" data-act="ptile" aria-label="Thumbnail size"></label></div><div id="pbody"></div><div id="psent" style="height:40px"></div>`;
   applyTileSize();
@@ -26,6 +26,7 @@ export async function viewPhotos(params: Params) {
   if (nas) {
     if (!q) return nasTimeline(kind, what);
     const r = await api<PictureHits>(`/api/pictures/search?limit=200&kind=${kind}&q=${encodeURIComponent(q)}`);
+    if (!here()) return;
     $("#pbody").innerHTML = r.items.length ? `<div class="pgrid">${r.items.map(nasTile).join("")}</div>` : `<div class="empty">No ${what} look like that. Try simpler words, like the main thing in the picture.</div>`;
     return;
   }
@@ -33,17 +34,18 @@ export async function viewPhotos(params: Params) {
   const k = kind ? "&kind=" + kind : "";
   if (q) {
     const r = await api<PhotoSearch>("/api/photos?q=" + encodeURIComponent(q) + k);
+    if (!here()) return;
     const seenQ = new Set<string>();
     S.photoList = (r.results || []).filter(a => { const key = a.checksum || a.id; if (seenQ.has(key) || !showIt(a)) return false; seenQ.add(key); return true; });
     $("#pbody").innerHTML = S.photoList.length ? `<div class="pgrid">${S.photoList.map(photoTile).join("")}</div>` : `<div class="empty">${esc(r.error || `No ${what} matched.`)}</div>`;
     return;
   }
-  let page = 1, lastMonth = "", loading = false, done = false, grid: HTMLElement | null = null;
+  let page = 1, lastMonth = "", grid: HTMLElement | null = null;
   const body = $("#pbody"), seen = new Set();
-  const load = async () => {
-    if (loading || done) return; loading = true;
-    const r = await api<PhotoPage>(`/api/photos/timeline?page=${page}${k}`).catch((e): PhotoPage => ({ enabled: true, items: [], next: null, error: errText(e) }));
-    if (r.error && page === 1) body.innerHTML = `<div class="empty">${esc(r.error)}</div>`;
+  await byPages(what, async () => {
+    const r = await api<PhotoPage>(`/api/photos/timeline?page=${page}${k}`);
+    if (!here()) return false;                           // another page was opened meanwhile: nothing more is drawn or asked for
+    if (r.error) throw new Error(r.error);
     for (const a of r.items) {
       // The same photo twice (a repeat across pages, or an exact copy in Immich) shows once
       const key = a.checksum || a.id;
@@ -58,14 +60,33 @@ export async function viewPhotos(params: Params) {
       grid.insertAdjacentHTML("beforeend", photoTile(a));
       S.photoList.push(a);
     }
-    if (page === 1 && !r.items.length && !r.error) body.innerHTML = `<div class="empty">No ${what} yet. Has Immich finished scanning your library?</div>`;
-    if (r.next) page = r.next; else done = true;
-    loading = false;
+    if (r.next) page = r.next;
+    else if (!grid) body.innerHTML = `<div class="empty">No ${what} yet. Has Immich finished scanning your library?</div>`;
+    return !!r.next;
+  });
+}
+
+/** A timeline gets a page at a time: the next one when the marker at its end comes near the screen. `load` draws one, and
+ *  says whether there are more. A page can be short (screenshots, repeats and the videos of Live Photos are left out), or
+ *  the screen large, and the marker still be near after it. So it's watched anew after each: that says where it is, and
+ *  not only when that changes. A page that couldn't be fetched isn't the end: it says so, and tries again when asked to. */
+async function byPages(what: string, load: () => Promise<boolean>) {
+  const end = $("#psent");
+  const more = async () => {
+    io.unobserve(end);
+    const r = await load().catch((e: unknown) => ({ why: errText(e) }));
+    if (!end.isConnected) return;                // another page was opened meanwhile
+    $maybe("#pfail")?.remove();
+    if (r === true) io.observe(end);
+    else if (r !== false) {
+      end.insertAdjacentHTML("beforebegin", `<div class="empty" id="pfail">${$("#pbody").childElementCount ? "More" : "The"} ${what} couldn't be loaded: ${esc(r.why)}<br><button class="sm" style="margin-top:12px">Try again</button></div>`);
+      const again = $<HTMLButtonElement>("#pfail button");
+      again.onclick = () => { again.disabled = true; again.textContent = "Loading…"; more(); };
+    }
   };
-  await load();
-  const io = new IntersectionObserver(es => es.some(e => e.isIntersecting) && load(), { rootMargin: "800px" });
-  io.observe($("#psent"));
-  S.cleanup = () => io.disconnect();
+  const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more(); }, { rootMargin: "800px" });
+  await more();
+  if (end.isConnected) S.cleanup = () => io.disconnect();
 }
 
 // ---------------------------------------------------------------- Photos' options
@@ -85,8 +106,9 @@ const blurred = (sens: boolean | null | undefined) => !!sens && pref("photos.sen
 
 /** Photos without Immich: the NAS's own photo and video files, newest first */
 /** A photo or video on the NAS, in a grid */
-export const nasTile = (a: { id: number; name: string; kind: string | null; sensitive?: boolean | null }) => `<a href="javascript:void 0" data-act="open" data-id="${a.id}" class="${a.kind === "video" ? "isvid" : ""}${blurred(a.sensitive) ? " sens" : ""}" aria-label="${esc(a.name)}">
-        <img loading="lazy" decoding="async" src="/api/thumb/${a.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${a.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}</a>`;
+export const nasTile = (a: { id: number; name: string; kind: string | null; sensitive?: boolean | null; live_id?: number }) => { const live = a.live_id && pref("photos.live") ? a.live_id : null;
+  return `<a href="javascript:void 0" data-act="open" data-id="${a.id}" class="${a.kind === "video" ? "isvid" : ""}${live ? " islive" : ""}${blurred(a.sensitive) ? " sens" : ""}" ${live ? `data-live-src="/api/file/${live}"` : ""} aria-label="${esc(a.name)}">
+        <img loading="lazy" decoding="async" src="/api/thumb/${a.id}" alt="" onerror="this.parentNode.classList.add('nothumb');this.remove()">${a.kind === "video" ? `<span class="vid">${icon("play")}</span>` : ""}${live ? `<span class="livebadge">LIVE</span>` : ""}</a>`; };
 
 /** Turning on search by what's in the picture, and how far it's got */
 async function pictureNote() {
@@ -100,35 +122,30 @@ async function pictureNote() {
 }
 
 async function nasTimeline(kind: string, what: string) {
-  let page = 1, last = "", loading = false, done = false, grid: HTMLElement | null = null;
+  let page = 1, last = "", grid: HTMLElement | null = null;
   const body = $("#pbody");
   const qp = `&kind=${kind}&screenshots=${pref("photos.screenshots") ? 1 : 0}&exclude=${encodeURIComponent(pref("photos.exclude").join(","))}`;
-  const load = async () => {
-    if (loading || done) return; loading = true;
-    const r = await api<NasPhotos>(`/api/photos/nas?page=${page}${qp}`).catch((): NasPhotos => ({ items: [], next: null }));
+  await byPages(what, async () => {
+    const r = await api<NasPhotos>(`/api/photos/nas?page=${page}${qp}`);
     for (const a of r.items) {
       const m = groupLabel(a.taken);
       if (m !== last || !grid) { body.insertAdjacentHTML("beforeend", `<div class="month">${esc(m)}</div><div class="pgrid"></div>`); grid = body.lastElementChild as HTMLElement; last = m; }
       grid.insertAdjacentHTML("beforeend", nasTile(a));
     }
-    if (page === 1 && !r.items.length) body.innerHTML = `<div class="empty">No ${what} found in the NAS's folders.</div>`;
-    if (r.next) page = r.next; else done = true;
-    loading = false;
-  };
-  await load();
-  const io = new IntersectionObserver(es => es.some(e => e.isIntersecting) && load(), { rootMargin: "800px" });
-  io.observe($("#psent"));
-  S.cleanup = () => io.disconnect();
+    if (r.next) page = r.next;
+    else if (!grid) body.innerHTML = `<div class="empty">No ${what} found in the NAS's folders.</div>`;
+    return !!r.next;
+  });
 }
 
 // Blurred (sensitive) photos: the first tap shows it, the next opens it
 document.addEventListener("click", e => {
   const el = (e.target as Element).closest<HTMLElement>(".sens");
-  if (el) { e.preventDefault(); e.stopPropagation(); el.classList.remove("sens"); el.classList.add("unsens"); }
+  if (el) { e.preventDefault(); e.stopPropagation(); el.classList.remove("sens"); el.classList.add("unsens"); el.dispatchEvent(new Event("unsens", { bubbles: true })); }
 }, true);
 
-/** A map pin that remembers its thumbnail, so a group of pins can show one */
-type ThumbMarkerOptions = import("leaflet").MarkerOptions & { thumb: string };
+/** A map pin that remembers its thumbnail, so a group of pins can show one, and whether it's shown blurred */
+type ThumbMarkerOptions = import("leaflet").MarkerOptions & { thumb: string; veil?: boolean };
 
 export function loadMapLib() {
   if (window.L && "markerClusterGroup" in window.L) return Promise.resolve();
@@ -140,16 +157,17 @@ export function loadMapLib() {
 }
 
 export async function viewMap(params: Params) {
+  const here = onPage("map");
   renderNav("map");
   const show = params.show || pref("map.show");
   view().innerHTML = `<div class="toolbar wrap"><h2 style="margin:0">Map</h2>
-      <div class="segl" id="mapseg">${[["all", "Everything"], ["media", "Photos & videos"], ["files", "Files"]].map(([k, l]) => `<a href="#/map?show=${k}" class="${show === k ? "on" : ""}">${l}</a>`).join("")}</div>
+      <div class="segl" id="mapseg">${[["all", "Everything"], ["media", "Photos & videos"], ["files", "Other files"]].map(([k, l]) => `<a href="#/map?show=${k}" class="${show === k ? "on" : ""}">${l}</a>`).join("")}</div>
       <span id="mapinfo" class="small muted"></span></div>
     <div id="map" class="mapbox"><div class="empty">Loading map…</div></div>`;
   let pts: MapPoints;
   try { [, pts] = await Promise.all([loadMapLib(), api<MapPoints>("/api/map/points")]); }
-  catch (e) { $("#map").innerHTML = `<div class="empty">${esc(errText(e))}</div>`; return; }
-  if (!$("#map")) return;
+  catch (e) { if (here()) $("#map").innerHTML = `<div class="empty">${esc(errText(e))}</div>`; return; }
+  if (!here()) return;
   $("#map").innerHTML = "";
   const map = L.map("map", { worldCopyJump: true, zoomControl: !isPhone() });
   const layer = pref("map.layer");
@@ -157,26 +175,47 @@ export async function viewMap(params: Params) {
   else if (layer === "dark") L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> &copy; CARTO' }).addTo(map);
   else L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
   // Pins are little photo thumbnails; a group shows one of its photos with a count badge.
-  const thumbHTML = (src: string, cls: string, n?: number) => `<div class="mthumb ${cls}${n ? " stack" : ""}"><img src="${src}" alt="" loading="lazy" onerror="this.remove()">${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
-  const pin = (src: string, cls: string) => L.divIcon({ html: thumbHTML(src, cls), className: "mpin", iconSize: [44, 44], iconAnchor: [22, 22], popupAnchor: [0, -20] });
-  const cluster = (cls: string) => L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: pref("map.cluster") ? 60 : 1, disableClusteringAtZoom: pref("map.cluster") ? undefined : 1, chunkedLoading: true, spiderfyDistanceMultiplier: 1.8,
+  const thumbHTML = (src: string | undefined, cls: string, veil: boolean, n?: number) => `<div class="mthumb ${cls}${veil ? " veil" : ""}${n ? " stack" : ""}">${src ? `<img src="${src}" alt="" loading="lazy" onerror="this.remove()">` : ""}${n ? `<span class="mbadge">${n > 999 ? Math.round(n / 100) / 10 + "k" : n}</span>` : ""}</div>`;
+  const pin = (src: string, cls: string, veil: boolean) => L.divIcon({ html: thumbHTML(src, cls, veil), className: "mpin", iconSize: [44, 44], iconAnchor: [22, 22], popupAnchor: [0, -20] });
+  // The zoom level grouping ends at is left out when there's none: given as undefined it isn't "none" to the library, and no pin is ever grouped.
+  const cluster = (cls: string) => L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: pref("map.cluster") ? 60 : 1, ...(pref("map.cluster") ? {} : { disableClusteringAtZoom: 1 }), chunkedLoading: true, spiderfyDistanceMultiplier: 1.8,
     iconCreateFunction: c => {
-      const first = c.getAllChildMarkers()[0];
-      return L.divIcon({ html: thumbHTML((first.options as ThumbMarkerOptions).thumb, cls, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
+      // A group shows a photo that isn't blurred, when it has one. The pin of a trail has no picture, and a group of those hasn't either
+      const all: Partial<ThumbMarkerOptions>[] = c.getAllChildMarkers().map((m: { options: unknown }) => m.options as Partial<ThumbMarkerOptions>);
+      const first = all.find(o => o.thumb && !o.veil) ?? all.find(o => o.thumb);
+      return L.divIcon({ html: thumbHTML(first?.thumb, cls, !!first?.veil, c.getChildCount()), className: "mpin", iconSize: [56, 56], iconAnchor: [28, 28] });
     } });
+  // A sensitive photo is blurred where the account blurs them: the lists say which ones are. Its pin isn't a
+  // .sens, because a click on it has to reach the map and open the pin's card. The picture there is one:
+  // blurred until tapped, as in Photos.
+  const veiled = (p: MapPoints["immich"][number] | MapPoints["files"][number]) => blurred(p.sensitive);
+  const card = (img: string, veil: boolean) => veil ? `<span class="sens">${img}</span>` : img;
   const bounds: [number, number][] = [];
-  const media = (show !== "files" ? pts.immich : []), files = (show !== "media" ? pts.files : []);
+  // The NAS's own photos and videos are photos and videos here too, not files: without Immich they're all there are
+  const isMedia = (f: MapFile) => f.kind === "image" || f.kind === "video";
+  const own = pts.files.filter(isMedia), other = pts.files.filter(f => !isMedia(f));
+  const media = show !== "files" ? pts.immich : [], mine = show !== "files" ? own : [], files = show !== "media" ? other : [];
+  // A file of the NAS's own: its thumbnail for a pin, and a card that opens it
+  const filePin = (p: MapFile, cls: string) => {
+    const thumb = `/api/thumb/${p.id}`, veil = veiled(p);
+    const m = L.marker([p.lat, p.lon], { icon: pin(thumb, cls, veil), thumb, veil } as ThumbMarkerOptions);
+    m.bindPopup(() => `<div class="mpop">${card(`<img src="/api/thumb/${p.id}" alt="" onerror="this.remove()">`, veil)}<b class="small">${esc(p.name)}</b><div class="small muted">${esc(p.folder || "/")}</div>
+        <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="open" data-id="${p.id}">Open</button></div></div>`, { minWidth: 180 });
+    bounds.push([p.lat, p.lon]);
+    return m;
+  };
   // Pins go on the map in one go (addLayers), in slices that leave the page responsive: one at a time, tens of
   // thousands of them freeze it for seconds
-  if (media.length) {
+  if (media.length || mine.length) {
     const g = cluster("media"), ms: ReturnType<typeof L.marker>[] = [];
     for (const p of media) {
-      const thumb = `/api/immich/thumb/${encodeURIComponent(p.id)}`;
-      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "media"), thumb } as ThumbMarkerOptions);
-      m.bindPopup(() => `<div class="mpop"><img src="/api/immich/thumb/${esc(p.id)}" alt="" onerror="this.remove()"><div class="small">${esc(p.place || "")}</div>
+      const thumb = `/api/immich/thumb/${encodeURIComponent(p.id)}`, veil = veiled(p);
+      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "media", veil), thumb, veil } as ThumbMarkerOptions);
+      m.bindPopup(() => `<div class="mpop">${card(`<img src="/api/immich/thumb/${esc(p.id)}" alt="" onerror="this.remove()">`, veil)}<div class="small">${esc(p.place || "")}</div>
         <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="mapPhoto" data-id="${esc(p.id)}">View</button>${S.cfg.immich_url ? `<a href="${esc(S.cfg.immich_url)}/photos/${esc(p.id)}" target="_blank" rel="noopener"><button class="sm">Open in Immich</button></a>` : ""}</div></div>`, { minWidth: 180 });
       ms.push(m); bounds.push([p.lat, p.lon]);
     }
+    for (const p of mine) ms.push(filePin(p, "media"));
     g.addLayers(ms);
     map.addLayer(g);
   }
@@ -193,21 +232,20 @@ export async function viewMap(params: Params) {
         ms.push(m); bounds.push([p.lat, p.lon]);
         continue;
       }
-      const thumb = `/api/thumb/${p.id}`;
-      const m = L.marker([p.lat, p.lon], { icon: pin(thumb, "files"), thumb } as ThumbMarkerOptions);
-      m.bindPopup(() => `<div class="mpop"><img src="/api/thumb/${p.id}" alt="" onerror="this.remove()"><b class="small">${esc(p.name)}</b><div class="small muted">${esc(p.folder || "/")}</div>
-        <div class="row" style="gap:6px;margin-top:6px"><button class="sm primary" data-act="open" data-id="${p.id}">Open</button></div></div>`, { minWidth: 180 });
-      ms.push(m); bounds.push([p.lat, p.lon]);
+      ms.push(filePin(p, "files"));
     }
     g.addLayers(ms);
     map.addLayer(g);
   }
   if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 }); else map.setView([30, -40], 2);
+  const nMedia = pts.immich.length + own.length;
   $("#mapinfo").innerHTML = [
-    pts.immich.length ? `<span class="mkey media"></span>${pts.immich.length.toLocaleString()} photos & videos` : "",
-    pts.files.length ? `<span class="mkey files"></span>${pts.files.length.toLocaleString()} files` : "",
+    nMedia ? `<span class="mkey media"></span>${nMedia === 1 ? "1 photo or video" : `${nMedia.toLocaleString()} photos & videos`}` : "",
+    other.length ? `<span class="mkey files"></span>${other.length.toLocaleString()} other file${other.length === 1 ? "" : "s"}` : "",
     pts.immich_error ? `<span class="err">${esc(pts.immich_error)}</span>` : "",
-    !bounds.length && !pts.immich_error ? "Nothing with a location yet. Photos from a phone usually have one; Immich needs to finish reading them first." : "",
+    // an empty map: is it this tab only, or does nothing have a place yet?
+    bounds.length || pts.immich_error ? "" : show === "files" && nMedia ? "No other files have a location."
+      : `${show === "media" && other.length ? "No photos or videos have a location yet" : "Nothing with a location yet"}. Photos from a phone usually have one; ${S.cfg.immich ? "Immich needs to finish reading them first" : "they show here once OneNAS has read them"}.`,
   ].filter(Boolean).join(" · ");
   S.cleanup = () => map.remove();
 }
@@ -241,12 +279,14 @@ export const photoTile = (a: Photo) => { const live = a.live && pref("photos.liv
 // Live Photos, like on an iPhone: hover a tile (or press and hold on a phone) to play its motion.
 // The clip loads only then, so a grid of Live Photos costs nothing until you look at one.
 export function livePlay(el: HTMLElement | null, sound: boolean) {
-  const src = el && (el.dataset.liveSrc || (el.dataset.live && `/api/immich/video/${el.dataset.live}`));
+  // `preview`: for the NAS's activity log, which has a file that's asked for as one somebody opened
+  const src = el && ((el.dataset.liveSrc && `${el.dataset.liveSrc}?preview=1`) || (el.dataset.live && `/api/immich/video/${el.dataset.live}`));
   if (!src || el.querySelector("video.livevid")) return;
   const v = Object.assign(document.createElement("video"), { className: "livevid", muted: !sound, playsInline: true, src });
   v.setAttribute("playsinline", ""); v.onerror = () => liveStop(el);
   if (el.classList.contains("hoverplay")) v.loop = true; else v.onended = () => liveStop(el);
-  el.appendChild(v); el.classList.add("liveon");
+  // In a file list the picture is blurred, not its whole tile: the motion goes in with it
+  (el.querySelector(".sens") ?? el).appendChild(v); el.classList.add("liveon");
   v.play().catch(() => { v.muted = true; v.play().catch(() => liveStop(el)); });
 }
 
@@ -313,6 +353,9 @@ export function cameraRows(m: Record<string, unknown> | null | undefined) {
 export function lightbox(id: string) {
   const list = S.photoList || [];
   let i = Math.max(0, list.findIndex(a => a.id === id));
+  // The photo that was opened is shown, sensitive or not: the tap on it asked for that. One that Next or Prev comes to is
+  // blurred until it's tapped, as in the grid, and nothing of it plays before.
+  const asked = new Set([id]);
   const lb = document.createElement("div"); lb.className = "lightbox";
   const show = () => {
     const a: Photo = list[i] || { id, url: "#" };
@@ -321,15 +364,18 @@ export function lightbox(id: string) {
       a.live = null;
       api<Partial<Photo>>(`/api/immich/asset/${encodeURIComponent(a.id)}`).then(d => { Object.assign(a, d); if (list[i] === a && document.body.contains(lb)) show(); }).catch(() => {});
     }
+    const veil = blurred(a.sensitive) && !asked.has(a.id), live = veil ? null : a.live;
+    // What a picture without a preview says is script in its own onerror: the apostrophe is written \\' so that it gets there as \'
     const media = a.type === "VIDEO"
-      ? `<video controls autoplay playsinline preload="metadata" poster="/api/immich/thumb/${esc(a.id)}?size=preview" src="/api/immich/video/${esc(a.id)}"></video>`
-      : `<div class="lbmedia${a.live ? " islive" : ""}" ${a.live ? `data-live="${esc(a.live)}"` : ""}><img src="/api/immich/thumb/${esc(a.id)}?size=preview" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',textContent:'Immich hasn\'t made a preview for this yet.'}))">${a.live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;
-    lb.innerHTML = `${media}${a.caption ? `<div class="lb-cap">${esc(a.caption)}</div>` : ""}<div class="bar">
+      ? `<video controls${veil ? "" : " autoplay"} playsinline preload="metadata" poster="/api/immich/thumb/${esc(a.id)}?size=preview" src="/api/immich/video/${esc(a.id)}"></video>`
+      : `<div class="lbmedia${live ? " islive" : ""}" ${live ? `data-live="${esc(live)}"` : ""}><img src="/api/immich/thumb/${esc(a.id)}?size=preview" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'lb-missing',textContent:'Immich hasn\\'t made a preview for this yet.'}))">${live ? `<span class="livebadge">LIVE</span>` : ""}</div>`;
+    lb.innerHTML = `${veil ? `<div class="lbmedia sens">${media}</div>` : media}${a.caption ? `<div class="lb-cap">${esc(a.caption)}</div>` : ""}<div class="bar">
       <button data-lb="prev" ${i <= 0 ? "disabled" : ""}>‹ Prev</button><a class="primary" href="${esc(a.url)}" target="_blank" rel="noopener"><button class="primary">Open in Immich</button></a>
-      <button data-lb="next" ${i >= list.length - 1 ? "disabled" : ""}>Next ›</button>${a.live ? `<button data-lb="live" title="Or press and hold the photo">Play Live</button>` : ""}<button data-lb="close">Close</button></div>`;
-    // Like the iPhone: a Live Photo moves once, quietly, when you land on it.
-    if (a.live) livePlay(lb.querySelector<HTMLElement>(".lbmedia"), false);
+      <button data-lb="next" ${i >= list.length - 1 ? "disabled" : ""}>Next ›</button>${live ? `<button data-lb="live" title="Or press and hold the photo">Play Live</button>` : ""}<button data-lb="close">Close</button></div>`;
+    // Like the iPhone: a Live Photo moves once, quietly, when you land on it. With the option for stills it waits for its button.
+    if (live && pref("photos.live")) livePlay(lb.querySelector<HTMLElement>(".lbmedia"), false);
   };
+  lb.addEventListener("unsens", () => { asked.add((list[i] ?? { id }).id); show(); });
   lb.onclick = e => {
     const b = (e.target as Element).closest<HTMLElement>("[data-lb]");
     if (e.target === lb || (b && b.dataset.lb === "close")) return close();

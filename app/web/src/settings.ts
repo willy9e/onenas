@@ -1,25 +1,25 @@
 import { hasAddon } from "./addons";
 import { safetyHTML } from "./safety";
 import type { VersionsSummary } from "./api-types";
-import type { ActivityState, ConnectionsState, OffsiteState, PasskeyState, ResetSetup, SecurityState, UpdateState } from "./state";
+import type { ConnectionsState, OffsiteState, PasskeyState, ResetSetup, SecurityState, UpdateState } from "./state";
 import type { SecretSetting, SettingKey, SettingValues } from "./settings-types";
 import type { Account, Actions, Backups, DriveHealth, FilesOffsite, Params, Rule, SettingsState, Share, TestResult } from "./types";
 import { appearanceHTML } from "./appearance";
-import { alertsHTML, cloudHTML, connectHTML } from "./connections";
-import { $, $$, $maybe, api, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
+import { alertsHTML, cloudHTML, connectHTML, failed } from "./connections";
+import { $, $$, $maybe, api, errText, esc, fmtBytes, fmtDate, fmtDateTime, guard, icon, need, toast } from "./dom";
 import { parseHash } from "./router";
-import { accountsHTML, actHTML, actURL, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
-import { S, view } from "./state";
+import { accountsHTML, actHTML, actLoad, linksHTML, offsiteHTML, passkeysHTML, resetHTML } from "./security";
+import { S, onPage, view } from "./state";
 import { addonsHTML, loadAddonsList } from "./addons-page";
-import { loadMove, moveHTML } from "./movein";
+import { followMove, loadMove, moveHTML } from "./movein";
 import { loadPhones, loadUploads, phonesHTML, uploadsHTML } from "./phone";
-import { offFilesHTML } from "./offfiles";
+import { followOffsite, offFilesHTML } from "./offfiles";
 import { backupCard, drivesCard } from "./status";
 import { pollUpdate, updatesHTML, watchSystem } from "./updates";
 import { drivesHTML, loadStorage } from "./storage";
 import { loadTarget, lockSensitiveHTML, menuHTML, pagesWrapHTML, wireDrag } from "./menu-settings";
 import { pagesHTML, sectionHTML } from "./prefs";
-import { searchBoxHTML, showField, tuck, wireSearch } from "./settings-search";
+import { bringUp, closeFound, searchBoxHTML, showField, tuck, wireSearch } from "./settings-search";
 
 // One line under each page's title in Settings
 export const SET_SUB: Record<string, string> = { welcome: "What OneNAS should know about you and your files.", ai: "What OneNAS recognizes by itself: what files are about, and who and what is in photos.",
@@ -73,14 +73,37 @@ SET_SUB["safety"] = "Catch files that get damaged, and keep earlier versions of 
 
 export const groupOf = (k: string) => { const to = OLD_GROUPS[k] ?? k; return SET_GROUPS.find(g => g[0] === to) ?? SET_GROUPS.find(g => g[2].includes(to)) ?? SET_GROUPS[0]; };
 
-/** Draw a section again, keeping its heading */
-export function drawPart(k: string, html: string) {
-  const box = $maybe(`#ws-${k}`); if (!box) { const w = $maybe("#wz"); if (w) w.innerHTML = html; return; }
-  box.querySelectorAll(":scope > :not(.wsech):not(.wsecsub)").forEach(e => e.remove());
-  box.insertAdjacentHTML("beforeend", html);
+// The boxes of a part of Settings that somebody can fill in. One is known by the setting it is for, or by its id; one that picks a file
+// can't be filled in by a page.
+type Box = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+const BOXES = "input[data-k]:not([type=file]), select[data-k], textarea[data-k], input[id]:not([type=file]), select[id], textarea[id]";
+const nameOf = (b: Box) => b.dataset.k ? `setting ${b.dataset.k}` : `id ${b.id}`;
+/** What a box was drawn with, which is what is saved: for a list, the choice marked in it, or its first */
+const drawnWith = (b: Box) => b instanceof HTMLSelectElement ? ([...b.options].find(o => o.defaultSelected) ?? b.options[0])?.value ?? "" : b.defaultValue;
+/** Whether a box holds something else than that: typed, and not saved yet */
+const typedIn = (b: Box) => b instanceof HTMLInputElement && b.type === "checkbox" ? b.checked !== b.defaultChecked : b.value !== drawnWith(b);
+/** Boxes back to what they were drawn with: what was typed in them has been dealt with, and isn't kept when their part is drawn again */
+export const settle = (boxes: string) => $$<Box>(boxes).forEach(b => { b.value = drawnWith(b); });
+
+/** Draws a part of Settings again, below its heading: in its section on a Settings page, or on the setup's card while that step is the open one.
+ *  The NAS may only have answered once another page was opened. That part isn't on the screen then, and what is stays as it is.
+ *  What was typed in the part and isn't saved yet stays in its box, as in Drives & folders (storage.ts). The part is drawn from what is saved:
+ *  a token typed just before "Check now", or a cloud drive half filled in when another was taken off, was emptied. */
+export function drawPart(k: string, html: () => string) {
+  const box = $maybe(`#ws-${k}`) ?? (parseHash().route === "setup" && S.step === k ? $maybe("#wz") : null);
+  if (!box) return;
+  const head = $$(":scope > .wsech, :scope > .wsecsub", box).map(x => x.outerHTML).join("");
+  const typed = new Map($$<Box>(BOXES, box).filter(typedIn).map(b => [nameOf(b), b]));
+  box.innerHTML = head + html();
+  for (const now of $$<Box>(BOXES, box)) {
+    const was = typed.get(nameOf(now));
+    if (!was || was.tagName !== now.tagName) continue;
+    if (now instanceof HTMLInputElement && was instanceof HTMLInputElement && now.type === "checkbox") now.checked = was.checked; else now.value = was.value;
+  }
 }
 
-export const wzPart = (k: string) => $maybe(`#ws-${k}`) || $("#wz");
+// Boxes with a button of their own that sends them, which Save doesn't: a new cloud drive, and the address and the code for password resets
+const OWN = "#cdName, #cdType, #cdFolder, #cdDest, #cdTok, #rsEmail, #rsCode";
 
 /** A setting's current value, typed by name (see settings-types.ts) */
 export const V = <K extends SettingKey>(k: K): SettingValues[K] => need(S.st, "Settings").values[k];
@@ -89,13 +112,16 @@ export const isSet = (k: SettingKey): boolean => { const v: unknown = need(S.st,
 
 export async function viewSettings(params: Params, rest?: string) {
   if (parseHash().route === "settings") return viewSettingsGroup(rest, params);
+  const here = onPage("setup");
   S.st = await api<SettingsState>("/api/settings");
+  if (!here()) return;
   const wizard = parseHash().route === "setup";
   S.step = rest || "welcome";
   if (S.step === "updates") S.upd = await api<UpdateState>("/api/updates");
   if (S.step === "addons") await loadAddonsList();
   if (S.step === "drives") await loadStorage();
   if (["alerts", "connect", "cloud"].includes(S.step)) S.conn = await api<ConnectionsState>("/api/connections");
+  if (!here()) return;
   const steps = wizard ? STEPS.filter(s => s[0] !== "appearance") : STEPS.filter(s => s[0] !== "done");
   const i = Math.max(0, steps.findIndex(s => s[0] === S.step));
   const base = wizard ? "setup" : "settings";
@@ -118,13 +144,15 @@ export async function viewSettings(params: Params, rest?: string) {
       <div class="wz" id="wz">${WZ[S.step]()}</div>${buttons}</div></div>`;
   const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
   tuck();
-  if (wizard && S.step === "welcome") loadMove().then(() => $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`));
+  if (wizard && S.step === "welcome") loadMove().then(() => { if (here()) $maybe("#wz")?.insertAdjacentHTML("beforeend", `<details class="mvwiz"><summary>Moving from another NAS? Bring everything over</summary>${moveHTML(true)}</details>`); }).then(followMove);
   if (S.step === "ai") smartDraw();
   if (S.step === "done") doneChecks();
   if (S.step === "updates") { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight; }
   if (S.step === "updates" && S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate();
   if (S.step === "updates") watchSystem();
 }
+
+let shown = "";          // the address the page of Settings that's on the screen was opened for
 
 // Settings: one page per group, its sections one under another, saved together
 export async function viewSettingsGroup(rest?: string, params: Params = {}) {
@@ -133,6 +161,15 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   // Someone else's options are only their menu and pages: the rest of this page is this browser's and yours
   const parts = params.account && gk === "personalize" ? ["menu", "pages"] : all;
   S.step = gk; S.wizard = false;
+  // Another address of the page that's open: one of the links under its title, a setting that was looked for, or Back from there. While something is typed
+  // on it and not saved yet, that part is only brought into view: drawn again, the page lost it, and Save at its end says it saves everything on it.
+  // (Under Personalize every choice is saved as it's made.)
+  const at = part ?? parts[0], moved = location.hash !== shown; shown = location.hash;
+  if (moved && gk !== "personalize" && $maybe(`.wsec#ws-${at}`) && $$<Box>("#wz input, #wz select, #wz textarea").some(typedIn)) {
+    closeFound(); if (part && params.f) showField(part, params.f); else if (part) $(`#ws-${part}`).scrollIntoView({ block: "start" });
+    return;
+  }
+  const here = onPage("settings");
   const loads: Promise<unknown>[] = [api<SettingsState>("/api/settings").then(v => { S.st = v; })];
   if (parts.includes("updates")) loads.push(api<UpdateState>("/api/updates").then(v => { S.upd = v; }));
   if (parts.includes("drives")) loads.push(loadStorage());
@@ -153,11 +190,13 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("move")) loads.push(loadMove());
   if (parts.includes("offfiles")) loads.push(api<FilesOffsite>("/api/offsite/files").then(v => { S.offf = v; }).catch(() => { S.offf = null; }));
   if (parts.includes("offsite")) loads.push(api<OffsiteState>("/api/offsite").then(v => { S.off = v; }));
-  if (parts.includes("activity")) { const act = S.act = { ...S.act, offset: 0 }; loads.push(api<ActivityState["d"]>(actURL()).then(v => { act.d = v; })); }
+  if (parts.includes("activity")) loads.push(actLoad());
   if (parts.includes("safety")) loads.push(api<VersionsSummary>("/api/versions").then(v => { S.verSum = v; }).catch(() => { S.verSum = null; }));
   if (parts.includes("backups")) loads.push(Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]).then(([b, h]) => { S.bk = b; S.hl = h; }));
   await Promise.all(loads);
+  if (!here()) return;
   const multi = parts.length > 1, saves = !["personalize", "backups", "security", "people"].includes(gk);
+  const own = $$<Box>(OWN).filter(typedIn);        // the same page again, after Save: what that didn't send stays typed
   view().innerHTML = `<div class="setwrap">
     <nav class="setnav" aria-label="Settings"><div class="setnav-h">Settings</div>
       ${SET_GROUPS.map(([k, l, , h], i) => `${h !== SET_GROUPS[i - 1]?.[3] ? `<div class="setnav-g">${h}</div>` : ""}<a href="#/settings/${k}" class="${k === gk ? "on" : ""}" ${k === gk ? 'aria-current="page"' : ""}>${l}</a>`).join("")}
@@ -166,6 +205,7 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
       ${multi ? `<div class="setjump">${parts.map(p => `<a href="#/settings/${p}${params.account ? `?account=${encodeURIComponent(params.account)}` : ""}">${STEP_LABEL[p]}</a>`).join("")}</div>` : ""}
       <div class="wz" id="wz">${parts.map(p => `<section class="wsec" id="ws-${p}">${multi ? `<h3 class="wsech">${STEP_LABEL[p]}</h3>${SET_SUB[p] ? `<p class="muted small wsecsub">${SET_SUB[p]}</p>` : ""}` : ""}${WZ[p]()}</section>`).join("")}</div>
       ${saves ? `<div class="row wrap setbtns"><span class="muted small">Saves everything on this page.</span><span class="right row"><button class="primary" data-act="wzSave">Save</button></span></div>` : ""}</div></div>`;
+  for (const was of own) { const now = $maybe<Box>(`#${was.id}`); if (now) now.value = was.value; }
   const on = $(".setnav a.on"); if (on && matchMedia("(max-width:820px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
   if (parts.includes("menu")) wireDrag();
   tuck(); wireSearch();
@@ -174,6 +214,15 @@ export async function viewSettingsGroup(rest?: string, params: Params = {}) {
   if (parts.includes("ai")) smartDraw();
   if (parts.includes("updates")) { const lp = $(".upd-log pre"); if (lp) lp.scrollTop = lp.scrollHeight;
     if (S.upd && S.upd.status && ["queued", "running"].includes(S.upd.status.state ?? "")) pollUpdate(); watchSystem(); }
+  if (parts.includes("offfiles")) followOffsite();
+  if (parts.includes("move")) followMove();
+}
+
+/** Settings → Backups a moment after a backup was asked for, a try of one, or a look at the drives: what's said of those, and of the copy that's on
+ *  its way off-site. Nothing else is drawn, as in followOffsite: where the copies go may be being typed below. */
+export async function backupsReload() {
+  [S.bk, S.hl] = await Promise.all([api<Backups>("/api/backups").catch(() => null), api<DriveHealth>("/api/drives").catch(() => null)]);
+  drawPart("backups", WZ.backups); followOffsite(true);
 }
 
 export function svcStep(svc: string, ku: "immich_url", kp: "immich_public_url", kt: "immich_api_key", label: string, help: string, port: number) {
@@ -195,7 +244,7 @@ export const WZ: Record<string, () => string> = {
     <div class="field"><label>Describe yourself and what's on this NAS. The AI add-on uses this to file things the way you think.</label>
       <textarea data-k="about" rows="3" placeholder="e.g. Family NAS. Household bills, taxes, the kids' school papers, my small business's invoices, and family photos.">${esc(V("about") || "")}</textarea></div>
     ${parseHash().route === "setup" ? `<h3>Password</h3><p class="small">✓ Your password is set. Change it, and set up resetting it by email, in Settings → Security.</p>` : ""}`,
-  password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser.</p>
+  password: () => `<div id="pwbox"><p class="small muted">A password protects OneNAS. Changing it signs out every other browser${S.sec?.sessions.some(x => x.who) ? ", the other accounts' too" : ""}.</p>
       <div class="grid2"><div class="field"><label>Current password</label><input type="password" id="pw0" autocomplete="current-password" maxlength="1024"></div><div></div>
       <div class="field"><label>New password</label><input type="password" id="pw1" autocomplete="new-password" maxlength="128"></div><div class="field"><label>Type it again</label><input type="password" id="pw2" autocomplete="new-password" maxlength="128"></div></div>
       <p class="small muted">At least 12 characters. A few unrelated words make a strong password that's easy to remember.</p>
@@ -263,12 +312,12 @@ export const WZ: Record<string, () => string> = {
          <div class="row wrap"><button class="sm" data-act="tfRecovery">New recovery codes</button><button class="sm" data-act="tfOff">Turn off</button></div>`
       : `<p class="small muted">Add a second step to signing in: a 6-digit code from an authenticator app on your phone (Google Authenticator, 1Password, Authy, Microsoft Authenticator…). Someone who learns your password still can't get in.</p>
          <button class="primary sm" data-act="tfStart">Turn on two-step sign-in</button>`}
-      <p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (the Remote access add-on gives it one), so they aren't offered on <code>${esc(location.host)}</code>.</p></div>`;
+      ${S.pk?.usable === false ? `<p class="small muted" style="margin-top:10px">Passkeys need OneNAS on an https address (the Remote access add-on gives it one), so they aren't offered on <code>${esc(location.host)}</code>.</p>` : ""}</div>`;
   },
   sessions: () => {
     const ss = S.sec?.sessions || [];
     return `<div class="list">${ss.map(x => `<div class="it"><div class="grow"><div class="name">${esc(x.agent || "Unknown browser")}${x.current ? ' <span class="chip">this browser</span>' : ""}</div>
-        <div class="path">${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${fmtDateTime(x.last_seen)}</div></div>
+        <div class="path">${x.who ? `${esc(x.who)} · ` : ""}${esc(x.ip || "")} · signed in ${fmtDate(x.created)} · last used ${fmtDateTime(x.last_seen)}</div></div>
         ${x.current ? "" : `<button class="sm" data-act="sesEnd" data-id="${x.id}">Sign out</button>`}</div>`).join("")}</div>
       ${ss.filter(x => !x.current).length ? `<button class="sm" data-act="sesOthers" style="margin-top:10px">Sign out everywhere else</button>` : ""}`;
   },
@@ -319,9 +368,21 @@ export function wzCollect() {
   return o;
 }
 
+/** Save what the page holds. A value the NAS can't use is refused with the setting's inner name ("bad value for reset_email"),
+ *  which stands on no page: the name beside its box is said instead, and the box is brought into sight. */
+export async function saveSettings(vals: ReturnType<typeof wzCollect>) {
+  if (!Object.keys(vals).length) return;
+  try { S.st = await api<SettingsState>("/api/settings", { method: "PUT", body: vals }); }
+  catch (e) {
+    const key = /^bad value for (\w+)$/.exec(errText(e))?.[1], field = key && $maybe(`#wz [data-k="${key}"]`)?.closest<HTMLElement>(".field"), name = field && field.querySelector("label")?.textContent?.trim();
+    if (!field || !name) throw e;
+    bringUp(field); throw new Error(`OneNAS can't use what's in “${name}”. Nothing was saved.`);
+  }
+}
+
 export async function doneChecks() {
   const m = await api<Smart>("/api/meaning").catch(() => null);
-  const out = [`Search by meaning: ${m?.ready ? "on" : m?.downloading ? "downloading" : '<span class="muted">off</span>'}`, `AI: ${hasAddon("ai") ? "added" : '<span class="muted">not added (you can later, in Add-ons)</span>'}`,
+  const out = [`Search by meaning: ${m?.ready && m.on ? "on" : m?.downloading ? "downloading" : '<span class="muted">off</span>'}`, `AI: ${hasAddon("ai") ? "added" : '<span class="muted">not added (you can later, in Add-ons)</span>'}`,
     `Immich: ${V("immich_url") ? "set" : '<span class="muted">skipped</span>'} · Password: on`];
   const el = $("#doneChecks"); if (el) el.innerHTML = out.map(x => `<div class="small" style="margin:4px 0">${x}</div>`).join("");
 }
@@ -331,7 +392,8 @@ interface Smart { on: boolean; ready: boolean; downloading: boolean; percent: nu
 async function smartDraw() {
   const [m, p] = await Promise.all([api<Smart>("/api/meaning").catch(() => null), api<Smart>("/api/pictures").catch(() => null)]), box = $maybe("#smart");
   if (!box) return;
-  const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="small muted">${what}${d.error ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
+  // The NAS keeps what went wrong at the last Turn on until the next one: beside a part that's on and working it's old news
+  const row = (d: Smart | null, name: string, what: string, act: string, key: string) => !d ? "" : `<div class="it"><div class="grow"><div class="name">${name}</div><div class="small muted">${what}${d.error && !(d.ready && d.on) ? ` <span class="err">${esc(d.error)}</span>` : ""}</div></div>
     ${d.downloading ? `<span class="small muted"><span class="spin"></span> ${d.percent ?? 0}%</span>` : d.ready && d.on ? `<span class="chip">On${d.left ? `, ${d.left.toLocaleString()} to go` : ""}</span><button class="sm" data-act="smartOff" data-key="${key}">Turn off</button>`
       : `<button class="sm primary" data-act="smartOn" data-w="${act}">Turn on${d.ready ? "" : ` (${fmtBytes(d.bytes)})`}</button>`}</div>`;
   box.innerHTML = row(m, "Search by meaning", "Finds “what I paid the roofer” even if the file never says roofer, and suggests folders from where files like it already are.", "meaning", "meaning_search")
@@ -396,13 +458,22 @@ export const actions = {
   }),
   smartOn: el => guard(async () => { await api(`/api/${el.dataset.w}/setup`, { method: "POST" }); await smartDraw(); }),
   smartOff: el => guard(async () => { await api("/api/settings", { method: "PUT", body: { [el.dataset.key ?? ""]: false } }); await smartDraw(); }),
-  rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("connect", connectHTML()); toast("New link made"); }),
-  cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim();
-    $("#cdMsg").innerHTML = '<span class="muted">Checking…</span>';
-    await api("/api/cloud", { method: "POST", body: { name, type: $<HTMLInputElement>("#cdType").value, folder: $<HTMLInputElement>("#cdFolder").value, dest: $<HTMLInputElement>("#cdDest").value || "", token: $<HTMLInputElement>("#cdTok").value } });
-    const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" });
-    S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML()); toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
+  rotate: el => guard(async () => { if (!confirm("Make a new private link? The old one stops working, so anything using it needs the new one.")) return; await api("/api/connections/rotate", { method: "POST", body: { which: el.dataset.which } }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("connect", connectHTML); toast("New link made"); }),
+  cloudAdd: () => guard(async () => { const name = $<HTMLInputElement>("#cdName").value.trim(), msg = $("#cdMsg");
+    msg.innerHTML = '<span class="muted">Checking…</span>';
+    try { await api("/api/cloud", { method: "POST", body: { name, type: $<HTMLInputElement>("#cdType").value, folder: $<HTMLInputElement>("#cdFolder").value, dest: $<HTMLInputElement>("#cdDest").value || "", token: $<HTMLInputElement>("#cdTok").value } }); }
+    catch (e) { msg.innerHTML = ""; throw e; }
+    // It's added now, so the page shows it, however the test goes or even if it can't be asked for
+    const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(name)}/test`, { method: "POST" }).catch(failed);
+    const conn = await api<ConnectionsState>("/api/connections").catch(() => null);
+    if (conn) S.conn = conn;
+    if (msg.isConnected) {                       // the test can take a minute: another page may be open by now
+      // the drive is on the list now: what was typed for it is done with, and its boxes are empty again when the part is drawn
+      if (conn && $<HTMLInputElement>("#cdName").value.trim() === name) settle("#cdName, #cdType, #cdFolder, #cdDest, #cdTok");
+      if (conn) drawPart("cloud", cloudHTML); else msg.textContent = "Added. Reload the page to see it.";
+    }
+    toast(t.ok ? `Added. ${t.message}. Starting the first copy.` : `Added, but the test failed: ${t.message}`, 5000);
     if (t.ok) await api("/api/cloud/sync", { method: "POST" }); }),
-  cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}`, { method: "DELETE" }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML()); }),
-  cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML()); }),
+  cloudRemove: el => guard(async () => { if (!confirm(`Stop copying ${el.dataset.n}? Files already copied stay on the NAS.${S.conn?.cloud_running ? " A copy is running now: a file that's on its way goes to the Trash as far as it has come, and Activity, under Security, says which. Look there before you delete anything in the cloud." : ""}`)) return; await api(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}`, { method: "DELETE" }); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML); }),
+  cloudSync: () => guard(async () => { await api("/api/cloud/sync", { method: "POST" }); toast("Copying in the background. New files show up as they arrive."); S.conn = await api<ConnectionsState>("/api/connections"); drawPart("cloud", cloudHTML); }),
 } satisfies Actions;

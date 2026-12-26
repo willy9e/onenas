@@ -225,11 +225,36 @@ one and has a **Back up now** button.
 Put them on a different disk or share so a failed drive can't take them too: set
 `BACKUP_DIR=/volume2/backups/onenas` in `.env` and run `install.sh` again. `BACKUP_HOUR` and
 `BACKUP_KEEP` change when it runs and how many it keeps. The files hold your settings,
-including saved keys, so they're readable only by root.
+including saved keys, so they're readable only by root, or by the user you run OneNAS as (`PUID`).
 
 Every 30 days the newest backup is also restored into a scratch database and read back, so you
 know it would work (`BACKUP_VERIFY_DAYS`, 0 to stop). Status shows when it last passed and has a
 **Test a restore now** button; a failed check sends an alert.
+
+### Putting a backup back
+
+Settings → Backups → Move to a new NAS lists the backups on this NAS, each with **Put back**. What
+OneNAS has now is kept, so you can go back to it.
+
+If you can't get to that page, ask the backup service for it yourself, with the name the backup has in
+`backups`, or in the folder that `BACKUP_DIR` in `.env` names (from OneNAS's folder on the NAS):
+
+```bash
+cd /volume1/docker/onenas
+sudo docker compose up -d backup
+echo onenas-2026-12-20_0300.dump | sudo tee state/restore-request
+```
+
+It starts within seconds. `cat state/restore-status.json` shows how it's going: `swapped` or `done` means
+it's in place, `failed` says why it isn't, and nothing was changed then. Sign in with the password from the
+backup and say in Settings → Backups that your files are here, and OneNAS scans again. With `undo` for a
+name, it goes back to what was there before.
+
+On a new NAS, before installing: create OneNAS's folder (for example `/volume1/docker/onenas`), and
+copy the backup's `.env` into it as `.env` (it has the database password and names the backup
+expects). `BACKUP_DIR` in it names the backup folder of the old NAS: change it if that's to be
+somewhere else here, and copy the `.dump` into that folder, which is where the backup service looks.
+Then run `install.sh`, which keeps that `.env`, and put the backup back as above.
 
 ### Settings file
 
@@ -278,9 +303,21 @@ same disk, so they aren't a backup.
 Settings → Backups → **Your files off-site**: the folders you list are copied every night to the
 same place and with the same passphrase as the off-site backups above, by rclone. File and folder
 names are encrypted too. The latest copy is in `files/current/`; each night's changed and deleted
-files go to `files/versions/<date>/` and are kept for `FILES_OFFSITE_DAYS` (30). After each copy
-a few files are read back and compared. **Put a folder back** copies one, as it is now or as it was
-on a night, into `_restored/` on the NAS without overwriting anything.
+files go to `files/versions/<date>/` and are kept for `FILES_OFFSITE_DAYS` (30). What a NAS keeps
+for itself inside a folder (Docker's storage, recycle bins, snapshots, thumbnail caches) isn't
+copied, as it isn't indexed either. Links aren't followed: what one leads to is copied when it's in
+a chosen folder itself, and the page names the links for which it isn't. After each copy a few files
+are read back and compared. **Put a folder back** copies one, as it is now or as it was on a night,
+into `_restored/` on the NAS without overwriting anything. Only the owner sees that folder (what's
+for somebody else can be shared from there), and what was locked is locked there too. The copy of a
+folder on a drive that isn't connected stays as it is, and so does that of a drive you took off the
+list in Drives & folders: files that come into a folder of the same name later are added to it, and
+an older version never takes the place of a newer one there. When a drive gets another place in
+Drives & folders, the NAS has put another disk at its place, you've restored a backup of OneNAS, or
+there are copies already where yours are to go (from the NAS you had before, say), OneNAS looks
+whether what was copied is still there. If more than a few files aren't, or are only there as an
+older version, nothing is cleared out of that copy, none of the nights since then goes, and what's
+there now is added, until you press **The old files may go** on that page.
 
 ## Home folders
 
@@ -435,7 +472,9 @@ always indexed; tick any other volume, such as a second pool or a USB drive, to 
 then appears in Browse as a folder of its own at the top, and moves between it and the rest work
 like any other. Applying that restarts OneNAS's containers once: the updater writes
 `state/drives.compose.yml`, which `COMPOSE_FILE` in `.env` adds to every `docker compose` in
-OneNAS's folder. A drive that's unplugged keeps its files in the index until it's back.
+OneNAS's folder. A drive that's unplugged keeps its files in the index until it's back. Meanwhile
+nothing is moved onto it, and what's sent to a folder on it isn't taken. The same goes for the main
+folder when it's empty after a restart, as an encrypted one is until it's unlocked.
 
 Inside a volume, the folders a NAS keeps for itself (`@docker`, `@appstore`, `#recycle`, `@eaDir`, snapshots…)
 are never indexed.
@@ -443,7 +482,8 @@ are never indexed.
 The NAS's own system volumes (its boot and firmware partitions, read-only images, the system pool) are
 kept out of the list, under **Advanced**: indexing one fills search with system files, and changing them
 can stop the NAS from starting. When the main folder is inside a volume you add (on a UGREEN, `/home` is
-part of a volume), that part is left out so nothing is indexed twice. If a volume is missing or looks
+part of a volume), that part is left out so nothing is indexed twice. For the same reason a volume that's
+inside another one can't be added beside it: its files are in there already. If a volume is missing or looks
 wrong on your NAS, **Copy details** gives the text to put in an issue (mount points, device names and
 sizes; no file names): each such report becomes a test in `tests/nas`.
 
@@ -476,7 +516,7 @@ the storage is laid out (for Drives & folders); for that it shares the NAS's pro
 the NAS: the `.zip` or `.tgz` files, or a folder you unpacked them into. Photos and videos go to
 `Photos/Imported/Google` or `Photos/Imported/iCloud`, in a folder per year and month, dated when
 they were taken (from Google's `.json` beside each photo or iCloud's `Photo Details.csv`, then the
-photo's own EXIF). Google Drive and iCloud Drive keep their folders under `Imports/`, and other
+photo or video itself). Google Drive and iCloud Drive keep their folders under `Imports/`, and other
 Google products go to `Imports/Google <product>`. Anything already on the NAS is skipped, so a
 second export or an album that repeats a photo adds nothing twice. The exports themselves stay
 where they are.
@@ -488,21 +528,6 @@ Home Assistant…): running or stopped, healthy or not, how long it's been up an
 restarted, its CPU and memory, its ports, and whether a newer image is published for its tag
 (checked once a day). You can restart one or read its recent log. The updater, which already has
 Docker's socket, reads all this; the web container still has none.
-
-To restore one (newest first, from OneNAS's folder on the NAS):
-
-```bash
-cd /volume1/docker/onenas
-sudo docker compose stop web worker intake
-sudo docker compose exec -T db sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-  < backups/onenas-2026-12-20_0300.dump
-sudo docker compose start web worker intake
-```
-
-On a new NAS, before installing: create OneNAS's folder (for example `/volume1/docker/onenas`),
-copy the backup's `.env` into it as `.env` (it has the database password and names the backup
-expects), and copy the `.dump` into `backups/`. Then run `install.sh`, which keeps that `.env`,
-and restore as above.
 
 ## Security
 

@@ -7,7 +7,7 @@
   "description": "Gathers W-2s, 1099s, 1098s, property tax, donations and more for a year, lists what came last year but hasn't arrived yet, and downloads it all as a zip with a README. With Rentals, each property's year is added too.",
   "files": {
     "addon_taxes/__init__.py": "0f965d112a835e66eba8616dd09152ffa64a5b475830878db7f18aebbe08c520",
-    "addon_taxes/taxes.py": "6a6fd173de57e3f9d4e93f3f990de641cf97a684bd5c65523db5535d28966b55",
-    "web.js": "1bc83c5e7004ac1d03a61e1d293e5f4ae5daea4b0ab81245ab5d1705ec13456c"
+    "addon_taxes/taxes.py": "0e1529bc3d4ff19cf1422e50f1978e388c05d73c685a00aa3a0bb06e8b46d631",
+    "web.js": "22c621f6d934e0c89eff00de4ae86485dff2fd910d5ba9960dec73d75213b3b7"
   }
 }

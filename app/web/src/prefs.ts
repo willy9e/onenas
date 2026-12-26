@@ -3,7 +3,7 @@
 import type { PrefKey, PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS, PREF_RANGES } from "./prefs-types";
 import type { Actions } from "./types";
-import { $, $$, $maybe, KIND_LABEL, api, esc, guard, icon, setUiFormat, toast } from "./dom";
+import { $, $$, $maybe, KIND_LABEL, api, esc, guard, icon, localDay, setUiFormat, toast } from "./dom";
 import { S } from "./state";
 
 export type { PrefKey, PrefValues };
@@ -19,9 +19,9 @@ let rerender: (() => unknown) | null = null;
 /** What to redraw after an option changes (the page that's showing) */
 export const onPrefsChange = (fn: (() => unknown) | null) => { rerender = fn; };
 
-/** Change options (this account's, or another account's when the owner is editing it) */
-export async function setPrefs(patch: Partial<PrefValues>) {
-  const t = S.prefTarget;
+/** Change options (this account's, or another account's when the owner is editing it). What's saved a moment after it was
+ *  changed says whose it is (`t`, null for one's own): its form may have been left by then. */
+export async function setPrefs(patch: Partial<PrefValues>, t: typeof S.prefTarget = S.prefTarget) {
   if (t) {
     const r = await api<PrefsReply>(`/api/accounts/${t.id}/prefs`, { method: "PUT", body: { prefs: patch } });
     t.prefs = r.prefs; t.locked = r.locked;
@@ -33,6 +33,11 @@ export async function setPrefs(patch: Partial<PrefValues>) {
   const { renderNav, renderSaved, renderSideFoot, parseHash } = await import("./router");
   renderNav(parseHash().route); renderSaved(); renderSideFoot();
 }
+
+/** Saves that start from what the NAS has: each reads that just before it changes it, and is through before the next begins. Two quick
+ *  changes would otherwise both start from the same, and the second take the first one back. */
+let saves: Promise<unknown> = Promise.resolve();
+export const inTurn = <T>(save: () => Promise<T>): Promise<T> => { const p = saves.then(save); saves = p.catch(() => {}); return p; };
 
 /** The values the form being edited shows: this account's, or the account the owner is editing */
 const cur = <K extends PrefKey>(k: K): PrefValues[K] => (S.prefTarget ? (S.prefTarget.prefs[k] ?? PREF_DEFAULTS[k]) : pref(k)) as PrefValues[K];
@@ -60,7 +65,8 @@ export function applyUi() {
 
 // ---------------------------------------------------------------- the fields of each section
 export type Opt = [value: string, label: string];
-export interface Field { k: PrefKey; label: string; help?: string; opts?: Opt[]; list?: "lines" | "check"; choices?: () => Opt[]; unit?: string; owner?: boolean }
+/** One option as a form field. ownerHelp: what only the owner can do about it, said after help */
+export interface Field { k: PrefKey; label: string; help?: string; ownerHelp?: string; opts?: Opt[]; list?: "lines" | "check"; choices?: () => Opt[]; unit?: string; owner?: boolean }
 const yes = (on: string, off: string): Opt[] => [["true", on], ["false", off]];
 
 const KIND_OPTS = (): Opt[] => Object.entries(KIND_LABEL).filter(([k]) => k !== "other");
@@ -69,6 +75,13 @@ const DUE_SOURCES: Opt[] = [["document", "Documents"], ["inventory", "Warranties
 export const DUE_LEADS: Opt[] = [["passport", "Passports"], ["license", "IDs and licenses"], ["vehicle", "Vehicle registration"], ["insurance", "Insurance"],
   ["warranty", "Warranties"], ["lease", "Leases"], ["membership", "Memberships"], ["card", "Cards"], ["vaccine", "Vaccines"], ["upkeep", "Upkeep"], ["trip", "Trips"]];
 export const HOME_CARDS: Opt[] = [["review", "Review"], ["due", "Coming up"], ["storage", "Storage & backups"], ["addons", "Add-on cards"], ["recent", "Recently added"]];
+/** The page each of Home's cards leads to, where that isn't a page everybody has. An account that can't open it gets no such card (home.ts),
+ *  and no box to hide it with. */
+export const HOME_LEADS: Record<string, string> = { review: "review", due: "deadlines", storage: "status" };
+/** Whether the account a form is about can open a page: its own, or the one the owner is setting up. menu-settings.ts says, which knows the
+ *  kinds of account and their pages. This module can't ask them itself: every page is loaded after it. */
+let formOpens: (page: string) => boolean = () => true;
+export const setFormOpens = (fn: typeof formOpens) => { formOpens = fn; };
 export const STATUS_CARDS: Opt[] = [["stats", "Numbers at the top"], ["connections", "Connections"], ["inbox", "Inbox"], ["integrity", "Bit-rot check"], ["pools", "Storage pools"],
   ["drives", "Drives"], ["backups", "Backups"], ["details", "Key details"], ["kinds", "Storage by type"], ["categories", "Categories"], ["errors", "Recent errors"]];
 export const ANALYTICS_PARTS: Opt[] = [["forecast", "When it will be full"], ["hero", "Space used"], ["tiles", "Numbers"], ["backups", "Backups"], ["cleanup", "Where to free space"], ["types", "By file type"],
@@ -77,7 +90,7 @@ export const ANALYTICS_PARTS: Opt[] = [["forecast", "When it will be full"], ["h
 export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
   ["home", "Home", [
     { k: "home.greeting", label: "Greeting", opts: yes("Show “Good morning” and the date", "Hide it") },
-    { k: "home.hidden", label: "Cards to hide", list: "check", choices: () => HOME_CARDS },
+    { k: "home.hidden", label: "Cards to hide", list: "check", choices: () => HOME_CARDS.filter(([c]) => !HOME_LEADS[c] || formOpens(HOME_LEADS[c])) },
     { k: "home.recent", label: "Recently added: how many", unit: "files (0 hides them)" },
     { k: "home.tip", label: "The keyboard tip at the bottom", opts: yes("Show it", "Hide it") },
     { k: "addons.home_hidden", label: "Add-ons' cards to hide", list: "check", choices: () => (S.cfg.addons ?? []).map(x => [x.id, x.name] as Opt) },
@@ -120,7 +133,8 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
   ]],
   ["photos", "Photos & videos", [
     { k: "photos.sensitive", label: "Photos with nudity or sexual content", opts: [["show", "Show them"], ["blur", "Blur them until tapped"], ["hide", "Hide them everywhere"]],
-      help: "Found by the AI (it can miss some or flag others); mark any photo yourself from its details. Turn the checking off in Settings → AI." },
+      help: "Found by the AI (it can miss some or flag others); any photo can be marked by hand from its details.",
+      ownerHelp: "Turn the checking off in Settings → AI." },
     { k: "photos.source", label: "Show photos from", opts: [["both", "Immich, or the NAS's folders without it"], ["immich", "Immich"], ["nas", "The NAS's own folders"]] },
     { k: "photos.group", label: "Group by", opts: [["day", "Day"], ["month", "Month"], ["year", "Year"]] },
     { k: "photos.tile", label: "Tile size", unit: "pixels" },
@@ -139,7 +153,7 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
     { k: "music.recordings", label: "Recordings and voice memos", opts: yes("Count them as music", "Keep them out") },
     { k: "music.resume", label: "When you come back", opts: yes("Pick up where you stopped", "Start fresh") },
   ]],
-  ["library", "Library", [
+  ["library", "Movies & books", [
     { k: "library.tab", label: "Open on", opts: [["home", "What you're in the middle of, and what's new"], ["movies", "Movies"], ["shows", "TV shows"], ["books", "Books"], ["audiobooks", "Audiobooks"]] },
     { k: "library.sort", label: "Sort by", opts: [["title", "Title"], ["added", "Newest here"], ["year", "Year"]] },
     { k: "library.next", label: "When an episode ends", opts: yes("Play the next one", "Stop") },
@@ -157,7 +171,7 @@ export const SECTIONS: [id: string, label: string, fields: Field[]][] = [
     { k: "review.confirm", label: "Approving many at once", opts: yes("Ask first", "Just do it") },
   ]],
   ["dupes", "Duplicates & similar photos", [
-    { k: "dupes.keep", label: "Keep, by default", opts: [["organized", "The copy in a tidy folder"], ["oldest", "The oldest"], ["newest", "The newest"], ["largest", "The largest"]] },
+    { k: "dupes.keep", label: "Keep, by default", opts: [["organized", "The copy in a tidy folder"], ["oldest", "The oldest"], ["newest", "The newest"]] },
     { k: "dupes.strict", label: "Similar photos", opts: [["loose", "Loose: more groups"], ["normal", "Normal"], ["strict", "Strict: only near-identical"]] },
     { k: "dupes.exclude", label: "Folders that never count (backups…)", list: "lines" },
   ]],
@@ -222,15 +236,21 @@ export function fieldHTML(f: Field) {
   } else {
     input = `<input id="${id}" data-pref="${f.k}" value="${esc(v)}" ${dis}>`;
   }
-  return `<div class="field"><label for="${id}">${esc(f.label)}${lock ? ' <span class="chip lock">set by the owner</span>' : ""}</label>${input}${f.help ? `<div class="small muted" style="margin-top:4px">${esc(f.help)}</div>` : ""}</div>`;
+  const help = [f.help, !S.cfg.me || S.cfg.me.owner ? f.ownerHelp : ""].filter(Boolean).join(" ");
+  return `<div class="field"><label for="${id}">${esc(f.label)}${lock ? ' <span class="chip lock">set by the owner</span>' : ""}</label>${input}${help ? `<div class="small muted" style="margin-top:4px">${esc(help)}</div>` : ""}</div>`;
+}
+
+/** The options a section's box shows to whoever is looking (a few are the owner's alone). "Back to the defaults" resets these, no others. */
+function sectionFields(id: string): Field[] {
+  const owner = !S.cfg.me || S.cfg.me.owner;
+  return (SECTIONS.find(x => x[0] === id)?.[2] ?? []).filter(f => !f.owner || (owner && !S.prefTarget));
 }
 
 /** A section's options as form fields (they save as soon as they change) */
 export function sectionHTML(id: string) {
-  const s = SECTIONS.find(x => x[0] === id); if (!s) return "";
-  const owner = !S.cfg.me || S.cfg.me.owner;
-  return `<div class="prefsec" data-sec="${id}">${s[2].filter(f => !f.owner || (owner && !S.prefTarget)).map(fieldHTML).join("")}
-    <div class="row"><button class="sm ghost" data-act="prefReset" data-sec="${id.split(".")[0]}">Back to the defaults</button></div></div>`;
+  if (!SECTIONS.some(x => x[0] === id)) return "";
+  return `<div class="prefsec" data-sec="${id}">${sectionFields(id).map(fieldHTML).join("")}
+    <div class="row"><button class="sm ghost" data-act="prefReset" data-sec="${id}">Back to the defaults</button></div></div>`;
 }
 
 /** Settings → Personalize → Pages: every page's options */
@@ -245,21 +265,74 @@ function valueOf(el: HTMLInputElement): unknown {
     return $$<HTMLInputElement>(`input[data-pref="${k}"][data-listv]`, el.closest(".prefsec") ?? document).filter(c => c.checked).map(c => c.dataset.listv ?? "");
   }
   if (el.dataset.list === "lines") return el.value.split("\n").map(x => x.trim()).filter(Boolean);
+  if (el.type === "checkbox") return el.checked;        // a tick box on its own is a yes or a no (its value is always "on")
   if (el.dataset.num) return Number(el.value);
   if (el.value === "true" || el.value === "false") return el.value === "true";
   return el.value;
 }
 
+/** A choice that couldn't be saved goes back to what holds, as the owner's locks do (menu-settings.ts): a page that goes on showing
+ *  "Hide them everywhere" is taken at its word. What was typed stays, to be put right, and so does another choice made since: that one is saved next. */
+function putBack(box: HTMLInputElement, refused: unknown, t: typeof S.prefTarget) {
+  if (JSON.stringify(valueOf(box)) !== JSON.stringify(refused)) return;
+  const k = box.dataset.pref as PrefKey, v = t ? t.prefs[k] ?? PREF_DEFAULTS[k] : pref(k);
+  if (box.dataset.listv !== undefined) $$<HTMLInputElement>(`input[data-pref="${k}"][data-listv]`, box.closest(".prefsec") ?? document).forEach(c => { c.checked = (v as string[]).includes(c.dataset.listv ?? ""); });
+  else if (box.type === "checkbox") box.checked = v === true;
+  else if (box.tagName === "SELECT") box.value = String(v);
+}
+
+/** The lists of ticks as they are now, in their boxes. A save takes along what was ticked meanwhile in another tab or on the phone, so the boxes
+ *  have to show that too. And a tick that couldn't be saved is still in its box when the next one was made before that was known (putBack). */
+const showTicks = (t: typeof S.prefTarget) => $$<HTMLInputElement>("input[data-pref][data-listv]").forEach(c => {
+  const k = c.dataset.pref as PrefKey;
+  c.checked = ((t ? t.prefs[k] ?? PREF_DEFAULTS[k] : pref(k)) as string[]).includes(c.dataset.listv ?? "");
+});
+
 let pend: ReturnType<typeof setTimeout> | undefined;
+const changed = new Map<PrefKey, HTMLInputElement>();        // the boxes the next save takes
+const ticked = new Map<HTMLInputElement, boolean>();         // and, of a list of ticks, each box that was ticked or unticked, with what it was set to
+let turns = 0;                                               // the saves so far: the last of them, when it's through, shows the lists as they are then
+
+/** What is sent for the lists of ticks among the options to save: each as the NAS has it now, with only the boxes that were ticked or
+ *  unticked changed in it. What the boxes show is the list from when the page was drawn: sent whole, it took back a tick made since in
+ *  another tab or on the phone, as the menu's lists did (changeList in menu-settings.ts). */
+async function withTicks(patch: Record<string, unknown>, ticks: [HTMLInputElement, boolean][], t: typeof S.prefTarget) {
+  if (!ticks.length) return patch;
+  const now = (await api<PrefsReply>(t ? `/api/accounts/${t.id}/prefs` : "/api/prefs")).prefs, out: Record<string, unknown> = { ...patch };
+  for (const [box] of ticks) { const k = box.dataset.pref as PrefKey; out[k] = now[k]; }
+  for (const [box, on] of ticks) {
+    const k = box.dataset.pref as PrefKey, v = box.dataset.listv ?? "";
+    const rest = (out[k] as string[]).filter(x => x !== v);
+    out[k] = on ? [...rest, v] : rest;
+  }
+  return out;
+}
+
 document.addEventListener("change", e => {
   const el = e.target as HTMLInputElement;
   if (!el.dataset?.pref) return;
-  const k = el.dataset.pref as PrefKey;
+  // Whose option it is now. The click that finishes a number being typed may be on the menu, and the page is left before this is saved.
+  const whose = S.prefTarget ?? null;
+  // Or it ticks the next box: then two change within a moment, and both are saved.
+  changed.set(el.dataset.pref as PrefKey, el);
+  if (el.dataset.listv !== undefined) ticked.set(el, el.checked);
   clearTimeout(pend);
   pend = setTimeout(() => guard(async () => {
-    await setPrefs({ [k]: valueOf(el) } as Partial<PrefValues>);
+    const ticks = [...ticked].filter(([box]) => changed.has(box.dataset.pref as PrefKey));
+    ticked.clear();
+    if (!changed.size) return;                                // put back to the defaults meanwhile (prefReset)
+    const boxes = [...changed.values()], patch = Object.fromEntries([...changed].map(([k, box]) => [k, valueOf(box)]));
+    changed.clear();
+    const turn = ++turns;
+    // In line with the menu's own changes: each answer brings all the options, and one that's late would show them as they were before the next change
+    await inTurn(async () => {
+      try { await setPrefs(await withTicks(patch, ticks, whose) as Partial<PrefValues>, whose); }
+      catch (e) { boxes.forEach(b => putBack(b, patch[b.dataset.pref ?? ""], whose)); throw e; }
+      // Not while another tick is on its way, which would go out of its box until it's saved, nor in somebody else's form that's open by now
+      finally { if (turn === turns && !ticked.size && (S.prefTarget ?? null) === whose) showTicks(whose); }
+    });
     toast("Saved", 1200);
-    if (!S.prefTarget && rerender && $maybe(".optpop")) rerender();
+    if (!whose && rerender && $maybe(".optpop")) rerender();
   }), 150);
 });
 
@@ -276,25 +349,28 @@ export const actions: Actions = {
     pop.className = "optpop card";
     const label = SECTIONS.find(s => s[0] === sec)?.[1] ?? "";
     pop.innerHTML = `<div class="row"><b class="grow">${esc(label)} options</b><button class="x" data-act="pageOptsClose" aria-label="Close">${icon("x")}</button></div>${sectionHTML(sec)}
-      <div class="small muted" style="margin-top:8px">Every page's options are also in <a href="#/settings/pages">Settings → Personalize → Pages</a>.</div>`;
+      <div class="small muted" style="margin-top:8px">${!S.cfg.me || S.cfg.me.owner ? `Every page's options are also in <a href="#/settings/pages" data-act="pageOptsClose">Settings → Personalize → Pages</a>.`
+        : `Your menu and the options for everywhere are in <a href="#/me" data-act="pageOptsClose">Your account</a>.`}</div>`;
     document.body.appendChild(pop);
     const r = el.getBoundingClientRect();
-    pop.style.top = `${Math.min(r.bottom + window.scrollY + 6, window.scrollY + innerHeight - 80)}px`;
-    pop.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+    // Under the button, or over it when that's far down the page (Home's is at its foot), and never past an edge of the window
+    const over = r.top > innerHeight / 2 && r.bottom + pop.offsetHeight > innerHeight;
+    pop.style.top = `${window.scrollY + (over ? Math.max(8, r.top - pop.offsetHeight - 6) : Math.min(r.bottom + 6, innerHeight - 80))}px`;
+    pop.style.right = `${Math.max(8, Math.min(innerWidth - r.right, innerWidth - pop.offsetWidth - 8))}px`;
   },
   pageOptsClose: () => { $maybe(".optpop")?.remove(); },
   prefReset: el => guard(async () => {
     if (!confirm("Put this section's options back to the defaults?")) return;
-    const sec = el.dataset.sec ?? "";
-    if (S.prefTarget) {
-      const patch = Object.fromEntries(Object.entries(PREF_DEFAULTS).filter(([k]) => k.startsWith(sec + ".")));
-      await setPrefs(patch as Partial<PrefValues>);
-    } else {
-      const r = await api<PrefsReply>(`/api/prefs?section=${encodeURIComponent(sec)}`, { method: "DELETE" });
-      S.cfg.ui = r.prefs; applyUi();
-    }
+    const sec = el.dataset.sec ?? "", t = S.prefTarget ?? null;       // whose they are, now: this waits for what's still being saved
+    // Exactly the options this box shows, each saved at its usual value. Going by the start of their names took
+    // options set elsewhere with it (Coming up's reminder times) and missed ones named otherwise (Emptying the Trash).
+    // What the owner fixed for this account is left out: the NAS would refuse the lot.
+    const fields = sectionFields(sec).filter(f => S.prefTarget || !isLocked(f.k));
+    fields.forEach(f => changed.delete(f.k));                 // a number typed right before this was pressed isn't saved after it
+    const patch = Object.fromEntries(fields.map(f => [f.k, PREF_DEFAULTS[f.k]]));
+    if (fields.length) await inTurn(async () => { await setPrefs(patch as Partial<PrefValues>, t); });
     toast("Back to the defaults");
-    const box = el.closest(".prefsec"); if (box) box.outerHTML = sectionHTML(sec === "addons" ? "home" : sec);
+    const box = el.closest(".prefsec"); if (box) box.outerHTML = sectionHTML(sec);
     if (rerender && $maybe(".optpop")) rerender();
   }),
 };
@@ -308,7 +384,7 @@ document.addEventListener("click", e => {
 /** For pages: whether a part is hidden by its options */
 export const hiddenPart = (k: "status.hidden" | "analytics.hidden" | "home.hidden", part: string) => pref(k).includes(part);
 
-/** Prefill helper for the scan name */
-export const scanName = () => { const p = pref("scan.name"); return p ? p.replace("{date}", new Date().toISOString().slice(0, 10)) : ""; };
+/** Prefill helper for the scan name. {date} is today's date where the person is, not the day it is in London. */
+export const scanName = () => { const p = pref("scan.name"); return p ? p.replace("{date}", localDay()) : ""; };
 
 export const prefsReady = () => !!$("#view");

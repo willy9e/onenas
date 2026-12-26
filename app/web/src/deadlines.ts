@@ -1,9 +1,11 @@
 import type { Due } from "./api-types";
 import type { Actions, Item, Params } from "./types";
 import { $, api, esc, fmtDate, guard, icon, toast } from "./dom";
-import { DUE_LEADS, pref, setPrefs } from "./prefs";
+import { DUE_LEADS, type PrefValues, inTurn, pref, setPrefs } from "./prefs";
+import { canManage } from "./browse";
 import { dueChip, money, thumbHTML } from "./items";
-import { S, view } from "./state";
+import { meRole } from "./router";
+import { S, onPage, view } from "./state";
 
 /** A Coming up entry, or a dated document (add-ons list theirs the same way) */
 export type DueRow = Pick<Item, "title" | "name" | "correspondent" | "amount" | "expires" | "kind" | "ext"> & {
@@ -50,7 +52,9 @@ export function calendarHTML(events: Due[]) {
 export async function viewDeadlines(params: Params) {
   const days = Number(params.days || pref("due.days"));
   const hide = new Set(pref("due.hidden_sources")), keep = (r: Due) => !hide.has(r.source);
+  const here = onPage("deadlines");
   const [rows0, cal0] = await Promise.all([api<Due[]>("/api/deadlines?days=" + days), api<Due[]>("/api/deadlines?days=730&past=365")]);
+  if (!here()) return;
   const rows = rows0.filter(keep), cal = cal0.filter(keep), calFirst = (params.view || pref("due.view")) === "calendar";
   [...rows, ...cal].forEach(r => { if (r.id) S.byId.set(r.id, { ...r, id: r.id }); });
   S.calEvents = cal;
@@ -60,11 +64,11 @@ export async function viewDeadlines(params: Params) {
   view().innerHTML = `<div class="toolbar"><h2 style="margin:0">Coming up</h2>
       <select data-act="ddays" aria-label="Range">${[...new Set([30, 60, 120, 365, days])].sort((a, b) => a - b).map(d => `<option value="${d}" ${d === days ? "selected" : ""}>Next ${d === 365 ? "year" : d + " days"}</option>`).join("")}</select>
       <div class="segl"><a href="#/deadlines?view=list${params.days ? `&days=${params.days}` : ""}" class="${calFirst ? "" : "on"}">List</a><a href="#/deadlines?view=calendar${params.days ? `&days=${params.days}` : ""}" class="${calFirst ? "on" : ""}">Calendar</a></div>
-      <button class="sm right" data-act="calSub">${icon("cal")} Add to my calendar</button></div>
-    <p class="muted small">Passports, licenses, registrations, policies, warranties, leases and bills: dates from your documents, your home inventory and your leases. Each kind reminds you in time for it (a passport 6 months ahead, a warranty a month). Fix a document's date in its preview.</p>
+      ${meRole() === "owner" ? `<button class="sm right" data-act="calSub">${icon("cal")} Add to my calendar</button>` : ""}</div>
+    <p class="muted small">Passports, licenses, registrations, policies, warranties, leases and bills: dates from your documents, your home inventory and your leases. Each kind reminds you in time for it (a passport 6 months ahead, a warranty a month).${canManage() ? " Fix a document's date in its preview." : ""}</p>
     ${calFirst ? `<div id="calbox">${calendarHTML(cal)}</div>` : ""}
     ${rows.length ? groups.map(([label, f]) => { const g = rows.filter(f); return g.length ? `<h3>${label}</h3><div class="list">${g.map(dlRow).join("")}</div>` : ""; }).join("")
-      : `<div class="empty small">Nothing in this range yet. Dates appear as the AI reads your documents; on the Status page you can queue older documents for key details.</div>`}
+      : `<div class="empty small">Nothing in this range yet. Dates appear as the AI reads your documents${meRole() === "owner" ? "; on the Status page you can queue older documents for key details" : ""}.</div>`}
     ${calFirst ? "" : `<h3>Calendar</h3><div id="calbox">${calendarHTML(cal)}</div>`}
     <details class="prefgroup" style="margin-top:18px"><summary class="small"><b>Reminder times</b> <span class="muted">how far ahead each kind warns you</span></summary>${leadsHTML()}</details>`;
 }
@@ -77,10 +81,17 @@ function leadsHTML() {
     <p class="small muted">Empty: the usual time (a passport 180 days, an ID 60, most things 30).</p>`;
 }
 document.addEventListener("change", e => {
-  const el = e.target as HTMLInputElement; if (!el.dataset?.lead) return;
-  const leads = { ...pref("due.leads") };
-  if (el.value === "") delete leads[el.dataset.lead]; else leads[el.dataset.lead] = Math.max(0, Math.min(730, Number(el.value)));
-  guard(async () => { await setPrefs({ "due.leads": leads }); toast("Saved", 1200); });
+  const el = e.target as HTMLInputElement, kind = el.dataset?.lead; if (!kind) return;
+  const days = el.value === "" ? null : Math.max(0, Math.min(730, Number(el.value)));
+  guard(async () => {
+    // This one, in the list as the NAS has it now: another may still be on its way there, or have been set on another device since this page was opened
+    await inTurn(async () => {
+      const leads = { ...(await api<{ prefs: PrefValues }>("/api/prefs")).prefs["due.leads"] };
+      if (days === null) delete leads[kind]; else leads[kind] = days;
+      await setPrefs({ "due.leads": leads }, null);
+    });
+    toast("Saved", 1200);
+  });
 });
 
 // What this page's buttons and links do (see events.ts)

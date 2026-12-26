@@ -9,11 +9,12 @@ Nothing is removed unless you choose to; the others go to the Trash, where they 
 If Immich shows these photos from the NAS, it drops the ones moved to the Trash on its next scan."""
 import math
 import os
-from typing import Any
+from typing import Any, Collection, Sequence
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from . import accounts, activity, config, db, organize, tasks
+from .routes.common import _id, _ids, _live_pairs
 
 router = APIRouter()
 WINDOW = 10 * 60          # seconds
@@ -58,14 +59,27 @@ def fingerprint(path):
 EXTS = (".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff", ".avif", ".jxl", ".jfif")
 
 
+def _forget_old_looks(conn) -> None:
+    """Once: photos that changed since they were first seen are fingerprinted again. They used to keep the one of
+    what they looked like before, so another picture saved under an old name still counted as like its neighbours.
+    (Since then the scanner drops the fingerprint of a photo that changed.)"""
+    if not db.get_state(conn, "similar_follows_edits"):
+        conn.execute("UPDATE items SET phash = NULL WHERE kind = 'image' AND phash IS NOT NULL AND changed_at IS NOT NULL")
+        db.set_state(conn, "similar_follows_edits", "1")
+
+
 def compute_batch(conn, limit=BATCH):
     """Fingerprint photos that don't have one yet. Returns how many were done."""
-    rows = conn.execute("""SELECT id, path FROM items WHERE kind = 'image' AND phash IS NULL
-                           AND ext = ANY(%s) ORDER BY id DESC LIMIT %s""",
+    _forget_old_looks(conn)
+    from . import scanner
+    rows = conn.execute(f"""SELECT id, path FROM items WHERE kind = 'image' AND phash IS NULL
+                            AND ext = ANY(%s){scanner.reachable_sql(conn)} ORDER BY id DESC LIMIT %s""",
                         (list(EXTS), limit)).fetchall()
     for r in rows:
         tasks.note(r["path"])
         fp = fingerprint(os.path.join(config.DATA_ROOT, r["path"]))
+        if scanner.moved_on(conn, r):
+            continue
         if fp:
             conn.execute("UPDATE items SET phash = %s, sharp = %s, px = %s WHERE id = %s", (*fp, r["id"]))
         else:
@@ -85,21 +99,29 @@ def _hide() -> str:
 STRICT_BITS = {"loose": 14, "normal": None, "strict": 5}       # Similar photos' options (None: MAX_BITS)
 
 
-def _excluded_sql(folders: list[str]) -> str:
+def _excluded_sql(folders: Sequence[str]) -> str:
+    """ " AND not in one of these folders" (Duplicates' option for the ones that never count), for a query that's
+    run with values for its places: its percent signs are doubled."""
     out = ""
     for f in folders[:50]:
-        f = f.strip().strip("/").replace("'", "''").replace("%", "\\%").replace("_", "\\_")
+        f = f.strip().strip("/").replace("\\", "\\\\").replace("'", "''").replace("%", "\\%%").replace("_", "\\_")
         if f:
             out += f" AND path NOT LIKE '{f}/%%'"
     return out
 
 
-def groups(conn, limit=200, strict: str = "normal", exclude: list[str] | None = None):
-    rows = conn.execute(r"""SELECT id, path, name, phash, sharp, px, size, hash,
+def groups(conn, limit: int | None = 200, strict: str = "normal", exclude: Sequence[str] = (), without: Collection[int] = ()):
+    """The groups of photos that are alike, the most space to save first, and how many there are. A photo the bit-rot
+    check found damaged is in none: it was looked at before that, and could be the one that's called the best.
+    `without`: photos (by id) that aren't looked at. Nor are those the account that asks may not see: its groups, the
+    best of each and the count are made of its own photos, as if the others weren't on the NAS."""
+    from .routes.duplicates import undamaged
+    rows = conn.execute(r"""SELECT id, path, name, phash, sharp, px, size, hash, coalesce(sensitive, false) AS sensitive,
                                   extract(epoch FROM coalesce(CASE WHEN meta->>'DateTimeOriginal' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
                                        THEN (meta->>'DateTimeOriginal')::timestamp AT TIME ZONE 'UTC' END, mtime, now())) AS t
                            FROM items WHERE kind = 'image' AND phash IS NOT NULL AND phash <> 0 AND sharp >= 0
-                             AND path NOT LIKE '\_to\_delete/%%'""" + _hide() + _excluded_sql(exclude or []) + " ORDER BY t").fetchall()
+                             AND path NOT LIKE '\_to\_delete/%%'""" + _hide() + undamaged() + _excluded_sql(exclude) + " ORDER BY t", ()).fetchall()
+    rows = [r for r in accounts.visible(rows) if r["id"] not in without]
     max_bits = STRICT_BITS.get(strict) or MAX_BITS
     parent = {r["id"]: r["id"] for r in rows}
 
@@ -137,7 +159,8 @@ def groups(conn, limit=200, strict: str = "normal", exclude: list[str] | None = 
         if len(g) < 2:
             continue
         best = max(g, key=score)
-        out.append({"best": best["id"], "photos": [{k: p[k] for k in ("id", "path", "name", "sharp", "px", "size")} for p in
+        # (sensitive: so the page can blur it for an account that blurs those; one that hides them isn't sent any)
+        out.append({"best": best["id"], "photos": [{k: p[k] for k in ("id", "path", "name", "sharp", "px", "size", "sensitive")} for p in
                                                    sorted(g, key=lambda p: -score(p))],
                     "bytes_saved": sum(p["size"] or 0 for p in g if p["id"] != best["id"])})
     out.sort(key=lambda g: -g["bytes_saved"])
@@ -155,30 +178,50 @@ def similar(limit: int = Query(60, ge=1, le=500)):
     with db.connect() as c:
         p = prefs.effective(c)
         g, total = groups(c, limit, p["dupes.strict"], p["dupes.exclude"])
-        if not accounts.is_owner():
-            for x in g:
-                x["photos"] = accounts.visible(x["photos"])
-            g = [x for x in g if len(x["photos"]) > 1 and x["best"] in {p["id"] for p in x["photos"]}]
-        left = c.execute("SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL").fetchone()["n"]
+        own, op = accounts.scope_items()
+        left = c.execute(f"{own}SELECT count(*) AS n FROM items WHERE kind = 'image' AND phash IS NULL", op).fetchone()["n"]
+        # A Live Photo plays its few seconds here too, as in Photos: they tell two takes apart. (Of the groups that
+        # are sent only: clean-up reads all of them.)
+        _live_pairs(c, [ph for x in g for ph in x["photos"]])
     return {"groups": g, "total": total, "still_checking": left}
 
 
 @router.post("/api/similar/keep")
 def keep(request: Request, body: dict = Body(...)):
-    """{"keep": id, "remove": [ids]}: the others go to the Trash."""
-    remove = [int(i) for i in (body.get("remove") or [])][:200]
-    if int(body.get("keep") or 0) in remove:
+    """{"keep": id, "remove": [ids]}: the others go to the Trash. One that can't be moved doesn't stop
+    the rest: it's named in `failed`, with why. One that isn't there for this account any more (the list on
+    the page can be minutes old, and it was cleared or moved away since) is counted in `gone`, when there is one."""
+    from .routes.duplicates import Aside, damaged, on_disk
+    remove = _ids(body, "remove", 200, "photos' numbers")
+    best = _id(body, "keep", "a photo's number")
+    if best in remove:
         raise HTTPException(400, "Can't keep and remove the same photo")
-    n = 0
+    n, failed = 0, []
     with db.connect() as c:
-        for i in accounts.own_ids(c, remove):
-            row = c.execute("SELECT path FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
-            if not row or config.in_library(row["path"]):
+        # The others go only while the one that stays is really there. A photo deleted from the share since
+        # the last scan, or on a drive that's unplugged, is still in the list: then the others are all there is.
+        k = c.execute("SELECT id, path, size, mtime, hash FROM items WHERE id = %s AND kind = 'image'", (best,)).fetchone()
+        seen = accounts.seen(c, [best, *remove])        # nor does a picture the account hides count as the one that stays
+        if not k or best not in seen:
+            raise HTTPException(404, "The photo to keep isn't there any more")
+        if not on_disk(k):
+            raise HTTPException(409, "The photo you're keeping isn't on the disk as OneNAS last saw it, so nothing was moved")
+        if damaged(c, k):
+            raise HTTPException(409, "The bit-rot check found that the photo you're keeping may be damaged, so nothing was moved. Settle that under Status first")
+        gone = len(set(remove)) - len(seen[1:])
+        aside = Aside(c)
+        for i in seen[1:]:              # after the one that stays, those to go, in the order they were named
+            row = c.execute("SELECT id, path, size, mtime, hash FROM items WHERE id = %s AND kind = 'image'", (i,)).fetchone()
+            if not row:
+                gone += 1
+                continue
+            if config.in_library(row["path"]):
                 continue
             try:
-                organize.quarantine(c, i)
+                aside.move(row, [k])
                 n += 1
-            except organize.MoveError:
-                pass
-    activity.log("delete", f"Moved {n} similar photo{'s' if n != 1 else ''} to the Trash", request)
-    return {"trashed": n}
+            except (organize.MoveError, OSError) as e:      # OSError: no rights to it, a full disk, a drive that's gone
+                failed.append({"id": i, "error": getattr(e, "strerror", None) or str(e)})
+    if n:
+        activity.log("delete", f"Moved {n} similar photo{'s' if n != 1 else ''} to the Trash", request)
+    return {"trashed": n, "failed": failed, **({"gone": gone} if gone else {})}

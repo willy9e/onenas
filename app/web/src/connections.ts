@@ -1,10 +1,10 @@
 import type { ConnectionsState } from "./state";
 import type { Actions, TestResult } from "./types";
 import { ago } from "./analytics";
-import { $, api, esc, guard, need, toast } from "./dom";
+import { $, $maybe, api, errText, esc, guard, need, toast } from "./dom";
 import { A } from "./events";
 import { V } from "./settings";
-import { S } from "./state";
+import { S, sameAddress } from "./state";
 
 export const NOTIFY_HELP: Record<string, string> = {
   off: "",
@@ -80,7 +80,7 @@ export function cloudHTML() {
   const c: Partial<ConnectionsState> = S.conn || {};
   const list = (c.cloud || []).map(d => { const st = d.status;
     return `<div class="bk"><div class="bk-i">☁️</div><div class="grow" style="min-width:0"><b>${esc(d.name)}</b> <span class="muted small">${esc(d.label)}${d.folder ? " · /" + esc(d.folder) : ""} → ${esc(d.dest)}</span>
-      <div class="small ${st && !st.ok ? "err" : "muted"}">${st ? (st.ok ? `Last copy ${ago(st.at)}: ${st.copied} new or changed file${st.copied === 1 ? "" : "s"}` : `Last copy failed: ${esc(st.error || "")}`) : "Not copied yet"}</div></div>
+      <div class="small ${st && !st.ok && !st.cut ? "err" : "muted"}">${st?.cut ? `The last copy was cut short when OneNAS was restarted, and begins again by itself. Until that one is through, a file that was on its way can be here only in part` : st ? (st.ok ? `Last copy ${ago(st.at)}: ${st.copied} new or changed file${st.copied === 1 ? "" : "s"}${st.more ? ". That isn't all of it yet: the next copy goes on with the rest" : ""}${st.part?.length ? `. Only a part of ${esc(st.part.join(", "))} is here until then` : ""}` : `Last copy failed: ${esc(st.error || "")}`) : "Not copied yet"}</div></div>
       <div class="row" style="gap:6px"><button class="sm" data-act="cloudTest" data-n="${esc(d.name)}">Test</button><button class="sm ghost" data-act="cloudRemove" data-n="${esc(d.name)}">Remove</button></div></div>`; }).join("");
   return `<p class="muted small">Copy Google Drive, Dropbox or OneDrive onto the NAS so it's searched, filed and backed up with everything else. It's one-way: files are added and updated on the NAS, and nothing is ever deleted (on the NAS or in the cloud). Google Drive is connected read-only.</p>
     ${!c.has_rclone ? '<div class="note small err">rclone isn\'t in this OneNAS image yet. Update OneNAS, then come back.</div>' : ""}
@@ -99,29 +99,42 @@ export function cloudHTML() {
     <div class="row wrap"><button class="primary" data-act="cloudAdd">Add cloud drive</button><span id="cdMsg" class="small"></span></div>`;
 }
 
+/** A test that couldn't be asked for, because the NAS refused it or didn't answer, is one that failed. It's said where the
+ *  answer would have gone, instead of "Testing…" staying there. */
+export const failed = (e: unknown): TestResult => ({ ok: false, message: errText(e) });
+
+/** A test's answer, beside its button. Some take a minute: when another page is open by then, it comes as a message. */
+const answer = (t: TestResult, where: string) => {
+  const at = $maybe(where);
+  // "Sent to one place, not sent to the other" gets no tick: the tick is all that many would read
+  if (at) at.innerHTML = t.ok && !t.failed?.length ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+  else toast(t.ok ? t.message : `The test failed: ${t.message}`, 5000);
+};
+
 // What this page's buttons and links do (see events.ts)
 export const actions = {
   testMail: () => guard(async () => {
     const g = (k: string) => $<HTMLInputElement>(`[data-k="${k}"]`).value.trim();
     $("#mailMsg").innerHTML = '<span class="muted">Testing…</span>';
-    const t = await api<TestResult>("/api/setup/test", { method: "POST", body: { service: "mail", host: g("mail_host"), port: Number(g("mail_port")) || 993, user: g("mail_user"), token: $<HTMLInputElement>('[data-k="mail_password"]').value, folder: g("mail_folder") } });
-    $("#mailMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+    const t = await api<TestResult>("/api/setup/test", { method: "POST", body: { service: "mail", host: g("mail_host"), port: Number(g("mail_port")) || 993, user: g("mail_user"), token: $<HTMLInputElement>('[data-k="mail_password"]').value, folder: g("mail_folder") } }).catch(failed);
+    answer(t, "#mailMsg");
   }),
   vision: () => guard(async () => { await api(`/api/items/${need(S.current, "The file").id}/vision`, { method: "POST" }); toast("Queued: the AI will read this file next."); }),
   testSvc: el => guard(async () => {
     const svc = el.dataset.svc, pre = "immich";
     const tok = $<HTMLInputElement>('[data-k="immich_api_key"]').value.trim();
     $("#svcMsg").innerHTML = '<span class="muted">Testing…</span>';
-    const t = await api<TestResult>("/api/setup/test", { method: "POST", body: { service: svc, url: $<HTMLInputElement>(`[data-k="${pre}_url"]`).value.trim(), token: tok } });
-    $("#svcMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`;
+    const t = await api<TestResult>("/api/setup/test", { method: "POST", body: { service: svc, url: $<HTMLInputElement>(`[data-k="${pre}_url"]`).value.trim(), token: tok } }).catch(failed);
+    answer(t, "#svcMsg");
   }),
-  notifyTest: () => guard(async () => { await A.wzSaveQuiet(); $("#ntMsg").innerHTML = '<span class="muted">Sending…</span>'; const t = await api<TestResult>("/api/notify/test", { method: "POST" }); $("#ntMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`; }),
+  notifyTest: () => guard(async () => { await A.wzSaveQuiet(); const at = $maybe("#ntMsg"); if (at) at.innerHTML = '<span class="muted">Sending…</span>'; const t = await api<TestResult>("/api/notify/test", { method: "POST" }).catch(failed); answer(t, "#ntMsg"); }),
   sttTest: () => guard(async () => { const g = (k: string) => $<HTMLInputElement>(`[data-k="${k}"]`).value.trim(); $("#sttMsg").innerHTML = '<span class="muted">Testing… (a first run can take a minute while the server loads its model)</span>';
-    const t = await api<TestResult>("/api/transcribe/test", { method: "POST", body: { url: g("transcribe_url"), model: g("transcribe_model"), key: $<HTMLInputElement>('[data-k="transcribe_key"]').value } });
-    $("#sttMsg").innerHTML = t.ok ? `✓ ${esc(t.message)}` : `<span class="err">${esc(t.message)}</span>`; }),
+    const t = await api<TestResult>("/api/transcribe/test", { method: "POST", body: { url: g("transcribe_url"), model: g("transcribe_model"), key: $<HTMLInputElement>('[data-k="transcribe_key"]').value } }).catch(failed);
+    answer(t, "#sttMsg"); }),
   cloudTest: el => guard(async () => { const t = await api<TestResult>(`/api/cloud/${encodeURIComponent(el.dataset.n ?? "")}/test`, { method: "POST" }); toast(t.ok ? t.message : "Failed: " + t.message, 5000); }),
   calSub: () => guard(async () => {
-    const c = await api<ConnectionsState>("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");
+    const here = sameAddress("over"), c = await api<ConnectionsState>("/api/connections"), url = c.calendar_url, web = url.replace(/^https?:/, "webcal:");
+    if (!here()) return;
     const local = /\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|[^/]*\.local\b|[^/.:]+[:/])/.test(url);
     const bg = document.createElement("div"); bg.className = "modal-bg";
     bg.innerHTML = `<div class="modal" style="max-width:520px"><h3 style="margin-top:0">Add Coming up to your calendar</h3>
@@ -136,6 +149,6 @@ export const actions = {
     bg.onclick = e => { if (e.target === bg) bg.remove(); };
     document.body.appendChild(bg);
   }),
-  weeklyPreview: () => guard(async () => { const r = await api<{ text: string }>("/api/weekly/preview"); const p = $("#wkPrev"); p.textContent = r.text; p.hidden = false; }),
+  weeklyPreview: () => guard(async () => { const r = await api<{ text: string }>("/api/weekly/preview"); const p = $maybe("#wkPrev"); if (p) { p.textContent = r.text; p.hidden = false; } }),
   weeklySend: () => guard(async () => { await api("/api/weekly/send", { method: "POST" }); toast("Sent. Check your inbox (and spam)."); }),
 } satisfies Actions;

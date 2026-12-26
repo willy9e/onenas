@@ -2,10 +2,10 @@
 // and the applications you've sent
 import type { Actions, Params } from "@core/types";
 import type { Check, Compare, JobApp, JobApps, ResumeDoc, Resumes } from "./types";
-import { $, $$, $maybe, api, esc, fmtDate, guard, icon, toast } from "@core/dom";
+import { $, $$, $maybe, api, esc, fmtDate, guard, icon, localDay, toast } from "@core/dom";
 import { thumbHTML } from "@core/items";
 import { go } from "@core/router";
-import { view } from "@core/state";
+import { onPage, sameAddress, view } from "@core/state";
 
 const R: { d?: Resumes; apps?: JobApps; pick: number[] } = { pick: [] };
 const d = (s: string | null | undefined) => s ? fmtDate(s + "T00:00:00") : "";
@@ -17,9 +17,11 @@ const tabs = (on: string) => `<div class="segl" style="margin-bottom:10px"><a hr
 
 export async function viewResumes(params: Params) {
   if (params.tab === "apps") return viewApps();
-  const r = R.d = await api<Resumes>("/api/resumes"); R.pick = [];
+  const here = onPage("resumes"), r = await api<Resumes>("/api/resumes");
+  if (!here()) return;
+  R.d = r; R.pick = [];
   const doc = (x: ResumeDoc, person: string) => `<div class="it"><label class="rspick" title="Pick two to compare"><input type="checkbox" data-rspick="${x.item_id}"></label>
-      <div class="tn" data-act="open" data-id="${x.item_id}">${thumbHTML({ id: x.item_id, kind: x.kind, ext: x.ext })}</div>
+      <div class="tn" data-act="open" data-id="${x.item_id}">${thumbHTML({ id: x.item_id, kind: x.kind, ext: x.ext, sensitive: x.sensitive })}</div>
       <div class="grow" data-act="open" data-id="${x.item_id}"><div class="name">${esc(x.title)} ${x.current ? '<span class="chip">current</span>' : ""}</div><div class="path">${esc(x.path)}${x.dated ? ` · ${d(x.dated)}` : ""}</div></div>
       <button class="x fmenu" data-act="rsMenu" data-id="${x.item_id}" data-person="${esc(person)}" aria-label="More">⋯</button></div>`;
   view().innerHTML = `${tabs("docs")}<div class="toolbar"><h2 style="margin:0">Resumes</h2><span class="muted small">${r.people.reduce((n, p) => n + p.resumes.length, 0)} resumes, ${r.people.reduce((n, p) => n + p.covers.length, 0)} cover letters</span>
@@ -33,8 +35,11 @@ export async function viewResumes(params: Params) {
 }
 
 async function viewApps() {
-  const a = R.apps = await api<JobApps>("/api/job-apps");
-  if (!R.d) R.d = await api<Resumes>("/api/resumes").catch(() => ({ people: [], hidden: 0 }));
+  const here = onPage("resumes"), a = await api<JobApps>("/api/job-apps");
+  // the resumes the form offers. When they don't come, that isn't kept as "there are none": they're asked for again the next time
+  const docs = R.d ?? await api<Resumes>("/api/resumes").catch(() => undefined);
+  if (!here()) return;
+  R.apps = a; R.d = docs;
   const open = a.apps.filter(x => !["rejected", "withdrawn"].includes(x.status));
   view().innerHTML = `${tabs("apps")}<div class="toolbar"><h2 style="margin:0">Applications</h2>
       <span class="muted small">${a.statuses.filter(s => a.counts[s]).map(s => `${a.counts[s]} ${STATUS[s][0].toLowerCase()}`).join(" · ") || "none yet"}</span>
@@ -49,9 +54,13 @@ async function viewApps() {
       : `<div class="empty">No applications yet. Add each one you send to keep track of where it stands and when to follow up.</div>`}`;
 }
 
-function docOpts(kind: "resumes" | "covers", sel: number | null) {
+/** The resumes or cover letters to pick from. The one that's set stays on offer when it isn't on the list: marked "not a resume" since,
+ *  or not listed just now. Without it the box said None, and the next Save took it off the application. One in the Trash has no name
+ *  here, and is this application's again once it's put back. */
+function docOpts(kind: "resumes" | "covers", sel: number | null, name?: string | null) {
   const all = (R.d?.people ?? []).flatMap(p => p[kind].map(x => [x.item_id, `${p.name}: ${x.title}${x.dated ? ` (${d(x.dated)})` : ""}`] as const));
-  return `<option value="">None</option>${all.map(([id, l]) => `<option value="${id}" ${id === sel ? "selected" : ""}>${esc(l)}</option>`).join("")}`;
+  const own = sel && !all.some(([id]) => id === sel) ? `<option value="${sel}" selected>${esc(name || "A file that's in the Trash, or gone")}</option>` : "";
+  return `<option value="">None</option>${own}${all.map(([id, l]) => `<option value="${id}" ${id === sel ? "selected" : ""}>${esc(l)}</option>`).join("")}`;
 }
 
 function appForm(x: Partial<JobApp> = {}) {
@@ -60,12 +69,13 @@ function appForm(x: Partial<JobApp> = {}) {
     <div class="field"><label>Company</label><input id="jaCo" value="${esc(x.company ?? "")}"></div><div class="field"><label>Role</label><input id="jaRole" value="${esc(x.role ?? "")}"></div>
     <div class="field"><label>Link to the posting</label><input id="jaLink" value="${esc(x.link ?? "")}"></div>
     <div class="field"><label>Status</label><select id="jaStatus">${(R.apps?.statuses ?? []).map(s => `<option value="${s}" ${s === (x.status ?? "applied") ? "selected" : ""}>${STATUS[s][0]}</option>`).join("")}</select></div>
-    <div class="field"><label>Applied on</label><input id="jaOn" type="date" value="${x.applied_on ?? (x.id ? "" : new Date().toISOString().slice(0, 10))}"></div>
+    <div class="field"><label>Applied on</label><input id="jaOn" type="date" value="${x.applied_on ?? (x.id ? "" : localDay())}"></div>
     <div class="field"><label>Follow up on</label><input id="jaFu" type="date" value="${x.follow_up ?? ""}"></div>
     <div class="field"><label>Interview on</label><input id="jaIv" type="date" value="${x.interview_on ?? ""}"></div>
     <div class="field"><label>Contact (recruiter, hiring manager)</label><input id="jaContact" value="${esc(x.contact ?? "")}"></div>
-    <div class="field"><label>Resume sent</label><select id="jaRes">${docOpts("resumes", x.id ? x.resume_id ?? null : cur?.item_id ?? null)}</select></div>
-    <div class="field"><label>Cover letter sent</label><select id="jaCov">${docOpts("covers", x.cover_id ?? null)}</select></div></div>
+    <div class="field"><label>Resume sent</label><select id="jaRes">${docOpts("resumes", x.id ? x.resume_id ?? null : cur?.item_id ?? null, x.resume_name)}</select></div>
+    <div class="field"><label>Cover letter sent</label><select id="jaCov">${docOpts("covers", x.cover_id ?? null, x.cover_name)}</select></div></div>
+    ${R.d ? "" : `<div class="small muted">Your resumes couldn't be listed just now. Open this page again to pick another one.</div>`}
     <div class="field"><label>Notes</label><textarea id="jaNotes" rows="2">${esc(x.notes ?? "")}</textarea></div>
     <div class="row"><button class="primary sm" data-act="jaSave" data-id="${x.id ?? ""}">Save</button><button class="sm" data-act="jaCancel">Cancel</button>${x.id ? `<button class="sm ghost right" data-act="jaDel" data-id="${x.id}">Delete</button>` : ""}</div></div>`;
 }
@@ -74,7 +84,12 @@ document.addEventListener("change", e => {
   const el = e.target as HTMLInputElement;
   if (el.dataset.rspick) { const id = Number(el.dataset.rspick); R.pick = el.checked ? [...R.pick.filter(x => x !== id), id].slice(-2) : R.pick.filter(x => x !== id);
     $$<HTMLInputElement>("input[data-rspick]").forEach(c => { c.checked = R.pick.includes(Number(c.dataset.rspick)); }); }
-  if (el.dataset.jastatus) guard(async () => { await api(`/api/job-apps/${el.dataset.jastatus}`, { method: "PUT", body: { status: el.value } }); toast("Saved", 1200); });
+  if (el.dataset.jastatus) {
+    // What the form is filled in from goes along, and so does the form when it's open: its next Save put the status from before back
+    const id = Number(el.dataset.jastatus), x = R.apps?.apps.find(a => a.id === id); if (x) x.status = el.value;
+    if ($maybe(`#jaform [data-act="jaSave"][data-id="${id}"]`)) $<HTMLSelectElement>("#jaStatus").value = el.value;
+    guard(async () => { await api(`/api/job-apps/${id}`, { method: "PUT", body: { status: el.value } }); toast("Saved", 1200); });
+  }
 });
 
 export const actions = {
@@ -82,10 +97,11 @@ export const actions = {
     if (R.pick.length !== 2) { toast("Tick two versions to compare"); return; }
     const dates = Object.fromEntries((R.d?.people ?? []).flatMap(p => [...p.resumes, ...p.covers]).map(x => [x.item_id, x.dated ?? ""]));
     const [a, b] = [...R.pick].sort((x, y) => (dates[x] ?? "").localeCompare(dates[y] ?? ""));
-    const c = await api<Compare>(`/api/resumes/compare?a=${a}&b=${b}`);
-    $("#rsout").innerHTML = `<div class="card"><div class="row"><b class="grow">From “${esc(c.a.title)}” to “${esc(c.b.title)}”</b><span class="small"><span class="rsadd">+${c.added}</span> <span class="rsdel">−${c.removed}</span></span><button class="x" data-act="rsClose" aria-label="Close">${icon("x")}</button></div>
+    const out = $("#rsout"), c = await api<Compare>(`/api/resumes/compare?a=${a}&b=${b}`);
+    if (!out.isConnected) return;               // another page by now
+    out.innerHTML = `<div class="card"><div class="row"><b class="grow">From “${esc(c.a.title)}” to “${esc(c.b.title)}”</b><span class="small"><span class="rsadd">+${c.added}</span> <span class="rsdel">−${c.removed}</span></span><button class="x" data-act="rsClose" aria-label="Close">${icon("x")}</button></div>
       <div class="rsdiff">${c.lines.filter((l, i, all) => l.op !== "same" || all.slice(Math.max(0, i - 2), i + 3).some(n => n.op !== "same")).map(l => `<div class="${l.op}">${l.op === "added" ? "+ " : l.op === "removed" ? "− " : "  "}${esc(l.text)}</div>`).join("") || '<div class="muted">No differences in their text.</div>'}</div></div>`;
-    $("#rsout").scrollIntoView({ block: "start" });
+    out.scrollIntoView({ block: "start" });
   }),
   rsClose: () => { $("#rsout").innerHTML = ""; },
   rsCheckOpen: () => {
@@ -97,8 +113,9 @@ export const actions = {
       <button class="primary sm" data-act="rsCheck">Check</button><div id="rsres"></div></div>`;
   },
   rsCheck: () => guard(async () => {
-    const r = await api<Check>("/api/resumes/check", { method: "POST", body: { item_id: Number(v("rsDoc")), posting: ($("#rsPost") as HTMLTextAreaElement).value } });
-    $("#rsres").innerHTML = `<div style="margin-top:12px"><b>${r.score}%</b> of the posting's key terms are in the resume.
+    const res = $("#rsres"), r = await api<Check>("/api/resumes/check", { method: "POST", body: { item_id: Number(v("rsDoc")), posting: ($("#rsPost") as HTMLTextAreaElement).value } });
+    if (!res.isConnected) return;               // closed meanwhile, or another page opened
+    res.innerHTML = `<div style="margin-top:12px"><b>${r.score}%</b> of the posting's key terms are in the resume.
       <div class="small" style="margin-top:8px">Missing:</div><div class="chips">${r.missing.map(k => `<span class="chip due over">${esc(k)}</span>`).join("") || '<span class="small muted">none</span>'}</div>
       <div class="small" style="margin-top:8px">Has:</div><div class="chips">${r.found.map(k => `<span class="chip">${esc(k)}</span>`).join("") || '<span class="small muted">none</span>'}</div>
       <p class="small muted">Only add what's true of you. Matching the posting's own words helps with the systems that screen resumes.</p></div>`;
@@ -112,20 +129,21 @@ export const actions = {
       <div class="row wrap"><button class="primary sm" data-act="rsSaveMark" data-id="${id}">Save</button><button class="sm" data-act="rsCurrent" data-id="${id}" data-person="${esc(person)}">Make it the current one</button><button class="sm ghost" data-act="rsHide" data-id="${id}">Not a resume</button></div></div>`;
     $("#rsout").scrollIntoView({ block: "start" });
   },
-  rsSaveMark: el => guard(async () => { await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { person: v("rsPerson"), kind: v("rsKind") } }); toast("Saved"); viewResumes({}); }),
-  rsCurrent: el => guard(async () => { await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { current: true, for_person: el.dataset.person } }); toast("Marked current"); viewResumes({}); }),
-  rsHide: el => guard(async () => { await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { hidden: true } }); toast("Left out"); viewResumes({}); }),
+  rsSaveMark: el => guard(async () => { const here = sameAddress(); await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { person: v("rsPerson"), kind: v("rsKind") } }); toast("Saved"); if (here()) viewResumes({}); }),
+  rsCurrent: el => guard(async () => { const here = sameAddress(); await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { current: true, for_person: el.dataset.person } }); toast("Marked current"); if (here()) viewResumes({}); }),
+  rsHide: el => guard(async () => { const here = sameAddress(); await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { hidden: true } }); toast("Left out"); if (here()) viewResumes({}); }),
   rsAdd: el => guard(async () => { await api(`/api/resumes/${el.dataset.id}`, { method: "PUT", body: { added: true, hidden: false } }); toast("Added to Resumes"); }),
   jaNew: () => { $("#jaform").innerHTML = appForm(); $("#jaCo").focus(); },
   jaEdit: el => { const x = R.apps?.apps.find(a => a.id === Number(el.dataset.id)); $("#jaform").innerHTML = appForm(x); $("#jaform").scrollIntoView({ block: "start" }); },
   jaCancel: () => { $("#jaform").innerHTML = ""; },
   jaSave: el => guard(async () => {
     const body = { company: v("jaCo"), role: v("jaRole"), link: v("jaLink"), status: v("jaStatus"), applied_on: v("jaOn") || null, follow_up: v("jaFu") || null,
-      interview_on: v("jaIv") || null, contact: v("jaContact"), resume_id: v("jaRes") || null, cover_id: v("jaCov") || null, notes: ($("#jaNotes") as HTMLTextAreaElement).value };
-    await api(el.dataset.id ? `/api/job-apps/${el.dataset.id}` : "/api/job-apps", { method: el.dataset.id ? "PUT" : "POST", body });
-    toast("Saved"); go("resumes", { tab: "apps" });
+      interview_on: v("jaIv") || null, contact: v("jaContact"), resume_id: v("jaRes") || null, cover_id: v("jaCov") || null, notes: ($("#jaNotes") as HTMLTextAreaElement).value,
+      offered: true };              // the ones that are set were among the choices, so None was picked (resumes.py, edit_app)
+    const here = sameAddress(); await api(el.dataset.id ? `/api/job-apps/${el.dataset.id}` : "/api/job-apps", { method: el.dataset.id ? "PUT" : "POST", body });
+    toast("Saved"); if (here()) go("resumes", { tab: "apps" });
   }),
-  jaDel: el => guard(async () => { if (!confirm("Delete this application?")) return; await api(`/api/job-apps/${el.dataset.id}`, { method: "DELETE" }); go("resumes", { tab: "apps" }); }),
+  jaDel: el => guard(async () => { if (!confirm("Delete this application?")) return; const here = sameAddress(); await api(`/api/job-apps/${el.dataset.id}`, { method: "DELETE" }); if (here()) go("resumes", { tab: "apps" }); }),
 } satisfies Actions;
 
 /** "Add to Resumes" in a document's details, for one OneNAS didn't recognize */

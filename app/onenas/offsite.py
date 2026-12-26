@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request
@@ -27,7 +28,9 @@ router = APIRouter()
 BACKUP_DIR = os.environ.get("BACKUPS_MOUNT", "/backups")
 DUMP = re.compile(r"^onenas-(\d{4}-\d{2}-\d{2}_\d{4})\.dump$")
 KINDS = {"s3": "S3-compatible storage (Backblaze B2, Wasabi, Amazon S3, Cloudflare R2, MinIO)", "sftp": "Another computer or NAS over SFTP"}
+ASKS_EVERY = 30                             # seconds between two looks at whether an rclone that may be stopped is to be (stopped_when)
 _lock = threading.Lock()
+_stop = threading.local()                   # .when: what says that the rclone this thread runs is to end
 
 
 def configured():
@@ -42,7 +45,10 @@ def configured():
 
 
 def _obscure(s):
-    r = subprocess.run(["rclone", "obscure", "-"], input=s, capture_output=True, text=True, timeout=30)
+    try:
+        r = subprocess.run(["rclone", "obscure", "-"], input=s, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:            # it asks nobody anything: that's the NAS itself
+        raise Slow("The NAS is too busy to begin with it. Try again in a few minutes") from None
     if r.returncode:
         raise RuntimeError("rclone obscure failed")
     return r.stdout.strip()
@@ -76,14 +82,85 @@ def _env():
     return e
 
 
+class Slow(Exception):
+    """The storage (or the NAS itself) took longer than it was given. On purpose no RuntimeError, which is what the storage said:
+    where that may be passed over (an old copy it won't delete), not hearing from it mustn't be."""
+
+
+class NotThere(RuntimeError):
+    """The storage answered: that folder isn't there. Nothing was ever put in it, which can be as it should be."""
+
+
+class Stopped(Exception):
+    """rclone was ended before it was done, because what it was at isn't wanted for now (stopped_when)."""
+
+
+@contextmanager
+def stopped_when(so):
+    """Within this, an rclone that this thread runs is ended once so() says so, and _rclone raises Stopped. so() is asked every
+    ASKS_EVERY seconds, for hours: it keeps nothing meanwhile, and doesn't raise. With None nothing is asked, as outside of this."""
+    _stop.when = so
+    try:
+        yield
+    finally:
+        _stop.when = None
+
+
+def _until(cmd, timeout, env, so):
+    """What subprocess.run does for _rclone, for an rclone that may be stopped. It's told to end and given a minute for it, not
+    killed at once: it gives up the upload it's in the middle of then, so that nothing of that one stays there."""
+    ends = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace", env=env) as p:
+        try:
+            while True:
+                try:
+                    out, err = p.communicate(timeout=max(0, min(ASKS_EVERY, ends - time.monotonic())))
+                    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= ends:
+                        raise
+                    if so():
+                        p.terminate()
+                        try:
+                            p.communicate(timeout=60)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        raise Stopped() from None
+        finally:
+            p.kill()                         # however this ends, it isn't left running (nothing happens to one that has ended)
+
+
 def _rclone(args, timeout=3600):
     env = {**os.environ, **_env()}
-    r = subprocess.run(["rclone", *args, "--retries", "3", "--low-level-retries", "5", "--stats", "0"],
-                       capture_output=True, text=True, timeout=timeout, env=env)
+    tries = [] if "--retries" in args else ["--retries", "3"]
+    cmd = ["rclone", *args, *tries, "--low-level-retries", "5", "--stats", "0"]
+    try:
+        if so := getattr(_stop, "when", None):
+            r = _until(cmd, timeout, env, so)
+        else:
+            r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)      # it names files in whatever letters they have
+    except subprocess.TimeoutExpired:
+        raise Slow(_too_long(timeout)) from None
     if r.returncode:
-        msg = (r.stderr or r.stdout).strip().splitlines()
-        raise RuntimeError(_plain(msg[-1] if msg else "rclone failed"))
+        msg = r.stderr.strip().splitlines()          # not what it had put out: that's names, and all there is when the NAS ended it (short of memory)
+        why = _plain(msg[-1] if msg else "rclone failed")
+        raise NotThere(why) if r.returncode == 3 or "directory not found" in why else RuntimeError(why)       # 3: rclone's own number for it
     return r.stdout
+
+
+def _too_long(seconds):
+    """What to say when the time was up: minutes are for a question, hours are for copying."""
+    if seconds < 3600:
+        return f"The storage didn't answer in {seconds // 60} minutes, so OneNAS stopped waiting"
+    h = seconds // 3600
+    return f"It took longer than {h} hour{'s' if h != 1 else ''}, so OneNAS stopped it"
+
+
+# What's wrong with the storage itself, in OneNAS's own words, and what rclone says then
+AT_FAULT = {"The key ID or secret isn't right, or can't write to that bucket": ("SignatureDoesNotMatch", "InvalidAccessKeyId", "403"),
+            "That bucket doesn't exist": ("NoSuchBucket", "404"),
+            "The SFTP name or password isn't right": ("ssh: handshake failed", "unable to authenticate"),
+            "Couldn't reach the storage": ("no such host", "connection refused", "i/o timeout")}
 
 
 def _plain(m):
@@ -91,21 +168,28 @@ def _plain(m):
     for s in (config.OFFSITE_SECRET, config.OFFSITE_KEY_ID, config.OFFSITE_PASSPHRASE):
         if s:
             m = m.replace(s, "•••")
-    m = re.sub(r"^\S+ \S+ (ERROR|NOTICE|CRITICAL) *: *", "", m)
-    if "SignatureDoesNotMatch" in m or "InvalidAccessKeyId" in m or "403" in m:
-        return "The key ID or secret isn't right, or can't write to that bucket (" + m[:160] + ")"
-    if "NoSuchBucket" in m or "404" in m:
-        return "That bucket doesn't exist (" + m[:160] + ")"
-    if "ssh: handshake failed" in m or "unable to authenticate" in m:
-        return "The SFTP name or password isn't right (" + m[:160] + ")"
-    if "no such host" in m or "connection refused" in m or "i/o timeout" in m:
-        return "Couldn't reach the storage (" + m[:160] + ")"
+    m = re.sub(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d +((ERROR|NOTICE|CRITICAL) *: *)?", "", m)
+    for fault, words in AT_FAULT.items():
+        if any(w in m for w in words):
+            return f"{fault} ({m[:160]})"
     return m[:300]
+
+
+@contextmanager
+def _connection(conn):
+    """The database connection that was given, or with None one for just this. A copy takes hours: the pages need the
+    connections meanwhile, and one that was kept is gone by the end when the database has restarted."""
+    if conn is not None:
+        yield conn
+    else:
+        with db.connect() as c:
+            yield c
 
 
 def _status(conn, **kw):
     kw["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    db.set_state(conn, "offsite_status", json.dumps(kw))
+    with _connection(conn) as c:
+        db.set_state(c, "offsite_status", json.dumps(kw))
 
 
 def status(conn):
@@ -124,20 +208,28 @@ def local_backups():
     return names
 
 
-def send(conn, force=False):
-    """Send the newest backup if it hasn't gone yet, then keep the newest OFFSITE_KEEP there."""
-    if not configured():
+def _just_restored(conn):
+    """Nobody has said yet that the files are here (movein.py): until then the copies there are the old NAS's."""
+    from . import changes
+    return (changes.held(conn) or {}).get("by") == "move"
+
+
+def _to_send(conn, force=False):
+    """The backup that would go now: the newest, unless it has gone already (force: that one again). Else None."""
+    if not configured() or _just_restored(conn):
         return None
     newest = local_backups()[:1]
-    if not newest:
+    if not newest or (not force and db.get_state(conn, "offsite_last") == newest[0]):
         return None
-    dump = newest[0]
-    if not force and db.get_state(conn, "offsite_last") == dump:
-        return None
-    from . import changes
-    if (changes.held(conn) or {}).get("by") == "move":    # just moved in: the copies there are the old NAS's
-        return None
-    if not _lock.acquire(blocking=False):
+    return newest[0]
+
+
+def send(conn, force=False):
+    """Send the newest backup if it hasn't gone yet, then keep the newest OFFSITE_KEEP there. conn: None, so that none is
+    kept while it goes (_connection)."""
+    with _connection(conn) as c:
+        dump = _to_send(c, force)
+    if not dump or not _lock.acquire(blocking=False):
         return None
     try:
         _status(conn, state="running", message=f"Sending {dump}", file=dump)
@@ -150,28 +242,37 @@ def send(conn, force=False):
         try:
             t0 = time.time()
             with tasks.running("offsite", dump):
-                _rclone(["copy", BACKUP_DIR, "safe:", "--files-from", listing], timeout=6 * 3600)
+                _rclone(["copy", BACKUP_DIR, "safe:", "--files-from", listing], timeout=24 * 3600)       # it can't go on with half a file: cut short, it begins anew
             tasks.done("offsite", 1)
         finally:
             os.unlink(listing)
         kept = prune()
-        db.set_state(conn, "offsite_last", dump)
+        with _connection(conn) as c:
+            db.set_state(c, "offsite_last", dump)
         size = os.path.getsize(os.path.join(BACKUP_DIR, dump))
         _status(conn, state="done", message=f"Sent {dump} in {max(1, int(time.time() - t0))} s", file=dump, bytes=size, kept=kept)
         activity.log("system", f"Sent backup {dump} off-site", who="")
         return True
     except Exception as e:
-        _status(conn, state="failed", message=str(e)[:300], file=dump)
+        why = str(e)[:300]
+        _status(conn, state="failed", message=why, file=dump)
         log.warning("off-site backup failed: %s", e)
-        try:
-            from . import notify
-            if notify.enabled() and "backup" in config.NOTIFY_EVENTS and notify._once(conn, "offsite:fail", 24):
-                notify.send("Off-site backup failed", str(e)[:300], "#/settings/backups", "backup", "high")
-        except Exception:
-            pass
-        return False
     finally:
         _lock.release()
+    try:                 # after the lock: it can take a minute, and Send now is to start in the meantime
+        from . import notify
+        if notify.enabled() and "backup" in config.NOTIFY_EVENTS and _first(conn, "offsite:fail"):
+            notify.tell("Off-site backup failed", why, "#/settings/backups", "backup", "high")
+    except Exception:
+        pass
+    return False
+
+
+def _first(conn, key):
+    """Whether this alert hasn't gone yet in the last day."""
+    from . import notify
+    with _connection(conn) as c:
+        return notify._once(c, key, 24)
 
 
 def prune():
@@ -188,19 +289,44 @@ def prune():
     return min(len(there), keep)
 
 
+def settle(conn):
+    """Whoever sends a backup holds the lock from before it says "running" until it has said how that went. With
+    the lock free, "running" is what a restart (an update, a power cut) left behind: say that it was cut short."""
+    if (status(conn) or {}).get("state") != "running" or not _lock.acquire(blocking=False):
+        return
+    try:
+        s = status(conn) or {}               # asked again: one that was just ending has said so by now
+        if s.get("state") == "running":
+            again = " OneNAS tries again within minutes." if _to_send(conn) else ""
+            _status(conn, **{**s, "state": "failed", "message": f"Sending {s.get('file') or 'a backup'} was cut short when OneNAS restarted.{again}"})
+    finally:
+        _lock.release()
+
+
 def start(every=900):
+    from . import offsite_files
+
+    def look(c):
+        config.refresh(c)
+        settle(c)
+        offsite_files.settle(c)
+
     def loop():
         time.sleep(60)
         while True:
             try:
                 with db.connect() as c:
-                    config.refresh(c)
-                    send(c)
-                    from . import offsite_files
-                    offsite_files.run(c)              # your chosen folders, nightly
+                    look(c)                           # here too: one that ended while the database was away couldn't say how it went
+                send(None)
+                offsite_files.run(None)               # your chosen folders, nightly
             except Exception as e:
                 log.info("off-site check failed: %s", e)
             time.sleep(every)
+    try:
+        with db.connect() as c:
+            look(c)                                   # at once, not in a minute: nothing is being copied yet
+    except Exception as e:
+        log.info("off-site check failed: %s", e)
     threading.Thread(target=loop, name="offsite", daemon=True).start()
 
 
@@ -226,7 +352,7 @@ def test(request: Request):
             _rclone(["copy", d, "safe:", "--include", name], timeout=120)
             got = _rclone(["cat", f"safe:{name}"], timeout=120)
             _rclone(["deletefile", f"safe:{name}"], timeout=120)
-        except RuntimeError as e:
+        except (RuntimeError, Slow) as e:
             raise HTTPException(400, str(e))
     if "OneNAS off-site test" not in got:
         raise HTTPException(400, "Wrote a test file but couldn't read it back")
@@ -240,10 +366,13 @@ def send_now(request: Request):
         raise HTTPException(400, "Off-site backup isn't set up")
     if not local_backups():
         raise HTTPException(400, "There's no backup to send yet")
+    # send() keeps quiet when it has nothing to do, and by then the answer has said that a backup is on its way
+    with db.connect() as c:
+        if _just_restored(c):
+            raise HTTPException(409, "After a restore, nothing is sent off-site until you've said your files are here: press Finish the move on Home.")
+    if _lock.locked():
+        raise HTTPException(409, "A backup is already on its way there. This page shows how it goes.")
 
-    def go():
-        with db.connect() as c:
-            send(c, force=True)
-    threading.Thread(target=go, daemon=True).start()
+    threading.Thread(target=lambda: send(None, force=True), daemon=True).start()
     activity.log("system", "Started sending the newest backup off-site", request)
     return {"ok": True}

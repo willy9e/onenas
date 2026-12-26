@@ -2,17 +2,21 @@ import type { Actions, Item } from "./types";
 import { canManage } from "./browse";
 import { $, UI, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, snip, tgtEl, toast, typeName } from "./dom";
 import { rerenderItems } from "./events";
+import { pref } from "./prefs";
 import { render } from "./router";
 import { S } from "./state";
 
 export function extBadge(it: ThumbOf) { return `<span class="badge-ext">${esc((it.ext || "").replace(".", "") || it.kind || "file").slice(0, 5)}</span>`; }
 
 /** A file's thumbnail, or a badge with its extension when it has none */
-export type ThumbOf = Pick<Item, "id" | "kind" | "ext">;
+export type ThumbOf = Pick<Item, "id" | "kind" | "ext"> & { sensitive?: boolean | null };
 export function thumbHTML(it: ThumbOf) {
-  const tryThumb = it.kind === "image" || it.kind === "pdf" || (S.cfg.thumb_exts || []).includes((it.ext || "").toLowerCase());
+  // A sensitive picture is blurred until tapped, for an account that blurs them. One that hides them gets the badge: the
+  // NAS sends it no picture, but the browser may have kept one from before that was chosen.
+  const sens = it.sensitive ? S.cfg.ui?.["photos.sensitive"] : "";
+  const tryThumb = sens !== "hide" && (it.kind === "image" || it.kind === "pdf" || (S.cfg.thumb_exts || []).includes((it.ext || "").toLowerCase()));
   const img = tryThumb ? `<img loading="lazy" decoding="async" src="/api/thumb/${it.id}" alt="" data-fallback="${esc((it.ext || "").replace(".", "") || it.kind)}">` : extBadge(it);
-  return (it as { sensitive?: boolean | null }).sensitive && S.cfg.ui?.["photos.sensitive"] === "blur" ? `<span class="sens">${img}</span>` : img;
+  return sens === "blur" ? `<span class="sens">${img}</span>` : img;
 }
 
 document.addEventListener("error", e => {
@@ -47,10 +51,12 @@ export function chipsHTML(it: Item) {
 
 export function where(it: Item) { return esc(dirOf(it.path) || "/"); }
 
-// A NAS photo with a same-named short video next to it (iPhone export) plays like a Live Photo
-export const tnHTML = (it: Item) => it.live_id
+// A NAS photo with a same-named short video next to it (iPhone export) plays like a Live Photo, and a video plays a preview
+// under the mouse: where the options for photos and videos say so, as on the Photos page (nasTile, photoTile in photos.ts).
+// As they come, a video doesn't
+export const tnHTML = (it: Item) => it.live_id && pref("photos.live")
   ? `<div class="tn islive" data-live-src="/api/file/${it.live_id}">${thumbHTML(it)}<span class="livebadge">LIVE</span></div>`
-  : it.kind === "video" ? `<div class="tn hoverplay" data-live-src="/api/file/${it.id}">${thumbHTML(it)}</div>`
+  : it.kind === "video" && pref("photos.autoplay") ? `<div class="tn hoverplay" data-live-src="/api/file/${it.id}">${thumbHTML(it)}</div>`
   : `<div class="tn">${thumbHTML(it)}</div>`;
 
 export function itemHTML(it: Item) {
@@ -108,7 +114,7 @@ export function updateBulk() {
   let bar = $(".bulkbar");
   if (!S.sel.size) { bar?.remove(); return; }
   if (!bar) { bar = document.createElement("div"); bar.className = "bulkbar"; document.body.appendChild(bar); }
-  bar.innerHTML = `<strong>${S.sel.size} selected</strong><button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button><button class="sm" data-act="albumAddSel">Add to album</button><button class="sm" data-act="keepOfflineSel">Keep offline</button>${canManage() ? `${canCombine() ? `<button class="sm" data-act="pdSel">${S.sel.size > 1 ? "Combine into a PDF" : "Edit pages"}</button>` : ""}<button class="sm" data-act="fsMoveSel">Move to…</button><button class="sm" data-act="fsTrashSel">Delete</button>` : ""}<button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
+  bar.innerHTML = `<strong>${S.sel.size} selected</strong>${canManage() ? `<button class="sm" data-act="bulkAddTag">Add tag</button><button class="sm" data-act="bulkRmTag">Remove tag</button><button class="sm" data-act="bulkCat">Set category</button><button class="sm" data-act="bulkRename">Rename…</button>` : ""}<button class="sm" data-act="albumAddSel">Add to album</button><button class="sm" data-act="keepOfflineSel">Keep offline</button>${canManage() ? `${canCombine() ? `<button class="sm" data-act="pdSel">${S.sel.size > 1 ? "Combine into a PDF" : "Edit pages"}</button>` : ""}<button class="sm" data-act="fsMoveSel">Move to…</button><button class="sm" data-act="fsTrashSel">Delete</button>` : ""}<button class="sm" data-act="selAll">All on page</button><button class="sm" data-act="selClear">Clear</button>`;
 }
 
 export async function bulkEdit(body: { add_tags?: string[]; remove_tags?: string[]; category?: string }) {

@@ -1,6 +1,7 @@
 """Settings, setup wizard helpers and the optional login."""
 import json
 import logging
+import os
 import time
 
 import requests
@@ -197,24 +198,115 @@ def get_settings():
     }
 
 
+# The settings that are another computer's address: what the pages call each, and how one looks
+ADDRESSES = {
+    "ollama_url": ("The AI's address", "http://192.168.1.20:11434"),
+    "immich_url": ("Immich's address", "http://192.168.1.20:2283"),
+    "immich_public_url": ("The address you open Immich at", "http://192.168.1.20:2283"),
+    "transcribe_url": ("The speech-to-text server's address", "http://192.168.1.20:8000/v1"),
+    "onenas_url": ("The address you open OneNAS at", "http://192.168.1.10:8484"),
+    "notify_url": ("The topic or webhook address for alerts", "https://ntfy.sh/my-nas-8f3k2"),
+    "ntfy_url": ("The ntfy topic's address", "https://ntfy.sh/my-nas-8f3k2"),
+}
+
+
+def cant_be(key, new):
+    """Whether what a setting is to be now is an address that can't be one on any network (http://192.168.1..20:11434, a slip
+    of the finger). It was saved without a word, and what was asked there only failed later, or stood still. One that is
+    saved already is let be: a page sends all of its fields, and that one isn't in the way of saving the rest."""
+    return bool(key in ADDRESSES and new and new != config.current(key) and not targets.can_be(new))
+
+
+# The lists of folders that the web's form has one line for, with commas between the folders
+FOLDER_LINES = ("photo_folders", "movie_folders", "tv_folders", "book_folders", "audiobook_folders")
+
+
+def _there(conn, key, name, anywhere):
+    """Whether a folder is called that. The Library's are paths from the top of the main folder. A photo folder is a
+    name, which counts wherever the folder is: with `anywhere` it's also looked for among the folders of the files
+    that are known."""
+    from . import organize
+    rel = organize.safe_rel(name, exact=True)
+    if rel and os.path.isdir(os.path.join(config.DATA_ROOT, rel)):
+        return True
+    if key != "photo_folders" or not anywhere:
+        return False
+    like = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return conn.execute("SELECT 1 FROM items WHERE path ILIKE %s OR path ILIKE %s LIMIT 1", (like + "/%", "%/" + like + "/%")).fetchone() is not None
+
+
+def _on_line(conn, key, line):
+    """The folders on the web's one line. A comma can be in a folder's own name, too: "Smith, John" was saved as "Smith"
+    and "John", neither of which is the folder that was meant, and the page sends its line again with every Save. So
+    what stands between commas stays together where that is one of the folders saved already (the iPhone app sends
+    a list, which is kept as it is; the folder may be away just now), or a folder that's there under that very name."""
+    conv = config.SETTINGS[key][1]
+    parts, saved = line.split(","), set(config.current(key))
+
+    def name(i, j):                                   # what parts i to j are called when they're one folder
+        return (conv([",".join(parts[i:j + 1])]) or [""])[0]
+
+    def apart(one):
+        out, i = [], 0
+        while i < len(parts):
+            j = next((j for j in range(len(parts) - 1, i, -1) if one(i, j)), i)       # the longest first
+            out.append(",".join(parts[i:j + 1]).strip())
+            i = j + 1
+        return [x for x in out if x]
+
+    as_saved = apart(lambda i, j: name(i, j) in saved)
+    row = conn.execute("SELECT value FROM settings WHERE key = %s", (key,)).fetchone()
+    # Nothing on the line but what is saved: nothing to look for, Save after Save. Unless it was saved as a line, by an
+    # older OneNAS, which split it there: that is put right by looking once
+    if (conv(as_saved) == config.current(key) and not (row and isinstance(row["value"], str))) or len(parts) > 20:
+        return as_saved
+    typed = [name(n, n) not in saved for n in range(len(parts))]          # not a folder that's saved: typed just now
+
+    def one(i, j):                    # the files that are known are asked only about what was typed just now: there can be many
+        n = name(i, j)
+        return n in saved or bool(n) and _there(conn, key, n, anywhere=any(typed[i:j + 1]))
+    return apart(one)
+
+
 @router.put("/api/settings")
 def put_settings(request: Request, body: dict = Body(...)):
+    # Every field is checked before any is saved, and then they're saved together. A page sends its
+    # fields in one request, and when one of them was refused the ones before it were saved already
+    # (and in force) while the page showed an error, and the ones after it weren't.
+    changes = []
+    for key, value in body.items():
+        if key not in config.SETTINGS:
+            raise HTTPException(400, f"unknown setting {key}")
+        attr, conv, secret = config.SETTINGS[key]
+        if secret and value in (None, ""):
+            continue                      # blank secret = keep the current one
+        if secret and value == "__clear__":
+            value = ""
+        try:
+            new = conv(value)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"bad value for {key}")
+        if cant_be(key, new):
+            raise HTTPException(400, "%s isn't one OneNAS can use. It should look like %s" % ADDRESSES[key])
+        if key == "homes_folder":
+            from . import accounts
+            if (there := accounts.spelled(new)) != new:
+                value = there                   # the disk takes USERS for Users, and that's what the folder is called
+        changes.append((key, value))
     with db.connect() as c:
-        for key, value in body.items():
-            if key not in config.SETTINGS:
-                raise HTTPException(400, f"unknown setting {key}")
-            attr, conv, secret = config.SETTINGS[key]
-            if secret and value in (None, ""):
-                continue                      # blank secret = keep the current one
-            if secret and value == "__clear__":
-                value = ""
-            try:
-                conv(value)
-            except (TypeError, ValueError):
-                raise HTTPException(400, f"bad value for {key}")
-            _save(c, key, value)
+        lines = [n for n, (key, value) in enumerate(changes) if key in FOLDER_LINES and isinstance(value, str) and "," in value]
+        if lines:
+            _reload(c)                    # by what is saved now
+            for n in lines:
+                changes[n] = (changes[n][0], _on_line(c, *changes[n]))
+        with c.transaction():
+            for key, value in changes:
+                _save(c, key, value)
         _reload(c)
         activity.log("settings", "Changed " + ", ".join(sorted(body))[:300], request, conn=c)
+    if "homes_folder" in body:
+        from . import accounts
+        accounts.ensure_homes()           # everybody's is there right away, and what accounts share of that folder ends
     return get_settings()
 
 
@@ -263,11 +355,25 @@ def security(request: Request):
     me = auth._digest(request.cookies.get(COOKIE, ""))
     with db.connect() as c:
         _reload(c)
-        rows = c.execute("SELECT token_hash, created_at, last_seen, ip, agent FROM sessions WHERE expires_at > now() "
-                         "ORDER BY last_seen DESC").fetchall()
+        # Every account's sign-ins are in this list, so each says whose it is ("" is the owner's own, as in
+        # the activity log): a family member's phone has to be told from a stranger's.
+        rows = c.execute("SELECT s.token_hash, s.created_at, s.last_seen, s.ip, s.agent, u.name AS who FROM sessions s "
+                         "LEFT JOIN users u ON u.id = s.user_id WHERE s.expires_at > now() ORDER BY s.last_seen DESC").fetchall()
     return {"twofa": twofa.enabled(), "recovery_left": len(config.AUTH.get("recovery") or []),
             "sessions": [{"id": r["token_hash"][:16], "created": r["created_at"], "last_seen": r["last_seen"], "ip": r["ip"],
-                          "agent": r["agent"], "current": r["token_hash"] == me} for r in rows]}
+                          "agent": r["agent"], "current": r["token_hash"] == me, "who": r["who"] or ""} for r in rows]}
+
+
+# Before the route for one session: the first route that fits a path takes it, and below that one
+# "others" was read as a session's id and refused as a bad one, so nobody was ever signed out.
+@router.post("/api/security/sessions/others/end")
+def end_others(request: Request):
+    with db.connect() as c:
+        gone = c.execute("DELETE FROM sessions WHERE token_hash <> %s RETURNING expires_at > now() AS live",
+                         (auth._digest(request.cookies.get(COOKIE, "")),)).fetchall()
+        n = sum(r["live"] for r in gone)       # one that had run out wasn't signed in any more, nor on the list
+        activity.log("security", f"Signed out {n} other browser{'s' if n != 1 else ''}", request, conn=c)
+    return {"ended": n}
 
 
 @router.post("/api/security/sessions/{sid}/end")
@@ -279,14 +385,6 @@ def end_one(sid: str, request: Request):
                       (sid, auth._digest(request.cookies.get(COOKIE, "")))).rowcount
         if n:
             activity.log("security", "Signed out another browser", request, conn=c)
-    return {"ended": n}
-
-
-@router.post("/api/security/sessions/others/end")
-def end_others(request: Request):
-    with db.connect() as c:
-        n = c.execute("DELETE FROM sessions WHERE token_hash <> %s", (auth._digest(request.cookies.get(COOKIE, "")),)).rowcount
-        activity.log("security", f"Signed out {n} other browser{'s' if n != 1 else ''}", request, conn=c)
     return {"ended": n}
 
 
@@ -390,8 +488,11 @@ def test(body: dict = Body(...)):
             key = body.get("token") or (config.IMMICH_API_KEY if targets.same(url, config.IMMICH_URL) else None)
             if not key:
                 return {"ok": False, "message": "Enter the API key to test this address"}
-            r = requests.post(f"{url}/api/search/metadata", json={"page": 1, "size": 1},
-                              headers={"x-api-key": key}, timeout=6, allow_redirects=False)
+            try:
+                r = requests.post(f"{url}/api/search/metadata", json={"page": 1, "size": 1},
+                                  headers={"x-api-key": key}, timeout=6, allow_redirects=False)
+            except (UnicodeError, requests.exceptions.InvalidHeader):       # a header takes plain letters only
+                return {"ok": False, "message": "The API key has a character in it that can't be in a key. Copy it again, all of it"}
             if r.status_code in (401, 403):
                 return {"ok": False, "message": "Immich answered, but the API key was refused"}
             r.raise_for_status()
@@ -407,7 +508,7 @@ def test(body: dict = Body(...)):
                 n = mail.test(body.get("host"), body.get("port") or 993, body.get("user"), pw, body.get("folder"))
             except mail.MailError as e:
                 return {"ok": False, "message": str(e)}
-            return {"ok": True, "message": f"Connected: {n:,} messages in {body.get('folder') or 'INBOX'}"}
+            return {"ok": True, "message": f"Connected: {n:,} message{'' if n == 1 else 's'} in {body.get('folder') or 'INBOX'}"}
     except requests.RequestException as e:
         return {"ok": False, "message": f"Couldn't reach {url or 'that address'}: {type(e).__name__}"}
     raise HTTPException(400, "unknown service")

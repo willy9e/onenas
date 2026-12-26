@@ -125,12 +125,12 @@ def session_user(conn, token):
     if row["stale"]:      # a write at most every 5 minutes per session, not on every request
         conn.execute("UPDATE sessions SET last_seen = now(), expires_at = now() + %s * interval '1 day' "
                      "WHERE token_hash = %s", (SESSION_DAYS, digest))
-    from . import accounts
+    from . import accounts, scanner
     if row["user_id"] is None:
         return accounts.OWNER
     u = conn.execute("SELECT id, name, role, folders, ARRAY(SELECT path FROM folder_shares WHERE user_id = users.id) AS shared "
                      "FROM users WHERE id = %s AND NOT disabled", (row["user_id"],)).fetchone()
-    return dict(u) if u else None
+    return {**u, "shut": sorted(scanner.locked_roads(conn))} if u else None
 
 
 def valid_session(conn, token):

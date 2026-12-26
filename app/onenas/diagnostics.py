@@ -100,7 +100,7 @@ def build() -> str:
 
         def jobs() -> list[str]:
             from . import tasks
-            left = tasks._waiting(c)
+            left = {**tasks._waiting(c), **tasks._photos_left(c)}
             did = {r["key"]: r for r in c.execute("""SELECT key, coalesce(sum(n) FILTER (WHERE slot >= now() - interval '1 hour'), 0) AS hour,
                                                             coalesce(sum(n) FILTER (WHERE slot >= now() - interval '24 hours'), 0) AS day, max(slot) AS last
                                                      FROM task_counts GROUP BY key""")}
@@ -111,7 +111,8 @@ def build() -> str:
                 pace = hour or day / 24
                 eta = f", about {n / pace:,.1f} h to go at that pace" if n and pace else (", and none done in the last day" if n else "")
                 why = tasks.why_not(key)
-                lines.append(f"{key}: {n:,} waiting, {hour:,} done in the last hour, {day:,} in the last day{eta}{f' ({why})' if why else ''}")
+                waits = f"{n:,} waiting" if key in left else "not known how many wait"
+                lines.append(f"{key}: {waits}, {hour:,} done in the last hour, {day:,} in the last day{eta}{f' ({why})' if why else ''}")
             return lines or ["(nothing counted yet)"]
         part("background jobs: what's waiting, and the pace", jobs)
 
@@ -144,7 +145,7 @@ def build() -> str:
                     f"answering right now (from the pages): {alive}", f"worker says: {'not answering' if db.get_state(c, 'ai_ok') == '0' else 'fine, or nothing to ask it'}"]
         part("AI", ai)
 
-        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold: {scrub(json.dumps(changes.held(c))) if changes.held(c) else 'no'}", f"main folder met again inside a volume (left out there): {sorted(scanner.main_twice(c)) or 'no'}"])
+        part("state", lambda: [f"{k}: {db.get_state(c, k)}" for k in STATES] + [f"on hold: {scrub(json.dumps(changes.held(c))) if changes.held(c) else 'no'}", f"folders met again inside a volume (left out there): {sorted(scanner.main_twice(c)) or 'no'}"])
 
         def scans() -> list[str]:
             rows = json.loads(db.get_state(c, "scan_stats") or "[]")

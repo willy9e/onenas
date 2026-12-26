@@ -18,7 +18,8 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
-from onenas import accounts, activity, config, db
+from onenas import accounts, activity, config, db, sensitive
+from onenas.addon_kit import money
 
 router = APIRouter()
 TEXT = ("name", "category", "room", "brand", "model", "serial", "notes")
@@ -48,10 +49,7 @@ def _clean(body, new):
             except ValueError:
                 raise HTTPException(400, f"{k.replace('_', ' ')} isn't a date")
     if "price" in body:
-        try:
-            out["price"] = round(float(str(body["price"]).replace("$", "").replace(",", "")), 2) if body["price"] not in (None, "") else None
-        except ValueError:
-            raise HTTPException(400, "price isn't a number")
+        out["price"] = money(body["price"], "price")
     if "files" in body:
         f = body["files"]
         if not isinstance(f, list) or len(f) > 50 or not all(isinstance(i, int) for i in f):
@@ -61,12 +59,27 @@ def _clean(body, new):
 
 
 def _with_files(c, rows):
+    """Each thing with its files, those this account may see. A file is there by its number alone: one in somebody's
+    private folder, or a picture this account hides, was in the list by its folder and name all the same, and in the
+    claim pack as itself. The owner has every one. How many are kept back is said: a thing whose receipt this account
+    isn't shown counted as one without a receipt, and the claim pack went without it and said nothing. One that isn't on
+    the NAS any more is no receipt."""
     ids = sorted({i for r in rows for i in (r["files"] or [])})
-    found = {r["id"]: r for r in c.execute("SELECT id, path, name, title, ext, kind FROM items WHERE id = ANY(%s)", (ids,))} if ids else {}
-    found = {i: r for i, r in found.items() if accounts.in_scope(r["path"])}
+    found = {r["id"]: r for r in accounts.visible(c.execute(
+        f"SELECT id, path, name, title, ext, kind, sensitive FROM items WHERE id = ANY(%s){sensitive.sql()}", (ids,)).fetchall())} if ids else {}
+    there = {r["id"] for r in c.execute("SELECT id FROM items WHERE id = ANY(%s)", (ids,)).fetchall()} if len(found) < len(ids) else set(found)
     for r in rows:
         r["file_rows"] = [found[i] for i in (r["files"] or []) if i in found]
+        r["hidden_files"] = sum(1 for i in (r["files"] or []) if i in there and i not in found)
     return rows
+
+
+def _may_link(c, files, had=()):
+    """A file is linked by somebody who may see it. The ones a thing has already stay, whoever saves it: the page
+    sends them back as it got them."""
+    new = [i for i in files if i not in had]
+    if len(accounts.seen(c, new)) < len(new):
+        raise HTTPException(404, "no such file")
 
 
 @router.get("/api/inventory")
@@ -75,7 +88,7 @@ def list_items():
         rows = _with_files(c, c.execute("SELECT * FROM inventory ORDER BY lower(category), lower(name)").fetchall())
     total = sum(float(r["price"] or 0) for r in rows)
     return {"items": rows, "total": round(total, 2), "categories": CATEGORIES,
-            "missing_receipts": sum(1 for r in rows if not r["file_rows"])}
+            "missing_receipts": sum(1 for r in rows if not r["file_rows"] and not r["hidden_files"])}
 
 
 @router.post("/api/inventory")
@@ -84,6 +97,7 @@ def add(request: Request, body: dict = Body(...)):
     with db.connect() as c:
         if c.execute("SELECT count(*) AS n FROM inventory").fetchone()["n"] >= MAX_ITEMS:
             raise HTTPException(400, f"That's the most the inventory keeps ({MAX_ITEMS})")
+        _may_link(c, v.get("files") or [])
         r = c.execute(f"INSERT INTO inventory ({', '.join(v)}) VALUES ({', '.join(['%s'] * len(v))}) RETURNING *", tuple(v.values())).fetchone()
     activity.log("settings", f"Added {r['name']} to the home inventory", request)
     return r
@@ -95,6 +109,9 @@ def edit(iid: int, body: dict = Body(...)):
     if not v:
         raise HTTPException(400, "nothing to change")
     with db.connect() as c:
+        had = c.execute("SELECT files FROM inventory WHERE id = %s", (iid,)).fetchone()
+        if had:
+            _may_link(c, v.get("files") or [], had["files"] or ())
         r = c.execute(f"UPDATE inventory SET {', '.join(f'{k} = %s' for k in v)}, updated_at = now() WHERE id = %s RETURNING *",
                       (*v.values(), iid)).fetchone()
     if not r:
@@ -113,8 +130,10 @@ def remove(iid: int):
 def from_receipt(item_id: int):
     """A filled-in inventory entry from a receipt or invoice (not saved)."""
     with db.connect() as c:
-        r = c.execute("SELECT id, path, name, title, correspondent, amount, doc_date, expires, text_content FROM items WHERE id = %s", (item_id,)).fetchone()
-    if not r or not accounts.in_scope(r["path"]):
+        # of a file this account may see, as it has it open: any number was read out, somebody's private paper too
+        r = c.execute("SELECT id, name, title, correspondent, amount, doc_date, expires, text_content FROM items WHERE id = ANY(%s)",
+                      (accounts.seen(c, [item_id]),)).fetchone()
+    if not r:
         raise HTTPException(404, "no such file")
     title = r["title"] or os.path.splitext(r["name"])[0]
     name = re.sub(r"^(receipt|invoice|order|purchase)( for| -|:)?\s*", "", title, flags=re.I).strip() or title
@@ -134,7 +153,8 @@ def _csv(rows):
     for r in rows:
         w.writerow([r["name"], r["category"], r["room"], r["brand"], r["model"], r["serial"], r["purchased"] or "",
                     f"{float(r['price']):.2f}" if r["price"] is not None else "", r["warranty_until"] or "", r["notes"],
-                    "; ".join(f["name"] for f in r["file_rows"])])
+                    "; ".join([f["name"] for f in r["file_rows"]]
+                              + ([f"({r['hidden_files']} more not included: hidden from the account that made this list)"] if r["hidden_files"] else []))])
     w.writerow([])
     w.writerow(["Total", "", "", "", "", "", "", f"{sum(float(r['price'] or 0) for r in rows):.2f}"])
     return "\ufeff" + buf.getvalue()

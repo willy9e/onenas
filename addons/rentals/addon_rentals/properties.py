@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from onenas import accounts, config, db, organize
+from onenas import accounts, config, db, organize, sensitive
 
 router = APIRouter()
 
@@ -55,7 +55,9 @@ def _like(s):
 
 def where(p):
     """SQL (and parameters) for the items that belong to property p: inside one of its folders, or
-    naming one of its words in the title, sender, name or the start of the text."""
+    naming one of its words in the title, sender, name or the start of the text. Of those this account
+    may see: a property's words are found wherever a file is, in somebody's private folder too, and its
+    page, its year as a zip, its report and its leases are for every account."""
     parts, params = [], []
     for f in p["folders"] or []:
         parts.append("(path LIKE %s)")
@@ -65,12 +67,29 @@ def where(p):
                      "OR left(coalesce(text_content, ''), 50000) ILIKE %s)")
         params += [_like(k)] * 4
     if not parts:
-        return "false", []
-    sc, sp = accounts.scope_sql()                      # what this account may see
-    return "(" + " OR ".join(parts) + ")" + sc, params + sp
+        return "false", params
+    sc, sp = accounts.scope_sql()
+    return "(" + " OR ".join(parts) + ")" + sc + sensitive.sql(), params + sp
 
 
-def _clean(body):
+def _in_box(box, kept):
+    """The folders in the form's box, which has ", " between them. A name can have a comma of its own ("Smith, John")
+    or a space at its end, so as much of the box as names a folder that's there is taken for that one."""
+    out: list[str] = []
+    bits = re.split(r"(, ?)", box)                 # a name, what's between it and the next, a name...
+    while bits and len(out) < 12:
+        for n in (9, 7, 5, 3, 1):                  # the most first: a name with four commas in it
+            name = "".join(bits[:n])
+            rel = organize.picked(name, kept)
+            if rel and (rel in kept or os.path.isdir(os.path.join(config.DATA_ROOT, rel))):
+                break
+        if name.strip():
+            out.append(name)
+        bits = bits[n + 1:]
+    return out
+
+
+def _clean(body, kept=()):        # kept: the folders the property has already
     name = str(body.get("name") or "").strip()[:80]
     if not name:
         raise HTTPException(400, "give the property a name")
@@ -80,9 +99,9 @@ def _clean(body):
         if isinstance(v, str):
             v = v.split(",")
         return [str(x).strip()[:size] for x in (v or []) if str(x).strip()][:n]
-    folders = []
-    for f in lst(body.get("folders")):
-        rel = organize.safe_rel(f)
+    folders, sent = [], body.get("folders") or []
+    for f in _in_box(sent, kept) if isinstance(sent, str) else [str(x) for x in sent if str(x).strip()][:12]:
+        rel = organize.picked(f, kept)
         if not rel:
             raise HTTPException(400, f"not a folder inside the share: {f}")
         folders.append(rel)
@@ -96,6 +115,15 @@ def _clean(body):
     return {"name": name, "address": address, "folders": folders, "keywords": keywords}
 
 
+def _told(c, p):
+    """The property as this account is given it. Its page says where its documents come from, folder by folder: one
+    that isn't there for the account, in a locked folder or in somebody else's private one, isn't named to it. To be
+    asked after where(), which goes by all of them."""
+    sees = accounts.sight(c)
+    p["folders"] = [f for f in p["folders"] or [] if sees(f)]
+    return p
+
+
 @router.get("/api/properties")
 def list_properties():
     with db.connect() as c:
@@ -107,7 +135,7 @@ def list_properties():
                                      coalesce(sum(amount) FILTER (WHERE extract(year FROM coalesce(doc_date, mtime::date)) = %s), 0)::float AS year_total,
                                      min(expires) FILTER (WHERE expires >= current_date) AS next_date
                               FROM items WHERE {w}""", (y, *params)).fetchone()
-            p.update(s, year=y)
+            _told(c, p).update(s, year=y)
     return props
 
 
@@ -123,8 +151,8 @@ def add_property(body: dict = Body(...)):
 
 @router.put("/api/properties/{pid}")
 def edit_property(pid: int, body: dict = Body(...)):
-    p = _clean(body)
     with db.connect() as c:
+        p = _clean(body, _get(c, pid)["folders"] or ())
         r = c.execute("UPDATE properties SET name=%(name)s, address=%(address)s, folders=%(folders)s, keywords=%(keywords)s "
                       "WHERE id=%(id)s RETURNING *", {**p, "id": pid}).fetchone()
     if not r:
@@ -147,7 +175,7 @@ def _get(c, pid):
     return p
 
 
-COLS = "id, path, name, title, ext, kind, doc_type, correspondent, category, amount, doc_date, expires, mtime, size"
+COLS = "id, path, name, title, ext, kind, sensitive, doc_type, correspondent, category, amount, doc_date, expires, mtime, size"
 
 
 @router.get("/api/properties/{pid}")
@@ -157,6 +185,7 @@ def property_page(pid: int, year: int | None = Query(None, ge=1900, le=2200)):
         w, params = where(p)
         rows = c.execute(f"SELECT {COLS} FROM items WHERE {w} ORDER BY coalesce(doc_date, mtime::date) DESC LIMIT 5000",
                          params).fetchall()
+        _told(c, p)
     years: dict[int, dict[str, Any]] = {}
     buckets: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -304,6 +333,7 @@ def report(pid: int, year: int = Query(..., ge=1900, le=2200), format: str = "js
     with db.connect() as c:
         p = _get(c, pid)
         rep = report_rows(c, p, year)
+        _told(c, p)
     if format != "csv":
         return rep
     buf = io.StringIO()

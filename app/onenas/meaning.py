@@ -31,6 +31,8 @@ FILES = {"model": ("onnx/model_quantized.onnx", "nomic-embed-text-v1.5.onnx", 13
 SIZE = sum(f[2] for f in FILES.values())
 LONGEST = 512            # tokens looked at: about the first page
 _lock = threading.Lock()
+_starting = threading.Lock()         # looking whether a download runs and noting that one does, in one go
+_fetching = threading.Lock()         # held for a whole download: one at a time
 _session: Any = None
 _used = 0.0
 _get: dict[str, Any] = {"running": False, "done": 0, "error": None}
@@ -45,28 +47,35 @@ def ready() -> bool:
 
 
 def download() -> None:
-    d = folder()
-    d.mkdir(parents=True, exist_ok=True)
-    before = 0
-    for path, name, size, want in FILES.values():
-        dest = d / name
-        if not (dest.is_file() and dest.stat().st_size == size):
-            h, tmp = hashlib.sha256(), dest.with_suffix(".part")
-            with requests.get(BASE + path, stream=True, timeout=(15, 120)) as r:
-                r.raise_for_status()
-                with open(tmp, "wb") as f:
-                    for chunk in r.iter_content(1 << 18):
-                        f.write(chunk)
-                        h.update(chunk)
-                        _get["done"] = before + f.tell()
-                        if f.tell() > size:
-                            break
-            if h.hexdigest() != want:
-                tmp.unlink(missing_ok=True)
-                raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
-            os.replace(tmp, dest)
-        before += size
-        _get["done"] = before
+    """Fetch the files that aren't here yet, checked against their checksums. Settings starts this, and so does
+    setting up the AI on this NAS (addons/ai): the second one waits for the first, and finds them here. Two at
+    once wrote into the same file, and one of them ended in "No such file or directory"."""
+    with _fetching:
+        d = folder()
+        d.mkdir(parents=True, exist_ok=True)
+        before = 0
+        for path, name, size, want in FILES.values():
+            dest = d / name
+            if not (dest.is_file() and dest.stat().st_size == size):
+                h, tmp = hashlib.sha256(), dest.with_suffix(".part")
+                try:
+                    with requests.get(BASE + path, stream=True, timeout=(15, 120)) as r:
+                        r.raise_for_status()
+                        with open(tmp, "wb") as f:
+                            for chunk in r.iter_content(1 << 18):
+                                f.write(chunk)
+                                h.update(chunk)
+                                _get["done"] = before + f.tell()
+                                if f.tell() > size:
+                                    break
+                    if h.hexdigest() != want:
+                        raise RuntimeError(f"{name} didn't match its checksum, so it wasn't used")
+                    os.replace(tmp, dest)
+                finally:
+                    tmp.unlink(missing_ok=True)      # cut off or not right: the next try begins anew
+            before += size
+            _get["done"] = before
+        _get["error"] = None             # it's here now, whoever fetched it: what went wrong before that is over
 
 
 # ---------------------------------------------------------------- words → tokens (BERT's, uncased)
@@ -145,11 +154,21 @@ def rest() -> None:
 router = APIRouter()
 
 
+# The files it hasn't learned yet: read before it was turned on, with some text. The job picks its work by this
+# (reading.embed_older), and Settings and Tasks count by it, every few seconds while they're open. So octet_length,
+# which reads a stored text's size without unpacking it; length() unpacks every one of them, each time.
+TODO = "FROM items WHERE status = 'done' AND embedding IS NULL AND kind = ANY(%s) AND octet_length(coalesce(text_content, '')) > 40"
+
+
+def left(conn) -> int:
+    return conn.execute(f"SELECT count(*) AS n {TODO}", (list(tidy.KINDS),)).fetchone()["n"]
+
+
 def state(conn) -> dict[str, Any]:
-    left = conn.execute("""SELECT count(*) AS n FROM items WHERE status = 'done' AND embedding IS NULL AND kind = ANY(%s)
-                           AND length(coalesce(text_content, '')) > 40""", (list(tidy.KINDS),)).fetchone()["n"] if ready() else None
-    return {"on": bool(config.MEANING_SEARCH), "ready": ready(), "downloading": bool(_get["running"]), "percent": round(100 * _get["done"] / SIZE) if _get["running"] else None,
-            "error": _get["error"], "left": left, "bytes": SIZE}
+    here = ready()
+    return {"on": bool(config.MEANING_SEARCH), "ready": here, "downloading": bool(_get["running"]), "percent": round(100 * _get["done"] / SIZE) if _get["running"] else None,
+            # counted only while they're being done: that takes both its model and the setting
+            "error": _get["error"], "left": left(conn) if here and config.MEANING_SEARCH else None, "bytes": SIZE}
 
 
 @router.get("/api/meaning")
@@ -163,9 +182,10 @@ def setup():
     """Turn it on: download the model (once); new files and searches use it from then on, older files follow."""
     if not accounts.is_owner():
         raise HTTPException(403, "Only the owner can turn this on")
-    if _get["running"]:
-        return {"ok": True}
-    _get.update(running=True, done=0, error=None)
+    with _starting:
+        if _get["running"]:
+            return {"ok": True}
+        _get.update(running=True, done=0, error=None)
 
     def go():
         try:

@@ -7,11 +7,11 @@
   "description": "OneNAS already sorts files by rules, finds faces and searches photos and files by meaning without this. The AI reads better: it writes a summary of each file, copes with odd layouts and messy scans, picks a folder and a name, describes Immich photos, checks photos for nudity if you want them blurred, and answers questions in Ask with links to the files. Two ways to run it: on this NAS, with one click (a small model; about 8 GB to download and 13 GB on disk, for a NAS with 8 GB of memory or more; it reads a file in roughly 15 to 30 seconds, in the background), or with Ollama on another computer on your network, like a Mac or a PC with a graphics card, which is faster and can use a bigger model.",
   "files": {
     "addon_ai/__init__.py": "38c908bca1d322ded75e4730e465b5374f7762abe8c87a1da37f602eee792ab4",
-    "addon_ai/ask.py": "ecfed106c91ae67f5b2b152b416c84e37771eaa5a74d8c5d7469f069624ef5f6",
-    "addon_ai/check.py": "c36deb0cfcfeb6b0fed731f295d42f7014fa7399649cfb208c74f8b6b60308db",
+    "addon_ai/ask.py": "bf632319d9c82ec9f060ae14269059deef4e7641a794076c84ef08592c3df857",
+    "addon_ai/check.py": "b77a0da2b0c608b02588449e6aba623d6e134c10529c0f3edc0354abba9ed7ef",
     "addon_ai/local.py": "00a77e49a82fedf217fb79f47d141a21a770abf1ba3ad0093a98712e169aa8cc",
-    "addon_ai/models.py": "e65434bdc00965a25a71453639036a1142e926dc987e599188795b73554425fe",
-    "addon_ai/ollama.py": "9b77ffe4e7fb1654f3eedc1f70b753c7bf2aa30e1cd259379be394be50dbe146",
-    "web.js": "bbfec1b456145bc5e0c78e1e46dec9093ea42ccb4a7bcc5434eb88adad0dc7f7"
+    "addon_ai/models.py": "676afd824105f5d191518823068fa767850a59084c2eee382af015a37deaef61",
+    "addon_ai/ollama.py": "d936c4322bd8d15862ea29608aa439e249a7d78c2e6f9718cb45745beaf94646",
+    "web.js": "af38cf97ad13ad49c0929a88e592fe95a848502f0c14b5409a1df0bf0c25134f"
   }
 }

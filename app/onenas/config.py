@@ -1,4 +1,5 @@
 """All settings come from environment variables (see .env.example)."""
+import copy
 import os
 import re
 from typing import Any
@@ -305,11 +306,29 @@ def _update_freq(v):
     return "off" if v in ("false", "0", "no", "never") else "daily"
 
 
+HOME_NAMES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box")
+
+
+def _whole(v):
+    """An address typed without http://, as people do ("192.168.1.20:11434", "nas-ai"), gets it: nothing can be asked at
+    one that has none. A name out on the internet (api.openai.com/v1, say) gets https://, so that a key for it isn't open
+    to read on its way there."""
+    v = str(v or "").strip()
+    if not v or "://" in v or v.lower().startswith(("http:", "https:", "/")):         # a slip like http:/nas isn't guessed at
+        return v
+    host = v.split("/")[0].lower()
+    far = re.search(r"(\.[a-z][a-z0-9-]+|:443)$", host) and not host.endswith(HOME_NAMES)      # not a number, a name at home, or a port of its own
+    return ("https://" if far else "http://") + v
+
+
 def _url(v):
-    return str(v or "").strip().rstrip("/")
+    """The address of another computer, to put a path behind."""
+    return _whole(v).rstrip("/")
 
 
 UPDATE_CHECK = _update_freq(UPDATE_CHECK)
+OLLAMA_URL, IMMICH_URL, IMMICH_PUBLIC_URL, ONENAS_URL, TRANSCRIBE_URL = map(_url, (OLLAMA_URL, IMMICH_URL, IMMICH_PUBLIC_URL, ONENAS_URL, TRANSCRIBE_URL))
+NOTIFY_URL, NTFY_URL = _whole(NOTIFY_URL), _whole(NTFY_URL)          # a slash at the end of one of these may belong to it
 
 def _bad():
     raise ValueError("not allowed")
@@ -324,7 +343,7 @@ def _email(v):
 
 def _ntfy(v):
     """An ntfy topic address: https://ntfy.sh/<topic> or one on your own server (http only on a LAN name)."""
-    v = str(v or "").strip()
+    v = _whole(v)
     if not v:
         return ""
     from urllib.parse import urlsplit
@@ -363,9 +382,10 @@ SETTINGS = {
     # key: (module attribute, converter, secret?)
     "about": ("ABOUT", lambda v: str(v or "")[:600], False),
     "ollama_url": ("OLLAMA_URL", _url, False),
-    "ollama_model": ("OLLAMA_MODEL", str, False),
-    "embed_model": ("EMBED_MODEL", str, False),
-    "vision_model": ("VISION_MODEL", str, False),
+    # the first two with nothing in them: the usual one, as the AI page has it. Without a name nothing can be asked
+    "ollama_model": ("OLLAMA_MODEL", lambda v: str(v or "").strip() or "gemma4:26b", False),
+    "embed_model": ("EMBED_MODEL", lambda v: str(v or "").strip() or "nomic-embed-text", False),
+    "vision_model": ("VISION_MODEL", lambda v: str(v or "").strip(), False),
     "filing_model": ("FILING_MODEL", lambda v: str(v or "").strip(), False),
     "ai_parallel": ("AI_PARALLEL", lambda v: max(1, min(4, int(v or 1))), False),
     "vision_mode": ("VISION_MODE", lambda v: v if v in ("off", "scans") else "scans", False),
@@ -384,7 +404,7 @@ SETTINGS = {
     "reader_rests": ("READER_RESTS", _bool, False),
     "github_token": ("GITHUB_TOKEN", str, True),
     "update_check": ("UPDATE_CHECK", _update_freq, False),
-    "inbox_folder": ("INBOX_FOLDER", lambda v: str(v or "").strip().strip("/"), False),
+    "inbox_folder": ("INBOX_FOLDER", lambda v: str(v or "").replace("\\", "/").strip().strip("/"), False),
     "auto_file": ("AUTO_FILE", _bool, False),
     "auto_file_min": ("AUTO_FILE_MIN", lambda v: min(1.0, max(0.5, float(v))), False),
     "ocr_inbox": ("OCR_INBOX", _bool, False),
@@ -432,7 +452,7 @@ SETTINGS = {
     "ntfy_token": ("NTFY_TOKEN", lambda v: str(v or "").strip()[:200], True),
     "pushover_token": ("PUSHOVER_TOKEN", lambda v: _plain(v, 64), True),
     "pushover_user": ("PUSHOVER_USER", lambda v: _plain(v, 64), True),
-    "homes_folder": ("HOMES_FOLDER", lambda v: (str(v or "Users").strip().strip("/") or "Users")[:80] if ".." not in str(v) else _bad(), False),
+    "homes_folder": ("HOMES_FOLDER", lambda v: (str(v or "Users").strip().strip("/") or "Users")[:1000] if ".." not in str(v).split("/") else _bad(), False),
     "hold_on_change": ("HOLD_ON_CHANGE", _bool, False),
     "picture_search": ("PICTURE_SEARCH", _bool, False),
     "meaning_search": ("MEANING_SEARCH", _bool, False),
@@ -452,7 +472,7 @@ SETTINGS = {
     "backup_warn_days": ("BACKUP_WARN_DAYS", lambda v: max(1, min(90, int(v))), False),
     "onenas_url": ("ONENAS_URL", _url, False),
     "notify_provider": ("NOTIFY_PROVIDER", lambda v: v if v in ("off", "ntfy", "pushover", "telegram", "webhook") else "off", False),
-    "notify_url": ("NOTIFY_URL", lambda v: str(v or "").strip(), False),
+    "notify_url": ("NOTIFY_URL", _whole, False),
     "notify_token": ("NOTIFY_TOKEN", str, True),
     "notify_user": ("NOTIFY_USER", lambda v: str(v or "").strip(), False),
     "notify_events": ("NOTIFY_EVENTS", _as_list, False),
@@ -474,11 +494,23 @@ SETTINGS = {
 AUTH: dict[str, Any] = {"hash": None, "secret": None, "totp": None, "recovery": []}
 SETUP_DONE = False
 _refreshed = 0.0
+IN_AUTH = {"password_hash": "hash", "secret_key": "secret", "totp_secret": "totp", "totp_recovery": "recovery"}
+# What everything is when OneNAS starts, from .env or the usual, and what was last read from the table for each key:
+# a setting whose row is gone goes back to its start (_gone)
+_START: dict[str, Any] = copy.deepcopy({**{attr: globals()[attr] for attr, _, _ in SETTINGS.values()}, **AUTH, "SETUP_DONE": SETUP_DONE})
+_read: dict[str, Any] = {}
 
 
 def current(key):
     attr, _, _ = SETTINGS[key]
     return globals()[attr]
+
+
+def _name(key):
+    """Where a key of the settings table is kept here: (AUTH or this module's names, its name in there)."""
+    if key in IN_AUTH:
+        return AUTH, IN_AUTH[key]
+    return globals(), "SETUP_DONE" if key == "setup_done" else SETTINGS[key][0]
 
 
 def apply(rows):
@@ -490,7 +522,7 @@ def apply(rows):
             try:
                 globals()[attr] = conv(value)
             except (TypeError, ValueError):
-                pass
+                continue
         elif key == "password_hash":
             AUTH["hash"] = value or None
         elif key == "secret_key":
@@ -501,6 +533,21 @@ def apply(rows):
             AUTH["recovery"] = list(value or [])
         elif key == "setup_done":
             SETUP_DONE = bool(value)
+        else:
+            continue
+        where, name = _name(key)
+        _read[key] = where[name]
+
+
+def _gone(keys):
+    """Settings that were read from the table and aren't in it any more are put back to what they are at a start, the
+    password and the setup state too. A backup from before they were made has been restored, say: a place for alerts
+    or an inbox that was set up on this NAS went on being used, and shown in Settings, until OneNAS was next started.
+    One that has been changed here since it was read (by a test, or a tool) is left as it is."""
+    for key in keys:
+        (where, name), was = _name(key), _read.pop(key)
+        if name in _START and where[name] == was:
+            where[name] = copy.deepcopy(_START[name])
 
 
 def refresh(conn, max_age=10):
@@ -509,6 +556,7 @@ def refresh(conn, max_age=10):
     if time.time() - _refreshed < max_age:
         return
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    _gone(set(_read) - {r["key"] for r in rows})
     apply((r["key"], r["value"]) for r in rows)
     _refreshed = time.time()
 

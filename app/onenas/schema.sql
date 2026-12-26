@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS moves (
 );
 
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS batch TEXT;   -- one bulk rename's moves share it
+CREATE INDEX IF NOT EXISTS moves_to_path_idx ON moves (to_path);   -- has anything been moved here before? (organize.trash_place)
 
 CREATE TABLE IF NOT EXISTS state (
     key    TEXT PRIMARY KEY,
@@ -183,6 +184,7 @@ CREATE TABLE IF NOT EXISTS conversions (
     at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     restored_at TIMESTAMPTZ
 );
+ALTER TABLE conversions ADD COLUMN IF NOT EXISTS size BIGINT;     -- of the searchable copy, which another file can take the name of later (NULL: from before this was kept)
 
 -- ---- camera RAW files are photos; retry the ones that failed as "documents", once ----
 -- (It used to run on every start, so a RAW file that really can't be read was retried forever.)
@@ -224,6 +226,15 @@ CREATE TABLE IF NOT EXISTS photo_captions (
     tsv       tsvector GENERATED ALWAYS AS (to_tsvector('english', caption)) STORED
 );
 CREATE INDEX IF NOT EXISTS photo_captions_tsv_idx ON photo_captions USING gin (tsv);
+-- Those of Immich's photos that couldn't be described when it was their turn: Immich had no preview of one, or the AI
+-- no words for it. They're tried again later (media_text.AGAIN), and the others don't wait for them.
+CREATE TABLE IF NOT EXISTS photo_captions_aside (
+    asset_id  TEXT PRIMARY KEY,
+    type      TEXT,
+    taken     TEXT,
+    at        TIMESTAMPTZ NOT NULL DEFAULT now(),       -- when it was set aside
+    tried     TIMESTAMPTZ NOT NULL DEFAULT now()        -- when it was last tried
+);
 CREATE TABLE IF NOT EXISTS notify_log (
     key   TEXT PRIMARY KEY,
     at    TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -388,15 +399,16 @@ ALTER TABLE items ALTER COLUMN added_at SET DEFAULT now();
 
 -- The bit-rot check: when each file's contents were last confirmed unchanged, and what it found
 ALTER TABLE items ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+ALTER TABLE items ADD COLUMN IF NOT EXISTS verify_tried TIMESTAMPTZ;     -- when it last couldn't be checked, or didn't match: it's looked at again a day later
 CREATE TABLE IF NOT EXISTS integrity_issues (
     id        BIGSERIAL PRIMARY KEY,
     item_id   BIGINT REFERENCES items(id) ON DELETE CASCADE,
     path      TEXT NOT NULL,
     expected  TEXT NOT NULL,                 -- the checksum from when it was read
-    found     TEXT NOT NULL,                 -- the checksum now, with the same size and date
+    found     TEXT NOT NULL,                 -- the checksum now, with the same size and date ('': it couldn't be read at all)
     size      BIGINT,
     found_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    resolved  TEXT,                          -- 'restored', 'accepted' (you changed it) or 'gone'
+    resolved  TEXT,                          -- 'restored', 'accepted' (you changed it), 'sound' (the check found it as it was again) or 'gone'
     resolved_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS integrity_open_idx ON integrity_issues (item_id) WHERE resolved IS NULL;
@@ -460,7 +472,8 @@ CREATE TABLE IF NOT EXISTS ui_prefs (
 );
 
 -- 0.17: photos and videos with nudity or sexual content (sensitive.py). NULL: not checked yet.
--- sensitive_by: ai, or you (marked by hand, which the AI never overrides)
+-- sensitive_by: ai, or you (marked by hand, which the AI never overrides); unreadable (it couldn't be looked at);
+-- changed (marked, and saved over since: it's asked about again, and stays marked until it has been)
 ALTER TABLE items ADD COLUMN IF NOT EXISTS sensitive BOOLEAN;
 ALTER TABLE items ADD COLUMN IF NOT EXISTS sensitive_by TEXT;
 CREATE INDEX IF NOT EXISTS items_sensitive_idx ON items (id) WHERE sensitive;
@@ -591,6 +604,17 @@ CREATE TABLE IF NOT EXISTS device_keys (
     last_used   TIMESTAMPTZ,
     files       INT NOT NULL DEFAULT 0
 );
+-- What each of them sent within the last day: a second try of the same send, because the answer got lost, is known by it
+CREATE TABLE IF NOT EXISTS device_sent (
+    device      BIGINT NOT NULL,                  -- of device_keys
+    want        TEXT NOT NULL,                    -- where it was to go: its folder, a slash, and the name it was sent with, if any
+    size        BIGINT NOT NULL,
+    hash        TEXT NOT NULL,                    -- sha256 of every byte
+    mtime       BIGINT NOT NULL,                  -- of the file it became, in nanoseconds
+    item_id     BIGINT NOT NULL,                  -- that file, wherever it is by now
+    at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS device_sent_idx ON device_sent (device, hash);
 
 -- 0.20: "when this arrives, do that" (automations.py)
 CREATE TABLE IF NOT EXISTS automations (
@@ -695,6 +719,116 @@ END $$;
 -- They were errors before ("Command '['pdftoppm', ..."): done once more
 UPDATE items SET status = 'extracted', error = NULL, tries = 0 WHERE status = 'error' AND error LIKE 'ai: Command%pdftoppm%';
 
+-- ---- where each person stopped in an audiobook or a long recording (music.py) ----
+-- It was one place for the whole household (play_positions). Those are copied, once and to everybody, so that nobody
+-- loses theirs; the old table stays as it was, for going back to the version before.
+CREATE TABLE IF NOT EXISTS listen_progress (
+    who         TEXT NOT NULL,                    -- owner | user:<id>
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    position    REAL NOT NULL,                    -- seconds
+    duration    REAL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (who, item_id)
+);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_listen_progress') THEN
+    INSERT INTO listen_progress (who, item_id, position, duration, updated_at)
+      SELECT w.who, p.item_id, p.position, p.duration, p.updated_at FROM play_positions p,
+             (SELECT 'owner' AS who UNION ALL SELECT 'user:' || id FROM users) w
+      ON CONFLICT (who, item_id) DO NOTHING;
+    INSERT INTO state (key, value) VALUES ('migrated_listen_progress', '1');
+  END IF;
+END $$;
+
+-- ---- which files a watched search has told of (notify.watch_alerts), so that none is told of twice ----
+-- Kept for as long as a file has to match. The file comes first in the key: a folder of thousands that goes looks for each.
+CREATE TABLE IF NOT EXISTS watch_told (
+    item_id     BIGINT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    search_id   BIGINT NOT NULL REFERENCES saved_searches(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, search_id)
+);
+
+-- ---- a Live Photo's video is as sensitive as its photo (sensitive.py) ----
+-- The video is a file with a row of its own (routes/common.py _live_pairs: the short one of the same name beside the
+-- photo). Marking the photo left it as it was: in Browse and Search, and playing, also for an account made to hide such
+-- pictures. Both are marked now (the video's sensitive_by is 'photo': marked with its photo, and unmarked with it); the
+-- videos of the photos marked before are marked here, once. Not one that somebody said something of by itself, and not
+-- a film beside its poster.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM state WHERE key = 'migrated_live_sensitive') THEN
+    UPDATE items v SET sensitive = true, sensitive_by = 'photo'
+      FROM (SELECT DISTINCT ON (p.id) m.id
+              FROM items p
+              CROSS JOIN LATERAL (SELECT left(p.path, length(p.path) - length(p.ext)) AS stem) s
+              JOIN items m ON m.path IN (s.stem || '.mov', s.stem || '.MOV', s.stem || '.mp4', s.stem || '.MP4')
+             WHERE p.sensitive AND p.ext IN ('.heic', '.heif', '.jpg', '.jpeg', '.avif')
+               AND (m.size IS NULL OR m.size < 50000000) AND coalesce(m.meta->>'Length', '0:00') LIKE '0:0%'
+             ORDER BY p.id, lower(m.path), m.path) h
+     WHERE v.id = h.id AND v.sensitive_by IS DISTINCT FROM 'you';
+    INSERT INTO state (key, value) VALUES ('migrated_live_sensitive', '1');
+  END IF;
+END $$;
+
+-- What OneNAS knows about the files in the Trash, kept until they're put back or deleted for good (organize.keep)
+CREATE TABLE IF NOT EXISTS trash_kept (
+    path     TEXT PRIMARY KEY,                    -- its place in the Trash, or where it's back until its row is in items again
+    item_id  BIGINT NOT NULL,                     -- the number it had, and gets back
+    item     JSONB NOT NULL,                      -- its row of items
+    linked   JSONB NOT NULL DEFAULT '{}',         -- the rows that went with it, by their table: {"faces": [...], "album_items": [...]}
+    at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS trash_kept_prefix_idx ON trash_kept (path text_pattern_ops);
+CREATE INDEX IF NOT EXISTS trash_kept_out_idx ON trash_kept (path) WHERE NOT starts_with(path, '_to_delete/');
+CREATE INDEX IF NOT EXISTS trash_kept_item_idx ON trash_kept (item_id);
+
+-- Where a file was that's gone (in the Trash, deleted, or in a folder that's locked now), for what add-ons made of it: a
+-- trip's booking, a recipe. That still points to it by its number, and is for those who could see the file (addon_kit.seen_sql).
+-- An add-on's schema says so of its table, whose item_id it is: SELECT keep_where_from('recipes');
+CREATE TABLE IF NOT EXISTS gone_files (
+    item_id   BIGINT PRIMARY KEY,
+    path      TEXT NOT NULL,                      -- its place before it went, not the one in the Trash
+    sensitive BOOLEAN NOT NULL DEFAULT false
+);
+CREATE OR REPLACE FUNCTION items_gone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF to_regclass(TG_ARGV[0]) IS NOT NULL THEN     -- the add-on may have been removed, with its tables
+    EXECUTE format('INSERT INTO gone_files (item_id, path, sensitive)
+                      SELECT g.id, g.path, coalesce(g.sensitive, false) FROM gone g WHERE g.id IN (SELECT item_id FROM %I) AND NOT starts_with(g.path, ''_to_delete/'')
+                      ON CONFLICT (item_id) DO UPDATE SET path = EXCLUDED.path, sensitive = EXCLUDED.sensitive', TG_ARGV[0]);
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE OR REPLACE FUNCTION keep_where_from(tab TEXT) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'items'::regclass AND tgname = tab || '_gone_trg') THEN
+    RETURN;
+  END IF;
+  EXECUTE format('CREATE OR REPLACE TRIGGER %I AFTER DELETE ON items REFERENCING OLD TABLE AS gone
+                    FOR EACH STATEMENT EXECUTE FUNCTION items_gone(%L)', tab || '_gone_trg', tab);
+  -- What went before that is known of what's in the Trash, or was put there by OneNAS
+  EXECUTE format('INSERT INTO gone_files (item_id, path, sensitive)
+                    SELECT DISTINCT ON (r.item_id) r.item_id, w.path, w.sensitive
+                    FROM %I r JOIN (SELECT item_id, item->>''path'' AS path, coalesce((item->>''sensitive'')::boolean, false) AS sensitive, 1 AS n, at FROM trash_kept
+                                    UNION ALL SELECT item_id, from_path, false, 2, moved_at FROM moves WHERE starts_with(to_path, ''_to_delete/'')) w
+                              ON w.item_id = r.item_id
+                    WHERE w.path IS NOT NULL AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id = r.item_id)
+                    ORDER BY r.item_id, w.n, w.at DESC
+                    ON CONFLICT (item_id) DO NOTHING', tab);
+END $$;
+
+-- What an import couldn't bring together. The parts of a Google export can be imported one after another, and the record of
+-- when a photo was taken is often in another part than the photo. Kept for the import of that part (importer.py), for a year.
+CREATE TABLE IF NOT EXISTS import_left (
+    export   TEXT NOT NULL,                       -- which export it's from (importer._which)
+    path     TEXT NOT NULL,                       -- the photo's, in the export
+    taken    DOUBLE PRECISION,                    -- its record came without it: when it was taken
+    dest     TEXT,                                -- it came without a date: where it went, in the month of the export
+    given    DOUBLE PRECISION,                    -- and the date it got there
+    at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (export, path)
+);
+CREATE INDEX IF NOT EXISTS import_left_dest_idx ON import_left (path) WHERE dest IS NOT NULL;
+
 -- 0.23.18: who put a file in an album (empty: the album's owner), so it leaves when they may no longer see it
 ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;
 
@@ -702,15 +836,25 @@ ALTER TABLE album_items ADD COLUMN IF NOT EXISTS added_by TEXT;
 -- so one that a crash cut short can be settled
 CREATE TABLE IF NOT EXISTS moving (
     id             SERIAL PRIMARY KEY,
-    what           TEXT NOT NULL,        -- how to record it: organize.DID, or 'original'
+    what           TEXT NOT NULL,        -- how to record it: organize.DID, or 'renamed' (a private folder whose new name has to be said elsewhere too)
     from_path      TEXT NOT NULL,
     to_path        TEXT NOT NULL,
     item_id        BIGINT,
     suggestion_id  BIGINT,
     ref            BIGINT,               -- the move it undoes, or the conversion it takes back
     batch          TEXT,
-    target         TEXT,                 -- 'original': where its replacement goes
+    target         TEXT,                 -- 'original': where its replacement goes; 'unconvert': that one; 'trash': the file that stays, of two that are the same
     started_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE moving ADD COLUMN IF NOT EXISTS size BIGINT;          -- 'original': of its replacement (NULL: from before this was kept)
+
 -- Files about a package (shipping.py): few, and the Shipping page asks for just those
 CREATE INDEX IF NOT EXISTS items_shipping_idx ON items (id) WHERE meta ? 'shipping';
+
+-- Since when the hourly look has found each thing in the Trash there (files._look): what's emptied goes by this. Neither a date
+-- on the disk nor a move's row can tell it later on (files._since). Both are seconds, as the disk has them
+CREATE TABLE IF NOT EXISTS trash_seen (
+    place    BYTEA PRIMARY KEY,               -- where it is: files._place
+    changed  DOUBLE PRECISION NOT NULL,       -- the disk's own date of it: with another one it's something else
+    since    DOUBLE PRECISION NOT NULL
+);
