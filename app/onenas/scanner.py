@@ -481,9 +481,10 @@ def look_first(conn, hold: bool = True) -> None:
     says for sure, but with a big drive to go through it takes longer than the jobs wait, and longer than an off-site copy
     does that's due at night: so the hold comes now too, and that scan takes it off again if it was wrong (main_empty).
     Without `hold`: a job didn't find a file just now (moved_on). It may be that somebody has renamed a big folder on the NAS, and
-    that's nothing to ask about: the scan that tells the two apart is the next thing the worker does."""
+    that's nothing to ask about: the scan that tells the two apart is the next thing the worker does. Only a scan says that a volume
+    is back: the inbox's container can't see whether it's another disk that's in its place (storage.cant_tell)."""
     from . import changes, db, storage
-    note_away(conn, storage.offline(conn))
+    note_away(conn, {*storage.offline(conn), *(() if hold else _noted(conn, "volumes_away"))})
     if not main_away(conn) and not main_there(conn):
         at = conn.execute("SELECT now() AS t").fetchone()["t"]          # the database's clock, the one a file's added_at is from
         if hold:

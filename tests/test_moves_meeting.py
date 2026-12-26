@@ -670,6 +670,19 @@ def test_a_job_comes_by_before_a_scan_says_that_its_gone(nas, tmp_path, monkeypa
     assert _found()["p.jpg"] == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1, "faces_checked": True}
 
 
+def test_who_misses_a_file_doesnt_say_that_a_drive_is_back(nas):
+    """The last scan found another disk in a drive's place, and the jobs leave what's known there alone. The inbox's container can't see that.
+    When it missed a file anywhere else, the drive was off that list, and the other disk's photos were taken for this one's."""
+    from onenas import db, intake, scanner
+    i = _known("C/x.pdf")
+    _run("UPDATE items SET ocr_state = 'queued' WHERE id = %s", i)
+    os.unlink(_full("C/x.pdf"))
+    with db.connect() as c:
+        scanner.note_away(c, [DISK])
+        intake.process_queue(c)
+        assert _rows("SELECT ocr_state FROM items WHERE id = %s", i) == [{"ocr_state": "failed"}] and scanner._noted(c, "volumes_away") == {DISK}
+
+
 # ---------------------------------------------------------------- another way to the same place
 @pytest.mark.parametrize("act", ["a file moved in", "a folder moved in", "approved", "a folder in it renamed", "a folder in it moved", "a folder in it trashed"])
 @pytest.mark.parametrize("way", ["a link", "another spelling"])
