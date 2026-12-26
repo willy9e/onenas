@@ -292,6 +292,7 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
     folder = organize.safe_rel(path, exact=True) if path else ""
     if path and not folder:
         raise HTTPException(400, "bad path")
+    asked = folder                               # the answer names this one: where it leads can be a locked drive, which isn't there for everybody
     with conn() as c:
         folder = scanner.known_as(c, folder)     # by way of a volume that has the main folder inside: a phone's backup may go there, and looks first
     prefix = f"{folder}/" if folder else ""
@@ -299,7 +300,7 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
     like = _like_prefix(folder) if folder else "%"
     order = SORTS.get(sort, SORTS["name"])
     mine = accounts.my_folders()
-    if folder and (accounts.put_away(folder) or not mine and not accounts.in_scope(folder)):
+    if folder and (accounts.put_away(folder) or not mine and not all(accounts.in_scope(p) for p in (asked, folder))):
         raise HTTPException(404, "not found")                # another account's home folder, or one no page shows
     if mine and not accounts.in_scope(folder):
         # Above an account's folders: show only the way down to them, nothing beside them
@@ -310,7 +311,7 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
         with conn() as c:
             folders = [c.execute("SELECT %s AS name, count(*) AS files, coalesce(sum(size), 0) AS bytes, max(mtime) AS mtime "
                                  f"FROM items WHERE path LIKE %s{sc}", (n, _like_prefix(prefix + n), *sp)).fetchone() for n in below]
-        return {"path": folder, "folders": folders, "files": []}
+        return {"path": asked, "folders": folders, "files": []}
     with conn() as c:
         folders = _subfolders(c, start, like)
         from .. import sensitive
@@ -327,12 +328,12 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
     if folder and not accounts.is_owner() and not all(_in_reach(at) and not locked.is_locked(None, at, lockd) for at in leads):
         # To other accounts a locked folder isn't there, nor somebody's private one that a link on the NAS leads to:
         # the answer a folder that never was gets, word for word
-        return {"path": folder, "folders": [], "files": [], "missing": True}
+        return {"path": asked, "folders": [], "files": [], "missing": True}
     if shut:
         # The owner is told nothing that's in a locked folder, or in what a link leads to in one, before it was opened
         # with the password in this browser (locked.py): no folder's name either. Empty and not refused: the iPhone
         # app takes a folder with nothing in it as the one to ask about, and shows its page for the password.
-        return {"path": folder, "folders": [], "files": []}
+        return {"path": asked, "folders": [], "files": []}
     # Folders on disk with nothing indexed yet (a new folder, a locked one) still show
     have = {f["name"] for f in folders}
     full = os.path.join(config.DATA_ROOT, folder) if folder else config.DATA_ROOT
@@ -360,7 +361,7 @@ def browse(request: Request, path: str = "", sort: str = "name", hidden: int = 0
         f["locked"] = locked.is_locked(None, f"{prefix}{f['name']}", lockd)
     folders = [f for f in folders if accounts.is_owner() or (not f["locked"] and accounts.in_scope(f"{prefix}{f['name']}/"))]
     folders.sort(key=lambda f: f["name"].lower())
-    out: dict[str, Any] = {"path": folder, "folders": folders, "files": files[:BROWSE_MAX]}
+    out: dict[str, Any] = {"path": asked, "folders": folders, "files": files[:BROWSE_MAX]}
     if len(files) > BROWSE_MAX:
         out["more"] = True
     if missing:

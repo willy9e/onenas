@@ -103,11 +103,13 @@ def _abs(rel):
     rel = organize.safe_rel(rel, exact=True) if rel.strip("/") else ""
     if rel is None:
         raise HTTPException(400, "That isn't a place inside OneNAS")
+    asked = rel
     with db.connect() as c:
         rel = scanner.known_as(c, rel)      # what's done there is done by this path, so that the index has it where it is
         at = _leads(rel, conn=c)
     if any(p == TRASH or p.startswith(TRASH + "/") for p in (rel, at)):
         raise HTTPException(400, "Use the Trash page for things in the Trash")
+    accounts.check_path(asked)              # to others, the other road to a locked drive isn't there
     accounts.check_path(rel)
     if not _in_reach(at):
         raise HTTPException(404, "not found")

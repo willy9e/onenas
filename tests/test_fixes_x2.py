@@ -793,6 +793,14 @@ def _waiting(item, to):
                  "RETURNING id", to, item)[0]["id"]
 
 
+def _shown(who, folder):
+    """What Browse says of a folder. It names it as it was asked for, and not where that leads."""
+    r = who.get("/api/browse", params={"path": folder})
+    said = r.json()
+    assert said.pop("path", folder) == folder, r.text
+    return r.status_code, said
+
+
 def test_the_main_folder_in_a_volume_is_no_way_into_private_and_locked_folders(cl, road, monkeypatch, tmp_path_factory):
     """Volume2/@home/me/Users/Ann was judged as a folder on Volume2, which anybody may write to: an editor could put things into
     Ann's private folder, and into a locked one, in every way there is."""
@@ -826,15 +834,43 @@ def test_the_main_folder_in_a_volume_is_no_way_into_private_and_locked_folders(c
     assert _all_there() == was
     # nor does Browse say what's in there, though no scan has met that place yet: not to an account that's kept to the volume either
     _account(cl, "Kid", folders=["Volume2"])
-    kid, shown = _signin("Kid"), lambda who, folder: who.get("/api/browse", params={"path": folder})
+    kid = _signin("Kid")
     for who in (ed, kid):
         for folder in ("Users/Ann", "Vault"):
-            by_road, itself = shown(who, f"{road}/{folder}"), shown(who, folder)
-            assert (by_road.status_code, by_road.json()) == (itself.status_code, itself.json()) and not by_road.json().get("folders")
-    assert shown(kid, f"{road}/In").status_code == 404 and shown(kid, road).json() == shown(kid, "").json()
+            assert _shown(who, f"{road}/{folder}") == _shown(who, folder) and not _shown(who, folder)[1].get("folders")
+    assert _shown(ed, f"{road}/Vault") == _shown(ed, f"{road}/Nowhere") == (200, {"folders": [], "files": [], "missing": True})
+    assert _shown(kid, f"{road}/In")[0] == 404 and _shown(kid, road) == _shown(kid, "")
     # for Ann it's her folder by that path too
     assert ann.post("/api/fs/upload", params={"path": f"{road}/Users/Ann", "name": "mine.txt"}, content=b"m").json()["path"] == "Users/Ann/mine.txt"
     assert ed.get("/api/search", params={"q": "mine"}).json()["results"] == []
+
+
+def test_the_other_path_to_a_locked_drive_doesnt_say_what_drive_it_is(cl, road, monkeypatch, tmp_path_factory):
+    """A volume can have another one inside it too. When that one is locked, Browse gave its name to accounts that aren't to
+    know there is such a drive, by whatever other path they came. And there is no way in by it, for the owner either."""
+    at, real = "Volume2/more", os.path.realpath
+    os.symlink(_full("Volume3"), _full(at))
+    monkeypatch.setattr(os.path, "realpath", lambda p, **k: os.path.normpath(p) if str(p).startswith(_full(at)) else real(p, **k))
+    _account(cl, "Ed"), _account(cl, "Kid", folders=["Volume2"])
+    ed, kid = _signin("Ed"), _signin("Kid")
+    page, doc, pdf = _page(cl, monkeypatch, tmp_path_factory), _file("In/a.txt"), _file("In/a.pdf", _pdf("one"))
+    _write("Volume3/Taxes/2025.pdf")
+    key = _phone(ed, f"{at}/Taxes")
+    assert cl.post("/api/locked", json={"path": "Volume3"}).status_code == 200
+    was, shut, gone = _all_there(), (400, {"detail": "That's in a locked folder"}), (404, {"detail": "not found"})
+    nothing = {"folders": [], "files": []}
+    for scanned, no in ((False, shut), (True, gone)):
+        for folder in (at, f"{at}/Taxes"):
+            # no scan has met it: like a folder that never was. Then it isn't there, as before
+            assert _shown(ed, folder) == (gone if scanned else (200, {**nothing, "missing": True}))
+            assert _shown(kid, folder) == gone and _shown(cl, folder) == (200, nothing)
+            for who, answer in ((ed, no), (cl, shut)):
+                for way, r in _ways_in(who, folder, page, doc, pdf).items():
+                    assert (r.status_code, r.json()) == answer, (scanned, way, folder)
+            assert ed.post("/api/phone", json={"name": "Phone", "folder": folder}).json() == no[1]
+        assert _anyone().post("/api/send", params={"name": "IMG_1.jpg"}, content=JPEG, headers=key).status_code in (400, 404, 409)
+        assert _all_there() == was and not any(p.startswith("Volume") for p in _known())
+        _scan()
 
 
 def test_what_comes_in_by_that_path_is_indexed_where_it_is(cl, road, monkeypatch, tmp_path_factory):

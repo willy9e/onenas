@@ -1235,12 +1235,22 @@ def test_a_drive_that_isnt_locked_any_more_is_listed_as_itself(cl, monkeypatch):
 
 
 def test_a_file_sent_to_a_locked_drive_by_its_other_road_isnt_listed(cl, monkeypatch):
+    """One that was on its way when the drive was locked is kept where it was sent. After that none is taken in, as by the
+    drive's own name."""
+    from onenas import organize
     _two_roads(monkeypatch)
     _file("Volume1/usb/passport.txt", b"passport")
-    _lock_usb(cl)
-    _scan()
-    r = cl.post("/api/fs/upload", params={"path": "Volume1/usb", "name": "will.txt"}, content=b"a will")
-    assert r.status_code == 200 and r.json()["id"] is None and list(_known()) == ["Volume1/usb/passport.txt"], r.text
+    real, send = organize.place, lambda name: cl.post("/api/fs/upload", params={"path": "Volume1/usb", "name": name}, content=b"secret")
+    with monkeypatch.context() as m:
+        m.setattr(organize, "place", lambda tmp, dest: _lock_usb(cl) or real(tmp, dest))
+        r = send("will.txt")
+    assert r.status_code == 200 and r.json()["id"] is None and os.listdir(_full("Usb")) == ["will.txt"], r.text
+    for _ in range(2):
+        assert list(_known()) == ["Volume1/usb/passport.txt"]
+        _scan()
+        r = send("deed.txt")
+        assert (r.status_code, r.json()) == (400, {"detail": "That's in a locked folder"})
+        assert os.listdir(_full("Usb")) == ["will.txt"] and os.listdir(_full("Volume1/usb")) == ["passport.txt"]
 
 
 def test_whats_waiting_on_a_locked_drive_isnt_read(cl, monkeypatch):
