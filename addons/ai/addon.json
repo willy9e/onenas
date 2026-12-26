@@ -8,10 +8,10 @@
   "files": {
     "addon_ai/__init__.py": "38c908bca1d322ded75e4730e465b5374f7762abe8c87a1da37f602eee792ab4",
     "addon_ai/ask.py": "ecfed106c91ae67f5b2b152b416c84e37771eaa5a74d8c5d7469f069624ef5f6",
-    "addon_ai/check.py": "2667d6dbbe9481b96a0ee96ae52c501582e1a76351679dfc53561a3d066d08da",
+    "addon_ai/check.py": "c36deb0cfcfeb6b0fed731f295d42f7014fa7399649cfb208c74f8b6b60308db",
     "addon_ai/local.py": "00a77e49a82fedf217fb79f47d141a21a770abf1ba3ad0093a98712e169aa8cc",
     "addon_ai/models.py": "e65434bdc00965a25a71453639036a1142e926dc987e599188795b73554425fe",
     "addon_ai/ollama.py": "9b77ffe4e7fb1654f3eedc1f70b753c7bf2aa30e1cd259379be394be50dbe146",
-    "web.js": "e659d5c16779c1f916aa70a5481e5e0349082cac2f1874d05da5b9eeaa0261b0"
+    "web.js": "bbfec1b456145bc5e0c78e1e46dec9093ea42ccb4a7bcc5434eb88adad0dc7f7"
   }
 }

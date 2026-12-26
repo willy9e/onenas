@@ -11,7 +11,7 @@ export async function viewPhotos(params: Params) {
   const base = kind === "videos" && !together ? "videos" : "photos";
   renderNav(base);
   const src = pref("photos.source"), nas = src === "nas" || (src === "both" && !S.cfg.immich);
-  if (!nas && !S.cfg.immich) { view().innerHTML = `<div class="empty">Immich isn't connected. Add it in Settings → Immich, or choose “The NAS's own folders” in this page's options.</div>`; return; }
+  if (!nas && !S.cfg.immich) { view().innerHTML = `<div class="empty">Immich isn't connected. Add it in Settings → Photos & media, or choose “The NAS's own folders” in this page's options.</div>`; return; }
   const q = params.q || "";
   const seg = together ? `<div class="segl">${[["", "All"], ["photos", "Photos"], ["videos", "Videos"]].map(([k, l]) =>
     `<a href="#/photos${k || q ? "?" + new URLSearchParams({ ...(k ? { kind: k } : {}), ...(q ? { q } : {}) }) : ""}" class="${kind === k ? "on" : ""}">${l}</a>`).join("")}</div>` : "";

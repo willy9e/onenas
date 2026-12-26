@@ -2,4 +2,4 @@
 import { register } from "@core/addons";
 import { actions, change, viewAI } from "./ai";
 
-register({ id: "ai", nav: [["ai", "AI", "ask"]], pages: { ai: viewAI }, actions, change });
+register({ id: "ai", nav: [["ai", "AI", "bulb"]], pages: { ai: viewAI }, actions, change });

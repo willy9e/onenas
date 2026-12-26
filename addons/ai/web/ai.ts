@@ -48,7 +48,7 @@ export async function viewAI() {
     <div class="card" style="padding:16px 18px;margin-bottom:12px"><b>On this NAS</b><div style="margin-top:8px">${localHTML(l)}</div></div>
     <div class="card" style="padding:16px 18px;margin-bottom:12px"><div class="row"><b class="grow">On another computer (Ollama)</b>${own ? `<span class="chip">${s.answering ? "On" : "Not answering"}</span>` : ""}</div><div style="margin-top:8px">${ownHTML(v)}</div></div>
     <div class="field"><label for="aiScans">Read scans and photos of documents with the AI</label><select id="aiScans" data-act="aiScans"><option value="scans" ${s.values.vision_mode === "scans" ? "selected" : ""}>When normal text reading finds little</option><option value="off" ${s.values.vision_mode === "off" ? "selected" : ""}>Never</option></select></div>
-    <p class="small muted">More for the AI: <a href="#/settings/general">what OneNAS should know about you</a>, <a href="#/settings/general">checking photos for nudity</a>, and photo descriptions in <a href="#/settings/connections">Connections</a>.</p></div>`;
+    <p class="small muted">More for the AI: <a href="#/settings/welcome">what OneNAS should know about you</a>, <a href="#/settings/ai">checking photos for nudity</a>, and photo descriptions in <a href="#/settings/connections">Connections</a>.</p></div>`;
   if (l.on && l.step !== "ready" && l.step !== "error") timer = window.setTimeout(() => { if ($maybe("#aipage")) viewAI().catch(() => {}); }, 3000);
 }
 

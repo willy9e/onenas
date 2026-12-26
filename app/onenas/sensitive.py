@@ -7,7 +7,7 @@ blurred until tapped, or hidden from Photos, Map, Similar photos, Search and Bro
 lock "hidden" on another account; then this enforces it in the API too, thumbnails and files
 included. Until a photo has been checked it counts as not sensitive.
 
-SENSITIVE_CHECK (Settings → General → AI) turns the checking off. It needs the AI add-on.
+SENSITIVE_CHECK (Settings → AI) turns the checking off. It needs the AI add-on.
 """
 import json
 import logging

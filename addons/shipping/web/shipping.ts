@@ -38,7 +38,7 @@ function ownHTML(d: Shipping) {
   const best = d.book.filter(a => a.street && a.zip).slice(0, 3);
   return `<div class="note small">${d.has_own ? "Some labels have neither of your addresses on them." : "<b>Which address is yours?</b> OneNAS needs it to tell what you sent from what you received."}
     ${!d.has_own && best.length ? `<div class="chips" style="margin:8px 0">${best.map(a => `<button class="sm" data-act="shipMine" data-v="${esc(a.mine)}">${esc([a.name, a.street, a.city].filter(Boolean).join(", "))}</button>`).join("")}</div>` : ""}
-    Add your addresses in <a href="#/settings/pages">Settings → Pages → Your details and addresses</a>.</div>`;
+    Add your addresses in <a href="#/settings/pages">Settings → Personalize → Pages → Your details and addresses</a>.</div>`;
 }
 
 function listHTML(d: Shipping) {

@@ -2,7 +2,7 @@
 
 Nothing here deletes straight away: "delete" moves into _to_delete/<original path>, the same place
 duplicates and undone conversions already go. The Trash lists what's there, puts things back where
-they were, and empties itself after Trash days (Settings → Rules; 0 keeps everything). Emptying
+they were, and empties itself after Trash days (Settings → Drives & folders; 0 keeps everything). Emptying
 by hand asks first. Every move is recorded, so History can undo it too."""
 import logging
 import os

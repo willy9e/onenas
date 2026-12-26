@@ -126,7 +126,7 @@ SPEC: dict[str, tuple[str, Any, Any]] = {
     "apps.pins": ("list", [], 50),
     "apps.alerts": ("bool", False, None),
     # ---- Add-ons
-    "addons.group": ("bool", False, None),
+    "addons.group": ("bool", True, None),
     "addons.home_hidden": ("list", [], 30),
     # ---- everywhere
     "ui.density": ("enum", "comfortable", ("comfortable", "compact")),
@@ -242,9 +242,12 @@ def effective(c, u: dict[str, Any] | None = None) -> dict[str, Any]:
     u = u or accounts.current()
     who = _who(u)
     out = defaults()
-    for k, v in _load(c, who).items():
+    own = _load(c, who)
+    for k, v in own.items():
         if k in SPEC:
             out[k] = v
+    if own.get("menu.groups") is False and "addons.group" not in own:
+        out["addons.group"] = False         # they chose one plain list: no Add-ons heading in it
     if who != "owner":
         locks = _load(c, "lock:" + who)
         if locks.get("menu.hidden"):

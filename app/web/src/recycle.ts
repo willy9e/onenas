@@ -2,7 +2,7 @@
 import type { Actions, BinFile, BinFolder, BinListing, Params, RecyclePage } from "./types";
 import { $$, api, dirOf, esc, fmtBytes, fmtDate, guard, icon, toast } from "./dom";
 import { ago } from "./analytics";
-import { parseHash, renderNav } from "./router";
+import { parseHash } from "./router";
 import { S, view } from "./state";
 
 const count = (n: number) => `${n.toLocaleString()} file${n === 1 ? "" : "s"}`;
@@ -26,7 +26,6 @@ const folder = (b: BinFolder, open: boolean) => `<details class="card bin" data-
     <div class="bincols">${list("Largest files", b, b.largest)}${list("Oldest files", b, b.oldest)}</div></details>`;
 
 export async function viewRecycle(params: Params = {}) {
-  renderNav("analytics");
   if (params.folder) return viewInside(String(params.folder), String(params.path ?? ""));
   const r = await api<RecyclePage>("/api/analytics/recycle"), b = r.bin;
   const drawn = $$<HTMLDetailsElement>(".bin"), opened = new Set(drawn.filter(d => d.open).map(d => d.dataset.bin));   // drawn again while measuring: keep what's open

@@ -1,12 +1,13 @@
-// Settings → Menu: what the menu shows, in what order and groups, which pages share one item, the
+// Settings → Personalize → Menu: what the menu shows, in what order and groups, which pages share one item, the
 // phone's tab bar, the start page, badges and the sidebar. The owner can do the same for another
 // account (?account=<id>) and lock items off for it.
 import type { Actions } from "./types";
 import type { PrefValues } from "./prefs-types";
 import { PREF_DEFAULTS } from "./prefs-types";
-import { $, $$, $maybe, api, esc, guard, icon, toast } from "./dom";
-import { GROUPS, MERGES, groupOf, navAll } from "./router";
+import { $$, $maybe, api, esc, guard, icon, toast } from "./dom";
+import { GROUPS, GROUP_LABEL, MERGES, groupOf, navAll, navListed } from "./router";
 import { type Field, fieldHTML, pref, sectionHTML, setPrefs } from "./prefs";
+import { drawPart } from "./settings";
 import { S } from "./state";
 
 interface PrefsReply { prefs: PrefValues; locked: Record<string, unknown>; name: string }
@@ -25,14 +26,14 @@ function whoBar() {
   const accts = S.accts ?? [];
   if (!accts.length) return "";
   const t = S.prefTarget;
-  return `<div class="row wrap whobar"><span class="small muted">Options for</span><select id="prefWho" aria-label="Whose options">
+  return `<div class="row wrap whobar"><span class="small muted">Options for</span><select data-prefwho="1" aria-label="Whose options">
       <option value="">You</option>${accts.map(a => `<option value="${a.id}" ${t?.id === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>
     ${t ? `<span class="small muted">You're changing ${esc(t.name)}'s menu and options. They can change them too, except what you lock.</span>` : ""}</div>`;
 }
 
 /** The order the items are in now (the account being edited's) */
 function rows() {
-  const order = cur("menu.order"), all = navAll();
+  const order = cur("menu.order"), all = navListed();
   const pos = (r: string) => { const i = order.indexOf(r); return i < 0 ? 1000 : i; };
   return all.map((it, i) => [it, i] as const).sort((a, b) => pos(a[0][0]) - pos(b[0][0]) || a[1] - b[1]).map(x => x[0]);
 }
@@ -54,16 +55,16 @@ export function menuHTML() {
       return `<div class="menuitem" draggable="true" data-r="${r}"><span class="grip" aria-hidden="true">⋮⋮</span>
         <label class="grow row">${t || !lk ? `<input type="checkbox" data-menushow="${r}" ${hidden.has(r) ? "" : "checked"} ${lk && !t ? "disabled" : ""}>` : ""}${icon(ic)} ${esc(label)}
           ${merged.has(r) ? `<span class="small muted">· a tab in ${esc(merged.get(r))}</span>` : ""}${lk && !t ? '<span class="chip lock">off, set by the owner</span>' : ""}</label>
-        ${groups ? `<select data-menugroup="${r}" aria-label="Group for ${esc(label)}">${GROUPS.map(g => `<option ${((gof[r] && GROUPS.includes(gof[r])) ? gof[r] : groupOf(r)) === g ? "selected" : ""}>${g}</option>`).join("")}</select>` : ""}
+        ${groups ? `<select data-menugroup="${r}" aria-label="Group for ${esc(label)}">${GROUPS.map(g => `<option ${((gof[r] && GROUPS.includes(gof[r])) ? gof[r] : groupOf(r)) === g ? "selected" : ""} value="${g}">${GROUP_LABEL[g]}</option>`).join("")}</select>` : ""}
         ${t ? `<label class="small row"><input type="checkbox" data-menulock="${r}" ${lk ? "checked" : ""}> Lock off</label>` : ""}
         <button class="x" data-act="menuUp" data-r="${r}" aria-label="Move ${esc(label)} up">↑</button><button class="x" data-act="menuDown" data-r="${r}" aria-label="Move ${esc(label)} down">↓</button></div>`;
     }).join("")}</div>
     <div class="row"><button class="sm ghost" data-act="menuDefaults">Back to the usual menu</button></div>
     <h3>Groups and merged pages</h3>
-    ${F({ k: "menu.groups", label: "Headings", opts: yes("Group the menu under headings (Main, Library, Organize, System, Add-ons); click one to fold it", "One plain list") })}
-    ${F({ k: "addons.group", label: "Add-ons' pages", opts: yes("Together at the end, under “Add-ons”", "Mixed in with the rest") })}
+    ${F({ k: "menu.groups", label: "Headings", opts: yes("Group the menu under headings (Files, Media, Add-ons); click one to fold it", "One plain list") })}
+    ${F({ k: "addons.group", label: "Add-ons' pages", opts: yes("Together, under “Add-ons”", "Mixed in with the rest") })}
     <div class="field"><label>Pages that share one menu item, as tabs at the top</label><div class="chips">${MERGES.map(([k, label, , members]) =>
-      `<label class="chip check"><input type="checkbox" data-pref="${k}" ${cur(k) ? "checked" : ""}> ${esc(label)}: ${members.map(m => esc(all.find(a => a[0] === m)?.[1] ?? (m === "cleanup" ? "Free up space" : m))).join(" + ")}</label>`).join("")}</div></div>
+      `<label class="chip check"><input type="checkbox" data-pref="${k}" ${cur(k) ? "checked" : ""}> ${esc(label)}: ${members.map(m => esc(all.find(a => a[0] === m)?.[1] ?? m)).join(" + ")}</label>`).join("")}</div></div>
     <h3>Start page, phone and badges</h3>
     ${F({ k: "menu.start", label: "Open OneNAS on", opts: all.filter(a => ["home", "search", "browse", "photos", "deadlines", "review", "status"].includes(a[0])).map(a => [a[0], a[1]]) })}
     <div class="field"><label>The phone's tab bar (4 tabs, then More)</label><div class="row wrap">${cur("menu.tabs").map((v, i) => sel(String(i), v)).join("")}</div></div>
@@ -76,13 +77,12 @@ export function menuHTML() {
     ${F({ k: "menu.compact", label: "Sidebar width", opts: yes("Icons only (names when you point at one)", "Icons and names") })}`;
 }
 
-/** Settings → Pages (with the account selector) */
+/** Settings → Personalize → Pages (with the account selector) */
 export const pagesWrapHTML = (inner: string) => `${whoBar()}${inner}`;
 
 async function redraw() {
-  const box = $maybe("#ws-menu") ?? $maybe("#ws-pages");
-  if ($maybe("#ws-menu")) $("#ws-menu").innerHTML = menuHTML();
-  if ($maybe("#ws-pages")) { const { pagesHTML } = await import("./prefs"); $("#ws-pages").innerHTML = pagesWrapHTML(pagesHTML()); }
+  const box = $maybe("#ws-menu");
+  if (box) drawPart("menu", menuHTML());
   if (!box) return;
   wireDrag();
 }
@@ -115,7 +115,7 @@ export function wireDrag() {
 
 document.addEventListener("change", e => {
   const el = e.target as HTMLInputElement;
-  if (el.id === "prefWho") { location.hash = `#/settings/${$maybe("#ws-menu") ? "menu" : "pages"}${el.value ? `?account=${el.value}` : ""}`; return; }
+  if (el.dataset.prefwho) { location.hash = `#/settings/${el.closest("#ws-pages") ? "pages" : "menu"}${el.value ? `?account=${el.value}` : ""}`; return; }
   if (el.dataset.menushow) {
     const r = el.dataset.menushow, h = new Set(cur("menu.hidden"));
     if (el.checked) h.delete(r); else h.add(r);
@@ -159,7 +159,7 @@ export const actions: Actions = {
   menuDefaults: () => guard(async () => {
     if (!confirm("Put the menu back the way it comes (order, hidden items, groups, merges)?")) return;
     await setPrefs({ "menu.order": [], "menu.hidden": [], "menu.group_of": {}, "menu.groups": true, "menu.collapsed": [], "menu.merge_files": true, "menu.merge_photos": true,
-      "menu.merge_cleanup": true, "menu.merge_history": true, "menu.merge_system": true, "menu.merge_review": true, "addons.group": false });
+      "menu.merge_cleanup": true, "menu.merge_history": true, "menu.merge_system": true, "menu.merge_review": true, "addons.group": true });
     await redraw();
   }),
 };

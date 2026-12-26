@@ -3,11 +3,11 @@ import type { PaletteEntry, PaletteState, UpdateState } from "./state";
 import { refreshAppearance } from "./appearance";
 import { sendAsk } from "./ask";
 import { $, $$, api, esc, guard, icon, ls, toast } from "./dom";
-import { addonPalette, hasAddon } from "./addons";
+import { addonNav, addonPalette, hasAddon } from "./addons";
 import { A } from "./events";
 import { openPreview } from "./preview";
 import { openRename } from "./rename";
-import { go, navItems } from "./router";
+import { SETUP_PAGES, go, navItems } from "./router";
 import { SET_GROUPS, STEP_LABEL } from "./settings";
 import { S } from "./state";
 import { refreshUpdatePill } from "./updates";
@@ -33,7 +33,7 @@ export const ACTIONS: [label: string, icon: string, run: () => unknown, when?: (
 export function paletteItems(q: string): PaletteEntry[] {
   const t = q.trim().toLowerCase(), has = (x: string) => !t || x.toLowerCase().includes(t);
   const out: PaletteEntry[] = [];
-  navItems().forEach(([r, l, ic]) => has(l) && out.push({ label: l, hint: "Go to", ic, run: () => go(r) }));
+  [...navItems(), ...addonNav().filter(n => SETUP_PAGES.includes(n[0]))].forEach(([r, l, ic]) => has(l) && out.push({ label: l, hint: "Go to", ic, run: () => go(r) }));
   SET_GROUPS.forEach(([g, gl, parts]) => {
     if (has(`settings ${gl}`)) out.push({ label: `Settings › ${gl}`, hint: "Go to", ic: "gear", run: () => go("settings", {}, g) });
     if (parts.length > 1) parts.forEach(p => has(`settings ${STEP_LABEL[p]}`) && !has(`settings ${gl}`) && out.push({ label: `Settings › ${gl} › ${STEP_LABEL[p]}`, hint: "Go to", ic: "gear", run: () => go("settings", {}, p) }));

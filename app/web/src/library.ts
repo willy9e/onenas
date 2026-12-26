@@ -40,7 +40,7 @@ export async function viewLibrary(params: Params, rest?: string) {
   const [t0, id] = (rest || "").split("/"), t = t0 || (pref("library.tab") === "home" ? "all" : pref("library.tab"));
   const tab = TABS.find(x => x[0] === t)?.[0];
   if (tab && Number(id)) return viewOne(tab, Number(id));
-  const head = (right = "") => `<div class="toolbar"><h2 style="margin:0">Library</h2><span class="right row">${right}</span></div>`;
+  const head = (right = "") => `<div class="toolbar"><h2 style="margin:0">Movies &amp; books</h2><span class="right row">${right}</span></div>`;
   if (!tab) {
     const d = await api<Library>("/api/library");
     going = d.going;
