@@ -380,6 +380,8 @@ History takes it back. Backups, photo folders and home videos are left alone.
   on the processor (up to 1080p, which needs a reasonably fast NAS). Status → Check everything says
   which one yours uses and how fast it is. If you run OneNAS as another user (`PUID`), it also needs
   the chip's group in `.env` (`RENDER_GID`); `install.sh` fills that in.
+- **Copies of DVDs**: a folder with `VIDEO_TS` in it is one movie, named after the folder, and its pieces play as one
+  video. It's converted while you watch. The disc's menus and its own subtitles aren't shown.
 - **Subtitles**: `.srt` and `.vtt` files beside the video, and text tracks inside it.
 - **Books**: EPUB, CBZ and PDF open in the reader. MOBI, AZW3 and CBR can only be downloaded. Books with
   copy protection can't be opened.

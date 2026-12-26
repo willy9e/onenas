@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from typing import Any, Iterable
 
-from . import accounts, config, db, extract, formats, library, organize, storage
+from . import accounts, config, db, dvd, extract, formats, library, organize, storage
 
 log = logging.getLogger("onenas.films")
 EVERY = 600                                  # seconds between two looks at all videos that aren't in the Library
@@ -34,7 +34,8 @@ SEASON = re.compile(r"(?:^|[ ._-])(?:season[ ._-]?\d{1,2}|s\d{1,2}(?:e\d{1,3})?)
 CODE = re.compile(r"(?:^|[ ._\-\[(])s\d{1,2}[ ._-]?e\d{1,3}(?=\D|$)", re.I)
 OWN = re.compile(r"\b(wedding|birthday|party|holidays?|vacation|trip|recital|graduation|family|christening|ceremony|concert|lecture|meeting|recording|webinar|zoom)\b", re.I)
 # What's a part of a movie's or a show's folder, never one by itself
-PART = re.compile(r"(?:season|series|staffel|s|cd|dis[ck]|dvd|part)[ ._-]?\d{1,2}|specials?|extras?|featurettes?|samples?|subs?|subtitles?|bonus|trailers?", re.I)
+PART = re.compile(r"(?:season|series|staffel|s|cd|dis[ck]|dvd|part)[ ._-]?\d{1,2}|video_ts|specials?|extras?|featurettes?|samples?|subs?|subtitles?|bonus|trailers?", re.I)
+HOME_DVD = re.compile(r"\b(home|camcorder|christmas|xmas|baby|school|our|my)\b|\d{1,2}[-._]\d{1,2}[-._]\d{2,4}", re.I)
 BACKUP = re.compile(r"back[ ._-]?ups?\b|time ?machine|^[@#]", re.I)
 # Everything lands in these, so none of them is a movie's own
 HEAPS = {"downloads", "download", "desktop", "inbox", "_inbox", "documents", "docs", "misc", "unsorted", "temp", "tmp", "new folder", "uploads", "to sort",
@@ -52,6 +53,8 @@ def what(r: dict[str, Any], folder: str) -> tuple[str, float] | None:
     meta = r["meta"] or {}
     if meta.get("Make") or meta.get("Model"):                       # a phone or a camera has signed it
         return None
+    if "disc" in r:
+        return _on_dvd(r, folder)
     stem = os.path.splitext(r["name"])[0]
     secs, size = library._secs(meta), r["size"] or 0
     lasts = lambda minutes, mb: secs >= minutes * 60 if secs is not None else size >= mb * MB
@@ -73,6 +76,46 @@ def what(r: dict[str, Any], folder: str) -> tuple[str, float] | None:
         if any(YEAR.search(n) for n in dated) and not any(OWN.search(n) for n in names):
             return "movie", 0.8
     return None
+
+
+def _on_dvd(r: dict[str, Any], folder: str) -> tuple[str, float] | None:
+    """The same for a copy of a DVD, which has no name but its folder's. People put their own videos on DVDs as well."""
+    name = folder.split(" / ")[0]
+    if not name or dvd.DISC.fullmatch(name):
+        return None
+    secs = r["secs"]
+    lasts = lambda minutes, mb: secs >= minutes * 60 if secs else r["size"] >= mb * MB
+    if SEASON.search(folder) and lasts(15, 500):
+        return "show", 0.85
+    if not lasts(60, 2000):
+        return None
+    if RELEASE.search(name) or YEAR.search(name) and not OWN.search(name):
+        return "movie", 0.9
+    return None if OWN.search(name) or HOME_DVD.search(name) else ("movie", 0.75)
+
+
+def _discs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A DVD's pieces as one: the first of its biggest title set, with the size and length of all of that, and which files are its."""
+    out: list[dict[str, Any]] = []
+    at: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        if dvd.is_part(r["name"]):
+            at.setdefault(posixpath.dirname(r["path"]), []).append(r)
+        else:
+            out.append(r)
+    for its in at.values():
+        sets: dict[str, list[dict[str, Any]]] = {}
+        for r in its:
+            if m := dvd.PIECE.fullmatch(r["name"]):
+                sets.setdefault(m.group(1), []).append(r)
+        if not sets:
+            continue
+        main = max(sorted(sets.items()), key=lambda s: sum(r["size"] or 0 for r in s[1]))[1]
+        first = next((r for r in main if dvd.PIECE.fullmatch(r["name"]).group(2) == "1"), None)       # type: ignore[union-attr]
+        if first and first["want"] is None:                         # else the Library has it already
+            out.append({**first, "size": sum(r["size"] or 0 for r in main), "disc": {r["id"] for r in its},
+                        "secs": dvd.length(first["path"]) or sum(library._secs(r["meta"] or {}) or 0 for r in main)})
+    return sorted(out, key=lambda r: r["path"])
 
 
 def _left_alone(path: str) -> bool:
@@ -97,9 +140,9 @@ def _own_folder(path: str, base: str) -> str:
     return "" if at in ("", base) or posixpath.basename(at).lower() in HEAPS else at
 
 
-def _whole(conn, folder: str, films: set[int]) -> bool | None:
+def _whole(conn, folder: str, films: set[int], many: int) -> bool | None:
     """Can this folder go as it is? Not when there's more in it than movies and what comes with them (False). None: not
-    all its videos have been read yet, so that can't be told."""
+    all its videos have been read yet, so that can't be told. `films` are the files of its movies, `many` how many movies that is."""
     k, args = library._where()
     f = conn.execute(f"""SELECT count(*) AS n, count(*) FILTER (WHERE status = 'new' AND kind = 'video') AS unread,
                                 count(*) FILTER (WHERE kind = ANY(%s)) AS papers, count(*) FILTER (WHERE kind = 'image') AS pictures,
@@ -109,7 +152,7 @@ def _whole(conn, folder: str, films: set[int]) -> bool | None:
                      (["pdf", "document", "spreadsheet", "presentation", "email", "finance"], list(films), *args, organize._at_or_in(folder)[1])).fetchone()
     if f["unread"]:
         return None
-    return (not f["there"] and f["papers"] <= 3 + 2 * len(films) and f["pictures"] <= 20 + 5 * len(films)
+    return (not f["there"] and f["papers"] <= 3 + 2 * many and f["pictures"] <= 20 + 5 * many
             and f["n"] <= 40 + 10 * len(films) and 10 * f["films"] >= 7 * f["size"])
 
 
@@ -193,11 +236,11 @@ def next_batch(conn) -> int:
     k, args = library._where()
     rows = conn.execute(f"""SELECT * FROM (SELECT i.id, i.path, i.name, i.size, i.meta, {k} AS want FROM items i
                                            WHERE i.kind = 'video' AND i.ext = ANY(%s) AND i.status <> 'new'{scanner.reachable_sql(conn, 'i.')}) i
-                            WHERE want IS NULL ORDER BY path""", [*args, sorted(formats.VIDEO_EXT)]).fetchall()
+                            WHERE want IS NULL OR name ILIKE 'VTS%%.vob' ORDER BY path""", [*args, sorted(formats.VIDEO_EXT)]).fetchall()
     drives = {d["name"] for d in storage.configured(conn)}
     folders: dict[str, list[tuple[dict[str, Any], str, float]]] = {}
     loose: list[tuple[dict[str, Any], str, float]] = []
-    for r in rows:
+    for r in _discs(rows):
         if _left_alone(r["path"]) or library.SAMPLE.search(os.path.splitext(r["name"])[0]):
             continue
         own = _own_folder(r["path"], _base(r["path"], drives))
@@ -205,7 +248,7 @@ def next_batch(conn) -> int:
         if it := what(r, f"{posixpath.basename(own)} / {inner}" if own and inner != posixpath.basename(own) else posixpath.basename(own)):
             if own:
                 folders.setdefault(own, []).append((r, *it))
-            else:
+            elif "disc" not in r:
                 loose.append((r, *it))
     asked = Asked(conn)
     into: dict[tuple[str, str], str | None] = {}
@@ -223,11 +266,11 @@ def next_batch(conn) -> int:
             continue
         kind = "show" if any(k == "show" for _, k, _ in films) else "movie"
         inside = [f for o, fs in folders.items() if o == own or o.startswith(own + "/") for f in fs]
-        whole = _whole(conn, own, {r["id"] for r, _, _ in inside})
+        whole = _whole(conn, own, {i for r, _, _ in inside for i in r.get("disc", (r["id"],))}, len(inside))
         if whole is None:                    # the next look will tell
             continue
         if not whole or len({k for _, k, _ in inside}) > 1:
-            loose += films
+            loose += [f for f in films if "disc" not in f[0]]              # a DVD's files stay together
             continue
         gone.append(own)
         if to := place(kind, own):

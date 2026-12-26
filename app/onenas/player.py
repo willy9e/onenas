@@ -5,7 +5,7 @@ the file into HLS as you watch, starting from where you are: a video track brows
 copied as it is, which is easy on the NAS; anything else is converted, on the NAS's graphics chip
 when it has one that works (hw()), or else on the processor. Each viewing is a "session": one ffmpeg, one folder of short pieces in the cache. It's
 stopped and cleared when nobody has asked for a piece for a while. Skipping outside what's ready
-starts a new session from there.
+starts a new session from there. A DVD's movie lies in pieces, which play as one (dvd.py).
 
 Subtitles: .srt and .vtt files beside the video, and text tracks inside it, as WebVTT.
 """
@@ -25,7 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 
-from . import config, db, formats, library
+from . import config, db, dvd, formats, library
 
 log = logging.getLogger("onenas.player")
 router = APIRouter()
@@ -77,7 +77,7 @@ def info(item_id: int):
         it = library._file(c, item_id)
     if it["kind"] not in ("video", "audio"):
         raise HTTPException(400, "That isn't something to play")
-    d = probe(os.path.join(config.DATA_ROOT, it["path"]))
+    d = probe(dvd.source(os.path.join(config.DATA_ROOT, it["path"])))
     st = d.get("streams") or []
     v = next((s for s in st if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), None)
     auds = [s for s in st if s.get("codec_type") == "audio"]
@@ -86,7 +86,7 @@ def info(item_id: int):
              for s in st if s.get("codec_type") == "subtitle" and s.get("codec_name") in TEXT_SUBS]
     fmt = d.get("format") or {}
     return {
-        "id": item_id, "name": it["name"], "ext": it["ext"], "kind": it["kind"], "duration": float(fmt.get("duration") or 0) or None,
+        "id": item_id, "name": it["name"], "ext": it["ext"], "kind": it["kind"], "duration": dvd.length(it["path"]) or float(fmt.get("duration") or 0) or None,
         "video": {"codec": v.get("codec_name"), "width": v.get("width"), "height": v.get("height"), "deep": "10" in str(v.get("pix_fmt") or ""),
                   "profile": v.get("profile")} if v else None,
         "audio": [{"id": s["index"], "codec": s.get("codec_name"), "channels": s.get("channels"), "lang": _lang(s),
@@ -270,6 +270,7 @@ def start(item_id: int, body: dict = Body(default={})):
     full = os.path.join(config.DATA_ROOT, it["path"])
     if not os.path.isfile(full):
         raise HTTPException(404, "That file isn't there any more")
+    full = dvd.source(full)
     plans, how, at = _plans(full, at, height, audio, probe(full))
     with _lock:
         _start_loop()

@@ -10,6 +10,9 @@ to setup or data, MINOR for new features, PATCH for fixes.
   Review shows them on a card of their own: one press moves them all to `Movies` or `TV Shows` on the same drive, where
   Movies & books picks them up. Each folder goes whole, with its subtitles, and History puts it back. Home videos,
   backups and photo folders are left alone. Settings → Movies & books turns it off.
+- **Copies of DVDs** (a folder with `VIDEO_TS` in it) are one movie in Movies & books, under the folder's name, and play
+  from start to end. Before, every piece of the disc was listed by itself. They're found elsewhere on the NAS too. The
+  disc's own menus and subtitles aren't shown.
 
 ## 0.27.0 - 2026-12-26
 New menus, and about 600 repairs after a read through the whole of OneNAS, the web app and the server behind it.
