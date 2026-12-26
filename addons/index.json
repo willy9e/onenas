@@ -39,7 +39,7 @@
       "icon": "people",
       "summary": "Vaccines, school papers, IDs and medical documents for each person, and each pet's vet records, with a one-page summary.",
       "description": "A page for each person in the family with their documents sorted into IDs, medical, vaccines, school and insurance, and one for each pet with vaccines, vet visits, medicines, microchip and insurance. OneNAS suggests documents that mention them. IDs and passports that end, and vaccines due again, show in Coming up, and each has a printable one-page summary for a new doctor, a school, a trip or a pet sitter.",
-      "sha256": "a7a3da984bd71f5c14e32e5fdba941979c5b676c6c6ffde3c5b74f4dfc9f7749"
+      "sha256": "412b6618c884f5c75f92009663c9c2296cfed698b41e503157c51a505b879b92"
     },
     {
       "id": "household",
@@ -95,7 +95,7 @@
       "icon": "repeat",
       "summary": "Recurring charges found in your bills and bank exports, with what they cost a year.",
       "description": "Finds what charges you again and again (streaming, software, memberships, insurance) from receipts and bills OneNAS has read, and from bank exports if you have the Rentals add-on. Shows each one's cost per month and per year, when the next charge is due, and when a price went up. Free trials that end soon and yearly renewals show in Coming up.",
-      "sha256": "14292b172c390f76bc66316276e0ad1c4f8914b2cc9c8ff63aa0908dcc5a782c"
+      "sha256": "9973b43a911aac7117509f90964ee9c3fb5d6eb48907ff2d302fa3258402bbcf"
     },
     {
       "id": "taxes",
@@ -111,7 +111,7 @@
       "icon": "plane",
       "summary": "Each trip's bookings in one place, and a check that everyone's passport is good for it.",
       "description": "Add a trip with its dates, where you're going and who's going, and OneNAS finds the booking confirmations, tickets and itineraries already on the NAS (from the inbox, email or scans) to keep with it. It checks each traveler's passport is valid for six months past the trip, using Family & pets if you have it or the passport documents on the NAS, and puts the trip and any passport problem in Coming up.",
-      "sha256": "4b213326224ccd32516577e8c138c18bbd200acef597d8f82a602f9939c5267d"
+      "sha256": "a0550840b295ced5b9e9c7e1e910f6782d1cb999845ec7ff487a5fe16c8fa241"
     },
     {
       "id": "vehicles",

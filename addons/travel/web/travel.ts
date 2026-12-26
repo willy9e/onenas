@@ -37,9 +37,13 @@ function tripForm(t: Partial<Trip> = {}) {
 
 const PP: Record<string, [string, string]> = { ok: ["Good", ""], short: ["Ends too soon", "due over"], expired: ["Expired", "due over"], unknown: ["Not found", "due soon"] };
 
+// Two kinds changed one after another each draw the page again: the answer that was asked for last is drawn, and not the one that
+// comes last. That could be the first one's, and showed the second booking under its old kind
+let asked = 0;
+
 export async function viewTrip(id: number) {
-  const here = onPage("trips"), p = await api<TripPage>(`/api/trips/${id}`), t = p.trip;
-  if (!here()) return;
+  const here = onPage("trips"), mine = ++asked, p = await api<TripPage>(`/api/trips/${id}`), t = p.trip;
+  if (!here() || mine !== asked) return;
   T.page = p;                // kept once it's the page on the screen: its buttons act on this trip
   view().innerHTML = `<div class="toolbar"><a href="#/trips" class="small">‹ Travel</a></div>
     <div class="toolbar"><h2 style="margin:0">${esc(t.name)}</h2><span class="muted">${when(t)}${t.destination ? ` · ${esc(t.destination)}` : ""}</span>

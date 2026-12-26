@@ -6,15 +6,14 @@ import { homeCard } from "@core/home";
 import { money } from "@core/items";
 import { onPage, sameAddress, view } from "@core/state";
 
-let S: Subs | null = null;
+let asked = 0;
 const d = (s: string | null) => s ? fmtDate(s + "T00:00:00") : "";
 const STATUS: Record<string, string> = { "": "", keep: "keeping", cancel: "to cancel", cancelled: "cancelled" };
 const EVERY: Record<string, string> = { weekly: "a week", monthly: "a month", quarterly: "every 3 months", yearly: "a year" };
 
 export async function viewSubscriptions() {
-  const here = onPage("subscriptions"), s = await api<Subs>("/api/subscriptions");
-  if (!here()) return;
-  S = s;
+  const here = onPage("subscriptions"), mine = ++asked, s = await api<Subs>("/api/subscriptions");
+  if (!here() || mine !== asked) return;      // of two marks made one after another, what was asked for last is drawn, not what comes last
   const on = s.subscriptions.filter(x => x.active), old = s.subscriptions.filter(x => !x.active);
   const row = (x: Sub) => `<div class="it subrow ${x.status === "cancel" ? "cancel" : ""}"><div class="grow"><div class="name">${esc(x.name)} ${x.status ? `<span class="chip">${STATUS[x.status]}</span>` : ""}${x.price_rise ? `<span class="chip due">up from ${money(x.price_rise.from)}</span>` : ""}</div>
       <div class="path">${money(x.amount)} ${EVERY[x.cadence]} · ${x.times} charges since ${d(x.since)} · last ${d(x.last)}${x.active ? ` · next about ${d(x.next)}` : ""} · from ${x.source === "bank" ? "the bank" : "receipts"}${x.name !== x.found_as ? ` (“${esc(x.found_as)}”)` : ""}</div></div>
@@ -31,10 +30,9 @@ export async function viewSubscriptions() {
     <div class="row" style="margin-top:14px"><button class="sm" data-act="subTrial">${icon("plus")} A free trial to remember</button></div><div id="subform"></div>`;
 }
 
-async function mark(key: string, patch: Partial<Sub>) {
-  const x = [...(S?.subscriptions ?? []), ...(S?.ignored ?? [])].find(s => s.key === key);
-  await api(`/api/subscriptions/${encodeURIComponent(key)}`, { method: "PUT", body: { name: x && x.name !== x.found_as ? x.name : "", status: x?.status ?? "", trial_ends: x?.trial_ends ?? null, note: x?.note ?? "", ...patch } });
-}
+// Only what was picked is sent, and the rest stays as the NAS has it. With all of it, by what the page knew, a mark made before the
+// page was drawn again took the one before it away
+const mark = (key: string, picked: Partial<Pick<Sub, "name" | "status">>) => api(`/api/subscriptions/${encodeURIComponent(key)}`, { method: "PUT", body: picked });
 
 export const change = {
   subMark: (el: HTMLInputElement) => guard(async () => {

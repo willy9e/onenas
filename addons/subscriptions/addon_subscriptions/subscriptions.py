@@ -124,15 +124,20 @@ def list_subs():
 
 @router.put("/api/subscriptions/{key}")
 def mark(key: str, body: dict = Body(...)):
-    key = text(key, 200)
-    status = str(body.get("status", "") or "")
-    if status not in STATUSES:
-        raise HTTPException(400, "unknown status")
+    """{name, status, trial_ends, note}: what's sent is changed, and the rest stays."""
+    v: dict[str, Any] = {"key": text(key, 200)}
+    if "status" in body:
+        v["status"] = str(body["status"] or "")
+        if v["status"] not in STATUSES:
+            raise HTTPException(400, "unknown status")
+    if "trial_ends" in body:
+        v["trial_ends"] = day(body["trial_ends"], "trial end")
+    for k, n in (("name", 80), ("note", 500)):
+        if k in body:
+            v[k] = text(body[k], n)
     with db.connect() as c:
-        c.execute("""INSERT INTO subscription_marks (key, name, status, trial_ends, note) VALUES (%s, %s, %s, %s, %s)
-                     ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, status = EXCLUDED.status, trial_ends = EXCLUDED.trial_ends,
-                     note = EXCLUDED.note, updated_at = now()""",
-                  (key, text(body.get("name"), 80), status, day(body.get("trial_ends"), "trial end"), text(body.get("note"), 500)))
+        c.execute(f"""INSERT INTO subscription_marks ({', '.join(v)}) VALUES ({', '.join(['%s'] * len(v))})
+                      ON CONFLICT (key) DO UPDATE SET {''.join(f'{k} = EXCLUDED.{k}, ' for k in v if k != 'key')}updated_at = now()""", tuple(v.values()))
     return {"ok": True}
 
 

@@ -267,6 +267,39 @@ def test_meals_picked_one_after_another_all_show():
     assert text.count("viewPlan(") == 3                     # where it's written, where the page opens it, and here
 
 
+def test_whats_picked_one_after_another_is_kept_and_shows(tmp_path, monkeypatch):
+    """The same where a person's record or a trip's booking is put under another kind: the first pick's answer, when it came last,
+    showed the second one under its old kind. And a mark on a subscription sent the whole of it, by what the page knew: "To cancel",
+    and a new name before the page was drawn again, kept only the name. (Tried in a browser.)"""
+    for xid, fn in (("family", "viewPerson"), ("travel", "viewTrip"), ("subscriptions", "viewSubscriptions")):
+        _in_turn(_part(_page(xid, xid), f"export async function {fn}(", "\n}\n"), "mine = ++asked, ", " = await api<", "if (!here() || mine !== asked) return;", "view().innerHTML = ")
+    page = _page("subscriptions", "subscriptions")
+    assert '{ method: "PUT", body: picked });' in page and "await mark(key, { name: n.trim() });" in page and 'await mark(key, { status: v as Sub["status"] });' in page
+    # the NAS changes what it's sent, and leaves the rest
+    reset_db()
+    from datetime import date, timedelta
+
+    from onenas import config, db
+    monkeypatch.setattr(config, "DATA_ROOT", str(tmp_path))
+    ad = client(addons=("subscriptions",))
+    for i in range(3):
+        _file(f"Bills/{i}.pdf", correspondent="Netflix", doc_type="receipt", amount=15, doc_date=date.today() - timedelta(days=30 * i + 2))
+    key = ad.get("/api/subscriptions").json()["subscriptions"][0]["key"]
+
+    def mark(**what):
+        assert ad.put(f"/api/subscriptions/{key}", json=what).json() == {"ok": True}
+        with db.connect() as c:
+            m = c.execute("SELECT name, status, trial_ends::text, note FROM subscription_marks WHERE key = %s", (key,)).fetchone()
+        return m["name"], m["status"], m["trial_ends"], m["note"]
+    assert mark(status="cancel") == ("", "cancel", None, "")
+    assert mark(name="Films") == ("Films", "cancel", None, "")
+    assert mark(status="keep", trial_ends="2030-01-02", note="shared") == ("Films", "keep", "2030-01-02", "shared")
+    assert mark(name="", trial_ends=None) == ("", "keep", None, "shared") and mark() == ("", "keep", None, "shared")
+    assert mark(name="Films", status="", trial_ends=None, note="") == ("Films", "", None, "")               # all of it, as a page from before sends it
+    assert ad.put(f"/api/subscriptions/{key}", json={"status": "weird"}).status_code == 400
+    assert [(x["name"], x["found_as"], x["status"]) for x in ad.get("/api/subscriptions").json()["subscriptions"]] == [("Films", "Netflix", "")]
+
+
 # ---------------------------------------------------------------- pressed while the next page loads
 def test_whats_pressed_while_the_next_page_loads_belongs_to_the_page_before():
     """While a page loads, the one before is still on the screen, and its buttons work. The address in the bar is the next

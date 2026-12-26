@@ -31,9 +31,13 @@ function personForm(p: Partial<Person> = {}) {
     <div class="row"><button class="primary sm" data-act="fmSave" data-id="${p.id ?? ""}">Save</button><button class="sm" data-act="fmCancel">Cancel</button>${p.id ? `<button class="sm ghost right" data-act="fmDel" data-id="${p.id}">Remove</button>` : ""}</div></div>`;
 }
 
+// Two kinds changed one after another each draw the page again: the answer that was asked for last is drawn, and not the one that
+// comes last. That could be the first one's, and showed the second record under its old kind
+let asked = 0;
+
 export async function viewPerson(id: number, params: Params) {
-  const here = onPage("family"), p = await api<PersonPage>(`/api/family/${id}`), pr = p.person;
-  if (!here()) return;
+  const here = onPage("family"), mine = ++asked, p = await api<PersonPage>(`/api/family/${id}`), pr = p.person;
+  if (!here() || mine !== asked) return;
   F.page = p;                // kept once it's the page on the screen: its buttons act on this person
   const print = params.print === "1";
   view().innerHTML = `<div class="toolbar noprint"><a href="#/family" class="small">‹ Family & pets</a></div>
