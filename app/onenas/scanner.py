@@ -667,6 +667,13 @@ def reachable_sql(conn, at: str = "") -> str:
     return out
 
 
+def moved_on(conn, row) -> bool:
+    """A job couldn't open the file `row` that it had taken up a moment ago. Has that been moved since, or is it out of reach by now? Then
+    nothing is written down about it: it has its turn again, where it is by then."""
+    return not os.path.lexists(os.path.join(config.DATA_ROOT, row["path"])) and not conn.execute(
+        f"SELECT 1 FROM items WHERE id = %s AND path = %s{reachable_sql(conn)}", (row["id"], row["path"])).fetchone()
+
+
 def still_shut(conn, met=()) -> set[str]:
     """The other roads to a volume that's locked now: those among `met`, which a walk just came by, and those that were
     left out until then (main_twice). The volume isn't walked itself any more, but that's no reason to go by one of

@@ -126,7 +126,8 @@ def next_batch(conn, limit: int = 3) -> int:
         full = os.path.join(config.DATA_ROOT, r["path"])
         img = _jpeg(full, (r["ext"] or "").lower()) if os.path.isfile(full) else None
         if img is None:         # one that was marked stays so: nothing says that it's harmless now
-            conn.execute(f"UPDATE items SET sensitive = coalesce(sensitive, false), sensitive_by = 'unreadable' WHERE id = %s AND {TODO}", (r["id"],))
+            if not scanner.moved_on(conn, r):
+                conn.execute(f"UPDATE items SET sensitive = coalesce(sensitive, false), sensitive_by = 'unreadable' WHERE id = %s AND {TODO}", (r["id"],))
             continue
         try:
             flag = judge(img)

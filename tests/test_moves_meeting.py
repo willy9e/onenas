@@ -11,6 +11,7 @@ import time
 
 import pytest
 from test_fixes_t1 import _at, _full, _kept, _known, _knows, _renamed, _rows, _run, _scan, _trash, _write, cl  # noqa: F401 (cl is a fixture)
+from test_fixes_y12 import EXPLICIT, _all_jobs, _file, _found
 from test_moves_cut_short import DISK, KINDS, _box, _move_id, _places, _settle, _settled, carry_out, elsewhere, nas, other, stops  # noqa: F401 (two are fixtures)
 
 
@@ -589,6 +590,35 @@ def test_what_has_just_gone_elsewhere_isnt_taken_for_deleted(nas, other, monkeyp
             assert nas.post(f"/api/fs/{url}", json=body).status_code == 200 and came
     _settle(monkeypatch)
     assert _at(now) == i and _knows(i)[1] == known
+
+
+@pytest.mark.parametrize("when", ["moved", "on its way"])
+def test_its_moved_as_a_job_gets_to_it(nas, monkeypatch, when):
+    """The jobs that look into photos and recordings take up some at a time. One that was filed before it had its turn isn't there any more:
+    for good it was a photo with nobody in it, without words, with nothing to hide, and a recording that can't be read."""
+    from onenas import db, organize, tasks
+    go = _all_jobs(monkeypatch)
+    ids = {n: _file(f"In/{n}", holds) for n, holds in (("p.jpg", EXPLICIT), ("memo.m4a", b"call the plumber"))}
+    real, times = tasks.note, []
+
+    def note(path, *a, **k):
+        name = os.path.basename(path)
+        if name in ids and path == _rows("SELECT path FROM items WHERE id = %s", ids[name])[0]["path"] and len(times) < 20 and not _rows("SELECT 1 FROM moving WHERE item_id = %s", ids[name]):
+            times.append(name)
+            with db.connect() as c, monkeypatch.context() as m:
+                if when != "moved":
+                    m.setattr(organize, "_record_surely", lambda *a: False)
+                organize.move(c, path, f"To/{len(times)}/{name}", item_id=ids[name])
+        return real(path, *a, **k)
+    monkeypatch.setattr(tasks, "note", note)
+    for _ in range(60):
+        did = go()
+        with db.connect() as c:
+            if not organize.recover(c) and not did:
+                break
+    found = _found()
+    assert set(times) == set(ids) and not did and found["memo.m4a"]["said"] == "done"
+    assert found["p.jpg"] == {"sensitive": True, "words": True, "said": None, "phash": 5, "vector": True, "overview": None, "faces": 1, "faces_checked": True}
 
 
 # ---------------------------------------------------------------- what isn't there right now
