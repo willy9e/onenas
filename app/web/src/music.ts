@@ -3,6 +3,7 @@ import type { Actions, Album, Artist, Item, Params, Playlist, PlaylistDetail } f
 import { $, $$, $maybe, api, esc, emptyHTML, guard, icon, ls, need, toast, pageRow, pageSearch } from "./dom";
 import { A } from "./events";
 import { refreshPending } from "./main";
+import { closePlayer, playingVideo } from "./player";
 import { canAll, render, runsIt, go } from "./router";
 import { optsButton, pref } from "./prefs";
 import { S, onPage, sameAddress, view } from "./state";
@@ -110,6 +111,7 @@ export function tracksHTML(t: Item[], showAlbum: boolean, inPl: boolean) {
 // The player stays at the bottom while you move around Nasby
 export function playQueue(list: Item[], i: number, how?: { book?: boolean; at?: number }) {
   const x = list[i]; if (!x) return;
+  if (playingVideo()) closePlayer();          // the video ends and its place is saved: two sounds never play
   leaveOff();
   // Next, Previous and the end of a track hand back the list that's playing; anything else starts another one
   const was = S.player, same = was?.queue === list;

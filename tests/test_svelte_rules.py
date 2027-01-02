@@ -116,7 +116,7 @@ LINES = {
     "addons/taxes/web": {"markup": 1, "javascript:": 1},
     "addons/travel/web": {"markup": 8, "javascript:": 2},
     "addons/vehicles/web": {"markup": 9, "javascript:": 3},
-    "app/web/src": {"markup": 294, "inline handler": 17, "javascript:": 60, "bindPopup": 3, "divIcon": 3},
+    "app/web/src": {"markup": 295, "inline handler": 17, "javascript:": 60, "bindPopup": 3, "divIcon": 3},
 }
 
 

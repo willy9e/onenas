@@ -5,6 +5,22 @@ to setup or data, MINOR for new features, PATCH for fixes.
 
 ## Unreleased
 
+## 0.61.0 - 2027-01-02
+
+### New
+
+- **Looking for a place in a movie shows you what's there.** Point at the player's time bar, or drag it, and a row of
+  small frames appears above it: the place you'd land on in the middle, with its time and chapter, and what comes just
+  before and after beside it. Nasby makes the frames once per video, in the background or when you first play it; until
+  they're there you see the time alone. Videos under a minute, and DVDs kept as folders, have none.
+- **A video keeps playing while you browse.** The new button at the player's top left, or your browser's Back, shrinks the
+  video into a bar at the bottom, where Music's bar sits: picture, title, time bar, play and pause, and a button back to
+  full size. Starting music ends the video and remembers where you were.
+
+### Fixed
+
+- The player's time bar no longer has a thin frame around it.
+
 ## 0.60.2 - 2027-01-02
 
 ### Fixed

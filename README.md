@@ -408,6 +408,9 @@ History takes it back. Backups, photo folders and home videos are left alone.
 - **Copies of DVDs**: a folder with `VIDEO_TS` in it is one movie, named after the folder, and its pieces play as one
   video. It's converted while you watch. The disc's menus and its own subtitles aren't shown.
 - **Subtitles**: `.srt` and `.vtt` files beside the video, and text tracks inside it.
+- **Finding a place**: pointing at the time bar or dragging it shows a row of small frames from around that place. Nasby
+  makes them once per video and keeps them in its cache, about 1 MB for a two-hour film.
+- **While you browse**: the player shrinks into a bar at the bottom and keeps playing; one tap brings it back.
 - **Books**: EPUB, CBZ and PDF open in the reader. MOBI, AZW3 and CBR can only be downloaded. Books with
   copy protection can't be opened.
 - **Posters**: with a free key from [themoviedb.org](https://www.themoviedb.org/settings/api), movies and

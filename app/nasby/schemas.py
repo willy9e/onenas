@@ -2427,6 +2427,17 @@ class PlayInfo(TypedDict):
     copyable: bool
     most: int                      # the tallest a converted video comes out
     chapters: list[PlayChapter]
+    strip: bool                    # whether the NAS can make this video's film strip (strips.py)
+
+
+class PlayStrip(TypedDict):
+    """The film strip of a video: one picture of small frames, laid out in rows."""
+    state: str                     # "ready", "making" or "none"
+    step: float                    # seconds between frames (0 unless ready)
+    count: int                     # frames in the picture
+    cols: int                      # frames in a row
+    w: int                         # one frame, in px
+    h: int
 
 
 class PlaySession(TypedDict):
@@ -2479,6 +2490,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/library/epub/{item_id}"): EpubBook,
     ("GET", "/api/library/comic/{item_id}"): ComicBook,
     ("GET", "/api/play/{item_id}"): PlayInfo,
+    ("GET", "/api/play/{item_id}/strip"): PlayStrip,
     ("POST", "/api/play/{item_id}/start"): PlaySession,
     ("GET", "/api/tasks"): Tasks,
     ("GET", "/api/tasks/now"): TasksNow,

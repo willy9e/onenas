@@ -22,10 +22,10 @@ import threading
 import time
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 
-from . import config, db, dvd, formats, library
+from . import config, db, delivery, dvd, formats, library, strips
 
 log = logging.getLogger("nasby.player")
 router = APIRouter()
@@ -84,9 +84,9 @@ def info(item_id: int):
     subs = [{"id": f"f{i}", "label": x["label"], "lang": x["label"][:2].lower()} for i, x in enumerate(_side_subs(it["path"]))]
     subs += [{"id": f"s{s['index']}", "label": (s.get("tags") or {}).get("title") or _lang(s) or f"Track {s['index']}", "lang": _lang(s)}
              for s in st if s.get("codec_type") == "subtitle" and s.get("codec_name") in TEXT_SUBS]
-    fmt = d.get("format") or {}
+    duration = _duration(it, d)
     return {
-        "id": item_id, "name": it["name"], "ext": it["ext"], "kind": it["kind"], "duration": dvd.length(it["path"]) or float(fmt.get("duration") or 0) or None,
+        "id": item_id, "name": it["name"], "ext": it["ext"], "kind": it["kind"], "duration": duration, "strip": strips.can(it, duration),
         "video": {"codec": v.get("codec_name"), "width": v.get("width"), "height": v.get("height"), "deep": "10" in str(v.get("pix_fmt") or ""),
                   "profile": v.get("profile")} if v else None,
         "audio": [{"id": s["index"], "codec": s.get("codec_name"), "channels": s.get("channels"), "lang": _lang(s),
@@ -94,6 +94,35 @@ def info(item_id: int):
         "subs": subs, "copyable": _copyable(v), "most": most(),
         "chapters": [{"at": float(x.get("start_time") or 0), "label": str((x.get("tags") or {}).get("title") or f"Chapter {i + 1}")[:120]}
                      for i, x in enumerate((d.get("chapters") or [])[:500])]}
+
+
+def _duration(it: dict[str, Any], d: dict[str, Any]) -> float | None:
+    return dvd.length(it["path"]) or float((d.get("format") or {}).get("duration") or 0) or None
+
+
+# ---------------------------------------------------------------- film strip (strips.py)
+@router.get("/api/play/{item_id}/strip")
+def strip(item_id: int):
+    """The note on a video's film strip. One that has none is made now; the page asks again."""
+    with db.connect() as c:
+        it = library._file(c, item_id)
+    now = strips.state(it)
+    if now["state"] == "ready":
+        return now
+    if it["kind"] == "video" and strips.can(it, _duration(it, probe(os.path.join(config.DATA_ROOT, it["path"])))):
+        return strips.ask(it)
+    return now
+
+
+@router.get("/api/play/{item_id}/strip.webp")
+def strip_picture(item_id: int, request: Request):
+    with db.connect() as c:
+        it = library._file(c, item_id)
+    if strips.state(it)["state"] != "ready":
+        raise HTTPException(404, "There's no film strip for that")
+    r = delivery.file_reply(request, strips.paths(it)[0], media_type="image/webp")
+    r.headers["cache-control"] = "private, no-store"          # gone from the browser with the page
+    return r
 
 
 def _copyable(v: dict[str, Any] | None) -> bool:

@@ -77,7 +77,7 @@ TABLE: list[tuple[str, str, Need]] = [
     ("GET", r"/api/albums/\d+(/(thumb|file)/\d+)?", _ALL),
     ("GET", r"/api/pdf/\d+(/page/\d+|/form)?", _ALL),
     ("GET", r"/api/library(/(movies|shows|books|audiobooks)/(list|one)|/cover/\d+|/(epub|comic)/\d+(/.+)?)?", _ALL),
-    ("GET", r"/api/play/(\d+(/subs/\w+)?|s/.+)", _ALL),
+    ("GET", r"/api/play/(\d+(/subs/\w+|/strip(\.webp)?)?|s/.+)", _ALL),
     ("GET", r"/api/pictures/search", _ALL),
     ("GET", r"/api/places(/towns|/at)?", _ALL),
     ("GET", r"/api/capture/page/[^/]+", _ALL),           # the paper just photographed, by a number nobody can guess

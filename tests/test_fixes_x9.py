@@ -776,7 +776,7 @@ def test_a_sign_in_that_ran_out_isnt_an_error_for_every_file(cl):
     for name in (n for n in _pages() if n != "login.ts"):
         for m in re.finditer(r"const (\w+) = await (?:fetch|get)\(.*\n(.*\n)", _src(name)):
             asks.setdefault(name, []).append(m[2].strip())
-    assert set(asks) == {"archive.ts", "ask.ts", "browse.ts", "dom.ts", "offline.ts", "scan.ts", "security.ts"}, asks
+    assert set(asks) == {"archive.ts", "ask.ts", "browse.ts", "dom.ts", "offline.ts", "player-strip.ts", "scan.ts", "security.ts"}, asks
     for name, lines in asks.items():
         assert lines[0].startswith("if (r.status === 401) { ") and "toSignIn(r)" in lines[0], (name, lines[0])
     # The backup file of a move is sent the older way, which can say how far it is

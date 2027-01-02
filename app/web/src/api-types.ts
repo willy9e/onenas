@@ -2471,6 +2471,17 @@ export interface PlayInfo {
   copyable: boolean;
   most: number;
   chapters: PlayChapter[];
+  strip: boolean;
+}
+
+/** The film strip of a video: one picture of small frames, laid out in rows. */
+export interface PlayStrip {
+  state: string;
+  step: number;
+  count: number;
+  cols: number;
+  w: number;
+  h: number;
 }
 
 export interface PlaySession {
