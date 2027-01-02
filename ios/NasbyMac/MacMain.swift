@@ -38,6 +38,8 @@ struct MainView: View {
         }
     }
 
+    private var isMusicOn: Bool { MusicPlayer.shared.current != nil && !Watching.Now.shared.inBar }
+
     private var isInSettings: Bool { open == .page(.settings) }
 
     @ViewBuilder private var detail: some View {
@@ -83,15 +85,19 @@ struct MainView: View {
         .focusedSceneValue(\.macSettings, MacAction { MacSettingsPlace.shared.ask() })
         .focusedSceneValue(\.macSearchNAS, MacAction { MacFind.shared.isWanted = true; open = .search; hasLeftHome = true })
         .focusedSceneValue(\.macPlaces, places)
-        .focusedSceneValue(\.macPlayPause, MusicPlayer.shared.current == nil ? nil : MacAction { MusicPlayer.shared.toggle() })
-        .focusedSceneValue(\.macNext, MusicPlayer.shared.hasNext ? MacAction { MusicPlayer.shared.next() } : nil)
-        .focusedSceneValue(\.macPrevious, MusicPlayer.shared.current == nil ? nil : MacAction { MusicPlayer.shared.previous() })
+        // Not while a video is in the bar: the music's keys would end it
+        .focusedSceneValue(\.macPlayPause, isMusicOn ? MacAction { MusicPlayer.shared.toggle() } : nil)
+        .focusedSceneValue(\.macNext, isMusicOn && MusicPlayer.shared.hasNext ? MacAction { MusicPlayer.shared.next() } : nil)
+        .focusedSceneValue(\.macPrevious, isMusicOn ? MacAction { MusicPlayer.shared.previous() } : nil)
         .environment(row)
         // A Mac has no size classes of its own, and pages that ask have a whole window's room
         .environment(\.horizontalSizeClass, .regular)
         .environment(\.verticalSizeClass, .regular)
         .background { ViewFinder(spot: spot).accessibilityHidden(true) }
         .problem($session.optionTrouble)
+        // A video grown out of the bar: one place for it, whatever page is open
+        .bareCover(item: Bindable(Watching.Now.shared).grown) { VideoScreen(what: $0.what, existing: $0.deck) }
+        .problem(Bindable(Watching.Now.shared).trouble)
         .problem(Bindable(MacDrop.shared).problem)
         .problem($menu.problem)
         .said($menu.said)

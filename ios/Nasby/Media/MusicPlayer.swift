@@ -155,6 +155,8 @@ final class MusicPlayer {
 
     func resume() {
         guard current != nil else { return }
+        // One sound: whatever starts the music ends the video in the bar
+        Watching.Now.shared.close()
         (held, cutOff) = (false, false)
         // A song that failed never plays again as it is: it's asked for afresh, from where it had got to
         if problem != nil { return load(index, at: position) }
@@ -588,7 +590,7 @@ struct MiniPlayer: View {
 
 /// A glyph, or a row, that's a button in the player: it dims while it's pressed, and when there's
 /// nothing for it to do.
-private struct GlyphButton: ButtonStyle {
+struct GlyphButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {

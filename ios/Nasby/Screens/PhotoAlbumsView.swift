@@ -732,7 +732,7 @@ struct AlbumPlayer: View {
         // In a stack, so the asking isn't started again when the one takes the place of the other
         ZStack {
             if case .converted? = way.value {
-                VideoScreen(what: .file(file.item))
+                VideoScreen(what: .file(file.item), canShrink: false)
             } else {
                 NavigationStack {
                     LoadedView(state: way, retry: open, onItsOwn: true) { way in

@@ -46,7 +46,19 @@ struct VideoScreen: View {
     /// What the file is one of: its show's episodes in order, from `Watching.queue`. Left out, a
     /// file opened from the Library has its show looked up, as the web's player does.
     var queue: [Watching.Entry] = []
-    @State private var deck = Watching.Deck()
+    /// The player that's on already, for a screen that comes back out of the video bar.
+    var existing: Watching.Deck?
+    /// Whether it may shrink into the video bar: not where that would be out of sight, or can't play this.
+    var canShrink = true
+    @Environment(\.coverDepth) private var coverDepth
+    @State private var own = Watching.Deck()
+    /// The player of this very video that was found in the bar, as the screen opened.
+    @State private var found: Watching.Deck?
+    private var deck: Watching.Deck { existing ?? found ?? own }
+    /// It went into the bar, so its going ends nothing.
+    @State private var shrunk = false
+    /// It's on its way already.
+    @State private var gone = false
     /// Where the thumb is while the film's line is being dragged.
     @State private var held: Double?
     @State private var shown = true
@@ -63,6 +75,10 @@ struct VideoScreen: View {
     @State private var fold: ClosedRange<CGFloat>?
     /// Where it runs across it, with the iPhone turned.
     @State private var foldAcross: ClosedRange<CGFloat>?
+    #if os(macOS)
+    /// The place under the pointer on the film's line: a Mac shows the frames there without a press.
+    @State private var pointed: Double?
+    #endif
 
     var body: some View {
         ZStack {
@@ -97,9 +113,20 @@ struct VideoScreen: View {
         .preferredColorScheme(.dark)
         .statusBarHidden(!shown)
         .persistentSystemOverlays(shown ? .automatic : .hidden)
-        .task { await deck.start(what, at: startAt, remembers: remembers, queue: queue, in: session) }
-        .task { await deck.keepAlive() }
-        .task { await deck.rememberNowAndThen() }
+        .task {
+            guard existing == nil, !shrunk else { return }
+            let now = Watching.Now.shared
+            found = found ?? now.playing(what)
+            now.take(deck, for: what)
+            if let found {
+                // Opened again while it was in the bar: it carries on, unless it was asked for from the start
+                if remembers, startAt == 0 { found.jump(to: 0) }
+                if !found.going { found.toggle() }
+            }
+            await deck.start(what, at: startAt, remembers: remembers, queue: queue, in: session)
+        }
+        // Ended from elsewhere: music was started, or the session is over
+        .onChange(of: deck.closed) { if deck.closed, !gone { dismiss() } }
         .task(id: Attention(shown: shown, stays: stays, touched: touched)) {
             guard shown, !stays else { return }
             try? await Task.sleep(for: .seconds(4))
@@ -123,9 +150,9 @@ struct VideoScreen: View {
         // keep the iPhone from locking, which would cut that off
         .onChange(of: deck.starting, initial: true) { Awake.stay(deck.starting, for: "a film") }
         .onDisappear {
-            deck.close()
-            deck.giveSoundBack()
-            Awake.stay(false, for: "a film")
+            // In the bar the wait, if there's one, is the bar's to see to
+            if !shrunk { Awake.stay(false, for: "a film") }
+            Watching.Now.shared.left(deck, shrunk: shrunk)
         }
     }
 
@@ -141,7 +168,16 @@ struct VideoScreen: View {
     /// The controls stay while the film isn't playing by itself on this screen, while its line is
     /// held, and for anyone who finds them by listening or with a switch.
     private var stays: Bool {
-        !deck.going || deck.waits || held != nil || deck.left != nil || elsewhere != nil || voiceOver || switchControl
+        !deck.going || deck.waits || sought != nil || deck.left != nil || elsewhere != nil || voiceOver || switchControl
+    }
+
+    /// The place being looked for on the film's line, while one is.
+    private var sought: Double? {
+        #if os(macOS)
+        held ?? pointed
+        #else
+        held
+        #endif
     }
 
     /// Where the picture is, when it isn't here.
@@ -153,7 +189,8 @@ struct VideoScreen: View {
     private func leave() {
         // Before the screen starts to go, so the Library behind it, which asks how far the film
         // got as soon as it's back, hears of it
-        deck.close()
+        gone = true
+        Watching.Now.shared.left(deck, shrunk: false)
         dismiss()
     }
 
@@ -250,6 +287,19 @@ struct VideoScreen: View {
             .buttonStyle(Watching.Glyph())
             .keyboardShortcut(.cancelAction)
             .accessibilityIdentifier("videoDone")
+            // On one cover of its own there's a page right under it, with the bar at its foot
+            if canShrink, coverDepth <= 1, deck.player != nil, !deck.pip.active {
+                Button {
+                    (shrunk, gone) = (true, true)
+                    Watching.Now.shared.shrink()
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(Watching.Glyph())
+                .accessibilityLabel("Keep playing in a bar")
+                .accessibilityIdentifier("videoShrink")
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(deck.title).font(.subheadline.weight(.semibold))
                 if let detail = deck.detail { Text(detail).font(.footnote).foregroundStyle(.white.opacity(0.75)) }
@@ -329,7 +379,11 @@ struct VideoScreen: View {
 
     private var bottom: some View {
         VStack(spacing: 0) {
+            #if os(macOS)
+            Watching.TimeBar(deck: deck, held: $held, pointed: $pointed)
+            #else
             Watching.TimeBar(deck: deck, held: $held)
+            #endif
             HStack(spacing: 2) {
                 Watching.Choices(deck: deck)
                 Spacer(minLength: 0)
@@ -462,7 +516,9 @@ extension Watching {
 
         @ObservationIgnored private var session: Session?
         @ObservationIgnored private var remembers = false
-        @ObservationIgnored private var closed = false
+        private(set) var closed = false
+        /// Told when it's over for good, or has stopped and says why. The bar has no room for either.
+        @ObservationIgnored var whenDone: ((String?) -> Void)?
         /// Counts what's been started: a film opened, a place moved to. An answer that comes back
         /// for an earlier one is out of date, and dropped.
         @ObservationIgnored private var turn = 0
@@ -505,6 +561,9 @@ extension Watching {
         @ObservationIgnored private var cues: [Cue] = []
         @ObservationIgnored private var cover: UIImage?
         @ObservationIgnored private var reading: Task<Void, Never>?
+        /// The frames of this film, for looking for a place in it. Nil until the NAS has them.
+        private(set) var strip: Strip?
+        @ObservationIgnored private var stripping: Task<Void, Never>?
         @ObservationIgnored private var counting: Task<Void, Never>?
         @ObservationIgnored private var fading: Task<Void, Never>?
         @ObservationIgnored private var ticking: Any?
@@ -581,6 +640,7 @@ extension Watching {
             failures = 0
             shape = .zero
             quietSubtitles()
+            dropStrip()
             call()
             Task { await findCover(for: what) }
             do {
@@ -616,6 +676,7 @@ extension Watching {
                 problem = words
                 tell()
                 rest()
+                whenDone?(words)
             }
         }
 
@@ -651,6 +712,7 @@ extension Watching {
             isOlder = one.isOlder
             // What's in it, only the NAS could say: there's nothing to choose from
             (film, length) = (nil, nil)
+            dropStrip()
             (height, audio) = (0, nil)
             works = (0, nil)
             try? await begin(at: place, mine)
@@ -677,6 +739,23 @@ extension Watching {
             } else if option("library.subs", unset: false) || Spoken.wantsCaptions {
                 show(subtitles: Watching.firstSubtitles(film.info.subs, language: Watching.language)?.id ?? "")
             }
+            findStrip()
+        }
+
+        /// Gets the frames of this film, where the NAS can make them. While it does, the film plays on.
+        private func findStrip() {
+            dropStrip()
+            guard !closed, film?.info.strip == true, let client, case .file(let item) = what else { return }
+            stripping = Task { [weak self] in
+                let found = await Strip.find(of: item.id, from: client)
+                if !Task.isCancelled { self?.strip = found }
+            }
+        }
+
+        private func dropStrip() {
+            stripping?.cancel()
+            stripping = nil
+            strip = nil
         }
 
         /// Starts at a place in the film, as the web's from() does: the file itself, when it's wanted
@@ -901,7 +980,9 @@ extension Watching {
                     guard seen else {
                         starting = why == nil
                         problem = why
-                        return tell()
+                        tell()
+                        if let why { whenDone?(why) }
+                        return
                     }
                     // Couldn't move: carry on from where it was
                     if let why { say(why) }
@@ -1127,6 +1208,7 @@ extension Watching {
             if seen { say(words) } else { problem = words }
             tell()
             rest()
+            whenDone?(words)
         }
 
         /// Whether it was the way to the NAS that failed, and not the film.
@@ -1158,7 +1240,12 @@ extension Watching {
             said = ""
             tell()
             if remembers, !isOlder, let client, case .file(let file) = what { Task { try? await client.videoFinished(file.id) } }
-            if next != nil, option("library.next", unset: true) { countDown() } else if remembers { over = true }
+            if next != nil, option("library.next", unset: true) {
+                countDown()
+            } else if remembers {
+                over = true
+                whenDone?(nil)
+            }
         }
 
         private func findTV() {
@@ -1289,6 +1376,9 @@ extension Watching {
             Task { try? await client.progress(reached.id, position: reached.position, duration: reached.length) }
         }
 
+        /// The same, for whoever puts the player's screen away while it plays on.
+        func keepPlace() { save() }
+
         /// While it plays. A pause tells the Library at once.
         func rememberNowAndThen() async {
             while !Task.isCancelled {
@@ -1320,6 +1410,7 @@ extension Watching {
             save()
             closed = true
             turn += 1
+            dropStrip()
             [reading, counting, fading].forEach { $0?.cancel() }
             player?.pause()
             if let playing { stop(playing) }

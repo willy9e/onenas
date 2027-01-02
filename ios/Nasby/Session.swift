@@ -937,6 +937,7 @@ final class Session {
         pushes.forget()
         files.lock()
         MusicPlayer.shared.stop()
+        Watching.Now.shared.close()      // after the music, so that the sound goes back to other apps
         Uploads.shared.stop()
         PhotoBackup.shared.belong(to: nil, by: nil)
         Pictures.shared.clear()

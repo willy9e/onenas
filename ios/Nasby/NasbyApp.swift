@@ -116,6 +116,9 @@ struct MainView: View {
             (Space.shared.isTight, Space.shared.isAcross, Space.shared.bar) = (now.isSlim, now.isAcross, now.bar)
         }
         .problem($session.optionTrouble)
+        // A video grown out of the bar: one place for it, whatever page is open
+        .bareCover(item: Bindable(Watching.Now.shared).grown) { VideoScreen(what: $0.what, existing: $0.deck) }
+        .problem(Bindable(Watching.Now.shared).trouble)
         // After sign-in, when the app comes to the front, and once the NAS has said it sends notifications
         .task(id: PushCue(token: session.client?.token, offered: session.config?.push == true, isActive: scenePhase == .active)) {
             await session.pushes.follow(session)
@@ -463,7 +466,8 @@ struct Strips: View {
             BehindBar()
             UploadBar()
             FilesExtra.BulkKeepBar()
-            MiniPlayer()
+            // One bar, one sound: while a video is in its bar, Music's isn't there
+            if Watching.Now.shared.inBar { VideoBar() } else { MiniPlayer() }
         }
         // Folded away rather than taken out: the open player's sheet hangs on its strip
         .frame(height: typing ? 0 : nil)

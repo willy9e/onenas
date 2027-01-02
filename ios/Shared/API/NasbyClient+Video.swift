@@ -57,6 +57,12 @@ extension NasbyClient {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// The note on a video's film strip. Asking about one that has none has the NAS make it.
+    func strip(of id: Int) async throws -> PlayStrip { try await get("/api/play/\(id)/strip") }
+
+    /// The strip's one picture. Not through `Pictures`: frames of a video are never kept on this device.
+    func stripPicture(of id: Int) async throws -> Data { try await data(url("/api/play/\(id)/strip.webp")) }
+
     /// Marks a film or an episode as watched to its end, as the web's player does when one finishes.
     func videoFinished(_ id: Int) async throws {
         try await act("/api/library/progress/\(id)", method: "PUT", ["done": true])

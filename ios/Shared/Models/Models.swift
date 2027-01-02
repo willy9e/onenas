@@ -560,6 +560,22 @@ struct PlayInfo: Codable, Sendable {
     var copyable: Bool
     /// The marks inside one long file: an audiobook's chapters.
     var chapters: [PlayChapter]?
+    /// Whether the NAS can make this video's film strip. Nil from a NAS older than the strip.
+    var strip: Bool?
+}
+
+/// The note on a video's film strip: one picture of small frames laid out in rows.
+struct PlayStrip: Codable, Sendable {
+    /// "ready", "making" or "none". The numbers are 0 unless it's ready.
+    var state: String
+    /// Seconds between one frame and the next.
+    var step: Double
+    var count: Int
+    /// Frames in a row.
+    var cols: Int
+    /// One frame, in pixels.
+    var w: Int
+    var h: Int
 }
 
 struct PlayChapter: Codable, Sendable, Hashable {

@@ -143,39 +143,39 @@ private struct FilledSwitch: ToggleStyle {
 extension View {
 #if os(iOS)
     func bareSheet<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) -> some View {
-        sheet(isPresented: isPresented, onDismiss: onDismiss) { content().scrollIndicators(.never) }
+        sheet(isPresented: isPresented, onDismiss: onDismiss) { content().scrollIndicators(.never).modifier(OnACover()) }
     }
 
     func bareSheet<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
                                                       @ViewBuilder content: @escaping (Item) -> Content) -> some View {
-        sheet(item: item, onDismiss: onDismiss) { content($0).scrollIndicators(.never) }
+        sheet(item: item, onDismiss: onDismiss) { content($0).scrollIndicators(.never).modifier(OnACover()) }
     }
 
     func bareCover<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) -> some View {
-        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss) { content().scrollIndicators(.never) }
+        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss) { content().scrollIndicators(.never).modifier(OnACover()) }
     }
 
     func bareCover<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
                                                       @ViewBuilder content: @escaping (Item) -> Content) -> some View {
-        fullScreenCover(item: item, onDismiss: onDismiss) { content($0).scrollIndicators(.never) }
+        fullScreenCover(item: item, onDismiss: onDismiss) { content($0).scrollIndicators(.never).modifier(OnACover()) }
     }
 #else
     func bareSheet<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) -> some View {
-        sheet(isPresented: isPresented, onDismiss: onDismiss) { MacSheet { content() } }
+        sheet(isPresented: isPresented, onDismiss: onDismiss) { MacSheet { content() }.modifier(OnACover()) }
     }
 
     func bareSheet<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
                                                       @ViewBuilder content: @escaping (Item) -> Content) -> some View {
-        sheet(item: item, onDismiss: onDismiss) { one in MacSheet { content(one) } }
+        sheet(item: item, onDismiss: onDismiss) { one in MacSheet { content(one) }.modifier(OnACover()) }
     }
 
     func bareCover<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) -> some View {
-        sheet(isPresented: isPresented, onDismiss: onDismiss) { MacCover { content() } }
+        sheet(isPresented: isPresented, onDismiss: onDismiss) { MacCover { content() }.modifier(OnACover()) }
     }
 
     func bareCover<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
                                                       @ViewBuilder content: @escaping (Item) -> Content) -> some View {
-        sheet(item: item, onDismiss: onDismiss) { one in MacCover { content(one) } }
+        sheet(item: item, onDismiss: onDismiss) { one in MacCover { content(one) }.modifier(OnACover()) }
     }
 #endif
 }
@@ -189,6 +189,18 @@ extension UIScrollView {
     }
 }
 #endif
+
+extension EnvironmentValues {
+    /// How many sheets and covers a view is on: 0 on a page itself. What stands at a page's foot, like the
+    /// video bar, is hidden behind every one of them.
+    @Entry var coverDepth = 0
+}
+
+private struct OnACover: ViewModifier {
+    @Environment(\.coverDepth) private var depth
+
+    func body(content: Content) -> some View { content.environment(\.coverDepth, depth + 1) }
+}
 
 private struct Themed: ViewModifier {
     @State private var theme = Theme.shared
