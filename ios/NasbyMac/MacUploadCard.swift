@@ -1,12 +1,41 @@
 import SwiftUI
 
+/// Where an upload on its way is shown, as on the web: on Browse the card, on every other page the line in the
+/// sidebar's status card. Where that line can't be seen, the card is there all the same.
+@MainActor @Observable
+final class MacUploadPlace {
+    static let shared = MacUploadPlace()
+    /// The folder pages on the screen.
+    var browsing: Set<UUID> = []
+    /// The status card is there, with the row the line takes the place of.
+    var hasRow = false
+    var isSidebarShown = true
+
+    var isOnBrowse: Bool { !browsing.isEmpty }
+    var isInSidebar: Bool { Self.isInSidebar(onBrowse: isOnBrowse, hasRow: hasRow, isSidebarShown: isSidebarShown) }
+
+    nonisolated static func isInSidebar(onBrowse: Bool, hasRow: Bool, isSidebarShown: Bool) -> Bool { !onBrowse && hasRow && isSidebarShown }
+}
+
+/// Counts a folder page as Browse while it's on the screen.
+struct CountsAsBrowse: ViewModifier {
+    @State private var page = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { MacUploadPlace.shared.browsing.insert(page) }
+            .onDisappear { MacUploadPlace.shared.browsing.remove(page) }
+    }
+}
+
 /// The web's card of an upload on its way (.upcard in app.css): which file, how far, how fast, and a way to stop. It
 /// floats over the page, so it takes no band of the window.
 struct MacUploadCard: View {
     @State private var askingToStop = false
 
-    /// There's one to show: while the NAS is away the strip says that instead.
-    static var isShown: Bool { Uploads.shared.busy && !Uploads.shared.waits }
+    /// Something is on its way. While the NAS is away the strip says that instead.
+    static var isUploading: Bool { Uploads.shared.busy && !Uploads.shared.waits }
+    static var isShown: Bool { isUploading && !MacUploadPlace.shared.isInSidebar }
 
     /// "2 of 5" where there's more than one.
     static func count(_ done: Int, of total: Int) -> String { total > 1 ? "\(min(done + 1, total).formatted()) of \(total.formatted())" : "" }

@@ -52,4 +52,13 @@ struct MacSideFootTests {
         #expect(idle.busy?.words == "Nothing running")
         #expect(idle.busy?.isWorking == false)
     }
+
+    /// The web's rule: on Browse the card, elsewhere the sidebar's line, and the card where that line can't be seen.
+    @Test func whereAnUploadIsShown() {
+        #expect(MacUploadPlace.isInSidebar(onBrowse: false, hasRow: true, isSidebarShown: true))
+        #expect(!MacUploadPlace.isInSidebar(onBrowse: true, hasRow: true, isSidebarShown: true))
+        #expect(!MacUploadPlace.isInSidebar(onBrowse: false, hasRow: false, isSidebarShown: true))
+        #expect(!MacUploadPlace.isInSidebar(onBrowse: false, hasRow: true, isSidebarShown: false))
+        #expect(MacSideFoot.uploading(0, of: 3) == "Uploading 1 of 3")
+    }
 }

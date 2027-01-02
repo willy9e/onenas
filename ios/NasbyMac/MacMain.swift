@@ -4,6 +4,7 @@ import SwiftUI
 struct MainView: View {
     @Environment(Session.self) private var session
     @State private var open = SidePlace.home
+    @State private var columns = NavigationSplitViewVisibility.automatic
     /// Each page's own way further in, kept while another is open.
     @State private var routers = Routers()
     /// What the iPhone's row of tabs tells a page. Here it's only how wide the page is.
@@ -20,7 +21,7 @@ struct MainView: View {
     @State private var before = SidePlace.home
 
     private var split: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             MacSidebar(open: open, go: go, menu: menu)
                 .navigationSplitViewColumnWidth(min: MacWeb.side, ideal: MacWeb.side, max: 300)
         } detail: {
@@ -81,6 +82,7 @@ struct MainView: View {
                 .environment(openPages)
         }
         .background(Theme.bg.ignoresSafeArea())
+        .onChange(of: columns, initial: true) { MacUploadPlace.shared.isSidebarShown = columns != .detailOnly }
         // What the menu bar can do from any page
         .focusedSceneValue(\.macBack, back)
         .focusedSceneValue(\.macSettings, MacAction { MacSettingsPlace.shared.ask() })
@@ -150,6 +152,7 @@ struct MainView: View {
             (open, hasLeftHome) = (.search, true)
         case .appearance: showsAppearance = true
         case .signOut: signingOut.ask { await SigningOut.look(session) }
+        case .folder(let folder): show(folder)
         }
     }
 
@@ -159,6 +162,18 @@ struct MainView: View {
         var pages = rows.map { ($0.place, $0.title) }
         pages.insert((.search, "Search"), at: min(1, pages.count))
         return pages.map { place, title in MacPlaceAction(id: place.key, title: title, go: MacAction { go(place) }) }
+    }
+
+    private func show(_ folder: String) {
+        let files = SidePlace.page(.files)
+        if open != files { go(files) }
+        Task {
+            // The stack has to be on the screen first, and Browse has gone to where it starts
+            try? await Task.sleep(for: .milliseconds(200))
+            let pages = routers[files.key]
+            pages.back(to: 0)
+            pages.push(.folder(folder))
+        }
     }
 
     private func showSettings() {

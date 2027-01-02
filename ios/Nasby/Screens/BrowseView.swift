@@ -175,6 +175,9 @@ struct BrowseView: View {
             // Shared, or a link) is shown as what it is, not as an empty folder.
             if listing.value?.locked == true { LockedFolderView(path: path) } else { sheets }
         }
+        #if os(macOS)
+        .modifier(CountsAsBrowse())
+        #endif
         // Loaded again when how it's sorted or what it shows changes
         .onAppear {
             let mine = depth ?? router.path.count

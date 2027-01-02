@@ -101,7 +101,10 @@ struct MacSideFoot: View {
                 VStack(spacing: 0) {
                     if let disk = lines.disk { diskRow(disk) }
                     if let backup = lines.backup { backupRow(backup, ruled: lines.disk != nil) }
-                    if let busy = lines.busy { busyRow(busy, ruled: lines.disk != nil || lines.backup != nil) }
+                    if let busy = lines.busy {
+                        let ruled = lines.disk != nil || lines.backup != nil
+                        if MacUploadCard.isUploading, !MacUploadPlace.shared.isOnBrowse { uploadRow(ruled: ruled) } else { busyRow(busy, ruled: ruled) }
+                    }
                 }
                 .background(MacWeb.navCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -118,6 +121,8 @@ struct MacSideFoot: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("side-status")
         }
+        .onChange(of: lines.busy != nil, initial: true) { _, has in MacUploadPlace.shared.hasRow = has }
+        .onDisappear { MacUploadPlace.shared.hasRow = false }
         .task(id: "\(session.phase == .signedIn) \(runsIt) \(session.away)") {
             while !Task.isCancelled {
                 await load()
@@ -143,7 +148,11 @@ struct MacSideFoot: View {
     }
 
     private func row(_ place: SidePlace, ruled: Bool, warn: Bool = false, @ViewBuilder _ content: () -> some View) -> some View {
-        Button { go(place) } label: {
+        row(ruled: ruled, warn: warn, action: { go(place) }, content)
+    }
+
+    private func row(ruled: Bool, warn: Bool = false, action: @escaping () -> Void, @ViewBuilder _ content: () -> some View) -> some View {
+        Button(action: action) {
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 9)
@@ -181,6 +190,42 @@ struct MacSideFoot: View {
         }
         .accessibilityIdentifier("side-backup")
     }
+
+    /// "Uploading 1 of 3", how far and how fast (.sfup). A press opens Browse at the folder it's going into.
+    private func uploadRow(ruled: Bool) -> some View {
+        let uploads = Uploads.shared, pace = uploads.pace, share = pace?.share ?? 0
+        return row(ruled: ruled, action: { MacTop.shared.asked = .folder(uploads.sendingFolder ?? session.config?.inbox ?? "Scans") }) {
+            HStack(spacing: 8) {
+                WebIcon(name: "upload", otherwise: "arrow.up", size: 16).foregroundStyle(Theme.shared.accent)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text(Self.uploading(uploads.done, of: uploads.total)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text("\(Int(share * 100))%").foregroundStyle(MacWeb.navMuted)
+                    }
+                    GeometryReader { box in
+                        ZStack(alignment: .leading) {
+                            MacWeb.navLine
+                            Theme.shared.fill.frame(width: box.size.width * share)
+                        }
+                    }
+                    .frame(height: 6)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .padding(.top, 4).padding(.bottom, 2)
+                    // It looks again every second: the speed changes also when nothing goes
+                    TimelineView(.periodic(from: .now, by: 1)) { time in
+                        Text(pace?.words(at: time.date) ?? "").font(.system(size: 11.5)).foregroundStyle(MacWeb.navMuted).lineLimit(1)
+                            .minimumScaleFactor(0.9)
+                    }
+                }
+                .font(.system(size: 12.5)).monospacedDigit()
+            }
+        }
+        .help("Open the folder it's going into")
+        .accessibilityIdentifier("side-upload")
+    }
+
+    nonisolated static func uploading(_ done: Int, of total: Int) -> String { "Uploading \(min(done + 1, total).formatted()) of \(total.formatted())" }
 
     private func busyRow(_ busy: SideFootLines.Busy, ruled: Bool) -> some View {
         row(.page(.tasks), ruled: ruled) {

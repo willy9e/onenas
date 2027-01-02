@@ -136,6 +136,8 @@ final class MacTop {
         /// The words typed in the field at the top, if any.
         case search(String)
         case appearance, signOut
+        /// Browse at this folder.
+        case folder(String)
     }
     var asked: Ask?
 }

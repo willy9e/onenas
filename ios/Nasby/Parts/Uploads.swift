@@ -96,6 +96,8 @@ final class Uploads {
     var busy: Bool { work != nil }
     /// The file that's on its way.
     var sendingName: String { queue.first?.name ?? "" }
+    /// The folder it's going into. Nil is the NAS's inbox.
+    var sendingFolder: String? { queue.first?.folder }
     var summary: String? {
         if busy { return waits ? Self.waiting(queue.count, isKept: isKept) : Self.sending(done + 1, of: total, isKept: isKept) }
         if !failed.isEmpty {
