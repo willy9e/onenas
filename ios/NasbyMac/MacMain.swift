@@ -74,6 +74,9 @@ struct MainView: View {
         // laid over them
         VStack(spacing: 0) {
             split
+                .overlay(alignment: .bottom) { MacUploadCard() }
+                // So the last rows of a page scroll clear of the card
+                .contentMargins(.bottom, MacUploadCard.isShown ? 110 : nil, for: .scrollContent)
             Strips(foot: .infinity, takes: .constant(0))
                 .environment(openPages)
         }

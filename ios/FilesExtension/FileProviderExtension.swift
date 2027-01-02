@@ -223,7 +223,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         do {
             // The same however often iOS asks for this one to be added
             let key = UploadKey.of("files", new.id, new.name, String(size), String(new.changed?.timeIntervalSince1970 ?? 0))
-            landed = try await send(file, named: new.name, to: into, key: key, by: nas, progress)
+            landed = try await send(file, named: new.name, to: into, size: size, changed: new.changed, key: key, by: nas, progress)
         } catch let refusal as APIError where refusal.isRefusal {
             // If that's because the folder is gone, this says so, and iOS makes it again first
             _ = try await FilesItem.find(new.parent, with: nas)
@@ -322,7 +322,15 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
 
     /// Like `NasbyClient.upload`, and tells iOS how much of the file has gone: what doesn't seem to get
     /// anywhere is called off, and begins again from nothing.
-    private static func send(_ file: URL, named name: String, to folder: String, key: String, by nas: NAS, _ progress: Progress) async throws -> PathReply {
+    private static func send(_ file: URL, named name: String, to folder: String, size: Int64, changed: Date?, key: String, by nas: NAS,
+                             _ progress: Progress) async throws -> PathReply {
+        // A big file goes in pieces. When iOS calls it off, what has arrived stays for the next time it asks
+        if size > UploadPieces.over, UploadPieces.takes(size: size, version: try await nas.client.health().version) {
+            let modified = changed.map { Int64($0.timeIntervalSince1970 * 1000) } ?? UploadPieces.stamp(of: file)
+            return try await nas.client.uploadInPieces(file: file, name: name, to: folder, size: size, modified: modified) { news in
+                progress.completedUnitCount = 50 * news.sent / size
+            }
+        }
         let line = URLSession(configuration: NasbyClient.configuration())
         defer { line.finishTasksAndInvalidate() }
         let (body, reply) = try await line.upload(for: nas.client.uploadRequest(name: name, to: folder, key: key), fromFile: file, delegate: Gone(progress: progress))

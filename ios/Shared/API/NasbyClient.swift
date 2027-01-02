@@ -456,17 +456,29 @@ final class NasbyClient: Sendable {
         return try Self.decode(body)
     }
 
+    /// A big file goes in pieces to a NAS that takes them (`UploadPieces`). `modified` is the date it's known again by,
+    /// where that isn't the file's own.
     @discardableResult
-    func upload(file: URL, name: String, to path: String, key: String? = nil) async throws -> PathReply {
-        let req = uploadRequest(name: name, to: path, key: key)
-        let (body, http) = try await send(req, upload: .file(file))
-        try Self.check(http, body)
-        return try Self.decode(body)
+    func upload(file: URL, name: String, to path: String, key: String? = nil, modified: Int64? = nil, stop: UploadStop = UploadStop(),
+                told: (@Sendable (UploadNews) -> Void)? = nil) async throws -> PathReply {
+        let size = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        do {
+            if size > UploadPieces.over, UploadPieces.takes(size: size, version: try await stop.run({ try await self.health() }).version) {
+                return try await uploadInPieces(file: file, name: name, to: path, size: size, modified: modified ?? UploadPieces.stamp(of: file),
+                                                stop: stop, told: told)
+            }
+            let req = uploadRequest(name: name, to: path, key: key), gone = Self.counting(size, after: 0, stop: stop, told: told)
+            let (body, http) = try await stop.run { try await self.send(req, upload: .file(file), gone: gone) }
+            try Self.check(http, body)
+            return try Self.decode(body)
+        } catch is CancellationError where stop.isStopped {
+            throw UploadStopped()
+        }
     }
 
     /// A file's address gives its name back taken apart, "ü" as a "u" and its dots. The NAS would keep it like
     /// that, and not find it by the name that's typed.
-    private static func whole(_ name: String) -> String { name.precomposedStringWithCanonicalMapping }
+    static func whole(_ name: String) -> String { name.precomposedStringWithCanonicalMapping }
 
     /// The request for an upload, for a background session to carry.
     func uploadRequest(name: String, to path: String, key: String? = nil) -> URLRequest {

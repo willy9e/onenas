@@ -36,6 +36,12 @@ final class Uploads {
         var again = false
         /// How often it was cut off on its way.
         var cuts = 0
+        /// How big it is, where that's known before it's its turn: a photo isn't fetched yet.
+        var size: Int64?
+        /// The date a big file is known by on the NAS, the same at every try: a photo fetched again has another.
+        var stamp: Int64?
+        /// Somebody's wish that it isn't sent.
+        var stop = UploadStop()
 
         var scan: Scans.Scan? { if case .scan(let scan) = source { scan } else { nil } }
         /// It isn't sent before somebody has said so.
@@ -52,6 +58,12 @@ final class Uploads {
     private(set) var lost: [Picked] = []
     /// As much of that as VoiceOver has read out.
     @ObservationIgnored private var lostSaid: [Picked] = []
+    /// How far what's on its way is. Nil until something is.
+    private(set) var pace: UploadPace?
+    /// How many of this batch the NAS has, and their bytes.
+    @ObservationIgnored private var arrived = (files: 0, bytes: Int64(0))
+    /// Each one of the batch had its size known when it was added, so how far it is can be said of all of them.
+    @ObservationIgnored private var isAllKnown = true
     /// Where something went that was meant for elsewhere, said for a few seconds.
     private(set) var saved: String?
     /// The last folder something landed in, and how many times: screens showing it reload when this changes.
@@ -82,6 +94,8 @@ final class Uploads {
     }
 
     var busy: Bool { work != nil }
+    /// The file that's on its way.
+    var sendingName: String { queue.first?.name ?? "" }
     var summary: String? {
         if busy { return waits ? Self.waiting(queue.count, isKept: isKept) : Self.sending(done + 1, of: total, isKept: isKept) }
         if !failed.isEmpty {
@@ -178,8 +192,15 @@ final class Uploads {
 
     private func add(_ jobs: [Job], with session: Session) {
         guard !jobs.isEmpty else { return }
-        if work == nil { (total, done, saved) = (0, 0, nil) }
+        if work == nil { (total, done, saved, pace, arrived, isAllKnown) = (0, 0, nil, nil, (0, 0), true) }
+        let jobs = jobs.map { job in
+            var job = job
+            job.size = size(of: job.source)
+            job.stop = UploadStop()
+            return job
+        }
         total += jobs.count
+        isAllKnown = isAllKnown && jobs.allSatisfy { $0.size != nil }
         queue += jobs
         guard work == nil else { return }
         let mine = round
@@ -187,6 +208,18 @@ final class Uploads {
             while mine == round, let job = queue.first { await send(job, with: session, mine) }
             if mine == round { finish() }
         }
+    }
+
+    private func size(of source: Job.Source) -> Int64? {
+        let file: URL
+        switch source {
+        case .file(let url): file = url
+        case .scan(let scan): file = scans.file(scan)
+        case .photo: return nil
+        }
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        return (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init)
     }
 
     /// For a scan that asks first it's the yes to that, which holds when the app is closed before it's sent.
@@ -324,6 +357,29 @@ final class Uploads {
         sayBriefly()
     }
 
+    /// Stops what's on its way: the files that have arrived stay, and the rest aren't sent. A scan isn't anywhere
+    /// else, so it stays with what couldn't be sent.
+    func stopSending() {
+        guard busy, !waits, !queue.isEmpty else { return }
+        let rest = Array(queue.dropFirst())
+        queue.removeSubrange(1...)
+        rest.forEach(setAside)
+        pace?.isStopping = true
+        queue[0].stop.stop()
+    }
+
+    private func setAside(_ job: Job) {
+        if job.scan != nil { failed.append((job, Self.stoppedWhy)) }
+    }
+
+    nonisolated static let stoppedWhy = "You stopped it."
+
+    /// The web's words. `half` names a file whose half the NAS still has.
+    nonisolated static func stopped(_ arrived: Int, of total: Int, half: String?) -> String {
+        "Upload stopped: \(arrived.formatted()) of \(total.formatted()) \(total == 1 ? "file" : "files") uploaded."
+            + (half.map { " What had arrived of \($0) couldn't be taken away just now; the NAS clears it within a week." } ?? "")
+    }
+
     /// Doesn't wait for the NAS any longer.
     func stopWaiting() {
         let rest = queue
@@ -372,7 +428,7 @@ final class Uploads {
     private func letGo() {
         round += 1
         work?.cancel()
-        (work, queue, waits) = (nil, [], false)
+        (work, queue, waits, pace) = (nil, [], false, nil)
     }
 
     // ------------------------------------------------------------ sending
@@ -395,21 +451,35 @@ final class Uploads {
         let hold = Hold()
         defer { hold.end() }
         var isOnItsWay = false
+        let stop = job.stop
         do {
             let picked = try await Self.fetch(job.source, from: scans)
             defer { if picked.isCopy { try? FileManager.default.removeItem(at: picked.url.deletingLastPathComponent()) } }
             guard mine == round else { return }
             queue[0].name = picked.url.lastPathComponent
+            queue[0].size = size(of: .file(picked.url))
+            queue[0].stamp = queue[0].stamp ?? UploadPieces.stamp(of: picked.url)
             try await client.knock()
+            if stop.isStopped { throw UploadStopped() }
+            begin(queue[0])
             isOnItsWay = true
-            let there = try await deliver(picked.url, for: job, client, session)
+            let there = try await deliver(picked.url, for: queue[0], client, session) { [weak self] news in
+                Task { @MainActor [weak self] in self?.hear(news, of: stop) }
+            }
             // The NAS has it, whoever is signed in here by now
             if let scan = job.scan { scans.remove(scan) }
             guard mine == round else { return }
             landed[there.folder, default: 0] += 1
             saved = there.says ?? saved
-            queue.removeFirst()
+            arrived = (arrived.files + 1, arrived.bytes + (queue.removeFirst().size ?? 0))
             done += 1
+            // It had all gone when they stopped
+            if stop.isStopped { saved = Self.stopped(arrived.files, of: total, half: nil) }
+        } catch let stopped as UploadStopped {
+            guard mine == round else { return }
+            let job = queue.removeFirst()
+            setAside(job)
+            saved = Self.stopped(arrived.files, of: total, half: stopped.half ? job.name : nil)
         } catch {
             guard mine == round else { return }
             // Whatever was said, it may have arrived: that's looked at before it's sent once more
@@ -433,13 +503,29 @@ final class Uploads {
     private func fail(_ why: String) {
         var job = queue.removeFirst()
         job.cuts = 0
+        pace?.isStopping = false
         failed.append((job, why))
         done += 1
     }
 
+    /// What's shown from now on is about this one: of all of them where each one's size is known, else of it alone.
+    private func begin(_ job: Job) {
+        var now = pace ?? UploadPace()
+        now.total = isAllKnown ? arrived.bytes + queue.compactMap(\.size).reduce(0, +) : job.size ?? 0
+        now.isStopping = false
+        now.heard(sent: isAllKnown ? arrived.bytes : 0)
+        pace = now
+    }
+
+    /// News of the file that's on its way. What still comes of an earlier one is nobody's.
+    private func hear(_ news: UploadNews, of stop: UploadStop) {
+        guard queue.first?.stop === stop else { return }
+        pace?.heard(sent: (isAllKnown ? arrived.bytes : 0) + news.sent, moved: news.moved, waiting: news.waiting)
+    }
+
     /// All of it has gone, or couldn't.
     private func finish() {
-        work = nil
+        (work, pace) = (nil, nil)
         guard summary != nil else { return }
         announce()
         sayBriefly()
@@ -482,7 +568,8 @@ final class Uploads {
 
     /// Puts it on the NAS. Answers which folder it's in, and in the NAS's words when that's another one
     /// than was meant.
-    private func deliver(_ file: URL, for job: Job, _ client: NasbyClient, _ session: Session) async throws -> (folder: String, says: String?) {
+    private func deliver(_ file: URL, for job: Job, _ client: NasbyClient, _ session: Session,
+                         told: @escaping @Sendable (UploadNews) -> Void) async throws -> (folder: String, says: String?) {
         let scoped = file.startAccessingSecurityScopedResource()
         defer { if scoped { file.stopAccessingSecurityScopedResource() } }
         // A file that has gone since it was picked is found out here: on its way that would look as if the
@@ -497,15 +584,18 @@ final class Uploads {
         }
         // A scan is kept here when the app is closed, and is the same file then
         let key = job.scan.map { UploadKey.of("scan", $0.id.uuidString) } ?? job.key
+        func upload() async throws -> PathReply {
+            try await client.upload(file: file, name: name, to: place, key: key, modified: job.stamp, stop: job.stop, told: told)
+        }
         let sent: PathReply
         do {
-            sent = try await client.upload(file: file, name: name, to: place, key: key)
+            sent = try await upload()
         } catch APIError.server(status: 400, _) where job.folder != nil && job.makesFolder {
             // Most likely the folder isn't there yet: make it and try once more, also for the next scan. One at
             // the top is only made with the scan that goes into it, and that may have been cut off
             try await client.ensureFolder(place)
             do {
-                sent = try await client.upload(file: file, name: name, to: place, key: key)
+                sent = try await upload()
             } catch APIError.server(status: 400, _) where job.scan != nil {
                 sent = try await client.save(scan: file, in: place)
             }
@@ -546,6 +636,28 @@ final class Uploads {
         return nil
     }
 }
+
+#if os(iOS)
+/// The bar, how much of how much, and how fast. It looks again every second: the speed changes also when nothing goes.
+private struct UploadFigures: View {
+    var pace: UploadPace
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Meter(share: pace.share, warns: false)
+            TimelineView(.periodic(from: .now, by: 1)) { time in
+                let amounts = Text(pace.amounts), words = Text(pace.words(at: time.date))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { amounts; Spacer(minLength: 0); words }
+                    VStack(alignment: .leading) { amounts; words }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .font(.footnote).monospacedDigit().foregroundStyle(Theme.muted)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+#endif
 
 extension Uploads {
     /// What was picked and the NAS doesn't have, by number and name. The files themselves aren't kept.
@@ -734,6 +846,7 @@ struct UploadBar: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var asking = false
+    @State private var askingToStop = false
     /// A scan that's taken up again.
     @State private var desk: ScanDesk?
     /// The scans the NAS wouldn't take, on their way somewhere else.
@@ -748,7 +861,15 @@ struct UploadBar: View {
         VStack(spacing: 0) {
             if let scan = Uploads.shared.unsaved.last { unsaved(scan) }
             if let words = Uploads.words(Uploads.shared.lost) { lost(words) }
-            if let words = Uploads.shared.summary { strip(words) }
+            if let words = Uploads.shared.summary {
+                if Uploads.shared.busy, !Uploads.shared.waits { going(words) } else { strip(words) }
+            }
+        }
+        .confirmationDialog("Stop the upload?", isPresented: $askingToStop, titleVisibility: .visible) {
+            Button("Stop the upload", role: .destructive) { Uploads.shared.stopSending() }
+            Button("Keep sending", role: .cancel) {}
+        } message: {
+            Text("The files that have arrived stay. The rest aren't sent.")
         }
         .bareCover(item: $desk) { ScanView(desk: $0) }
         .bareSheet(item: $sharing) { ShareSheet(files: $0.files).presentationDetents([.medium, .large]) }
@@ -820,6 +941,47 @@ struct UploadBar: View {
         }
     }
 
+    /// While files go up: which, how far, how fast, and a way to stop. On a wide screen it's one line.
+    @ViewBuilder private func going(_ words: String) -> some View {
+        let uploads = Uploads.shared
+        #if os(macOS)      // the web's card, which floats over the page (MacUploadCard)
+        EmptyView()
+        #else
+        let beside = Space.shared.isTight && Space.shared.width >= 640 && !typeSize.isAccessibilitySize
+        let head = HStack(spacing: 10) {
+            if !typeSize.isAccessibilitySize { Image(systemName: "arrow.up").foregroundStyle(Theme.shared.accent).accessibilityHidden(true) }
+            whole(words)
+        }
+        let cross = Button { askingToStop = true } label: {
+            Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(uploads.pace?.isStopping == true)
+        .accessibilityLabel("Stop the upload")
+        Group {
+            if beside {
+                HStack(spacing: 16) {
+                    head
+                    if let pace = uploads.pace { UploadFigures(pace: pace).frame(width: 300) }
+                    cross
+                }
+            } else {
+                VStack(spacing: 0) {
+                    HStack(spacing: 4) {
+                        head
+                        cross
+                    }
+                    if let pace = uploads.pace { UploadFigures(pace: pace).padding(.trailing, 10).padding(.bottom, 4) }
+                }
+            }
+        }
+        .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 4)
+        .footStrip(beside ? 820 : 560)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("uploads")
+        #endif
+    }
+
     private func strip(_ words: String) -> some View {
         let uploads = Uploads.shared
         // What went wrong gets the whole width for its words, and the buttons a line of their own
@@ -862,16 +1024,10 @@ struct UploadBar: View {
         }
     }
 
-    @ViewBuilder private var mark: some View {
-        let uploads = Uploads.shared
-        if uploads.busy, !uploads.waits {
-            ProgressView(value: Double(uploads.done), total: Double(max(uploads.total, 1)))
-                .tint(Theme.shared.fill).frame(width: 60)
-        } else {
-            let isSaved = !uploads.busy && uploads.failed.isEmpty
-            Image(systemName: uploads.waits ? "wifi.exclamationmark" : isSaved ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(isSaved ? Theme.shared.accent : Theme.warn)
-                .accessibilityHidden(true)
-        }
+    private var mark: some View {
+        let uploads = Uploads.shared, isSaved = !uploads.busy && uploads.failed.isEmpty
+        return Image(systemName: uploads.waits ? "wifi.exclamationmark" : isSaved ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+            .foregroundStyle(isSaved ? Theme.shared.accent : Theme.warn)
+            .accessibilityHidden(true)
     }
 }
